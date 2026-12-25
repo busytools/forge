@@ -821,20 +821,18 @@ boot of such a build permanently removes the `dictate_active`,
 store last run before v1.2.31 also runs v1.2.31's earlier retired-table drop
 on the same boot, removing `dynamic_workers`, `model_catalog` and
 `settings`.) `dictate_active` held each role's last runtime pick: the model
-last
-activated for a role no config key pins, from v1.2.40's models page or the
-dictation panel (a config key already won over the pick in v1.2.40), and
-the other two
-held the results saved by v1.2.40's server-side benchmarks - the models
-page's dictation benchmark and its speaking-loop benchmark;
-none of that can be restored. The migration records its marker, so only
-that first boot drops the tables: tables a v1.2.40 server re-creates under
-those names after a rollback are left unread on a later v1.2.41 boot. A
-v1.2.40 server still starts on the same
-store - it reads a missing table as empty - so a rollback works, with the
-roles falling back to their config key or the compiled default and the
-bench results gone. The installed model records and files are kept; those
-three dictate tables are the only ones this pass drops.
+last activated for a role no config key pins, from v1.2.40's models page or
+the dictation panel (a config key already won over the pick in v1.2.40), and
+the other two held the results saved by v1.2.40's server-side benchmarks -
+the models page's dictation benchmark and its speaking-loop benchmark; none
+of that can be restored. The migration records its marker, so only that
+first boot drops the tables: tables a v1.2.40 server re-creates under those
+names after a rollback are left unread on a later v1.2.41 boot. A v1.2.40
+server still starts on the same store - it reads a missing table as empty -
+so a rollback works, with the roles falling back to their config key or the
+compiled default and the bench results gone. The installed model records
+and files are kept; those three dictate tables are the only ones this pass
+drops.
 
 **Rolling back from v1.2.41 is manual.** The desktop app's launch update
 check and the phone's update link offer only a newer release, and the web
@@ -842,13 +840,12 @@ image's poller follows the latest release's manifest, so none of the three
 rolls back by itself. A v1.2.41 client left against a v1.2.40 server warns
 about the skew and keeps working, so the client steps below are optional -
 do them only to match the server. To roll back: in a forge checkout run
-`git checkout
-v1.2.40` and `./scripts/install.sh` to build and install that server (`just
-install` runs `scripts/require-main.sh`, which refuses a detached tag or
-any branch other than `main`), restart forge, and return the checkout to
-main with `git checkout main`. For the desktop app,
-quit it, replace `/Applications/forge.app` with the `forge.app` unpacked
-from the v1.2.40 GitHub release's `forge.app.tar.gz`, and do not click the
+`git checkout v1.2.40` and `./scripts/install.sh` to build and install that
+server (`just install` runs `scripts/require-main.sh`, which refuses a
+detached tag or any branch other than `main`), restart forge, and return
+the checkout to main with `git checkout main`. For the desktop app, quit
+it, replace `/Applications/forge.app` with the `forge.app` unpacked from
+the v1.2.40 GitHub release's `forge.app.tar.gz`, and do not click the
 newer-release update offer the app shows again at its next launch (the
 header's `↑ v... available` button). For the web image, run
 `ghcr.io/busytools/forge-web:v1.2.40` with `FORGE_LATEST_URL` set to the
@@ -857,8 +854,8 @@ v1.2.40 release's own manifest
 so its poller serves and keeps the v1.2.40 web archive
 (`forge-web-1.2.40.tar.gz`) instead of flipping the served volume
 (`/srv/forge-web`, whose `current` symlink nginx serves) back to the latest
-release. Where the Android client is used, uninstall the v1.2.41 app (`adb
-uninstall dev.vedhavyas.forge`) and install that release's
+release. Where the Android client is used, uninstall the v1.2.41 app
+(`adb uninstall dev.vedhavyas.forge`) and install that release's
 `forge-1.2.40-arm64.apk` (Android refuses a lower version over an installed
 higher one).
 
