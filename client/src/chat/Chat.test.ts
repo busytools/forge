@@ -2494,7 +2494,9 @@ describe('the chat column as it draws', () => {
       kind: 'dispatch_page',
       conversation: ORCHESTRATOR,
       dispatch: 'toolu_task',
-      messages: childOnly,
+      // Server-shaped: the dispatch's own unparented frame first, then the
+      // parented frames the instance wrote.
+      messages: [dispatch, ...childOnly],
       cursor: null,
       state: 'frames',
     });

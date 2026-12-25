@@ -841,15 +841,9 @@ describe('the dispatch row, joined to its instance', () => {
         k: 'task',
         open: true,
         dispatch: shown([
+          // Server-shaped: the dispatch's own unparented frames first, then
+          // the parented frames the instance wrote.
           dispatchFrame(),
-          {
-            type: 'assistant',
-            parent_tool_use_id: 'toolu_task',
-            message: {
-              role: 'assistant',
-              content: [{ type: 'text', text: 'unique-report-text' }],
-            },
-          },
           {
             type: 'system',
             subtype: 'task_notification',
@@ -857,6 +851,14 @@ describe('the dispatch row, joined to its instance', () => {
             task_id: 't1',
             status: 'completed',
             summary: 'unique-report-text',
+          },
+          {
+            type: 'assistant',
+            parent_tool_use_id: 'toolu_task',
+            message: {
+              role: 'assistant',
+              content: [{ type: 'text', text: 'unique-report-text' }],
+            },
           },
         ]),
       },

@@ -807,7 +807,10 @@ describe('the dispatch row, mounted', () => {
     body: [{ kind: 'text', text: 'Report: **closed**.' }],
   };
 
-  /** The dispatch itself, as the session's own assistant frame carries it. */
+  /**
+   * The dispatch itself, as the session's own assistant frame carries it - the
+   * unparented own frame the server prepends to a dispatch page.
+   */
   const dispatchFrame = () => ({
     type: 'assistant',
     uuid: 'a-dispatch',
@@ -882,7 +885,10 @@ describe('the dispatch row, mounted', () => {
     };
   }
 
-  /** Answer the dispatch page ask from the stub. */
+  /**
+   * Answer the dispatch page ask from the stub, in the server's shape: the
+   * dispatch's own unparented frames first, then the parented page slice.
+   */
   function answer(
     m: Mounted,
     messages: unknown[],
@@ -937,6 +943,24 @@ describe('the dispatch row, mounted', () => {
       const body = m.row().textContent ?? '';
       expect(body, 'the brief the frames carry').toContain('do the thing');
       expect(body, 'the loaded timeline draws').toContain('first-line');
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('draws the timeline from a page of parented frames alone', () => {
+    // The server prepends the dispatch's own frames when it has them, but a
+    // sidecar or an earlier page can carry only the parented slice: those
+    // frames still draw their timeline lines.
+    const m = mounted();
+    try {
+      m.open();
+      answer(m, [prose('p1', 'parented-only-line')], 'u:c1');
+      const body = m.row().textContent ?? '';
+      expect(body, 'the parented frame draws').toContain('parented-only-line');
+      expect(body, 'and the ready state draws no loading line').not.toContain(
+        'Loading agent transcript',
+      );
     } finally {
       void unmount(m.app);
     }
@@ -1072,7 +1096,7 @@ describe('the dispatch row, mounted', () => {
         'Loading earlier...',
       );
 
-      answer(m, [prose('p1', 'older-line')], null);
+      answer(m, [dispatchFrame(), prose('p1', 'older-line')], null);
       const text = m.row().textContent ?? '';
       expect(text, 'the older page drew').toContain('older-line');
       expect(
