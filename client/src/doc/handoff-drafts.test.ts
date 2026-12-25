@@ -178,6 +178,15 @@ function mountDock(id: string, askPath: string): void {
   flushSync();
 }
 
+/** Mount the viewer against a fake read and keep the app handle for cleanup. */
+function mountViewer(page: ReturnType<typeof fakeDoc>, path: string, handoff: string | null): void {
+  docApp = mount(Document, {
+    target: document.body,
+    props: { slot: SLOT, path, reviewable: true, handoff, connection: page.connection },
+  });
+  flushSync();
+}
+
 /**
  * Open the document from its route, write one unsent comment, back out to
  * chat, unmount the viewer and mount the dock holding the parked ask. Returns
@@ -191,11 +200,7 @@ async function openAndDraft(
 ): Promise<string> {
   if (askId === null) throw new Error('the dock ask needs an id');
   const page = fakeDoc(markdownDoc());
-  docApp = mount(Document, {
-    target: document.body,
-    props: { slot: SLOT, path: routePath, reviewable: true, handoff, connection: page.connection },
-  });
-  flushSync();
+  mountViewer(page, routePath, handoff);
   if (handoff !== null) {
     pushAsk(handoff, routePath);
     flushSync();
@@ -785,17 +790,7 @@ describe('the dock approve files the viewer drafts', () => {
 
   it('names the review a viewer filed after a refused answer when the dock approves with no drafts', async () => {
     const page = fakeDoc(markdownDoc());
-    docApp = mount(Document, {
-      target: document.body,
-      props: {
-        slot: SLOT,
-        path: ROUTE_PATH,
-        reviewable: true,
-        handoff: 'h-viewer',
-        connection: page.connection,
-      },
-    });
-    flushSync();
+    mountViewer(page, ROUTE_PATH, 'h-viewer');
     pushAsk('h-viewer', ROUTE_PATH);
     flushSync();
 
