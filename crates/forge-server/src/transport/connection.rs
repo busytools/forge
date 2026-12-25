@@ -7439,17 +7439,17 @@ where
                 }
                 return Ok(());
             }
-            if !valid_dispatch_id(&dispatch)
-                || state.surface.roster().cwd_for(&conversation).is_none()
-            {
+            if !valid_dispatch_id(&dispatch) {
                 tracing::debug!(
                     event_name = "dispatch_watch_ignored",
                     slot = %conversation.display(),
                     dispatch = %dispatch,
-                    "a dispatch watch named an invalid seat or dispatch id and was ignored",
+                    "a dispatch watch named an invalid dispatch id and was ignored",
                 );
                 return Ok(());
             }
+            // **The constant checks run before the seat lookup**, so a repeat
+            // or a watch past the cap costs no look at the roster.
             if watching.watches_dispatch(&conversation, &dispatch) {
                 return Ok(());
             }
@@ -7460,6 +7460,15 @@ where
                     dispatch = %dispatch,
                     cap = MAX_DISPATCH_WATCHES,
                     "a dispatch watch arrived at the connection's watch cap and was ignored",
+                );
+                return Ok(());
+            }
+            if state.surface.cwd_for_session(&conversation).is_none() {
+                tracing::debug!(
+                    event_name = "dispatch_watch_ignored",
+                    slot = %conversation.display(),
+                    dispatch = %dispatch,
+                    "a dispatch watch named a seat forge holds no session for and was ignored",
                 );
                 return Ok(());
             }
@@ -11442,10 +11451,9 @@ async fn dispatch_page(
 ) -> ServerMessage {
     #[cfg(any(test, feature = "testing"))]
     state.conversations.pass_the_read_hold().await;
-    let roster = state.surface.roster();
     // A seat forge holds no session for is an answer rather than a page: the
     // client drains its loading entries for the seat it cannot place.
-    let Some(cwd) = roster.cwd_for(&conversation) else {
+    let Some(cwd) = state.surface.cwd_for_session(&conversation) else {
         return ServerMessage::Error {
             what: "dispatch".to_owned(),
             why: format!("forge holds no session for {}", conversation.display()),
