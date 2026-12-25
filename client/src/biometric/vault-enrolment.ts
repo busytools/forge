@@ -253,8 +253,22 @@ export async function enrolVault(connection: VaultConnection): Promise<VaultEnro
   try {
     written = await writeEnrolment(connection, sealed);
   } catch (why) {
-    // **The answer that failed and the record go together**, on a throw as
-    // much as on a refusal: a socket that closed mid-write leaves no row.
+    // **A lost reply is not a refused write.** The core may have committed
+    // this attempt's row before the answer was lost, so the id it wrote is
+    // revoked before the record forgets it; a retry otherwise mints a fresh
+    // id and leaves the core a second row for this device. The revoke is
+    // best-effort: the dispatch that threw is likely already closed, and its
+    // failure cannot change this answer.
+    const enrolment = enrolmentIdIfMinted();
+    if (enrolment !== null) {
+      try {
+        await connection.dispatch({
+          biometric_revoke: { enrolment, purpose: VAULT_PURPOSE },
+        });
+      } catch {
+        // The failed write already decides the answer.
+      }
+    }
     await dropRecord();
     return { outcome: 'failed', reason: reasonOf(why) };
   }

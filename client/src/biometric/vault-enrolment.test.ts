@@ -457,6 +457,51 @@ describe('enrolling this device', () => {
     expect(enrolmentIdIfMinted(), 'and the dropped record forgets that id').toBeNull();
   });
 
+  /// **A thrown write may still have stored the row.** The reply can be lost
+  /// after the core committed, so the attempt's id is revoked before the
+  /// record and id are forgotten; a definitive refusal never stored anything
+  /// and leaves the core alone.
+  it('revokes the row a lost enrol write may have stored, and not a refused one', async () => {
+    let idDuringWrite: string | null = null;
+    const thrown = aConnection((command) => {
+      const name = commandName(command);
+      if (name === 'vault_enrolment_material') return MATERIAL;
+      if (name === 'biometric_enrol') {
+        idDuringWrite = enrolmentIdIfMinted();
+        throw new Error('the socket closed');
+      }
+      return true;
+    });
+
+    await enrolVault(thrown);
+
+    if (idDuringWrite === null) throw new Error('the write named no id');
+    expect(thrown.calls.map(commandName)).toEqual([
+      'vault_enrolment_material',
+      'biometric_enrol',
+      'biometric_revoke',
+    ]);
+    expect(thrown.calls[2]).toEqual({
+      biometric_revoke: { enrolment: idDuringWrite, purpose: 'vault' },
+    });
+    expect(gateRemove, 'the record goes with the revoke').toHaveBeenCalledWith('vault');
+    expect(enrolmentIdIfMinted(), 'and the id is forgotten').toBeNull();
+
+    const refused = aConnection((command) => {
+      const name = commandName(command);
+      if (name === 'vault_enrolment_material') return MATERIAL;
+      if (name === 'biometric_enrol') return 'the device is revoked';
+      return true;
+    });
+
+    await enrolVault(refused);
+
+    expect(
+      refused.calls.some((command) => commandName(command) === 'biometric_revoke'),
+      'a definitive refusal stored nothing to revoke',
+    ).toBe(false);
+  });
+
   /// **A failed enrol before the write forgets an existing id too.** The
   /// record was stored and then dropped, so the gate no longer holds an item
   /// and a reload must read ready rather than enrolled.
