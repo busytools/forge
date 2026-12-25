@@ -37,12 +37,13 @@
     bindPushToTalk,
     Dictation,
     openCapture,
+    seatDictation,
     takeCounts,
     takePhase,
     type RowPhase,
     type TakeLine,
   } from '../composer/dictate.svelte';
-  import { axesFor, deviceFor, rememberAxes, rememberDevice } from '../composer/dictation';
+  import { axesFor, deviceFor } from '../composer/dictation';
   import { Landing } from '../composer/landing';
   import { joined, noticeLine } from '../composer/view';
   import { composerFrom, filesFrom, filesOnly } from '../composer/wire';
@@ -50,6 +51,7 @@
   import { withoutPromptState } from '../platform/prompt-state';
   import { hrefForSlot } from '../routes';
   import type { CommentBox, ReplyBox, TurnEditor, Voice, Words } from '../review/boxes';
+  import { dictationVoice } from '../review/boxes';
   import Conversation from '../review/Conversation.svelte';
   import { awaitsReviewer, latestRound, roundHasWork, roundsNewestFirst } from '../review/view';
   import Tabs from '../review/Tabs.svelte';
@@ -68,7 +70,6 @@
   } from '../review/write';
   import { watchSession, type SessionRead } from '../session/live';
   import type { ReviewThreadRecord, SessionRecord } from '../session/wire';
-  import { DEFAULT_AXES, type DictateAxes } from '../session/wire';
   import type { Connection } from '../socket';
   import type { SessionSlot } from '../wire/types';
   import Inline from './Inline.svelte';
@@ -211,22 +212,10 @@
     summary: null,
   };
 
-  const defaults = $derived(connection.settings()?.dictate ?? DEFAULT_AXES);
-  let axesEdit = $state<DictateAxes | null>(null);
-  let deviceEdit = $state<string | null>(null);
-  const key = $derived(boxKey(slot));
-  const seatAxes = $derived(axesEdit ?? axesFor(key, defaults));
-  const seatDevice = $derived(deviceEdit ?? deviceFor(key));
-
-  function setAxes(next: DictateAxes): void {
-    axesEdit = next;
-    rememberAxes(key, next);
-  }
-
-  function setDevice(next: string | null): void {
-    deviceEdit = next;
-    rememberDevice(key, next);
-  }
+  const dictationSettings = seatDictation({
+    seat: () => boxKey(slot),
+    configured: () => connection.settings()?.dictate,
+  });
 
   const composer = $derived(composerFrom(record?.composer));
 
@@ -235,7 +224,7 @@
     seat: () => slot,
     surface,
     shown: () => composer.take !== null,
-    options: () => axesFor(boxKey(slot), defaults),
+    options: () => axesFor(boxKey(slot), dictationSettings.defaults),
     device: () => deviceFor(boxKey(slot)),
     capture: openCapture,
     onStart: () => {
@@ -316,32 +305,14 @@
 
   /** One stable object whose fields are getters: a mounted box reads its
    *  props once, and the panel must never show a frozen axes snapshot. */
-  const voice: Voice = {
+  const voice: Voice = dictationVoice({
     dictate,
-    get offered() {
-      return dictation;
-    },
-    get connection() {
-      return connection;
-    },
-    get bind() {
-      return composer.bind;
-    },
-    get mode() {
-      return composer.mode;
-    },
-    get axes() {
-      return seatAxes;
-    },
-    get device() {
-      return seatDevice;
-    },
-    get defaults() {
-      return defaults;
-    },
-    onaxes: setAxes,
-    ondevice: setDevice,
-  };
+    offered: () => dictation,
+    connection: () => connection,
+    bind: () => composer.bind,
+    mode: () => composer.mode,
+    settings: dictationSettings,
+  });
 
   /**
    * The edit box every turn card draws off: the page's reply slot when it
