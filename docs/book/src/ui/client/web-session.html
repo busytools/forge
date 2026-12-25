@@ -958,6 +958,19 @@
   .sg-brief .sg-lb { color: var(--warn); font-family: var(--mono);
     font-size: var(--fs-label); letter-spacing: .06em; text-transform: uppercase; }
   .sg-tl { padding-top: 4px; }
+  /* The task facts and the result below the expansion's timeline: the meta line
+     a label and value pair each, and the result's report as a railed prose
+     block under its output label. */
+  .sg-meta { font-family: var(--mono); font-size: var(--fs-label);
+    color: var(--dim); border-top: 1px solid rgba(34,42,60,.55);
+    margin-top: 7px; padding-top: 6px; overflow-wrap: anywhere; }
+  .sg-meta span { color: var(--muted); }
+  .sg-result { margin-top: 6px; border-left: 2px solid var(--line);
+    padding-left: 10px; }
+  .sg-result .sg-lb { display: block; color: var(--warn);
+    font-family: var(--mono); font-size: var(--fs-label);
+    text-transform: uppercase; letter-spacing: .08em; padding-bottom: 3px; }
+  .sg-result .prose { font-size: var(--fs-data); color: var(--dim); }
   @media (pointer: coarse) { .sg-older { min-height: 44px; min-width: 44px; } }
   /* A stopped task wears the warning tone, and one that ended badly the bad one. */
   .term .warn, .bodytext .warn { color: var(--warn); }
@@ -4180,7 +4193,11 @@ branch main, nothing to commit</div>
   control stays focusable and is marked
   <span class="mono">aria-disabled</span> (a press is ignored), with the
   <span class="mono">Loading earlier...</span> status line beside it; when the last
-  earlier page lands and the control goes, focus moves to the row's summary. The
+  earlier page lands and the control goes, focus moves to the row's summary. Below the
+  timeline the row draws the task facts (its meta line: the model, the task type, the
+  agent id, the depth, the isolation and, for a foreground instance, the output file)
+  and the result (the Task call's result report, under an
+  <span class="mono">output</span> label). The
   <a href="./session.html" style="color:var(--dim)">session.md</a> page defines the
   dispatch store, the sidecar and its meta, and the earlier-page failure.</p>
   <div class="stage">
@@ -4218,6 +4235,8 @@ branch main, nothing to commit</div>
                 </details>
                 <div class="sg-pr">The instance's calls draw as the session's own tool rows, with its thoughts, prose, hook batches and notices between them.</div>
               </div>
+              <div class="sg-meta"><span>model</span>claude-opus-4-5 &#183; <span>task</span>local_agent &#183; <span>agent</span>aaa1bf285bdbc4479 &#183; <span>depth</span>1 &#183; <span>isolation</span>worktree<br /><span>output file</span>/tmp/forge/claude-501/forge/tasks/t1.output</div>
+              <div class="sg-result"><span class="sg-lb">output</span><div class="prose"><p>The fold holds; two rows wait on the earlier page.</p></div></div>
             </div>
           </details>
         </div></div>

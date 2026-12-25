@@ -330,8 +330,12 @@ of its own.
   draws `Loading agent transcript...`; when it lands, the expansion draws the
   brief (the prompt the agent call carried), the instance's own calls as the
   session's own tool rows, its thoughts, prose, hook batches and notices, the
-  task facts and the result. Frames always draw: a buffered or live frame
-  promotes a loading, empty, unavailable or failed entry to the ready
+  task facts (the meta line: the model, the task type, the agent id, the
+  depth, the isolation and, for a foreground instance, the output file) and
+  the result (the Task call's result report, drawn as markdown under an
+  `output` label; a backgrounded instance's own result is only its launch
+  acknowledgement and draws no block). Frames always draw: a buffered or live
+  frame promotes a loading, empty, unavailable or failed entry to the ready
   timeline, and a first-page `unavailable` answer keeps the frames already
   buffered. A ready row whose timeline has no lines - its own call frame
   alone - draws the brief and `No agent transcript yet` under it. An empty
@@ -358,9 +362,10 @@ of its own.
   clears the in-flight ask on an entry that already holds frames. The button
   is a native control, reachable by keyboard, and takes a 44px target under a
   coarse pointer. A dispatch whose frames are not retained (a cold seat after
-  a restart or eviction, or older frames past its store's cap) answers from
-  its sidecar, which resolves nested agents through the sidecar metas. A row
-  the reader has not opened holds no entry and sends nothing.
+  a restart or eviction, or an older dispatch page past what the store
+  retained) answers from its sidecar, which resolves nested agents through
+  the sidecar metas. A row the reader has not opened holds no entry and sends
+  nothing.
 - **A read** draws by what the file is, from the same per-format policy the
   Files reader uses: markdown renders as prose, code stays coloured with the
   file's own grammar (a `Justfile` is `just`, a script's shebang names its
@@ -480,11 +485,12 @@ of its own.
   carries - when the expansion holds no call row for it. A refusal no
   instance owns - a task the roster never linked - stays at the session's
   level. The expansion reads those frames from the dispatch's own transcript
-  on demand; a cold seat or a page past the retained store reads that
-  dispatch's sidecar, which resolves nested agents through the sidecar metas
-  so a nested agent's frames draw in the same expansion, and a refusal there
-  arrives as the call's errored result. A dispatch whose sidecar no meta names
-  draws the expansion's `Agent transcript not available` line. **A question
+  on demand; a cold seat or an older dispatch page past what the store
+  retained reads that dispatch's sidecar, which resolves nested agents through
+  the sidecar metas so a nested agent's frames draw in the same expansion,
+  and a refusal there arrives as the call's errored result. A dispatch whose
+  sidecar no meta names draws the expansion's `Agent transcript not
+  available` line. **A question
   draws nothing here
   while it waits**: the dock is its row. It draws as a card instead - the
   words the reader was asked, marked `unanswered`, with nothing picked or
@@ -904,11 +910,13 @@ page above when that starting page carries at most one drawn row and has a
 cursor, whatever the row's state), and scrolling pages the history above. A long walk can still hold more than 8 MiB, and when the
 reader comes back to the latest, the oldest pages are dropped until the held
 set fits 8 MiB; a seat the reader has left whose conversation is still held
-settles on each page that lands while it is away. Dropping is by whole
-page - except the newest page, which may be cut inside down to the live turn -
-and never under the row at the column's top edge: a page's rows carry its
-landing page's own response cursor, the ask for the page above it, not the
-row above them, so a row cut from inside one would be skipped. The older-run
+settles on each page that lands while it is away. **A landing is the arrival
+of one page or settled-turn delta into the column**, and its landing run is
+the contiguous turns it placed, dropped whole by the trim. Dropping is by
+whole page - except the newest page, which may be cut inside down to the live
+turn - and never under the row at the column's top edge: a page's rows carry
+its landing page's own response cursor, the ask for the page above it, not
+the row above them, so a row cut from inside one would be skipped. The older-run
 path - the trim dropping the oldest held landing runs, whole at a time -
 stops at the subscribe seed's first row (the seed floor: the oldest row of
 the page the subscription answer seeded the column with, the one page a
@@ -936,13 +944,17 @@ rests on its hold line `Nothing to show here`), and stop while a newest-page
 cut stands; the trim guard clears when a landing moves the held cursor on,
 when the seat is shown again, when the conversation is replaced or refreshed,
 or on a reconnect, and a newest-page cut clears when a newest page lands whole
-or the occupant changes. The reader's own pull or scroll-back still walks that
-cursor and re-fetches the trimmed stretch, and the automatic fill asks nothing
-while a cut stands: the reader's own ask pays it with the no-cursor request,
-and a page that lands still over the window leaves the fill stopped rather
-than arming a further ask. Either way, scrolling back into a trimmed stretch
-asks for it again and the column's top-edge pill says it is loading. Nothing
-is made unreachable.
+or the occupant changes. **Every machine-initiated reach ask goes through the
+same automatic gate** - the fitting-column fill, the zero-row fill, and the
+reach a clamp or pin echo asks in a scrolled column - so none asks while a cut
+stands. The reader's own pull or scroll-back and the lift on returning to a
+seat keep the reader's own ask, which walks that cursor and re-fetches the
+trimmed stretch: the reader's own ask pays a cut with the no-cursor request,
+and returning to a fitting column with a standing newest-page cut pays it
+once, while a page that lands still over the window leaves the fill stopped
+rather than arming a further ask. Either way, scrolling back into a trimmed
+stretch asks for it again and the column's top-edge pill says it is loading.
+Nothing is made unreachable.
 
 ## The live row
 
