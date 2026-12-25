@@ -1528,6 +1528,16 @@ describe('the reviewable document', () => {
     if (box === null) throw new Error('the refused read drew no feedback box');
     expect(buttonByText('done (1)'), 'the done row names the held draft').toBeDefined();
     expect(document.querySelector('.doc-bottom .mic'), 'the feedback mic draws').not.toBeNull();
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the refused read drew no feedback mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.doc-bottom .hf-line')?.textContent ?? '',
+        'the refused read draws its failed mic in the feedback box',
+      ).toContain('the mic is gone');
+    });
     box.value = 'file the note on the gone document';
     box.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
