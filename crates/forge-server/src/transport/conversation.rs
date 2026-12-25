@@ -1285,9 +1285,9 @@ impl DispatchEntry {
         Some(self.own.remove(at).charge)
     }
 
-    /// Whether the entry's only frames are its call-frame witness (or it
-    /// holds no frames at all): nothing inside it is droppable, so an eviction
-    /// takes the whole entry.
+    /// Whether the entry's only frames are its call-frame witness: nothing
+    /// inside it is droppable, so an eviction takes the whole entry. An entry
+    /// with no frames at all is not witness-only.
     fn is_witness_only(&self) -> bool {
         self.messages.is_empty()
             && !self.own.is_empty()
@@ -1444,6 +1444,12 @@ fn trim_dispatch_store(
             store.charged = store.charged.saturating_sub(removed);
             dropped = dropped.saturating_add(removed);
         }
+    }
+    if dropped > 0 {
+        // **A trimmed-to-empty entry leaves the map.** An entry with no frames
+        // and no witness holds no charge or coverage, so a later trim sweeps
+        // it rather than letting it live for the store's lifetime.
+        store.by_dispatch.retain(|_, entry| !entry.messages.is_empty() || !entry.own.is_empty());
     }
     dropped
 }
@@ -7452,6 +7458,34 @@ mod tests {
         let snapshot = witness_only.dispatch_snapshot(&seat, "dispatch-b").expect("stored");
         assert_eq!(snapshot.own.len(), 1, "only the witness remains under a tiny byte cap");
         assert_eq!(msg_uuid(&snapshot.own[0]).as_deref(), Some("call-b"));
+    }
+
+    /// **An unwitnessed entry trimmed to empty leaves the store map** with no
+    /// charge or total left behind.
+    #[test]
+    fn an_unwitnessed_entry_trimmed_to_empty_leaves_the_store() {
+        let held = Conversations::new();
+        let seat = a_seat();
+        held.insert(&seat, Conversation::new(vec![a_frame("asked")], 0, 0));
+        held.dispatch_append_with(
+            &seat,
+            "dispatch-gone",
+            &a_parented_frame("dispatch-gone", "g-1", "dropped"),
+            0,
+            usize::MAX,
+            usize::MAX,
+        );
+        let entries = held
+            .dispatches
+            .lock()
+            .expect("the dispatch store")
+            .get(&seat)
+            .expect("the seat's store")
+            .by_dispatch
+            .len();
+        assert_eq!(entries, 0, "a trimmed-to-empty entry leaves the map");
+        let copy_bytes = held.get(&seat).expect("held").lock().bytes();
+        assert_eq!(held.total_bytes() - copy_bytes, 0, "and leaves no charge behind");
     }
 
     /// **The per-seat ceiling reaches an entry holding only own frames** and
