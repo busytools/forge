@@ -7853,6 +7853,111 @@ mod tests {
         );
     }
 
+    /// **The cursor extension never steps below a frontier.** The child's rows
+    /// carry uuids outside the cursor grammar, so the first page's default cut
+    /// names no cursor; the read grows the child across its frontier rather
+    /// than stepping the page's oldest row below it, serves the unread head
+    /// with the naming row, and names that row as the cursor. The next page
+    /// reaches the root's start. A budget spent on the first windows refuses
+    /// the read rather than serving the cut page without a cursor.
+    #[test]
+    fn a_dispatch_sidecar_cursor_extension_never_steps_below_a_frontier() {
+        use std::fmt::Write as _;
+        let session_id = "550e8400-e29b-41d4-a716-446655440036";
+        let directory = "/Users/me/Projects/playground";
+        let (config_dir, sidecars) = dispatch_sidecar_fixture(session_id, directory);
+        fs::write(
+            sidecars.join("agent-root.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_dispatch\"}",
+        )
+        .unwrap();
+        fs::write(
+            sidecars.join("agent-child.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_child\",\"parentAgentId\":\"root\"}",
+        )
+        .unwrap();
+        let mut root = String::new();
+        for at in 0..10 {
+            if at == 9 {
+                let _ = write!(root, "{}", sidecar_naming_row_line("r9", "toolu_child"));
+            } else {
+                let _ = write!(root, "{}", sidecar_text_row_line(&format!("r{at}"), 0));
+            }
+        }
+        fs::write(sidecars.join("agent-root.jsonl"), root).unwrap();
+        let mut child = String::new();
+        for at in 1..=30 {
+            let _ = writeln!(
+                child,
+                "{{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{{\"id\":\"msg_{at}\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{{\"type\":\"text\",\"text\":\"{}\"}}]}},\"uuid\":\"queue-remove-{at}:2\"}}",
+                "x".repeat(50_000),
+            );
+        }
+        assert!(
+            u64::try_from(child.len()).unwrap() > SPAN_STEP_BYTES,
+            "precondition: the child spans more than its first window",
+        );
+        fs::write(sidecars.join("agent-child.jsonl"), child).unwrap();
+
+        let first = dispatch_sidecar_rows(
+            config_dir.path(),
+            session_id,
+            Some(directory),
+            "toolu_dispatch",
+            None,
+            20,
+        )
+        .expect("the grown first page");
+        let first_uuids: Vec<String> =
+            first.messages.iter().filter_map(served_uuid).map(str::to_owned).collect();
+        let mut expected_first = vec!["r9".to_owned()];
+        expected_first.extend((1..=30).map(|at| format!("queue-remove-{at}:2")));
+        assert_eq!(
+            first_uuids, expected_first,
+            "the read grows across the frontier and serves the child's unread head with r9",
+        );
+        assert_eq!(first.cursor.as_deref(), Some("u:r9"));
+
+        let second = dispatch_sidecar_rows(
+            config_dir.path(),
+            session_id,
+            Some(directory),
+            "toolu_dispatch",
+            Some("r9"),
+            20,
+        )
+        .expect("the page below the naming row");
+        let second_uuids: Vec<String> =
+            second.messages.iter().filter_map(served_uuid).map(str::to_owned).collect();
+        assert_eq!(
+            second_uuids,
+            (0..=8).map(|at| format!("r{at}")).collect::<Vec<_>>(),
+            "the next page reaches the root's start",
+        );
+        assert_eq!(second.cursor, None);
+        assert_eq!(
+            first_uuids.len() + second_uuids.len(),
+            40,
+            "the two pages serve every row once",
+        );
+
+        let root_len = fs::metadata(sidecars.join("agent-root.jsonl")).unwrap().len();
+        assert!(
+            dispatch_sidecar_rows_with_budget(
+                config_dir.path(),
+                session_id,
+                Some(directory),
+                "toolu_dispatch",
+                None,
+                20,
+                root_len + SPAN_STEP_BYTES,
+            )
+            .is_none(),
+            "the span starts on the unread frontier with no cursor-bearing row and the spent \
+             budget cannot grow",
+        );
+    }
+
     /// **A nested tree walk serves every row exactly once.** The walk follows
     /// returned cursors through the root's rows and the child's unread head:
     /// each page is contiguous in composed order and the pages together cover
