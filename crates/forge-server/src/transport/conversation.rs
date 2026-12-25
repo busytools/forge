@@ -1565,6 +1565,11 @@ pub struct Conversations {
     /// answering. One-shot: the read that finds it takes it.
     #[cfg(any(test, feature = "testing"))]
     read_hold: Mutex<Option<Arc<PageHold>>>,
+    /// A test's hold on the next dispatch page read after its boundary wait
+    /// and before its store snapshot, so a test can let a no-copy fill
+    /// complete in that window on purpose. One-shot.
+    #[cfg(any(test, feature = "testing"))]
+    dispatch_snapshot_hold: Mutex<Option<Arc<PageHold>>>,
     /// A test's hold on the next sessionless subscribe's failure before its
     /// answer, so a session can be made to start while the read is in flight.
     /// One-shot: the read that finds it takes it.
@@ -2521,6 +2526,26 @@ impl Conversations {
     #[cfg(any(test, feature = "testing"))]
     pub async fn pass_the_read_hold(&self) {
         let hold = self.read_hold.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(hold) = hold {
+            hold.entered.notify_one();
+            let _release = hold.release.acquire().await;
+        }
+    }
+
+    /// Hold the next dispatch page read after its boundary wait and before
+    /// its store snapshot, so a test can complete a no-copy fill in that
+    /// window. Test-only.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn hold_the_dispatch_snapshot(&self, hold: Arc<PageHold>) {
+        *self.dispatch_snapshot_hold.lock().unwrap_or_else(PoisonError::into_inner) = Some(hold);
+    }
+
+    /// Park at a test's dispatch snapshot hold when one is armed: say it has
+    /// arrived, then wait to be let go. One-shot.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn pass_the_dispatch_snapshot_hold(&self) {
+        let hold =
+            self.dispatch_snapshot_hold.lock().unwrap_or_else(PoisonError::into_inner).take();
         if let Some(hold) = hold {
             hold.entered.notify_one();
             let _release = hold.release.acquire().await;

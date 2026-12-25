@@ -11450,6 +11450,12 @@ enum DispatchStoreRead {
 /// reseed, an eviction rebuild or a ring tail that starts past the call -
 /// cannot claim no frames exist above its oldest, so any read that reaches
 /// that oldest frame falls through to the sidecar instead of ending the walk.
+///
+/// **The boundary is enforced at snapshot time (C24)**: the store answers
+/// only while the seat holds a copy whose fold has consumed up to `boundary`
+/// and the store is not rebuilding. A store with no copy, a rebuilding
+/// store, or a fold lagging below the boundary falls through to the sidecar
+/// rather than serving a page that may stop below what the boundary covers.
 fn dispatch_store_page(
     conversations: &Conversations,
     surface: &crate::surface::ViewSurface,
@@ -11457,12 +11463,24 @@ fn dispatch_store_page(
     seat: &SessionSlot,
     dispatch: &str,
     before_uuid: Option<&str>,
+    boundary: u64,
     budget: usize,
     cap: usize,
 ) -> DispatchStoreRead {
+    let boundary_held =
+        || conversations.get(seat).is_some() && conversations.consumed_for(seat) >= boundary;
+    if !boundary_held() {
+        return DispatchStoreRead::FallThrough;
+    }
     let Some(snapshot) = conversations.dispatch_snapshot(seat, dispatch) else {
         return DispatchStoreRead::FallThrough;
     };
+    // **Re-check after the snapshot**: a fill or reseed that began between
+    // the first look and the snapshot clears the store and resets the
+    // watermark, so the snapshot copied is not the one the boundary covered.
+    if !boundary_held() {
+        return DispatchStoreRead::FallThrough;
+    }
     let crate::transport::conversation::DispatchSnapshot {
         messages,
         own: mut own_frames,
@@ -11601,26 +11619,28 @@ fn dispatch_unanswered(_why: ReadUnanswered, seat: &SessionSlot, dispatch: &str)
 }
 
 /// Wait, bounded, for the fold to consume the boundary a dispatch page must
-/// cover before snapshotting the store, answering whether it reached it.
+/// cover before snapshotting the store, answering the boundary reached or
+/// `None` when the store cannot answer.
 ///
 /// **The boundary is re-read at snapshot time**: a watch registered while the
 /// read is in flight raises it to that watch's registration watermark, so a
 /// frame that crossed before the watch existed lands in the page instead of
 /// in neither the page nor the live watch. Without a held watch the boundary
-/// is the seat's stream at the ask. A seat with no held copy is not a fold
-/// lag - the store lives beside the copy and the read answers from the
-/// sidecar - so the wait is skipped there. A wait that expires answers
-/// `false`, and the caller falls through to the sidecar rather than serving
-/// an unawaited store as a complete page.
+/// is the seat's stream at the ask. **A seat with no held copy cannot answer
+/// from the store** - the store lives beside the copy and the read answers
+/// from the sidecar - so the wait reports no boundary reached rather than
+/// treating the missing copy as caught up. A wait that expires answers `None`
+/// too, and the caller falls through to the sidecar rather than serving an
+/// unawaited store as a complete page.
 async fn await_dispatch_boundary(
     state: &TransportState,
     seat: &SessionSlot,
     dispatch: &str,
     ask_boundary: u64,
     watches: Option<&DispatchWatches>,
-) -> bool {
+) -> Option<u64> {
     if state.conversations.get(seat).is_none() {
-        return true;
+        return None;
     }
     loop {
         let boundary =
@@ -11640,7 +11660,7 @@ async fn await_dispatch_boundary(
                     "the fold did not reach the page boundary within the wait; the read falls \
                      through to the sidecar rather than serving an unawaited store"
                 );
-                return false;
+                return None;
             }
         }
         // **Re-read just before the snapshot.** A watch registered while the
@@ -11648,7 +11668,7 @@ async fn await_dispatch_boundary(
         let latest =
             watches.and_then(|watches| watches.boundary(seat, dispatch)).unwrap_or(ask_boundary);
         if latest <= boundary {
-            return true;
+            return Some(boundary);
         }
     }
 }
@@ -11716,16 +11736,20 @@ async fn dispatch_page_watched(
     // **The page waits for the fold to reach the boundary before it snapshots
     // the store**, so a frame minted before the watch registered is either in
     // the page or already delivered live. Bounded: a stuck fold falls through
-    // to the sidecar rather than serving an unawaited store as complete.
-    let reached =
+    // to the sidecar rather than serving an unawaited store as complete. The
+    // boundary reached is passed into the snapshot so the store answers only
+    // while the seat still holds a copy consumed up to it.
+    let reached_boundary =
         await_dispatch_boundary(state, &conversation, &dispatch, ask_boundary, watches.as_deref())
             .await;
+    #[cfg(any(test, feature = "testing"))]
+    state.conversations.pass_the_dispatch_snapshot_hold().await;
     let cap = state.surface.tool_record_cap_bytes();
     let budget = state.surface.more_page_cap_bytes();
     // **The retained store answers first.** A live seat holds the dispatch's
     // frames; a cold seat, a trimmed store and a cursor the store no longer
     // carries fall through to the sidecar.
-    let store_read = if reached {
+    let store_read = if let Some(boundary) = reached_boundary {
         let conversations = Arc::clone(&state.conversations);
         let surface = Arc::clone(&state.surface);
         let cwd_for_store = cwd.clone();
@@ -11740,6 +11764,7 @@ async fn dispatch_page_watched(
                 &seat,
                 &wanted,
                 before_uuid.as_deref(),
+                boundary,
                 budget,
                 cap,
             )
@@ -35994,6 +36019,9 @@ mod tests {
         .expect("a fleet");
         let state = Arc::new(a_transport(&fleet.workspace()));
         let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
         // The dispatch's own call frame opened a complete store.
         state.conversations.dispatch_witness_start(&seat, "toolu_dispatch");
         for at in 0..12 {
@@ -36072,6 +36100,9 @@ mod tests {
         .expect("a fleet");
         let state = Arc::new(a_transport(&fleet.workspace()));
         let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
         state.conversations.dispatch_witness_start(&seat, "toolu_dispatch");
         let call = a_parented_call("toolu_dispatch", "c1", "tu-1");
         let result = a_parented_result("toolu_dispatch", "r1", "tu-1", &"ok ".repeat(350));
@@ -36168,6 +36199,9 @@ mod tests {
         ];
         let (_fleet, state) = a_cold_dispatch_fleet(dir.path(), "", "toolu_dispatch", &sidecar);
         let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
         state.conversations.dispatch_witness_start(&seat, "toolu_dispatch");
         let live = a_parented_frame("toolu_dispatch", "m0", "live 0");
         state.conversations.dispatch_append(&seat, "toolu_dispatch", &live);
@@ -36217,6 +36251,9 @@ mod tests {
         ];
         let (fleet, state) = a_cold_dispatch_fleet(dir.path(), "", "toolu_dispatch", &sidecar);
         let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
         seed_dispatch_call_row(dir.path(), &fleet, &seat, "toolu_dispatch");
         for uuid in ["s0", "s1", "s2"] {
             let frame = a_parented_frame("toolu_dispatch", uuid, "live");
@@ -37094,6 +37131,9 @@ mod tests {
         ];
         let (fleet, state) = a_cold_dispatch_fleet(dir.path(), "", "toolu_dispatch", &sidecar);
         let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
         seed_dispatch_call_row(dir.path(), &fleet, &seat, "toolu_dispatch");
         let first = a_parented_frame("toolu_dispatch", "s1", "live 1");
         let second = a_parented_frame("toolu_dispatch", "s2", "live 2");
@@ -37145,6 +37185,9 @@ mod tests {
         ];
         let (_fleet, state) = a_cold_dispatch_fleet(dir.path(), "", "toolu_dispatch", &sidecar);
         let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
         state.conversations.dispatch_append(
             &seat,
             "toolu_dispatch",
@@ -37185,6 +37228,9 @@ mod tests {
             .expect("the seat's transcript");
         seed_dispatch_call_row(dir.path(), &fleet, &seat, "toolu_dispatch");
         let state = Arc::new(a_transport(&fleet.workspace()));
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
         state.conversations.dispatch_append(
             &seat,
             "toolu_dispatch",
@@ -37535,6 +37581,121 @@ mod tests {
         let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
         assert_eq!(uuids, vec!["s0", "s1"], "the sidecar answered instead of the unawaited store");
         assert_eq!(cursor, None, "the whole sidecar fits one page");
+    }
+
+    /// **The boundary wait re-reads a watch registered while it is waiting for
+    /// the fold.** The first boundary is the ask's stream; a watch registered
+    /// during the wait raises it, and the wait does not answer until the later
+    /// boundary is consumed too.
+    #[tokio::test]
+    async fn a_dispatch_boundary_wait_re_reads_a_watch_registered_while_it_waits() {
+        let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("a fleet");
+        let state = a_transport(&fleet.workspace());
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        let watches = DispatchWatches::default();
+        let mut wait =
+            Box::pin(await_dispatch_boundary(&state, &seat, "toolu_dispatch", 1, Some(&watches)));
+        assert!(
+            matches!(futures_util::poll!(wait.as_mut()), std::task::Poll::Pending),
+            "the wait parks on the ask boundary",
+        );
+        watches.insert(seat.clone(), "toolu_dispatch".to_owned(), 2);
+        state.conversations.consumed(&seat, 1);
+        assert!(
+            matches!(futures_util::poll!(wait.as_mut()), std::task::Poll::Pending),
+            "consuming the ask boundary raises the wait to the watch boundary",
+        );
+        state.conversations.consumed(&seat, 2);
+        match futures_util::poll!(wait.as_mut()) {
+            std::task::Poll::Ready(boundary) => {
+                assert_eq!(boundary, Some(2), "the wait reports the watch boundary it reached")
+            }
+            std::task::Poll::Pending => panic!("the wait did not answer at the consumed boundary"),
+        }
+    }
+
+    /// **A no-copy fill completing between the boundary check and the store
+    /// snapshot cannot make the store answer below its boundary.** The seat
+    /// holds no copy when the read checks; a fill catches up to seq 1 while
+    /// the read is parked before its snapshot, with the watch boundary at 2.
+    /// The read must fall through to the sidecar rather than serve the store
+    /// that stopped below the boundary as a complete page, and a direct store
+    /// page below the boundary must fall through too.
+    #[tokio::test]
+    async fn a_no_copy_fill_completing_before_the_snapshot_falls_through_to_the_sidecar() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir_with_server(dir.path(), &[("TestOrg", &["proj"])], "")
+                .expect("a fleet");
+        let seat = orchestrator();
+        fleet
+            .seed_transcript(
+                "TestOrg",
+                "proj",
+                "orchestrator",
+                &[r#"{"type":"user","uuid":"main-1","session_id":"s1","message":{"role":"user","content":"main"}}"#],
+            )
+            .expect("the seat's transcript");
+        seed_dispatch_call_row(dir.path(), &fleet, &seat, "toolu_dispatch");
+        seed_dispatch_sidecar(
+            dir.path(),
+            &fleet,
+            &seat,
+            "root",
+            "toolu_dispatch",
+            &[a_sidecar_row("s0", "child 0")],
+        );
+        let state = Arc::new(a_transport(&fleet.workspace()));
+        fleet.emit(a_chat_update(&seat, a_dispatch_start("toolu_dispatch", "call-live")));
+        fleet.emit(a_chat_update(&seat, a_parented_frame("toolu_dispatch", "d-1", "live")));
+        let boundary = state.surface.seat_next_seq(&seat).saturating_sub(1);
+        assert_eq!(boundary, 2, "precondition: two frames were minted");
+        let hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_the_dispatch_snapshot(Arc::clone(&hold));
+        let read_state = Arc::clone(&state);
+        let read_seat = seat.clone();
+        let read = tokio::spawn(async move {
+            dispatch_page(&read_state, read_seat, "toolu_dispatch".to_owned(), None, 1, boundary)
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(10), hold.entered.notified())
+            .await
+            .expect("the page read parked after its boundary check");
+        catch_up(&state, &seat, 1, None).await.expect("the no-copy fill completes");
+        assert_eq!(state.conversations.consumed_for(&seat), 1, "the fill covered seq 1 only");
+        hold.release.add_permits(1);
+        let answer = read.await.expect("the read joins");
+        let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = answer else {
+            panic!("a dispatch read answers a dispatch_page: {answer:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Frames);
+        let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(
+            uuids,
+            vec!["call-own", "s0"],
+            "the sidecar answered instead of the store that stopped below the boundary",
+        );
+        assert_eq!(cursor, None, "the whole sidecar fits one page");
+
+        let cwd = fleet.workspace().cwd_for_session(&seat).expect("the seat's cwd");
+        let store_read = dispatch_store_page(
+            &state.conversations,
+            &state.surface,
+            Path::new(&cwd),
+            &seat,
+            "toolu_dispatch",
+            None,
+            boundary,
+            state.surface.more_page_cap_bytes(),
+            state.surface.tool_record_cap_bytes(),
+        );
+        assert!(
+            matches!(store_read, DispatchStoreRead::FallThrough),
+            "a store consumed below the boundary never answers as complete",
+        );
     }
 
     /// The main-thread `task_started` frame naming `dispatch` as its call.
@@ -38060,6 +38221,9 @@ mod tests {
         .expect("a fleet");
         let state = Arc::new(a_transport(&fleet.workspace()));
         let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
         state.conversations.dispatch_witness_start(&seat, "toolu_dispatch");
         state.conversations.dispatch_append(
             &seat,
@@ -38115,6 +38279,9 @@ mod tests {
             &sidecar,
         );
         let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
         state.conversations.dispatch_witness_start(&seat, "toolu_dispatch");
         for at in 0..3 {
             state.conversations.dispatch_append(
