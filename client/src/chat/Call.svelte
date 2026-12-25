@@ -601,6 +601,32 @@
     return () => untrack(() => rows.close(id));
   });
 
+  /**
+   * The row's own summary and the Load earlier control, plus whether that
+   * control holds keyboard focus.
+   *
+   * **The control goes when the last earlier page leaves no cursor**, taking
+   * the focused button out of the DOM and letting Chromium drop focus to the
+   * document body - the next Tab then lands in the composer. When the cursor
+   * is spent while the control held focus, focus moves to the row's own
+   * `<summary>`, a stable focusable element in the same `<details>`, so the
+   * keyboard stays on the row. A trimmed page that still leaves an earlier
+   * one keeps the button and its focus.
+   */
+  let rowSummary = $state<HTMLElement | null>(null);
+  let olderButton = $state<HTMLButtonElement | null>(null);
+  let olderFocused = $state(false);
+
+  $effect(() => {
+    if (!olderFocused) return;
+    const current = view;
+    const button = olderButton;
+    if (button !== null && button.isConnected) return;
+    olderFocused = false;
+    if (!opened || current === undefined || current.cursor !== null) return;
+    if (rowSummary !== null) rowSummary.focus({ preventScroll: true });
+  });
+
   /** Whether this dispatch owns its RESULT text on the row: only a foreground
    * one does. A backgrounded instance's result is the launch ack, so neither
    * that block nor the transcript path draws for it - its task facts do. */
@@ -630,7 +656,7 @@
   data-callid={call.id === '' ? undefined : call.id}
   data-sg={card?.dispatch_id}
 >
-  <summary>
+  <summary bind:this={rowSummary}>
     <Icon name={card === undefined ? glyph : 'subagents'} class={`gl${shownTone}`} />
     {#if card !== undefined && card.failed}
       <!-- A shape, not the glyph's tint alone: a failed instance and a clean
@@ -722,7 +748,27 @@
           <button
             class="sg-older"
             type="button"
+            bind:this={olderButton}
             aria-disabled={view.earlierInFlight || undefined}
+            onfocus={() => {
+              olderFocused = true;
+            }}
+            onblur={(event) => {
+              const button = event.currentTarget;
+              if (event.relatedTarget !== null) {
+                olderFocused = false;
+                return;
+              }
+              // Chromium fires blur with a null relatedTarget while removing a
+              // focused node, before it disconnects; jsdom fires none. Defer
+              // the clear and keep the flag while the button stays connected,
+              // so the effect above sees it go with the cursor instead.
+              queueMicrotask(() => {
+                if (button.isConnected && document.activeElement !== button) {
+                  olderFocused = false;
+                }
+              });
+            }}
             onclick={() => {
               if (view.earlierInFlight) return;
               dispatch?.earlier(call.id);

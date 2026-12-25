@@ -1383,6 +1383,60 @@ describe('the dispatch row, mounted', () => {
     }
   });
 
+  it('returns focus to the row summary when the last earlier page removes Load earlier', () => {
+    const m = mounted();
+    try {
+      m.open();
+      answer(m, [dispatchFrame(), prose('p2', 'newer-line')], 'u:c1');
+      const button = m.row().querySelector('button.sg-older');
+      if (!(button instanceof HTMLButtonElement)) throw new Error('no load-earlier button');
+      button.focus();
+      expect(document.activeElement, 'precondition: Load earlier holds focus').toBe(button);
+      button.click();
+      flushSync();
+      expect(
+        m.stub.asks.dispatchPage.at(-1)?.before,
+        'precondition: the earlier page is asked',
+      ).toBe('u:c1');
+
+      answer(m, [dispatchFrame(), prose('p1', 'older-line')], null);
+      expect(m.row().textContent ?? '', 'the last earlier page drew').toContain('older-line');
+      expect(m.row().querySelector('button.sg-older'), 'Load earlier goes').toBeNull();
+      const summary = m.row().querySelector('summary');
+      if (!(summary instanceof HTMLElement)) throw new Error('the row drew no summary');
+      expect(document.activeElement, 'focus returns to the row summary').toBe(summary);
+      expect(document.activeElement, 'not on the document body').not.toBe(document.body);
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('keeps focus on Load earlier when a trimmed earlier page leaves another', () => {
+    const m = mounted();
+    try {
+      m.open();
+      answer(m, [dispatchFrame(), prose('p3', 'newer-line')], 'u:c2');
+      const button = m.row().querySelector('button.sg-older');
+      if (!(button instanceof HTMLButtonElement)) throw new Error('no load-earlier button');
+      button.focus();
+      expect(document.activeElement, 'precondition: Load earlier holds focus').toBe(button);
+      button.click();
+      flushSync();
+      expect(button.getAttribute('aria-disabled'), 'the ask marks the control busy').toBe('true');
+
+      answer(m, [dispatchFrame(), prose('p2', 'middle-line')], 'u:c1');
+      expect(m.row().textContent ?? '', 'the earlier page drew').toContain('middle-line');
+      expect(
+        m.row().querySelector('button.sg-older'),
+        'a cursor remains, so the control stays',
+      ).toBe(button);
+      expect(document.activeElement, 'focus stays on Load earlier').toBe(button);
+      expect(button.getAttribute('aria-disabled'), 'the control is live again').toBeNull();
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
   it('keeps a shared dispatch entry and watch until the last open row closes', async () => {
     const stub = chatStub(ORCHESTRATOR);
     subagents.sync([card]);
