@@ -1215,16 +1215,12 @@ pub(crate) struct DispatchSnapshot {
     pub(crate) witnessed_start: bool,
 }
 
-/// The dispatch ids a main-thread frame opens: the `Task`/`Agent` tool_use
-/// blocks an unparented assistant frame carries. A parented frame carries no
-/// dispatch of its own - it ran under one instead.
+/// The dispatch ids an assistant frame opens: the `Task`/`Agent` tool_use
+/// blocks it carries. An unparented frame opens a dispatch of its own, and a
+/// parented frame's call opens a nested dispatch under the one it ran in.
 fn dispatch_calls(message: &Message) -> impl Iterator<Item = &str> {
     let content: &[forge_primitives::ContentBlock] = match message {
-        Message::Assistant { message: envelope, .. }
-            if forge_primitives::messages::dispatch_parent(message).is_none() =>
-        {
-            &envelope.content
-        }
+        Message::Assistant { message: envelope, .. } => &envelope.content,
         _ => &[],
     };
     content.iter().filter_map(|block| match block {
@@ -1236,6 +1232,18 @@ fn dispatch_calls(message: &Message) -> impl Iterator<Item = &str> {
         }
         _ => None,
     })
+}
+
+/// A copy of a call frame fit to stand as a dispatch's own frame: an own frame
+/// is unparented, even when the call was made inside another dispatch, so the
+/// client reads its brief and model as the row's own launch facts rather than
+/// skipping it as a parented child row.
+fn own_call_frame(message: &Message) -> Message {
+    let mut frame = message.clone();
+    if let Message::Assistant { parent_tool_use_id, .. } = &mut frame {
+        *parent_tool_use_id = None;
+    }
+    frame
 }
 
 /// The dispatch a main-thread task lifecycle frame names as its own call,
@@ -1768,6 +1776,10 @@ impl Conversations {
         if let SessionUpdate::ChatAppended { msg, .. } = update {
             if let Some(dispatch) = forge_primitives::messages::dispatch_parent(msg) {
                 self.dispatch_append(slot, dispatch, msg);
+                // **A nested dispatch's call frame is also its own witness.**
+                // The parented assistant frame carrying the call is captured
+                // for the nested dispatch beside feeding the parent's store.
+                self.capture_own_frames(slot, msg);
                 if let Some(seq) = seq {
                     conversation.set_watermark(seq);
                 }
@@ -1789,38 +1801,43 @@ impl Conversations {
     /// witness: an entry opened without it has unknown coverage.
     fn capture_own_frames(&self, slot: &SessionSlot, message: &Message) {
         // **A once-per-dispatch event**: only a Task/Agent call frame or one
-        // of its own task frames reaches here, never a parented frame.
+        // of its own task frames reaches here, never a plain parented row.
         let starts: Vec<&str> = dispatch_calls(message).collect();
         let task_call = own_task_call(message);
         if starts.is_empty() && task_call.is_none() {
             return;
         }
-        let size = dispatch_frame_charge(message);
+        let own_call = (!starts.is_empty()).then(|| Arc::new(own_call_frame(message)));
+        let call_size = own_call.as_ref().map_or(0usize, |frame| dispatch_frame_charge(frame));
+        let task_size = if task_call.is_some() { dispatch_frame_charge(message) } else { 0 };
         let mut delta = 0isize;
         {
             let mut dispatches = self.dispatches.lock().unwrap_or_else(PoisonError::into_inner);
             let store = dispatches.entry(slot.clone()).or_default();
-            for dispatch in starts {
-                let entry =
-                    store.by_dispatch.entry(dispatch.to_owned()).or_insert_with(|| DispatchEntry {
-                        messages: VecDeque::new(),
-                        own: Vec::new(),
-                        charged: 0,
-                        trimmed_older: false,
-                        witnessed_start: false,
+            if let Some(own_call) = &own_call {
+                for dispatch in starts {
+                    let entry = store.by_dispatch.entry(dispatch.to_owned()).or_insert_with(|| {
+                        DispatchEntry {
+                            messages: VecDeque::new(),
+                            own: Vec::new(),
+                            charged: 0,
+                            trimmed_older: false,
+                            witnessed_start: false,
+                        }
                     });
-                entry.own.push(Arc::new(message.clone()));
-                entry.charged = entry.charged.saturating_add(size);
-                store.charged = store.charged.saturating_add(size);
-                entry.witnessed_start = true;
-                let dropped = trim_dispatch_store(
-                    store,
-                    dispatch,
-                    CONVERSATION_CAP,
-                    CONVERSATION_CAP_BYTES,
-                    CONVERSATION_CAP_BYTES,
-                );
-                delta += size.cast_signed() - dropped.cast_signed();
+                    entry.own.push(Arc::clone(own_call));
+                    entry.charged = entry.charged.saturating_add(call_size);
+                    store.charged = store.charged.saturating_add(call_size);
+                    entry.witnessed_start = true;
+                    let dropped = trim_dispatch_store(
+                        store,
+                        dispatch,
+                        CONVERSATION_CAP,
+                        CONVERSATION_CAP_BYTES,
+                        CONVERSATION_CAP_BYTES,
+                    );
+                    delta += call_size.cast_signed() - dropped.cast_signed();
+                }
             }
             // A task frame attaches only to an entry its Task/Agent call
             // already opened: a backgrounded command's task names its Bash
@@ -1830,8 +1847,8 @@ impl Conversations {
             {
                 if let Some(entry) = store.by_dispatch.get_mut(call) {
                     entry.own.push(Arc::new(message.clone()));
-                    entry.charged = entry.charged.saturating_add(size);
-                    store.charged = store.charged.saturating_add(size);
+                    entry.charged = entry.charged.saturating_add(task_size);
+                    store.charged = store.charged.saturating_add(task_size);
                 }
                 let dropped = trim_dispatch_store(
                     store,
@@ -1840,7 +1857,7 @@ impl Conversations {
                     CONVERSATION_CAP_BYTES,
                     CONVERSATION_CAP_BYTES,
                 );
-                delta += size.cast_signed() - dropped.cast_signed();
+                delta += task_size.cast_signed() - dropped.cast_signed();
             }
         }
         self.adjust_total(delta);
@@ -7026,6 +7043,50 @@ mod tests {
         assert!(witnessed.witnessed_start, "the call frame witnesses dispatch a's start");
         let unwitnessed = held.dispatch_snapshot(&seat, "dispatch-b").expect("dispatch b stored");
         assert!(!unwitnessed.witnessed_start, "dispatch b was born mid-stream");
+    }
+
+    /// **A parented Task/Agent call frame is also the nested dispatch's own
+    /// call frame and witnesses its start**, while it stays a parented frame
+    /// in the outer dispatch's store.
+    #[test]
+    fn a_parented_dispatch_call_witnesses_the_nested_dispatches_start() {
+        let held = Conversations::new();
+        let seat = a_seat();
+        held.insert(&seat, Conversation::new(vec![a_frame("asked")], 0, 0));
+        let nested = serde_json::from_value(serde_json::json!({
+            "type": "assistant",
+            "message": {
+                "id": "m-nested-call",
+                "role": "assistant",
+                "model": "claude-opus-5",
+                "content": [{
+                    "type": "tool_use",
+                    "id": "toolu_nested",
+                    "name": "Agent",
+                    "input": {"prompt": "nested"},
+                }],
+            },
+            "session_id": "5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45",
+            "uuid": "nested-call",
+            "parent_tool_use_id": "dispatch-outer",
+        }))
+        .expect("a parented nested call frame");
+        held.apply(
+            &SessionUpdate::ChatAppended { key: seat.clone(), msg: nested, source: None },
+            Some(2),
+        );
+        held.apply(&a_parented_chat(&seat, "toolu_nested", "n-1", "inner row"), Some(3));
+
+        let outer = held.dispatch_snapshot(&seat, "dispatch-outer").expect("outer stored");
+        assert_eq!(outer.messages.len(), 1, "the call frame belongs to the outer store too");
+        assert_eq!(frame_id(&outer.messages[0]), Some("nested-call"));
+        let inner = held.dispatch_snapshot(&seat, "toolu_nested").expect("nested stored");
+        assert!(inner.witnessed_start, "the parented call frame witnesses the nested start");
+        assert_eq!(inner.own.len(), 1, "and is the nested dispatch's own call frame");
+        assert_eq!(frame_id(&inner.own[0]), Some("nested-call"));
+        let inner_uuids: Vec<Option<&str>> =
+            inner.messages.iter().map(|message| frame_id(message)).collect();
+        assert_eq!(inner_uuids, vec![Some("n-1")], "the nested store keeps its own rows");
     }
 
     /// **Replacing a seat's copy for a different occupant clears its dispatch

@@ -35479,6 +35479,33 @@ mod tests {
         .expect("a parented user frame")
     }
 
+    /// A parented assistant `Agent` call frame opening `nested` under
+    /// `outer`.
+    fn a_parented_dispatch_call(
+        outer: &str,
+        uuid: &str,
+        nested: &str,
+    ) -> forge_primitives::Message {
+        serde_json::from_value(serde_json::json!({
+            "type": "assistant",
+            "uuid": uuid,
+            "session_id": "s1",
+            "parent_tool_use_id": outer,
+            "message": {
+                "id": format!("m-{uuid}"),
+                "role": "assistant",
+                "model": "claude-opus-5",
+                "content": [{
+                    "type": "tool_use",
+                    "id": nested,
+                    "name": "Agent",
+                    "input": {"prompt": "nested"},
+                }],
+            },
+        }))
+        .expect("a parented nested dispatch call frame")
+    }
+
     /// A parented assistant call frame for `call`, under `dispatch`.
     fn a_parented_call(dispatch: &str, uuid: &str, call: &str) -> forge_primitives::Message {
         serde_json::from_value(serde_json::json!({
@@ -37071,6 +37098,146 @@ mod tests {
             messages[0]["message"]["content"][0]["id"], "toolu_dispatch",
             "the own frame is the Agent call itself",
         );
+    }
+
+    /// **A nested dispatch's page carries its parented Agent call as its own
+    /// first frame**, while that same frame stays a parented row of the
+    /// outer dispatch's store.
+    #[tokio::test]
+    async fn a_nested_dispatch_store_page_prepends_its_parented_call_frame() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir_with_server(dir.path(), &[("TestOrg", &["proj"])], "")
+                .expect("a fleet");
+        let state = Arc::new(a_transport(&fleet.workspace()));
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        state.conversations.apply(
+            &a_chat_update(
+                &seat,
+                a_parented_dispatch_call("toolu_outer", "nested-call", "toolu_nested"),
+            ),
+            Some(1),
+        );
+        state.conversations.apply(
+            &a_chat_update(&seat, a_parented_frame("toolu_nested", "d1", "inner row")),
+            Some(2),
+        );
+
+        let answer =
+            dispatch_page(&state, seat.clone(), "toolu_nested".to_owned(), None, 1, 0).await;
+        let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = answer else {
+            panic!("a dispatch read answers a dispatch_page: {answer:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Frames);
+        let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(
+            uuids,
+            vec!["nested-call", "d1"],
+            "the nested call frame leads its own page, then the nested rows",
+        );
+        assert_eq!(
+            messages[0]["parent_tool_use_id"],
+            serde_json::Value::Null,
+            "the own frame is served unparented, as the client reads its facts",
+        );
+        assert_eq!(
+            messages[0]["message"]["content"][0]["id"], "toolu_nested",
+            "the own frame is the nested Agent call",
+        );
+        assert_eq!(cursor, None, "no older frame exists and own frames name no cursor");
+
+        let outer = dispatch_page(&state, seat.clone(), "toolu_outer".to_owned(), None, 1, 0).await;
+        let ServerMessage::DispatchPage { messages: outer_messages, .. } = outer else {
+            panic!("a dispatch read answers a dispatch_page: {outer:?}");
+        };
+        assert!(
+            outer_messages.iter().any(|frame| frame["uuid"] == "nested-call"),
+            "the outer dispatch keeps the nested call as its parented row",
+        );
+    }
+
+    /// **A cold nested dispatch page resolves its own call row from the
+    /// parent sidecar**, because the parent agent wrote the nested `Agent`
+    /// call into its own sidecar rather than the main transcript.
+    #[tokio::test]
+    async fn a_cold_nested_dispatch_page_prepends_its_call_row_from_the_parent_sidecar() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir_with_server(dir.path(), &[("TestOrg", &["proj"])], "")
+                .expect("a fleet");
+        let seat = orchestrator();
+        fleet
+            .seed_transcript(
+                "TestOrg",
+                "proj",
+                "orchestrator",
+                &[r#"{"type":"user","uuid":"main-1","session_id":"s1","message":{"role":"user","content":"main"}}"#],
+            )
+            .expect("the seat's transcript");
+        let outer_call = serde_json::to_string(&serde_json::json!({
+            "type": "assistant",
+            "isSidechain": true,
+            "message": {
+                "id": "msg_call",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-sonnet-5",
+                "content": [{
+                    "type": "tool_use",
+                    "id": "toolu_nested",
+                    "name": "Agent",
+                    "input": {"prompt": "nested"},
+                }],
+            },
+            "uuid": "o0",
+        }))
+        .expect("the outer sidecar call row encodes");
+        seed_dispatch_sidecar(
+            dir.path(),
+            &fleet,
+            &seat,
+            "outer",
+            "toolu_outer",
+            &[outer_call, a_sidecar_row("o1", "outer done")],
+        );
+        let cwd = fleet.workspace().cwd_for_session(&seat).expect("the seat's cwd");
+        let key = forge_workspace::userdata::catalog::scan::project_key_for_directory(Some(&cwd));
+        let session = fleet.workspace().running_session_id_for(&seat).expect("the seeded session");
+        let subagents = dir.path().join("projects").join(key).join(&session).join("subagents");
+        std::fs::write(
+            subagents.join("agent-nested.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_nested\",\"parentAgentId\":\"outer\"}",
+        )
+        .expect("nested meta");
+        std::fs::write(subagents.join("agent-nested.jsonl"), a_sidecar_row("n1", "inner row"))
+            .expect("nested body");
+        let state = Arc::new(a_transport(&fleet.workspace()));
+
+        let answer =
+            dispatch_page(&state, seat.clone(), "toolu_nested".to_owned(), None, 1, 0).await;
+        let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = answer else {
+            panic!("a dispatch read answers a dispatch_page: {answer:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Frames);
+        let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(
+            uuids,
+            vec!["o0", "n1"],
+            "the parent sidecar's nested Agent call leads, then the nested rows",
+        );
+        assert_eq!(
+            messages[0]["parent_tool_use_id"],
+            serde_json::Value::Null,
+            "the own call frame is served unparented",
+        );
+        assert_eq!(
+            messages[0]["message"]["content"][0]["id"], "toolu_nested",
+            "the own frame is the nested Agent call",
+        );
+        assert_eq!(cursor, None, "the whole nested sidecar fits one page");
     }
 
     /// **A cold seat's sidecar page prepends the dispatch's own Task/Agent

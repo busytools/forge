@@ -2519,6 +2519,49 @@ fn dispatch_call_row(
     frame
 }
 
+/// The nested dispatch's own Task/Agent call frame, resolved from the parent
+/// chain's sidecar rows when the main transcript does not carry it: a nested
+/// call is written by the parent agent into its own sidecar, not to the
+/// session's transcript. Walks from each sidecar meta naming `dispatch` up
+/// through `parentAgentId` and reads each ancestor body for the call row.
+fn dispatch_parent_chain_call_row(
+    transcript: &Path,
+    session_id: &str,
+    dispatch: &str,
+) -> Option<forge_primitives::Message> {
+    let sidecar_dir = transcript.parent()?.join(session_id).join("subagents");
+    let entries = fs::read_dir(&sidecar_dir).ok()?;
+    let metas: Vec<DispatchSidecarMeta> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(".meta.json"))
+        })
+        .filter_map(|meta| parse_dispatch_sidecar_meta(&meta, session_id))
+        .collect();
+    let roots: Vec<&DispatchSidecarMeta> =
+        metas.iter().filter(|meta| meta.link.dispatch == dispatch).collect();
+    for root in roots {
+        let mut parent = root.link.parent_agent.clone();
+        let mut visited: HashSet<String> = HashSet::new();
+        while let Some(agent) = parent {
+            if !visited.insert(agent.clone()) {
+                break;
+            }
+            let Some(meta) = metas.iter().find(|meta| meta.agent == agent) else {
+                break;
+            };
+            if let Some(frame) = dispatch_call_row(&meta.body, session_id, dispatch) {
+                return Some(frame);
+            }
+            parent = meta.link.parent_agent.clone();
+        }
+    }
+    None
+}
+
 /// The uncached scan behind [`dispatch_call_row`].
 fn scan_dispatch_call_row(
     transcript: &Path,
@@ -2598,7 +2641,8 @@ pub fn dispatch_sidecar_rows(
     }
     let transcript = session_transcript(config_dir, session_id, directory)?;
     let files = dispatch_sidecar_files(&transcript, session_id, dispatch)?;
-    let own_frame = dispatch_call_row(&transcript, session_id, dispatch);
+    let own_frame = dispatch_call_row(&transcript, session_id, dispatch)
+        .or_else(|| dispatch_parent_chain_call_row(&transcript, session_id, dispatch));
     let mut sources: Vec<DispatchSidecarSource> = Vec::with_capacity(files.len());
     for body in files {
         let meta_path = sidecar_meta_path(&body)?;
@@ -5731,6 +5775,65 @@ mod tests {
             };
             assert_eq!(parent, Some("toolu_dispatch"));
         }
+    }
+
+    /// **A nested dispatch's call row resolves from the parent sidecar.**
+    /// The parent agent wrote the nested `Agent` call into its own sidecar,
+    /// not the main transcript, so the nested dispatch's page carries that
+    /// call frame as its own first.
+    #[test]
+    fn a_nested_dispatch_sidecar_read_resolves_its_call_row_from_the_parent_sidecar() {
+        let session_id = "550e8400-e29b-41d4-a716-446655440019";
+        let directory = "/Users/me/Projects/playground";
+        let (config_dir, sidecars) = dispatch_sidecar_fixture(session_id, directory);
+        fs::write(
+            sidecars.join("agent-outer.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_dispatch\"}",
+        )
+        .unwrap();
+        fs::write(
+            sidecars.join("agent-outer.jsonl"),
+            "{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{\"id\":\"msg_call\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_nested\",\"name\":\"Agent\",\"input\":{\"prompt\":\"nested\"}}]},\"uuid\":\"o0\"}\n\
+             {\"type\":\"user\",\"isSidechain\":true,\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_nested\",\"content\":\"done\"}]},\"uuid\":\"o1\"}\n",
+        )
+        .unwrap();
+        fs::write(
+            sidecars.join("agent-nested.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_nested\",\"parentAgentId\":\"outer\"}",
+        )
+        .unwrap();
+        fs::write(
+            sidecars.join("agent-nested.jsonl"),
+            "{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{\"id\":\"msg_n1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"text\",\"text\":\"inner\"}]},\"uuid\":\"n1\"}\n",
+        )
+        .unwrap();
+
+        let rows = dispatch_sidecar_rows(
+            config_dir.path(),
+            session_id,
+            Some(directory),
+            "toolu_nested",
+            None,
+            50,
+        )
+        .expect("the nested dispatch's sidecar");
+        assert_eq!(rows.own_count, 1, "the nested call frame leads the page");
+        let call = &rows.messages[0];
+        let forge_primitives::Message::Assistant { message, parent_tool_use_id, .. } = call else {
+            panic!("expected the parent-sidecar Assistant call row, got {call:?}");
+        };
+        assert!(parent_tool_use_id.is_none(), "an own call frame is unparented");
+        assert!(
+            message.content.iter().any(|block| matches!(
+                block,
+                forge_primitives::ContentBlock::ToolUse { id, name, .. }
+                    if id == "toolu_nested" && name == "Agent"
+            )),
+            "the own frame is the nested Agent call: {message:?}",
+        );
+        let uuids: Vec<_> = rows.messages[1..].iter().filter_map(served_uuid).collect();
+        assert_eq!(uuids, vec!["n1"], "the nested sidecar's rows follow the call frame");
+        assert_eq!(rows.cursor, None);
     }
 
     /// **Two metas sharing one dispatch both answer.** The CLI can write two
