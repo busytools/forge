@@ -2630,8 +2630,9 @@ fn dispatch_parent_chain_meta_scans() -> usize {
 /// for it here, and falls through to the sidecar only when that read finds
 /// none.
 ///
-/// `None` when the session id is malformed, the transcript is absent, or
-/// neither the main transcript nor the parent chain names the dispatch.
+/// `None` when the session id is malformed, the dispatch id is blank, the
+/// transcript is absent, or neither the main transcript nor the parent chain
+/// names the dispatch.
 pub fn dispatch_call_frame(
     config_dir: &Path,
     session_id: &str,
