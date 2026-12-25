@@ -5630,6 +5630,11 @@ function handle(message) {
     process.exit(0);
   }
   if (message.id !== undefined) {
+    if (mode === "bad-frame") {
+      process.stdout.write("banner output\r\n\r\n");
+      return;
+    }
+    if (mode === "sigbus") process.kill(process.pid, "SIGBUS");
     if (mode === "exit0-request") process.exit(0);
     if (mode === "exit2") process.exit(2);
     if (mode === "exit-always") process.exit(1);
@@ -5639,7 +5644,9 @@ function handle(message) {
     }
     if (message.method === "textDocument/definition") {
       const uri = message.params.textDocument.uri;
-      return send({ jsonrpc: "2.0", id: message.id, result: [{ uri, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } }] });
+      send({ jsonrpc: "2.0", id: message.id, result: [{ uri, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } }] });
+      if (mode === "exit0-after") setTimeout(() => process.exit(0), 30);
+      return;
     }
     return send({ jsonrpc: "2.0", id: message.id, result: null });
   }
@@ -5764,6 +5771,10 @@ function send(message) {
 }
 function handle(message) {
   if (message.method === "initialize") {
+    if (mode === "garbage") {
+      process.stdout.write("banner output\r\n\r\n");
+      return;
+    }
     if (mode === "init-error") {
       return send({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "initboom" } });
     }
@@ -5842,6 +5853,12 @@ process.stdin.on("data", (chunk) => {
             run("init-exit1", None),
             "Error performing goToDefinition: LSP server good crashed with exit code 1"
         );
+        let started = Instant::now();
+        assert_eq!(
+            run("garbage", Some(400)),
+            format!("Error performing goToDefinition: {NON_PROTOCOL_HEADER}")
+        );
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
         let started = Instant::now();
         assert_eq!(
             run("oversize", Some(400)),
@@ -7554,6 +7571,615 @@ process.stdin.on("data", (chunk) => {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(!alive(first_pid), "the replaced server was stopped");
+        stop_registered_servers();
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn lsp_frames_follow_the_reference_header_rules_and_split_clean_eof_from_violations() {
+        let read = |bytes: &[u8]| {
+            let mut reader = BufReader::new(std::io::Cursor::new(bytes.to_vec()));
+            read_frame(&mut reader)
+        };
+        assert_eq!(read(b"Content-Length: 2\r\n\r\n{}").expect("valid frame"), json!({}));
+        assert_eq!(
+            read(b"content-length: 2\r\nContent-Type: application/json\r\n\r\n{}")
+                .expect("lowercase length and Content-Type"),
+            json!({})
+        );
+        // Bytes past the first body stay buffered for the next frame.
+        let mut reader = BufReader::new(std::io::Cursor::new(
+            b"Content-Length: 2\r\n\r\n{}Content-Length: 7\r\n\r\n{\"a\":1}".to_vec(),
+        ));
+        assert_eq!(read_frame(&mut reader).expect("first frame"), json!({}));
+        assert_eq!(read_frame(&mut reader).expect("second frame"), json!({"a": 1}));
+        // Clean stream end at any point of a frame leaves pending requests
+        // unresolved rather than disposing the connection.
+        assert!(matches!(read(b""), Err(FrameError::Closed)));
+        assert!(matches!(read(b"Content-Length: 2\r\n"), Err(FrameError::Closed)));
+        assert!(matches!(read(b"Content-Length: 5\r\n\r\n{}"), Err(FrameError::Closed)));
+        assert!(matches!(read(b"Content-Length: 1\r\n\r\nx"), Err(FrameError::Malformed)));
+        assert!(matches!(read(b"Content-Length: 2\r\n\r\n[]"), Err(FrameError::Malformed)));
+        let violation = |bytes: &[u8]| match read(bytes) {
+            Err(FrameError::Protocol(message)) => message,
+            _ => panic!("expected a protocol violation"),
+        };
+        assert_eq!(violation(b"banner output\r\n\r\n"), NON_PROTOCOL_HEADER);
+        assert_eq!(
+            violation(b"Content-Type: text/plain\r\nX-Other: 1\r\n\r\n"),
+            NON_PROTOCOL_HEADER
+        );
+        assert_eq!(violation(b"Content-Type: text/plain\r\n\r\n"), MISSING_CONTENT_LENGTH);
+        assert_eq!(violation(b"Content-Length: nope\r\n\r\n"), NON_NUMERIC_CONTENT_LENGTH);
+        assert_eq!(violation(b"Content-Length: -1\r\n\r\n"), NON_NUMERIC_CONTENT_LENGTH);
+        assert_eq!(violation(b"Content-Length: 33554433\r\n\r\n"), MESSAGE_SIZE_LIMIT);
+        assert_eq!(violation(&vec![b'A'; MAX_HEADER_BYTES + 1]), HEADER_SIZE_LIMIT);
+        // The exact bound without a terminator waits for more bytes and then
+        // sees a clean EOF.
+        assert!(matches!(read(&vec![b'A'; MAX_HEADER_BYTES]), Err(FrameError::Closed)));
+    }
+
+    #[test]
+    fn protocol_violations_dispose_pending_requests_and_follow_restart_policy() {
+        let _manager = manager_test_lock();
+        let root = std::env::temp_dir().join(format!("hp-lsp-badframe-{}", uuid::Uuid::new_v4()));
+        let project = root.join("project");
+        std::fs::create_dir_all(project.join(".claude")).expect("project config dir");
+        let script = write_crash_lsp_script(&root);
+        std::fs::write(project.join("x.rs"), "fn main() {}\n").expect("source file");
+        let run_case = |name: &str, fields: Value, calls: usize| {
+            let log = root.join(format!("{name}.log"));
+            let mut server = serde_json::Map::new();
+            server.insert("command".to_owned(), json!("node"));
+            server.insert(
+                "args".to_owned(),
+                json!([script.to_string_lossy(), log.to_string_lossy(), "bad-frame"]),
+            );
+            server.insert("extensionToLanguage".to_owned(), json!({".rs": "rust"}));
+            if let Some(fields) = fields.as_object() {
+                for (key, value) in fields {
+                    server.insert(key.clone(), value.clone());
+                }
+            }
+            std::fs::write(
+                project.join(".claude/lsp.json"),
+                json!({"good": Value::Object(server)}).to_string(),
+            )
+            .expect("lsp config");
+            let host = MockHost::new(&project);
+            let input = json!({"operation": "goToDefinition", "filePath": "x.rs", "line": 1, "character": 1});
+            let mut results = Vec::new();
+            for _ in 0..calls {
+                results.push(definition_text(run_operation(&host, &input)));
+            }
+            (results, startup_count(&log))
+        };
+        let (results, startups) = run_case("bad-restart-off", json!({"restartOnCrash": false}), 2);
+        assert_eq!(startups, 1);
+        assert_eq!(
+            results[0],
+            "Error performing goToDefinition: LSP request 'textDocument/definition' failed for server 'good': Pending response rejected since connection got disposed"
+        );
+        assert_eq!(results[1], format!("Error performing goToDefinition: {NON_PROTOCOL_HEADER}"));
+        let (results, startups) = run_case("bad-default", json!({}), 2);
+        assert_eq!(startups, 2);
+        assert!(results[0].contains("Pending response rejected since connection got disposed"));
+        stop_registered_servers();
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn shutdown_does_not_signal_a_reaped_servers_recycled_group() {
+        let _manager = manager_test_lock();
+        let root = std::env::temp_dir().join(format!("hp-lsp-stale-pid-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("fixture dir");
+        let script = write_crash_lsp_script(&root);
+        let log = root.join("stale.log");
+        let config = ServerConfig {
+            scope: ConfigScope::Project,
+            name: format!("hp-stale-{}", uuid::Uuid::new_v4()),
+            command: "node".to_owned(),
+            args: vec![
+                script.to_string_lossy().into_owned(),
+                log.to_string_lossy().into_owned(),
+                "exit-once".to_owned(),
+            ],
+            env: Vec::new(),
+            languages: vec![(".rs".to_owned(), "rust".to_owned())],
+            workspace_folder: None,
+            initialization_options: Value::Null,
+            settings: None,
+            startup_timeout: Some(Duration::from_secs(5)),
+            shutdown_timeout: Some(Duration::from_millis(20)),
+            restart_on_crash: Some(false),
+            max_restarts: None,
+        };
+        let mut server =
+            Server::start(&config, &MockHost::new(&root)).expect("the crash server starts");
+        let failure = server
+            .request_with_timeout("textDocument/definition", &json!({}), Duration::from_secs(2))
+            .expect_err("the crashing request fails");
+        assert!(failure.message.contains("Pending response rejected"), "{}", failure.message);
+        server.wait_classified(Duration::from_millis(200));
+        server.sync_crash();
+        assert!(
+            matches!(lock_child(&server.child).try_wait(), Ok(Some(_))),
+            "the exit watcher already reaped the crashed leader"
+        );
+        // A new process group leader stands in for the stranger group a
+        // recycled pid would name; a shutdown that signals without checking
+        // the reap kills it.
+        let mut sentinel =
+            Command::new("sleep").arg("30").process_group(0).spawn().expect("sentinel process");
+        let sentinel_pid = sentinel.id();
+        server.pid = sentinel_pid;
+        server.shutdown();
+        assert_eq!(server.pid, 0);
+        assert!(
+            sentinel.try_wait().expect("sentinel wait").is_none(),
+            "shutdown signalled the stale pid's recycled process group"
+        );
+        let _ = sentinel.kill();
+        let _ = sentinel.wait();
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_failed_initialized_notify_errors_and_stops_the_child() {
+        let _manager = manager_test_lock();
+        let name = format!("hp-lsp-notify-{}", uuid::Uuid::new_v4());
+        let (server, _replies, frames) = fake_server(&name);
+        {
+            let mut locked = lock_server(&server);
+            let (writer, writer_rx) = std::sync::mpsc::channel();
+            drop(writer_rx);
+            locked.writer = writer;
+            locked.state = ServerState::Running;
+            locked.initialized = false;
+            let error = locked.notify_initialized().expect_err("the closed stdin fails the notify");
+            assert_eq!(error, format!("LSP server '{name}' stdin closed"));
+            assert_eq!(locked.state, ServerState::Error);
+            assert_eq!(locked.last_error, Some(error));
+            assert!(!locked.initialized);
+            assert_eq!(locked.pid, 0, "the failed handshake shut the child down");
+        }
+        drop(frames);
+    }
+
+    #[test]
+    fn lsp_signal_names_use_the_platform_signal_numbers() {
+        assert_eq!(signal_name(libc::SIGBUS), "SIGBUS");
+        assert_eq!(signal_name(libc::SIGUSR1), "SIGUSR1");
+        assert_eq!(signal_name(libc::SIGUSR2), "SIGUSR2");
+        assert_eq!(signal_name(libc::SIGURG), "SIGURG");
+        assert_eq!(signal_name(libc::SIGCHLD), "SIGCHLD");
+        #[cfg(target_os = "macos")]
+        assert_eq!(signal_name(libc::SIGEMT), "SIGEMT");
+        assert_eq!(signal_name(999), "999");
+    }
+
+    #[test]
+    fn a_signal_killed_child_is_named_on_the_host_platform() {
+        let _manager = manager_test_lock();
+        let root = std::env::temp_dir().join(format!("hp-lsp-sigbus-{}", uuid::Uuid::new_v4()));
+        let project = root.join("project");
+        std::fs::create_dir_all(project.join(".claude")).expect("project config dir");
+        let script = write_crash_lsp_script(&root);
+        std::fs::write(project.join("x.rs"), "fn main() {}\n").expect("source file");
+        let log = root.join("sigbus.log");
+        std::fs::write(
+            project.join(".claude/lsp.json"),
+            json!({
+                "good": {
+                    "command": "node",
+                    "args": [script.to_string_lossy(), log.to_string_lossy(), "sigbus"],
+                    "extensionToLanguage": {".rs": "rust"},
+                    "restartOnCrash": false,
+                }
+            })
+            .to_string(),
+        )
+        .expect("lsp config");
+        let host = MockHost::new(&project);
+        let input =
+            json!({"operation": "goToDefinition", "filePath": "x.rs", "line": 1, "character": 1});
+        let first = definition_text(run_operation(&host, &input));
+        assert!(first.contains("Pending response rejected"), "{first}");
+        let second = definition_text(run_operation(&host, &input));
+        assert_eq!(
+            second,
+            "Error performing goToDefinition: LSP server good crashed with killed by signal SIGBUS"
+        );
+        assert_eq!(startup_count(&log), 1);
+        stop_registered_servers();
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// The `documentSymbol` count expression evaluates before its formatter
+    /// and the result formatters throw on non-array shapes, as measured on
+    /// 2.1.280; malformed definition entries throw at `"targetUri" in e`.
+    #[test]
+    fn non_array_and_primitive_lsp_results_surface_the_reference_type_errors() {
+        let cwd = Path::new("/work");
+        let loc = json!({"uri": "file:///work/src/lib.rs", "range": {"start": {"line": 0, "character": 0}}});
+        let cases = [
+            (
+                "hover",
+                json!({"contents": 5}),
+                "Error performing hover: 5 is not an Object. (evaluating '\"kind\"in e')",
+            ),
+            (
+                "hover",
+                json!({"contents": true}),
+                "Error performing hover: true is not an Object. (evaluating '\"kind\"in e')",
+            ),
+            (
+                "documentSymbol",
+                json!({"name": "s", "kind": 12, "range": {"start": {"line": 0, "character": 0}}}),
+                "Error performing documentSymbol: {} is not iterable",
+            ),
+            (
+                "documentSymbol",
+                json!("abc"),
+                "Error performing documentSymbol: s[0] is not an Object. (evaluating '\"range\"in s[0]')",
+            ),
+            ("documentSymbol", json!(5), "Error performing documentSymbol: number is not iterable"),
+            (
+                "documentSymbol",
+                json!(true),
+                "Error performing documentSymbol: true is not iterable",
+            ),
+            (
+                "documentSymbol",
+                json!([null]),
+                "Error performing documentSymbol: null is not an object (evaluating 'e.kind')",
+            ),
+            (
+                "documentSymbol",
+                json!([5]),
+                "Error performing documentSymbol: s[0] is not an Object. (evaluating '\"range\"in s[0]')",
+            ),
+            (
+                "documentSymbol",
+                json!([{"name": "a", "kind": 12, "range": {"start": {"line": 0, "character": 0}}}, null]),
+                "Error performing documentSymbol: null is not an object (evaluating 'r.children')",
+            ),
+            (
+                "workspaceSymbol",
+                json!({"name": "s", "kind": 12, "location": loc}),
+                "Error performing workspaceSymbol: s.filter is not a function. (In 's.filter((T)=>!T||!T.location||!T.location.uri)', 's.filter' is undefined)",
+            ),
+            (
+                "workspaceSymbol",
+                json!("abc"),
+                "Error performing workspaceSymbol: s.filter is not a function. (In 's.filter((T)=>!T||!T.location||!T.location.uri)', 's.filter' is undefined)",
+            ),
+            (
+                "prepareCallHierarchy",
+                json!({"name": "s", "kind": 12, "uri": "file:///work/src/lib.rs", "range": {"start": {"line": 0, "character": 0}}}),
+                "Error performing prepareCallHierarchy: {} is not iterable",
+            ),
+            (
+                "prepareCallHierarchy",
+                json!(5),
+                "Error performing prepareCallHierarchy: number is not iterable",
+            ),
+            (
+                "prepareCallHierarchy",
+                json!("abc"),
+                "Error performing prepareCallHierarchy: s.map is not a function. (In 's.map((g)=>g.uri)', 's.map' is undefined)",
+            ),
+            (
+                "prepareCallHierarchy",
+                json!([null]),
+                "Error performing prepareCallHierarchy: null is not an object (evaluating 'e.uri')",
+            ),
+            (
+                "incomingCalls",
+                json!({"from": {"name": "s", "kind": 12, "uri": "file:///work/src/lib.rs", "range": {"start": {"line": 0, "character": 0}}}}),
+                "Error performing incomingCalls: {} is not iterable",
+            ),
+            ("incomingCalls", json!(5), "Error performing incomingCalls: number is not iterable"),
+            (
+                "incomingCalls",
+                json!("abc"),
+                "Error performing incomingCalls: s.map is not a function. (In 's.map((g)=>g.from?.uri)', 's.map' is undefined)",
+            ),
+            (
+                "incomingCalls",
+                json!([null]),
+                "Error performing incomingCalls: null is not an object (evaluating 'g.from')",
+            ),
+            (
+                "outgoingCalls",
+                json!({"to": {"name": "s", "kind": 12, "uri": "file:///work/src/lib.rs", "range": {"start": {"line": 0, "character": 0}}}}),
+                "Error performing outgoingCalls: {} is not iterable",
+            ),
+            (
+                "outgoingCalls",
+                json!("abc"),
+                "Error performing outgoingCalls: s.map is not a function. (In 's.map((g)=>g.to?.uri)', 's.map' is undefined)",
+            ),
+            (
+                "outgoingCalls",
+                json!([null]),
+                "Error performing outgoingCalls: null is not an object (evaluating 'g.to')",
+            ),
+            (
+                "goToDefinition",
+                json!([null]),
+                "Error performing goToDefinition: e is not an Object. (evaluating '\"targetUri\"in e')",
+            ),
+            (
+                "goToDefinition",
+                json!([5]),
+                "Error performing goToDefinition: e is not an Object. (evaluating '\"targetUri\"in e')",
+            ),
+            (
+                "goToDefinition",
+                json!(["x"]),
+                "Error performing goToDefinition: e is not an Object. (evaluating '\"targetUri\"in e')",
+            ),
+            (
+                "goToDefinition",
+                json!([true]),
+                "Error performing goToDefinition: e is not an Object. (evaluating '\"targetUri\"in e')",
+            ),
+            (
+                "goToDefinition",
+                json!([loc, null]),
+                "Error performing goToDefinition: e is not an Object. (evaluating '\"targetUri\"in e')",
+            ),
+            (
+                "goToDefinition",
+                json!(5),
+                "Error performing goToDefinition: e is not an Object. (evaluating '\"targetUri\"in e')",
+            ),
+            (
+                "goToDefinition",
+                json!("abc"),
+                "Error performing goToDefinition: e is not an Object. (evaluating '\"targetUri\"in e')",
+            ),
+            (
+                "goToDefinition",
+                json!(true),
+                "Error performing goToDefinition: e is not an Object. (evaluating '\"targetUri\"in e')",
+            ),
+        ];
+        for (operation, value, expected) in cases {
+            let result = answered_result(formatted_outcome(operation, &value, cwd, "src/lib.rs"));
+            assert_eq!(result.text(), expected, "{operation}: {value}");
+            let data = result.tool_use_result.expect("a structured result");
+            assert!(data.get("resultCount").is_none(), "{data}");
+            assert!(data.get("fileCount").is_none(), "{data}");
+        }
+        let result = answered_result(formatted_outcome(
+            "prepareCallHierarchy",
+            &json!([5]),
+            cwd,
+            "src/lib.rs",
+        ));
+        assert_eq!(result.text(), "Call hierarchy item: undefined (Unknown) - <unknown location>");
+        let data = result.tool_use_result.expect("a structured result");
+        assert_eq!(data["resultCount"], json!(1));
+        assert_eq!(data["fileCount"], json!(0));
+    }
+
+    /// Measured 2.1.280 coercion: absent positions render `NaN`
+    /// (`undefined + 1`), arrays stringify through `Array.prototype.join`, and
+    /// numbers through ECMAScript `Number::toString`.
+    #[test]
+    fn javascript_template_and_position_coercion_matches_the_reference() {
+        let cwd = Path::new("/work");
+        let hover = format_hover(
+            Some(&json!({"contents": "x", "range": {"start": {"character": 3}}})),
+            Some(cwd),
+        )
+        .expect("valid formatting")
+        .expect("hover text");
+        assert_eq!(hover, "Hover info at NaN:4:\n\nx");
+        let symbols = format_document_symbols(
+            Some(&json!([{"name": "s", "kind": 12, "range": {"start": {"character": 0}}}])),
+            Some(cwd),
+        )
+        .expect("valid formatting");
+        assert_eq!(symbols, "Document symbols:\ns (Function) - Line NaN");
+        let incoming = format_incoming_calls(
+            Some(&json!([{
+                "from": {"name": "run", "kind": 12, "uri": "file:///work/other.rs", "range": {"start": {"line": 4, "character": 0}}},
+                "fromRanges": [{"start": {"character": 2}}],
+            }])),
+            Some(cwd),
+        )
+        .expect("valid formatting");
+        assert_eq!(
+            incoming,
+            "Found 1 incoming call:\n\nother.rs:\n  run (Function) - Line 5 [calls at: NaN:3]"
+        );
+        assert_eq!(from_ranges(&json!({"fromRanges": [{"start": {"character": 2}}]})), "NaN:3");
+        let named = format_document_symbols(
+            Some(&json!([{"name": ["a", "b"], "kind": 12, "range": {"start": {"line": 0, "character": 0}}}])),
+            Some(cwd),
+        )
+        .expect("valid formatting");
+        assert_eq!(named, "Document symbols:\na,b (Function) - Line 1");
+        let numeric = format_document_symbols(
+            Some(&json!([{"name": [1, 2], "kind": 12, "range": {"start": {"line": 0, "character": 0}}}])),
+            Some(cwd),
+        )
+        .expect("valid formatting");
+        assert_eq!(numeric, "Document symbols:\n1,2 (Function) - Line 1");
+        let hover_number =
+            format_hover(Some(&json!({"contents": {"kind": "markdown", "value": 1.0}})), Some(cwd))
+                .expect("valid formatting")
+                .expect("hover text");
+        assert_eq!(hover_number, "1");
+        let hover_array = format_hover(
+            Some(&json!({"contents": ["a", {"kind": "markdown", "value": 1.0}, "c"]})),
+            Some(cwd),
+        )
+        .expect("valid formatting")
+        .expect("hover text");
+        assert_eq!(hover_array, "a\n\n1\n\nc");
+    }
+
+    /// A post-restart open re-reads the file when the pre-start read was
+    /// skipped because the document looked open before the restart.
+    #[test]
+    fn a_post_restart_open_reads_the_file_again() {
+        let _manager = manager_test_lock();
+        let root = std::env::temp_dir().join(format!("hp-lsp-reread-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("cwd");
+        let path = root.join("x.rs");
+        std::fs::write(&path, "fn disk() {}\n").expect("source file");
+        install_operation_config(&root);
+        let (server, _replies, frames) = fake_server_for(&operation_config(&root));
+        {
+            let mut locked = lock_server(&server);
+            locked.open_file(&path, "fn stale() {}\n").expect("the stale open");
+            let stale: Vec<Value> = frames.try_iter().collect();
+            assert_eq!(stale.len(), 1, "{stale:?}");
+            // A restart clears the documents.
+            locked.documents.clear();
+            locked.order.clear();
+            locked.ensure_document_open(&path, None).expect("reopens from disk");
+        }
+        let sent: Vec<Value> = frames.try_iter().collect();
+        let reopens: Vec<&Value> =
+            sent.iter().filter(|frame| frame["method"] == "textDocument/didOpen").collect();
+        assert_eq!(reopens.len(), 1, "{sent:?}");
+        assert_eq!(reopens[0]["params"]["textDocument"]["text"], "fn disk() {}\n");
+        drop(frames);
+        stop_and_reap(&server);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A single Location result into a git-ignored path is filtered like the
+    /// array arm; a single non-ignored Location is kept.
+    #[test]
+    fn a_single_location_result_is_git_ignore_filtered() {
+        let _manager = manager_test_lock();
+        let root =
+            std::env::temp_dir().join(format!("hp-lsp-single-ignore-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("ignored")).expect("ignored dir");
+        std::fs::create_dir_all(root.join("src")).expect("src dir");
+        std::fs::write(root.join(".gitignore"), "ignored/\n").expect("gitignore");
+        std::fs::write(root.join("ignored/secret.rs"), "fn secret() {}\n").expect("ignored source");
+        std::fs::write(root.join("src/lib.rs"), "fn main() {}\n").expect("source file");
+        let git = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&root)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .status()
+            .expect("git init");
+        assert!(git.success(), "the fixture initialises a git repository");
+        install_operation_config(&root);
+        let host = MockHost::new(&root);
+        let config = operation_config(&root);
+        let (server, replies, frames) = fake_server_for(&config);
+        manager_guard().servers.insert(project_key("srv"), server.clone());
+        let input = json!({"operation": "goToDefinition", "filePath": "src/lib.rs", "line": 1, "character": 1});
+        let validated = validate(&input, &host).expect("the file validates");
+        let reply_id = || {
+            lock_server(&server)
+                .requests
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .next_id
+                + 1
+        };
+        let range = json!({"start": {"line": 0, "character": 0}});
+        let first_id = reply_id();
+        replies
+            .send(json!({
+                "jsonrpc": "2.0",
+                "id": first_id,
+                "result": {"uri": file_uri(&root.join("ignored/secret.rs")), "range": range},
+            }))
+            .expect("the ignored reply");
+        let ignored = answered_result(execute(&input, &validated, &host));
+        assert_eq!(
+            ignored.text(),
+            "No definition found. This may occur if the cursor is not on a symbol, or if the definition is in an external library not indexed by the LSP server."
+        );
+        let data = ignored.tool_use_result.expect("a structured result");
+        assert_eq!(data["resultCount"], json!(0), "{data}");
+        assert_eq!(data["fileCount"], json!(0), "{data}");
+        let second_id = reply_id();
+        replies
+            .send(json!({
+                "jsonrpc": "2.0",
+                "id": second_id,
+                "result": {"uri": file_uri(&root.join("src/lib.rs")), "range": range},
+            }))
+            .expect("the kept reply");
+        let kept = answered_result(execute(&input, &validated, &host));
+        assert_eq!(kept.text(), "Defined in src/lib.rs:1:1");
+        let data = kept.tool_use_result.expect("a structured result");
+        assert_eq!(data["resultCount"], json!(1), "{data}");
+        assert_eq!(data["fileCount"], json!(1), "{data}");
+        manager_guard().servers.remove(&project_key("srv"));
+        drop(frames);
+        stop_and_reap(&server);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Measured 2.1.280: after an exit code 0 stop the reference clears
+    /// `isInitialized` while the server stays registered and running, so the
+    /// next call answers the state sentence without restarting or evicting.
+    #[test]
+    fn exit_zero_clears_initialized_and_the_next_call_answers_server_is_running() {
+        let _manager = manager_test_lock();
+        let root = std::env::temp_dir().join(format!("hp-lsp-exit0-next-{}", uuid::Uuid::new_v4()));
+        let project = root.join("project");
+        std::fs::create_dir_all(project.join(".claude")).expect("project config dir");
+        let script = write_crash_lsp_script(&root);
+        std::fs::write(project.join("x.rs"), "fn main() {}\n").expect("source file");
+        let log = root.join("exit0-after.log");
+        std::fs::write(
+            project.join(".claude/lsp.json"),
+            json!({
+                "good": {
+                    "command": "node",
+                    "args": [script.to_string_lossy(), log.to_string_lossy(), "exit0-after"],
+                    "extensionToLanguage": {".rs": "rust"},
+                }
+            })
+            .to_string(),
+        )
+        .expect("lsp config");
+        let host = MockHost::new(&project);
+        let input =
+            json!({"operation": "goToDefinition", "filePath": "x.rs", "line": 1, "character": 1});
+        let first = definition_text(run_operation(&host, &input));
+        assert!(first.starts_with("Defined in ") && first.ends_with("x.rs:1:1"), "{first}");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let ready = {
+                let manager = manager_guard();
+                manager.servers.get(&project_key("good")).is_some_and(|server| {
+                    let server = lock_server(server);
+                    server.crash.exited_zero.load(std::sync::atomic::Ordering::SeqCst)
+                        || server.crash.stream_closed.load(std::sync::atomic::Ordering::SeqCst)
+                })
+            };
+            if ready {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the exit-0 stop was never observed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let second = definition_text(run_operation(&host, &input));
+        assert_eq!(
+            second,
+            "Error performing goToDefinition: Cannot send request to LSP server 'good': server is running"
+        );
+        assert_eq!(startup_count(&log), 1, "the exit-0 server was not restarted");
+        assert!(
+            manager_guard().servers.contains_key(&project_key("good")),
+            "the exit-0 server stays registered"
+        );
         stop_registered_servers();
         std::fs::remove_dir_all(&root).ok();
     }
