@@ -3369,7 +3369,7 @@ impl ConversationReadCache {
         // verb does not count here - it never goes through the cache.
         #[cfg(any(test, feature = "testing"))]
         self.reads_run.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let history = Arc::new(read_conversation(&self.workspace, slot, &session_id, &cwd));
+        let history = Arc::new(read_repair_conversation(&self.workspace, slot, &session_id, &cwd));
         self.keep(slot, &session_id, &cwd, revision, delivered, &history, miss);
         drop(flying);
         drop(flight);
@@ -3654,16 +3654,45 @@ pub(crate) fn transcript_place(
 
 /// One whole read of a placed session's transcript, with the transforms
 /// every path that serves the record shares.
+///
+/// **The chat copy carries main frames only.** An expanded agent row reads
+/// its dispatch's sidecar on demand, so the seed stops folding sidecars in.
 pub(crate) fn read_conversation(
     workspace: &forge_workspace::Workspace,
     slot: &SessionSlot,
     session_id: &str,
     cwd: &str,
 ) -> forge_primitives::ConversationHistory {
-    // **The chat copy carries main frames only.** An expanded agent row reads
-    // its dispatch's sidecar on demand, so the seed stops folding sidecars in.
-    let read =
-        forge_workspace::session_history_main_thread(workspace.config_dir(), session_id, cwd);
+    read_conversation_with(workspace, slot, session_id, cwd, false)
+}
+
+/// The repair read's whole transcript: the session's rows with sub-agent
+/// sidecars folded in under their dispatches, so the stream-numbered repair
+/// keeps its numbered slots (a parented frame occupies one slot the repair
+/// answers as a numbered placeholder).
+pub(crate) fn read_repair_conversation(
+    workspace: &forge_workspace::Workspace,
+    slot: &SessionSlot,
+    session_id: &str,
+    cwd: &str,
+) -> forge_primitives::ConversationHistory {
+    read_conversation_with(workspace, slot, session_id, cwd, true)
+}
+
+/// [`read_conversation`] over either the main thread alone or the folded
+/// read the repair numbering needs.
+fn read_conversation_with(
+    workspace: &forge_workspace::Workspace,
+    slot: &SessionSlot,
+    session_id: &str,
+    cwd: &str,
+    folded: bool,
+) -> forge_primitives::ConversationHistory {
+    let read = if folded {
+        forge_workspace::session_history(workspace.config_dir(), session_id, cwd)
+    } else {
+        forge_workspace::session_history_main_thread(workspace.config_dir(), session_id, cwd)
+    };
     // **The page carries the delivery id, not the CLI's** (#3073). A prompt
     // pressed into a running turn comes back from the transcript under an id
     // the CLI minted; this process's own record of what it drew puts its id

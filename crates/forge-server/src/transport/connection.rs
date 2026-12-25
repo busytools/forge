@@ -7697,10 +7697,16 @@ async fn transcript_frames(
             let mut msg = row.clone();
             cap_message_record(&mut msg, cap, &seat);
             let seq = to.saturating_sub(u64::try_from(at).unwrap_or(u64::MAX));
-            let wire = SeatFrameWire {
-                seq,
-                update: SessionUpdate::ChatAppended { key: key.clone(), source: None, msg },
+            // **A parented row keeps its numbered slot as the same placeholder
+            // the ring branch emits**, so the repair's main rows sit on the
+            // numbers the stream minted for them and no subagent bytes cross.
+            let parented = forge_primitives::messages::dispatch_parent(row).is_some();
+            let update = if parented {
+                SessionUpdate::DispatchElided { key: key.clone() }
+            } else {
+                SessionUpdate::ChatAppended { key: key.clone(), source: None, msg }
             };
+            let wire = SeatFrameWire { seq, update };
             let len = serde_json::to_vec(&wire).map_or(usize::MAX, |bytes| bytes.len());
             let added = len.saturating_add(usize::from(!newest_first.is_empty()));
             if used.saturating_add(added) > byte_budget {
@@ -7708,18 +7714,26 @@ async fn transcript_frames(
                     break;
                 }
                 // The newest row alone is over the byte budget: answer it as
-                // the marker row so the tail is bounded but never empty.
-                let marker = SeatFrameWire {
-                    seq,
-                    update: SessionUpdate::ChatAppended {
-                        key: key.clone(),
-                        source: None,
-                        msg: forge_primitives::Message::System {
-                            subtype: "forge_omitted".to_owned(),
-                            session_id: None,
-                            data: json!({ "omitted": true, "bytes": raw }),
+                // the marker row so the tail is bounded but never empty. A
+                // parented row's placeholder is already tiny.
+                let marker = if parented {
+                    SeatFrameWire {
+                        seq,
+                        update: SessionUpdate::DispatchElided { key: key.clone() },
+                    }
+                } else {
+                    SeatFrameWire {
+                        seq,
+                        update: SessionUpdate::ChatAppended {
+                            key: key.clone(),
+                            source: None,
+                            msg: forge_primitives::Message::System {
+                                subtype: "forge_omitted".to_owned(),
+                                session_id: None,
+                                data: json!({ "omitted": true, "bytes": raw }),
+                            },
                         },
-                    },
+                    }
                 };
                 let marker_len =
                     serde_json::to_vec(&marker).map_or(usize::MAX, |bytes| bytes.len());
@@ -15045,6 +15059,91 @@ mod tests {
         }
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
         (dir, state, seat)
+    }
+
+    /// **The transcript repair numbers parented frames as placeholders and
+    /// keeps the main rows in their numbered slots.** A range over a shed ring
+    /// reads the folded sidecar history, so the Agent call, its sidecar frame
+    /// and its result answer 1, 2, 3 in order with no hole and no subagent
+    /// content.
+    #[tokio::test]
+    async fn a_seat_range_transcript_fallback_numbers_parented_frames_as_placeholders() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
+            .expect("the fleet builds");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
+        let seat = orchestrator();
+        let call = serde_json::to_string(&serde_json::json!({
+            "type": "assistant",
+            "message": {
+                "id": "msg_call",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-sonnet-5",
+                "content": [{
+                    "type": "tool_use",
+                    "id": "toolu_a",
+                    "name": "Agent",
+                    "input": {"prompt": "explore"},
+                }],
+            },
+            "uuid": "a1",
+            "session_id": "s",
+        }))
+        .expect("the Agent call row encodes");
+        fleet
+            .seed_transcript(
+                "TestOrg",
+                "proj",
+                "orchestrator",
+                &[
+                    call.as_str(),
+                    r#"{"type":"user","uuid":"u1","session_id":"s","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_a","content":"done"}]}}"#,
+                ],
+            )
+            .expect("the session's transcript");
+        let child = "{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{\"id\":\"msg_child\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"text\",\"text\":\"child words\"}]},\"uuid\":\"c1\"}".to_owned();
+        seed_dispatch_sidecar(dir.path(), &fleet, &seat, "abc", "toolu_a", &[child]);
+        forge_workspace::set_seat_ring_cap(&fleet.workspace(), 1);
+        for at in 0..4 {
+            fleet.emit(a_chat_update(&seat, a_said_row(&format!("ring-{at}"), "ring frame")));
+        }
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+
+        let answer = seat_range(&state, seat.clone(), None, 1, 3, 7).await;
+        let ServerMessage::SeatFrames { frames, ask, .. } = &answer else {
+            panic!("a range answer is seat_frames: {answer:?}");
+        };
+        assert_eq!(*ask, 7, "the ask is echoed");
+        let seqs: Vec<u64> = frames.iter().map(|frame| frame.seq).collect();
+        assert_eq!(seqs, vec![1, 2, 3], "every number answers with no hole");
+        assert!(
+            matches!(&frames[0].update, SessionUpdate::ChatAppended { .. }),
+            "the Agent call keeps its numbered slot as a main row",
+        );
+        assert!(
+            matches!(&frames[1].update, SessionUpdate::ChatAppended { .. }),
+            "the result keeps its numbered slot as a main row",
+        );
+        assert!(
+            matches!(&frames[2].update, SessionUpdate::DispatchElided { key } if key == &seat),
+            "the sidecar frame occupies its folded slot as a numbered placeholder: {:?}",
+            frames[2].update,
+        );
+        let main_uuids: Vec<&str> = frames
+            .iter()
+            .filter_map(|frame| match &frame.update {
+                SessionUpdate::ChatAppended { msg, .. } => match msg {
+                    forge_primitives::Message::Assistant { uuid, .. } => uuid.as_deref(),
+                    forge_primitives::Message::User { uuid, .. } => uuid.as_deref(),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(main_uuids, vec!["a1", "u1"], "the main rows keep their order and slots");
+        let text = serde_json::to_string(&answer).expect("the answer encodes");
+        assert!(!text.contains("child words"), "no subagent content crosses the repair: {text}");
     }
 
     /// **A huge range over a shed ring answers a bounded transcript tail**:
