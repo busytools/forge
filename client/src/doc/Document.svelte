@@ -706,6 +706,7 @@
       revealPending = false;
       focusComposerPending = false;
       composerFieldFocused = false;
+      clearComposerState();
       // Only the composer's own settings panel went with the box; an edit box's
       // panel is still its box's.
       if (!pressedEdit && !pressedFeedback) dictate.panel = false;
@@ -1170,6 +1171,11 @@
    *  notice's line (a truncated take's warning) draws only in that box while
    *  it is drawn, independent of the next take's binding. */
   let noticeIn = $state<'composing' | 'feedback' | 'edit' | null>(null);
+  /** Clear the composer's ownership of the record's notice: closing or moving
+   *  the box takes its landed warning with it. */
+  function clearComposerState(): void {
+    if (noticeIn === 'composing') noticeIn = null;
+  }
   /** Whether the take being attempted began at the feedback box's mic. */
   let pressedFeedback = $state(false);
   /** Whether the take being attempted began at an EDIT box's mic. */
@@ -1850,13 +1856,15 @@
       landing.drop();
       dictate.act('cancel');
     }
+    // A closed or moved box's own notice goes with it, whatever another
+    // box's take or arm says about a landing.
+    clearComposerState();
     // A take with no landing still on its way back loses its binding with
     // its box: no stale composer take may hide notices from the boxes that
     // remain, and no closed-box words may reopen a box. A submitted take
     // keeps its binding so its landing can bring the box back with its words.
     if (!takeToLand()) {
       forgetTake();
-      if (noticeIn === 'composing') noticeIn = null;
       if (lineIn === 'composing') {
         dictateLine = null;
         lineIn = null;
@@ -1865,10 +1873,10 @@
   });
 
   /** Whether a box that received the record's landed notice is drawn: the
-   *  composer while it owns the take, the edit box while open, or either
-   *  feedback box home. */
+   *  composer while it is open, the edit box while open, or either feedback
+   *  box home. */
   function noticeDrawn(box: 'composing' | 'feedback' | 'edit'): boolean {
-    if (box === 'composing') return composerOwnsTake();
+    if (box === 'composing') return composing !== null;
     if (box === 'edit') return editBoxOpen;
     return feedbackHome;
   }
@@ -2419,6 +2427,7 @@
    *  press on the block is the whole-section comment; a press on its `+` is
    *  a comment at that exact line. */
   function openComposer(row: DocRow, line: number, target: 'block' | 'line'): void {
+    clearComposerState();
     const same =
       composing?.row === row.line && composing.line === line && composing.target === target;
     const remounts = composing === null || composing.row !== row.line;
@@ -2455,8 +2464,8 @@
     revealPending = false;
     // A failed composer take's line goes with its closed box unless a
     // submitted take is still on its way back to bring the box reopen.
+    clearComposerState();
     if (!takeToLand()) {
-      if (noticeIn === 'composing') noticeIn = null;
       if (lineIn === 'composing') {
         dictateLine = null;
         lineIn = null;
@@ -2794,6 +2803,7 @@
       closeComposer();
       return;
     }
+    clearComposerState();
     selection = null;
     selectedOrdinal = target.ordinal;
     composing = { row: target.ordinal, line: target.ordinal, target: 'block' };
@@ -2855,6 +2865,7 @@
     composingHtml = null;
     composingAnchor = null;
     commentText = '';
+    clearComposerState();
     // Only the composer's own settings panel went with the box; an edit box's
     // panel is still its box's.
     if (!pressedEdit && !pressedFeedback) dictate.panel = false;
@@ -3018,6 +3029,7 @@
       dictate.panel = false;
       selectedOrdinal = null;
       revealPending = false;
+      clearComposerState();
     }
     const wasOpen = panelOpen;
     cardHoverOrdinal = null;
@@ -3085,6 +3097,7 @@
     focusComposerPending = false;
     composerFieldFocused = false;
     commentText = '';
+    clearComposerState();
     // Only the composer's own settings panel went with the box; an edit box's
     // panel is still its box's.
     if (!pressedEdit && !pressedFeedback) dictate.panel = false;

@@ -5506,6 +5506,175 @@ describe("the block's own take", () => {
     ).toContain(TRUNCATED);
   });
 
+  /** **A composer's landed warning stays with its box while another box's
+   *  take runs.** The warning belongs to the composer that received it, not
+   *  to the take binding the next press overwrites. */
+  it('keeps a composer landed warning while another box take runs', async () => {
+    drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    push(
+      dictateSeat({
+        ...DICTATE_IDLE,
+        notice: {
+          kind: 'landed',
+          text: 'the comment words',
+          truncated: true,
+          generation: 3,
+        },
+      }),
+    );
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value ?? '',
+          'the truncated composer take lands in the box',
+        ).toBe('the comment words');
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline.warn')?.textContent,
+      'precondition: the truncated warning draws in the composer',
+    ).toContain(TRUNCATED);
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.doc-bottom .mic')?.getAttribute('aria-label'),
+          'the composer take has ended',
+        ).toBe('dictate');
+      },
+      { timeout: 2000 },
+    );
+
+    let release: (value: OpenedMic) => void = () => {};
+    const opened = new Promise<OpenedMic>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(Microphone, 'open').mockReturnValue(opened);
+    const bottomMic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (bottomMic === null) throw new Error('the deep-link feedback box drew no mic');
+    bottomMic.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline.warn')?.textContent,
+      'the composer warning stays while the other box opens its mic',
+    ).toContain(TRUNCATED);
+    expect(
+      document.querySelector('.doc-bottom .hf-line')?.textContent ?? '',
+      'the other box draws none of the composer warning',
+    ).not.toContain(TRUNCATED);
+
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    flushSync();
+    release({
+      onFrame: null,
+      resolved: undefined,
+      flush: () => null,
+      flushWorklet: () => undefined,
+      stop: () => undefined,
+    } as unknown as OpenedMic);
+    await Promise.resolve();
+    await Promise.resolve();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline.warn')?.textContent,
+      'the composer warning survives the cancelled other take',
+    ).toContain(TRUNCATED);
+
+    cancelComposer();
+    expect(document.querySelector('.doc-compose'), 'precondition: the composer closed').toBeNull();
+    expect(
+      document.querySelector('.doc-bottom .hf-line')?.textContent ?? '',
+      'the closed composer takes its warning with it',
+    ).not.toContain(TRUNCATED);
+  });
+
+  /** **A moved composer takes no stale landed warning with it.** Another
+   *  box's failed press leaves the compose binding free, and moving to
+   *  another block starts a fresh box without the old box's warning. */
+  it('does not show a moved composer the old landed warning', async () => {
+    drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    push(
+      dictateSeat({
+        ...DICTATE_IDLE,
+        notice: {
+          kind: 'landed',
+          text: 'the comment words',
+          truncated: true,
+          generation: 3,
+        },
+      }),
+    );
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value ?? '',
+          'the truncated composer take lands in the box',
+        ).toBe('the comment words');
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline.warn')?.textContent,
+      'precondition: the truncated warning draws in the composer',
+    ).toContain(TRUNCATED);
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.doc-bottom .mic')?.getAttribute('aria-label'),
+          'the composer take has ended',
+        ).toBe('dictate');
+      },
+      { timeout: 2000 },
+    );
+
+    const openSpy = vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    const bottomMic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (bottomMic === null) throw new Error('the deep-link feedback box drew no mic');
+    bottomMic.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.doc-bottom .hf-line')?.textContent,
+        'the failed feedback press draws its line',
+      ).toContain('the mic is gone');
+    });
+
+    blockTarget('hi').click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: the composer moved to another block',
+    ).not.toBeNull();
+    openSpy.mockResolvedValue({
+      onFrame: null,
+      resolved: undefined,
+      flush: () => null,
+      flushWorklet: () => undefined,
+      stop: () => undefined,
+    } as unknown as OpenedMic);
+    composeMic().click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline')?.textContent ?? '',
+      'the moved composer draws none of the old warning',
+    ).not.toContain(TRUNCATED);
+  });
+
   /** **Deleting the draft whose edit box is open clears the box's state.**
    *  The unmounted editor leaves no stale edit binding hiding the feedback
    *  box's landed warning. */
