@@ -6560,6 +6560,40 @@ mod tests {
             Some("a9"),
             "a moved mtime misses the memo and reads the call row fresh",
         );
+
+        // **The memo is bounded to DISPATCH_CALL_ROW_CACHE entries.** More
+        // than 64 distinct path/dispatch keys evict the oldest, so a later
+        // read for it scans the changed file rather than answering stale.
+        dispatch_call_row_cache().lock().expect("the memo").clear();
+        let current = fs::metadata(&transcript).unwrap();
+        let current_modified = current.modified().unwrap();
+        let oldest = dispatch_call_row(&transcript, "s-bound", "toolu_dispatch")
+            .expect("the call row is found");
+        assert_eq!(served_uuid(&oldest), Some("a9"), "precondition: the oldest key is cached");
+        for at in 0..DISPATCH_CALL_ROW_CACHE {
+            let _ = dispatch_call_row(&transcript, "s-bound", &format!("absent-{at}"));
+        }
+        assert!(
+            dispatch_call_row_cache().lock().expect("the memo").len() <= DISPATCH_CALL_ROW_CACHE,
+            "the memo holds at most DISPATCH_CALL_ROW_CACHE entries",
+        );
+        let swapped =
+            fs::read_to_string(&transcript).unwrap().replace("\"uuid\":\"a9\"", "\"uuid\":\"a8\"");
+        assert_eq!(
+            swapped.len(),
+            usize::try_from(current.len()).expect("the length fits"),
+            "precondition: same length",
+        );
+        fs::write(&transcript, &swapped).unwrap();
+        let handle = fs::OpenOptions::new().write(true).open(&transcript).unwrap();
+        handle.set_modified(current_modified).unwrap();
+        let missed = dispatch_call_row(&transcript, "s-bound", "toolu_dispatch")
+            .expect("the call row is found again");
+        assert_eq!(
+            served_uuid(&missed),
+            Some("a8"),
+            "the oldest key of more than 64 distinct keys misses the bounded memo",
+        );
     }
 
     /// **A cursor is minted only from a grammar-valid uuid**, so a
