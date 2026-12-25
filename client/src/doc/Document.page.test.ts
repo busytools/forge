@@ -17767,6 +17767,127 @@ describe('the HTML and SVG document viewer', () => {
     ).toBeNull();
   });
 
+  it('clears a sheet draft edit when another target refilters the sheet cards', () => {
+    const model = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    const support = anchorFor('support', 'Support is extra.', 'Pricing · p');
+    addDraft(docScope(HTML_PATH), {
+      id: 'draft-refilter-edit',
+      line: 2,
+      text: 'a sheet draft',
+      context: [model.quote],
+      html: model,
+    });
+    mountHtml(TWO_BLOCK_HTML, {
+      threads: [htmlThread('t-refilter-other', support, { line: 4 })],
+    });
+    const control = commentsControl();
+    expect(control?.textContent?.trim(), 'the bar counts both comments').toBe('2 comments');
+    control?.click();
+    flushSync();
+    expect(
+      document.querySelectorAll('.doc-html-panel .doc-html-card'),
+      'precondition: the sheet lists both cards',
+    ).toHaveLength(2);
+    const edit = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-html-panel .doc-draft .rv-a'),
+    ].find((button) => button.textContent?.trim() === 'edit');
+    if (edit === undefined) throw new Error('the draft sheet card drew no edit act');
+    edit.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel .doc-editbox'),
+      'precondition: the draft edit box is open in the sheet',
+    ).not.toBeNull();
+
+    document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="4"]')?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel .doc-editbox'),
+      'precondition: the sheet refiltered onto the other target and unmounted the draft edit',
+    ).toBeNull();
+    document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'precondition: the sheet closed').toBeNull();
+    commentsControl()?.click();
+    flushSync();
+    expect(
+      document.querySelectorAll('.doc-html-panel .doc-html-card'),
+      'precondition: the reopened sheet lists both cards again',
+    ).toHaveLength(2);
+    expect(
+      document.querySelector('.doc-html-panel .doc-editbox'),
+      'the refilter cleared the draft edit state rather than hiding it',
+    ).toBeNull();
+  });
+
+  it('clears a collapsed-rail draft edit box and cancels its live take', async () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    addDraft(docScope(HTML_PATH), {
+      id: 'draft-rail-collapse',
+      line: 2,
+      text: 'a rail draft',
+      context: [anchor.quote],
+      html: anchor,
+    });
+    const page = mountHtml(SAMPLE_HTML, { dictation: true, wide: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-track'),
+      'precondition: the wide rail draws before the collapse',
+    ).not.toBeNull();
+    const edit = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-html-track .doc-html-card .rv-a'),
+    ].find((button) => button.textContent?.trim() === 'edit');
+    if (edit === undefined) throw new Error('the rail draft card drew no edit act');
+    edit.click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-track .doc-editbox .rv-txarea',
+    );
+    if (box === null) throw new Error('the rail draft editor did not open');
+    box.value = 'words typed in the rail';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-track .doc-editbox .mic');
+    if (mic === null) throw new Error('the rail draft editor drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.doc-html-track .doc-editbox .takeline'),
+          'precondition: the draft edit take is running in the rail',
+        ).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+
+    commentsControl()?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-track'),
+      'precondition: the bar control collapsed the rail',
+    ).toBeNull();
+    expect(
+      document.querySelector('.doc-editbox'),
+      'no draft edit box is drawn after the rail collapses',
+    ).toBeNull();
+    expect(page.sent, 'the collapse cancelled the live draft edit take').toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+
+    commentsControl()?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-track'),
+      'precondition: the rail reopened after the collapse',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-html-track .doc-editbox'),
+      'the collapsed draft edit state was cleared, not hidden',
+    ).toBeNull();
+  });
+
   it('clears a collapsed-rail narrow sheet edit and cancels its live take when the layout widens', async () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     const page = mountHtml(SAMPLE_HTML, {
@@ -17853,7 +17974,7 @@ describe('the HTML and SVG document viewer', () => {
     ).toBeNull();
   });
 
-  it('keeps a narrow sheet edit box and its words when the layout widens with the rail open', () => {
+  it('keeps a narrow sheet edit box and its words when the layout widens with the rail open', async () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     const page = mountHtml(SAMPLE_HTML, {
       threads: [htmlThread('t-open-flip', anchor, { line: 2 })],
@@ -17885,6 +18006,19 @@ describe('the HTML and SVG document viewer', () => {
     box.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
 
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-panel .rv-turnedit .mic');
+    if (mic === null) throw new Error('the sheet edit box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.doc-html-panel .rv-turnedit .takeline'),
+          'precondition: the edit take is running in the sheet',
+        ).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+
     Object.defineProperty(window, 'innerWidth', {
       configurable: true,
       writable: true,
@@ -17894,12 +18028,39 @@ describe('the HTML and SVG document viewer', () => {
     flushSync();
     expect(document.querySelector('.doc-html-panel'), 'the narrow sheet closed').toBeNull();
     expect(
-      document.querySelector<HTMLTextAreaElement>('.doc-html-track .rv-turnedit .rv-txarea')?.value,
-      'the rail draws the edit box with its typed words',
-    ).toBe('words kept across the flip');
+      document.querySelector('.doc-html-track .rv-turnedit'),
+      'the rail draws the edit box across the flip',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-html-track .rv-turnedit .takeline'),
+      'the flip kept the edit take live in the rail',
+    ).not.toBeNull();
     expect(page.sent, 'the flip kept the edit take binding').not.toContainEqual({
       dictate_stop: { key: SLOT, submit: false },
     });
+
+    const abandon = document.querySelector<HTMLButtonElement>(
+      '.doc-html-track .rv-turnedit [aria-label="abandon the take"]',
+    );
+    if (abandon === null) throw new Error('the rail edit take drew no abandon act');
+    abandon.click();
+    flushSync();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-html-track .rv-turnedit .rv-txarea')?.value,
+      'the typed words survive the abandoned take',
+    ).toBe('words kept across the flip');
+    const cancel = [
+      ...document.querySelectorAll<HTMLButtonElement>(
+        '.doc-html-track .rv-turnedit .rv-acts button',
+      ),
+    ].find((button) => button.textContent?.trim() === 'cancel');
+    if (cancel === undefined) throw new Error('the rail edit box drew no cancel');
+    cancel.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-track .rv-turnedit'),
+      'the rail edit box closed cleanly',
+    ).toBeNull();
   });
 
   it('closes a placed draft edit when the narrow sheet closes', () => {
@@ -17936,6 +18097,60 @@ describe('the HTML and SVG document viewer', () => {
     expect(
       document.querySelector('.doc-html-panel .doc-editbox'),
       'the sheet close cleared the placed draft edit state',
+    ).toBeNull();
+  });
+
+  it('closes a thread edit box when a landed read drops the edited thread', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    const page = mountHtml(SAMPLE_HTML, {
+      threads: [htmlThread('t-reread-drop', anchor, { line: 2 })],
+      wide: true,
+    });
+    const edit = document.querySelector<HTMLButtonElement>('.doc-html-track .rv-edit');
+    if (edit === null) throw new Error('the rail thread card drew no edit act');
+    edit.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-track .rv-turnedit'),
+      'precondition: the thread edit box is open in the rail',
+    ).not.toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(SAMPLE_HTML),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-track'),
+      'precondition: the dropped thread emptied the rail',
+    ).toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(SAMPLE_HTML),
+      reviewable: true,
+      content_hash: '42',
+      threads: [htmlThread('t-reread-drop', anchor, { line: 2 })],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-track .doc-html-card'),
+      'precondition: the restored thread draws its rail card',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-html-track .rv-turnedit'),
+      'the landed read that dropped the thread cleared the edit state',
     ).toBeNull();
   });
 
