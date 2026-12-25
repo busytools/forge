@@ -1174,7 +1174,11 @@ describe('the dispatch row, mounted', () => {
         dispatch: 'toolu_task',
         before: 'u:c1',
       });
-      expect(button.disabled, 'the control is disabled while the page is in flight').toBe(true);
+      expect(button.disabled, 'the control is not natively disabled while in flight').toBe(false);
+      expect(
+        button.getAttribute('aria-disabled'),
+        'the control says it is busy without losing focusability',
+      ).toBe('true');
       expect(m.row().querySelector('[role="status"]')?.textContent, 'and says it is loading').toBe(
         'Loading earlier...',
       );
@@ -1328,6 +1332,16 @@ describe('the dispatch row, mounted', () => {
       flushSync();
       expect(m.stub.asks.dispatchPage.at(-1)?.before, 'the press asks for the earlier page').toBe(
         'u:c1',
+      );
+      expect(
+        document.activeElement,
+        'the control keeps keyboard focus while the page is in flight',
+      ).toBe(button);
+      const asked = m.stub.asks.dispatchPage.length;
+      button.click();
+      flushSync();
+      expect(m.stub.asks.dispatchPage.length, 'a second press while in flight asks nothing').toBe(
+        asked,
       );
     } finally {
       void unmount(m.app);

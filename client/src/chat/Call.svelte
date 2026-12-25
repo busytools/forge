@@ -722,8 +722,11 @@
           <button
             class="sg-older"
             type="button"
-            disabled={view.earlierInFlight}
-            onclick={() => dispatch?.earlier(call.id)}
+            aria-disabled={view.earlierInFlight || undefined}
+            onclick={() => {
+              if (view.earlierInFlight) return;
+              dispatch?.earlier(call.id);
+            }}
           >
             Load earlier
           </button>
@@ -1079,7 +1082,7 @@
   :global(.sg-older:hover) {
     color: var(--text);
   }
-  :global(.sg-older:disabled) {
+  :global(.sg-older[aria-disabled='true']) {
     color: var(--dim);
     cursor: default;
   }
