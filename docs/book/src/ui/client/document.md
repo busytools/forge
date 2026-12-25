@@ -589,8 +589,9 @@ budget or stopped on a repetition loop, or a segment failed after words
 landed); the block composer
 draws its line in its own `.doc-dictateline` and an edit take's in its
 `.rv-dictateline`, both below their acts; the opening line is the feedback
-boxes' only. A refused `done` filing draws its `.doc-said` sentence above
-the box instead.
+boxes' only and wins while that box's own microphone opens (a repeat take in
+the same box shows the opening line, not the standing warning). A refused
+`done` filing draws its `.doc-said` sentence above the box instead.
 When the take settles, the words are appended to the end of the box that began it, read
 off the seat's record. A dictation take whose comment box closed or moved
 before its words landed - a take the reader submitted, finished with the
@@ -875,8 +876,13 @@ row with no count, and done sends nothing.
   filing draws its `.doc-said` sentence above the box instead; the block
   composer and the edit box draw a take's line in their own `.doc-dictateline`
   and `.rv-dictateline` below their acts, and a line a take leaves is drawn
-  only in the box that began it, with a new take or a document change clearing
-  it.
+  only in the box that began it. A take's failed or refused line clears when
+  its box closes, when a new take starts, or when the ask or document it
+  belonged to resets (a parked deck's line stays with the deck across a
+  document change); a landed take's truncation warning stays in the box that
+  received the landing until a later take lands, that box closes, or the ask
+  or document resets (a parked deck keeps its warning across a document
+  change).
 - **Any other kind**: named as itself - `This is a .rs document; the viewer
   draws HTML, SVG, markdown, PDFs and text.` - and a name with no extension
   says `This document has no extension, and the viewer draws HTML, SVG,
