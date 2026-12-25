@@ -317,7 +317,11 @@ of its own.
   `parentAgentId`. **A nested sidecar's rows are placed directly after the
   row naming its dispatch**; a nested sidecar no loaded row names yet is
   unplaced until growth reaches its naming row. A body's read window doubles
-  from 1 MiB up to a maximum of 64 MiB.
+  from 1 MiB up to a maximum of 64 MiB. A body's frontier is the composed row
+  where its loaded rows meet its unread older rows, and a page never spans a
+  frontier; a page's top boundary is the row it stops before - its `before`
+  row, or the newest end on a first page; and a row is cursor-bearing when
+  its uuid fits the `u:<uuid>` cursor.
   A store entry that never recorded the call frame resolves it through the
   same call-frame read whose frame the sidecar path prepends - the main
   transcript's call row, else the parent chain's sidecar rows for a nested

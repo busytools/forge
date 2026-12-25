@@ -1730,7 +1730,11 @@ sidecar body is a body whose `.meta.json` `toolUseId` names the dispatch, or
 a descendant of one through `parentAgentId`. **A nested sidecar's rows are
 placed directly after the row naming its dispatch**; a nested sidecar no
 loaded row names yet is unplaced until growth reaches its naming row. A
-body's read window doubles from 1 MiB up to a maximum of 64 MiB. The page
+body's read window doubles from 1 MiB up to a maximum of 64 MiB. A body's
+frontier is the composed row where its loaded rows meet its unread older
+rows, and a page never spans a frontier; a page's top boundary is the row it
+stops before - its `before` row, or the newest end on a first page; and a row
+is cursor-bearing when its uuid fits the `u:<uuid>` cursor. The page
 carries the dispatch's own frames first - the `Task`/`Agent` call frame and the
 own task lifecycle frames the store kept - then the page slice of its parented
 frames; the own frames count against the page budget and sit outside the cursor
