@@ -3229,7 +3229,8 @@ fn dispatch_sidecar_rows_with_budget(
                 return Some(rows);
             }
             if start > 0 {
-                // **The cursor extension never steps below a frontier.**
+                // **The cursor extension never steps past a frontier into its
+                // unread older rows.**
                 if composition.frontiers.binary_search(&start).is_ok() {
                     break;
                 }
@@ -7881,10 +7882,11 @@ mod tests {
         );
     }
 
-    /// **The cursor extension never steps below a frontier.** The child's rows
-    /// carry uuids outside the cursor grammar, so the first page's default cut
-    /// names no cursor; the read grows the child across its frontier rather
-    /// than stepping the page's oldest row below it, serves the unread head
+    /// **The cursor extension never steps past a frontier into its unread
+    /// older rows.** The child's rows carry uuids outside the cursor grammar,
+    /// so the first page's default cut names no cursor; the read grows the
+    /// child across its frontier rather than stepping the page's oldest row
+    /// past the frontier into its unread older rows, serves the unread head
     /// with the naming row, and names that row as the cursor. The next page
     /// reaches the root's start. A budget spent on the first windows refuses
     /// the read rather than serving the cut page without a cursor.
