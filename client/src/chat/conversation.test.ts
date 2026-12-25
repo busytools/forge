@@ -799,7 +799,7 @@ function evictedReturn(
   const store = () => ({
     snapshot: () => pushedData,
     dropped: () => 0,
-    compacted: () => options.compacted ?? false,
+    compacted: () => options.compacted ?? true,
     updates: () => options.tail ?? [],
     state: () => ({ kind: 'ready' as const }),
   });
@@ -9607,7 +9607,10 @@ describe('the conversation the chat draws', () => {
     ];
 
     for (const [name, tail, running] of EVICTED_RETURN_VARIANTS) {
-      const { server, chat, stop } = evictedReturn([handoffBriefTurn()], { tail });
+      const { server, chat, stop } = evictedReturn([handoffBriefTurn()], {
+        tail,
+        compacted: false,
+      });
       // Hidden so the newest landing arms no walk of its own over the seeded
       // turn and the test drives every older ask.
       chat.leaving();
@@ -9793,7 +9796,10 @@ describe('the conversation the chat draws', () => {
 
   it('the evicted return clears an empty newest tail onto the floor and keeps the brief first', () => {
     for (const [name, tail, running] of EVICTED_RETURN_VARIANTS) {
-      const { server, chat, stop } = evictedReturn([handoffBriefTurn()], { tail });
+      const { server, chat, stop } = evictedReturn([handoffBriefTurn()], {
+        tail,
+        compacted: false,
+      });
       expect(server.more(), `${name}: the seed's newest ask`).toEqual([
         { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
       ]);
