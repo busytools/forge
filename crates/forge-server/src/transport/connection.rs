@@ -11275,7 +11275,10 @@ fn served_frame_uuid(frame: &serde_json::Value) -> Option<&str> {
 }
 
 /// The uuid a stored frame carries on the wire, when it carries a non-empty
-/// one. Matches [`served_frame_uuid`] for the frame's serialised shape; the
+/// one. Matches [`served_frame_uuid`] for every variant's serialised shape:
+/// a typed `uuid` field where the variant models one, the payload's `uuid`
+/// on a generic system or unknown frame, and the flattened extras' `uuid` on
+/// an `Error` frame, where the wire's top-level `uuid` serialises from. The
 /// store keeps [`forge_primitives::Message`]s, so a cursor's frame is found
 /// through this.
 fn stored_frame_uuid(message: &forge_primitives::Message) -> Option<&str> {
@@ -11307,7 +11310,7 @@ fn stored_frame_uuid(message: &forge_primitives::Message) -> Option<&str> {
         | Frame::StreamEvent { uuid, .. } => Some(uuid.as_str()),
         Frame::System { data, .. } => data.get("uuid").and_then(serde_json::Value::as_str),
         Frame::Unknown { raw, .. } => raw.get("uuid").and_then(serde_json::Value::as_str),
-        Frame::Error { .. } => None,
+        Frame::Error { extras, .. } => extras.get("uuid").and_then(serde_json::Value::as_str),
     };
     uuid.filter(|id| !id.is_empty())
 }
@@ -35983,6 +35986,359 @@ mod tests {
             None,
             "64 is the ceiling"
         );
+    }
+
+    /// **Stored and served uuids agree for every message variant.** A cursor
+    /// minted from a store frame must resolve the same frame's served
+    /// top-level `uuid`, whatever the variant models its identity through.
+    #[test]
+    fn stored_and_served_frame_uuids_agree_for_every_message_variant() {
+        fn variant_name(message: &forge_primitives::Message) -> &'static str {
+            use forge_primitives::Message as Frame;
+            match message {
+                Frame::Assistant { .. } => "assistant",
+                Frame::User { .. } => "user",
+                Frame::System { .. } => "system",
+                Frame::TaskStarted { .. } => "task_started",
+                Frame::TaskUpdated { .. } => "task_updated",
+                Frame::TaskProgress { .. } => "task_progress",
+                Frame::TaskNotification { .. } => "task_notification",
+                Frame::ToolProgress { .. } => "tool_progress",
+                Frame::ThinkingTokens { .. } => "thinking_tokens",
+                Frame::TurnDuration { .. } => "turn_duration",
+                Frame::StopHookSummary { .. } => "stop_hook_summary",
+                Frame::BackgroundTasksChanged { .. } => "background_tasks_changed",
+                Frame::CommandsChanged { .. } => "commands_changed",
+                Frame::HookStarted { .. } => "hook_started",
+                Frame::HookResponse { .. } => "hook_response",
+                Frame::HookProgress { .. } => "hook_progress",
+                Frame::Notification { .. } => "notification",
+                Frame::PermissionDenied { .. } => "permission_denied",
+                Frame::CompactBoundary { .. } => "compact_boundary",
+                Frame::VcsStateChanged { .. } => "vcs_state_changed",
+                Frame::CodeChangePublished { .. } => "code_change_published",
+                Frame::RateLimitEvent { .. } => "rate_limit_event",
+                Frame::CommandLifecycle { .. } => "command_lifecycle",
+                Frame::Result { .. } => "result",
+                Frame::StreamEvent { .. } => "stream_event",
+                Frame::Error { .. } => "error",
+                Frame::Unknown { .. } => "unknown",
+            }
+        }
+        let cases: Vec<(&str, serde_json::Value)> = vec![
+            (
+                "assistant",
+                json!({
+                    "type": "assistant",
+                    "message": {"id": "m", "role": "assistant", "model": "claude-opus-5", "content": []},
+                    "session_id": "s",
+                    "uuid": "u-assistant",
+                }),
+            ),
+            (
+                "user",
+                json!({
+                    "type": "user",
+                    "message": {"role": "user", "content": []},
+                    "session_id": "s",
+                    "uuid": "u-user",
+                }),
+            ),
+            (
+                "system",
+                json!({
+                    "type": "system",
+                    "subtype": "informational",
+                    "content": "x",
+                    "session_id": "s",
+                    "uuid": "u-system",
+                }),
+            ),
+            (
+                "task_started",
+                json!({
+                    "type": "system",
+                    "subtype": "task_started",
+                    "task_id": "t",
+                    "description": "d",
+                    "uuid": "u-task-started",
+                    "session_id": "s",
+                }),
+            ),
+            (
+                "task_updated",
+                json!({
+                    "type": "system",
+                    "subtype": "task_updated",
+                    "task_id": "t",
+                    "uuid": "u-task-updated",
+                    "session_id": "s",
+                }),
+            ),
+            (
+                "task_progress",
+                json!({
+                    "type": "system",
+                    "subtype": "task_progress",
+                    "task_id": "t",
+                    "description": "d",
+                    "usage": {"total_tokens": 1, "tool_uses": 1, "duration_ms": 1},
+                    "uuid": "u-task-progress",
+                    "session_id": "s",
+                }),
+            ),
+            (
+                "task_notification",
+                json!({
+                    "type": "system",
+                    "subtype": "task_notification",
+                    "task_id": "t",
+                    "status": "completed",
+                    "output_file": "/tmp/o",
+                    "summary": "s",
+                    "uuid": "u-task-notification",
+                    "session_id": "s",
+                }),
+            ),
+            (
+                "tool_progress",
+                json!({
+                    "type": "tool_progress",
+                    "tool_use_id": "tu-heartbeat-0",
+                    "tool_name": "Bash",
+                    "elapsed_time_seconds": 1.0,
+                    "uuid": "u-tool-progress",
+                    "session_id": "s",
+                }),
+            ),
+            (
+                "thinking_tokens",
+                json!({
+                    "type": "system",
+                    "subtype": "thinking_tokens",
+                    "estimated_tokens": 1,
+                    "estimated_tokens_delta": 1,
+                    "uuid": "u-thinking-tokens",
+                    "session_id": "s",
+                }),
+            ),
+            (
+                "turn_duration",
+                json!({
+                    "type": "system",
+                    "subtype": "turn_duration",
+                    "durationMs": 1,
+                    "uuid": "u-turn-duration",
+                    "session_id": "s",
+                }),
+            ),
+            (
+                "stop_hook_summary",
+                json!({
+                    "type": "system",
+                    "subtype": "stop_hook_summary",
+                    "hookCount": 0,
+                    "hookInfos": [],
+                    "hookErrors": [],
+                    "hasOutput": false,
+                    "level": "suggestion",
+                    "preventedContinuation": false,
+                    "uuid": "u-stop-hook-summary",
+                    "session_id": "s",
+                }),
+            ),
+            (
+                "background_tasks_changed",
+                json!({
+                    "type": "system",
+                    "subtype": "background_tasks_changed",
+                    "tasks": [],
+                    "uuid": "u-background-tasks-changed",
+                    "session_id": "s",
+                }),
+            ),
+            (
+                "commands_changed",
+                json!({
+                    "type": "system",
+                    "subtype": "commands_changed",
+                    "commands": [],
+                    "uuid": "u-commands-changed",
+                    "session_id": "s",
+                }),
+            ),
+            (
+                "hook_started",
+                json!({
+                    "type": "system",
+                    "subtype": "hook_started",
+                    "hook_id": "h",
+                    "hook_name": "n",
+                    "hook_event": "e",
+                    "uuid": "u-hook-started",
+                    "session_id": "s",
+                }),
+            ),
+            (
+                "hook_response",
+                json!({
+                    "type": "system",
+                    "subtype": "hook_response",
+                    "hook_id": "h",
+                    "hook_name": "n",
+                    "hook_event": "e",
+                    "outcome": "success",
+                    "output": "o",
+                    "stdout": "o",
+                    "stderr": "",
+                    "uuid": "u-hook-response",
+                    "session_id": "s",
+                }),
+            ),
+            (
+                "hook_progress",
+                json!({
+                    "type": "system",
+                    "subtype": "hook_progress",
+                    "hook_id": "h",
+                    "hook_name": "n",
+                    "hook_event": "e",
+                    "stdout": "",
+                    "stderr": "",
+                    "output": "",
+                    "uuid": "u-hook-progress",
+                    "session_id": "s",
+                }),
+            ),
+            (
+                "notification",
+                json!({
+                    "type": "system",
+                    "subtype": "notification",
+                    "key": "k",
+                    "text": "t",
+                    "priority": "immediate",
+                    "uuid": "u-notification",
+                    "session_id": "s",
+                }),
+            ),
+            (
+                "permission_denied",
+                json!({
+                    "type": "system",
+                    "subtype": "permission_denied",
+                    "tool_name": "Bash",
+                    "tool_use_id": "tu",
+                    "message": "no",
+                    "uuid": "u-permission-denied",
+                    "session_id": "s",
+                }),
+            ),
+            (
+                "compact_boundary",
+                json!({
+                    "type": "system",
+                    "subtype": "compact_boundary",
+                    "compact_metadata": {"trigger": "manual", "pre_tokens": 1},
+                    "uuid": "u-compact-boundary",
+                    "session_id": "s",
+                }),
+            ),
+            (
+                "vcs_state_changed",
+                json!({
+                    "type": "system",
+                    "subtype": "vcs_state_changed",
+                    "kind": "commit",
+                    "cwd": "/tmp",
+                    "uuid": "u-vcs-state-changed",
+                    "session_id": "s",
+                }),
+            ),
+            (
+                "code_change_published",
+                json!({
+                    "type": "system",
+                    "subtype": "code_change_published",
+                    "provider": "github",
+                    "url": "https://example.test/1",
+                    "repo": "owner/repo",
+                    "identifier": "1",
+                    "uuid": "u-code-change-published",
+                    "session_id": "s",
+                }),
+            ),
+            (
+                "rate_limit_event",
+                json!({
+                    "type": "rate_limit_event",
+                    "rate_limit_info": {"status": "allowed"},
+                    "uuid": "u-rate-limit-event",
+                    "session_id": "s",
+                }),
+            ),
+            (
+                "command_lifecycle",
+                json!({
+                    "type": "command_lifecycle",
+                    "command_uuid": "c",
+                    "state": "queued",
+                    "uuid": "u-command-lifecycle",
+                    "session_id": "s",
+                }),
+            ),
+            (
+                "result",
+                json!({
+                    "type": "result",
+                    "subtype": "success",
+                    "session_id": "s",
+                    "is_error": false,
+                    "num_turns": 1,
+                    "duration_ms": 1,
+                    "duration_api_ms": 1,
+                    "uuid": "u-result",
+                }),
+            ),
+            (
+                "stream_event",
+                json!({
+                    "type": "stream_event",
+                    "uuid": "u-stream-event",
+                    "session_id": "s",
+                    "event": {"type": "message_start"},
+                }),
+            ),
+            ("error", json!({"type": "error", "error": "boom", "uuid": "u-error"})),
+        ];
+        let mut seen = Vec::new();
+        for (name, raw) in cases {
+            let message: forge_primitives::Message = serde_json::from_value(raw)
+                .unwrap_or_else(|error| panic!("{name}: decode failed: {error}"));
+            assert_eq!(variant_name(&message), name, "the fixture decodes as its named variant");
+            let served = serde_json::to_value(&message).expect("the message serialises");
+            assert_eq!(
+                stored_frame_uuid(&message),
+                served_frame_uuid(&served),
+                "{name}: stored and served uuid agree: {served}",
+            );
+            assert!(stored_frame_uuid(&message).is_some(), "{name}: carries its fixture uuid");
+            seen.push(name);
+        }
+        let unknown = forge_primitives::Message::Unknown {
+            type_str: "future".to_owned(),
+            raw: json!({"type": "future", "uuid": "u-unknown"}),
+        };
+        let served = serde_json::to_value(&unknown).expect("the unknown message serialises");
+        assert_eq!(
+            stored_frame_uuid(&unknown),
+            served_frame_uuid(&served),
+            "unknown: stored and served uuid agree",
+        );
+        assert_eq!(stored_frame_uuid(&unknown), Some("u-unknown"));
+        seen.push("unknown");
+        seen.sort_unstable();
+        assert_eq!(seen.len(), 27, "every Message variant is covered: {seen:?}");
     }
 
     /// **The dispatch page step-back keeps a result with its call, and a
