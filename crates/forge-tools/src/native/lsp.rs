@@ -1078,15 +1078,10 @@ fn display_optional_uri(uri: Option<&str>, cwd: Option<&Path>) -> String {
     }
 }
 
-/// JavaScript `String(number)`: integer values print as digits, floats via
-/// ECMAScript Number::toString (`1.0` prints `1`).
+/// JavaScript `String(number)`: JSC parses every JSON number as an `f64`, so
+/// integers past 2^53-1 round and print via ECMAScript Number::toString
+/// (`1.0` prints `1`).
 fn js_number_text(number: &serde_json::Number) -> String {
-    if let Some(integer) = number.as_i64() {
-        return integer.to_string();
-    }
-    if let Some(unsigned) = number.as_u64() {
-        return unsigned.to_string();
-    }
     number.as_f64().map_or_else(|| number.to_string(), js_float_string)
 }
 
@@ -1121,22 +1116,14 @@ fn js_interpolate(value: &Value, key: &str) -> String {
 /// JavaScript `value + 1` rendered as a string, for the reference's
 /// `line + 1`/`character + 1` positions: a missing numeric is `undefined + 1`
 /// = `NaN`; strings concatenate `1`, null becomes `1`, booleans numeric, and
-/// objects/arrays stringify before concatenating. Integer values keep the
-/// port's saturating bounds so extreme server positions cannot overflow.
+/// objects/arrays stringify before concatenating. JSON numbers are `f64` in
+/// JavaScript, so `+ 1` is a double addition that rounds at the safe range.
 fn js_add_one(value: Option<&Value>) -> String {
     match value {
         None => "NaN".to_owned(),
         Some(Value::Null | Value::Bool(false)) => "1".to_owned(),
         Some(Value::Bool(true)) => "2".to_owned(),
-        Some(Value::Number(number)) => {
-            if let Some(integer) = number.as_i64() {
-                integer.saturating_add(1).to_string()
-            } else if let Some(unsigned) = number.as_u64() {
-                unsigned.saturating_add(1).to_string()
-            } else {
-                js_float_string(number.as_f64().unwrap_or(f64::NAN) + 1.0)
-            }
-        }
+        Some(Value::Number(number)) => js_float_string(number.as_f64().unwrap_or(f64::NAN) + 1.0),
         Some(Value::String(text)) => format!("{text}1"),
         Some(other) => format!("{}1", js_value_text(other)),
     }
@@ -4846,10 +4833,11 @@ mod tests {
         stop_and_reap(&server);
     }
 
-    /// A model-supplied extreme position saturates on both sides: `i64::MIN`
-    /// minus one and `i64::MAX` plus one overflowed in debug builds.
+    /// A model-supplied extreme position clamps at the request edge (`i64::MIN`
+    /// minus one and `i64::MAX` plus one previously overflowed in debug
+    /// builds), and an extreme server range renders the rounded f64 value.
     #[test]
-    fn extreme_positions_saturate_instead_of_overflowing() {
+    fn extreme_positions_round_through_double_without_overflowing() {
         let (_, params) =
             request_for("hover", "file:///x", &json!({"line": i64::MIN, "character": i64::MAX}))
                 .expect("a request");
@@ -4860,14 +4848,14 @@ mod tests {
             "range": {"start": {"line": i64::MAX, "character": i64::MAX}},
         });
         let label = location_label(&location, None).expect("valid location");
-        assert!(label.ends_with(":9223372036854775807:9223372036854775807"), "{label}");
+        assert!(label.ends_with(":9223372036854776000:9223372036854776000"), "{label}");
     }
 
-    /// Every formatter that adds one to a server-supplied position saturates:
-    /// an extreme range must render the saturated number, not panic in a
-    /// debug build's unchecked add.
+    /// Every formatter that adds one to a server-supplied position routes the
+    /// number through `f64` like JSC: an extreme range renders the rounded
+    /// double value and never panics in an unchecked add.
     #[test]
-    fn reference_lines_saturate_at_both_ends() {
+    fn reference_lines_round_extreme_positions_at_both_ends() {
         let cwd = Path::new("/work");
         let references = json!([
             {"uri": "file:///work/a.rs", "range": {"start": {"line": i64::MAX, "character": i64::MAX}}},
@@ -4875,32 +4863,32 @@ mod tests {
         ]);
         assert_eq!(
             format_references(Some(&references), Some(cwd)).expect("valid formatting"),
-            "Found 2 references across 1 files:\n\na.rs:\n  Line 9223372036854775807:9223372036854775807\n  Line -9223372036854775807:-9223372036854775807"
+            "Found 2 references across 1 files:\n\na.rs:\n  Line 9223372036854776000:9223372036854776000\n  Line -9223372036854776000:-9223372036854776000"
         );
     }
 
     #[test]
-    fn hover_positions_saturate_at_both_ends() {
+    fn hover_positions_round_extreme_positions_at_both_ends() {
         let cwd = Path::new("/work");
         let at = |line: i64, character: i64| json!({"contents": "x", "range": {"start": {"line": line, "character": character}}});
         assert_eq!(
             format_hover(Some(&at(i64::MAX, i64::MAX)), Some(cwd))
                 .expect("valid formatting")
                 .expect("hover text"),
-            "Hover info at 9223372036854775807:9223372036854775807:\n\nx"
+            "Hover info at 9223372036854776000:9223372036854776000:\n\nx"
         );
         assert_eq!(
             format_hover(Some(&at(i64::MIN, i64::MIN)), Some(cwd))
                 .expect("valid formatting")
                 .expect("hover text"),
-            "Hover info at -9223372036854775807:-9223372036854775807:\n\nx"
+            "Hover info at -9223372036854776000:-9223372036854776000:\n\nx"
         );
     }
 
     #[test]
-    fn document_symbol_lines_saturate_at_both_ends() {
+    fn document_symbol_lines_round_extreme_positions_at_both_ends() {
         let cwd = Path::new("/work");
-        for (line, shown) in [(i64::MAX, "9223372036854775807"), (i64::MIN, "-9223372036854775807")]
+        for (line, shown) in [(i64::MAX, "9223372036854776000"), (i64::MIN, "-9223372036854776000")]
         {
             let tree = json!([
                 {"name": "run", "kind": 12, "range": {"start": {"line": line}}}
@@ -4913,9 +4901,9 @@ mod tests {
     }
 
     #[test]
-    fn workspace_symbol_lines_saturate_at_both_ends() {
+    fn workspace_symbol_lines_round_extreme_positions_at_both_ends() {
         let cwd = Path::new("/work");
-        for (line, shown) in [(i64::MAX, "9223372036854775807"), (i64::MIN, "-9223372036854775807")]
+        for (line, shown) in [(i64::MAX, "9223372036854776000"), (i64::MIN, "-9223372036854776000")]
         {
             let symbols = json!([
                 {"name": "run", "kind": 12, "location": {"uri": "file:///work/a.rs", "range": {"start": {"line": line}}}}
@@ -4928,9 +4916,9 @@ mod tests {
     }
 
     #[test]
-    fn call_hierarchy_labels_saturate_at_both_ends() {
+    fn call_hierarchy_labels_round_extreme_positions_at_both_ends() {
         let cwd = Path::new("/work");
-        for (line, shown) in [(i64::MAX, "9223372036854775807"), (i64::MIN, "-9223372036854775807")]
+        for (line, shown) in [(i64::MAX, "9223372036854776000"), (i64::MIN, "-9223372036854776000")]
         {
             let item = json!({
                 "name": "run",
@@ -4946,10 +4934,10 @@ mod tests {
     }
 
     #[test]
-    fn call_hierarchy_ranges_saturate_at_both_ends() {
+    fn call_hierarchy_ranges_round_extreme_positions_at_both_ends() {
         for (line, character, shown) in [
-            (i64::MAX, i64::MAX, "9223372036854775807:9223372036854775807"),
-            (i64::MIN, i64::MIN, "-9223372036854775807:-9223372036854775807"),
+            (i64::MAX, i64::MAX, "9223372036854776000:9223372036854776000"),
+            (i64::MIN, i64::MIN, "-9223372036854776000:-9223372036854776000"),
         ] {
             let item = json!({
                 "fromRanges": [{"start": {"line": line, "character": character}}]
@@ -4959,15 +4947,15 @@ mod tests {
     }
 
     #[test]
-    fn incoming_call_lines_saturate_at_both_ends() {
+    fn incoming_call_lines_round_extreme_positions_at_both_ends() {
         let cwd = Path::new("/work");
         for (line, character, line_at, places) in [
-            (i64::MAX, i64::MAX, "9223372036854775807", "9223372036854775807:9223372036854775807"),
+            (i64::MAX, i64::MAX, "9223372036854776000", "9223372036854776000:9223372036854776000"),
             (
                 i64::MIN,
                 i64::MIN,
-                "-9223372036854775807",
-                "-9223372036854775807:-9223372036854775807",
+                "-9223372036854776000",
+                "-9223372036854776000:-9223372036854776000",
             ),
         ] {
             let calls = json!([{
@@ -4989,15 +4977,15 @@ mod tests {
     }
 
     #[test]
-    fn outgoing_call_lines_saturate_at_both_ends() {
+    fn outgoing_call_lines_round_extreme_positions_at_both_ends() {
         let cwd = Path::new("/work");
         for (line, character, line_at, places) in [
-            (i64::MAX, i64::MAX, "9223372036854775807", "9223372036854775807:9223372036854775807"),
+            (i64::MAX, i64::MAX, "9223372036854776000", "9223372036854776000:9223372036854776000"),
             (
                 i64::MIN,
                 i64::MIN,
-                "-9223372036854775807",
-                "-9223372036854775807:-9223372036854775807",
+                "-9223372036854776000",
+                "-9223372036854776000:-9223372036854776000",
             ),
         ] {
             let calls = json!([{
@@ -8021,6 +8009,35 @@ process.stdin.on("data", (chunk) => {
         .expect("valid formatting")
         .expect("hover text");
         assert_eq!(hover_array, "a\n\n1\n\nc");
+        // JSC parses every JSON number as an f64, so digits past 2^53-1 round
+        // and `line + 1` is a double addition that can round back.
+        let large_name = format_document_symbols(
+            Some(&json!([{
+                "name": 9_007_199_254_740_993_i64,
+                "kind": 12,
+                "range": {"start": {"line": 0, "character": 0}},
+            }])),
+            Some(cwd),
+        )
+        .expect("valid formatting");
+        assert_eq!(large_name, "Document symbols:\n9007199254740992 (Function) - Line 1");
+        let large_position = format_hover(
+            Some(&json!({
+                "contents": "x",
+                "range": {"start": {"line": 9_007_199_254_740_992_i64, "character": 0}},
+            })),
+            Some(cwd),
+        )
+        .expect("valid formatting")
+        .expect("hover text");
+        assert_eq!(large_position, "Hover info at 9007199254740992:1:\n\nx");
+        let huge_value = format_hover(
+            Some(&json!({"contents": {"kind": "markdown", "value": u64::MAX}})),
+            Some(cwd),
+        )
+        .expect("valid formatting")
+        .expect("hover text");
+        assert_eq!(huge_value, "18446744073709552000");
     }
 
     /// A post-restart open re-reads the file when the pre-start read was
