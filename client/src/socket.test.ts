@@ -1272,17 +1272,28 @@ describe('the connection', () => {
       conn.dispatch({ upsert_review_thread: { project: 'proj', branch: 'main' } }),
       conn.dispatch({ delete_review_thread: { project: 'proj', branch: 'main', thread_id: 't1' } }),
       conn.dispatch({ submit_review: { project: 'proj', branch: 'main' } }),
-      // The vault's two, which the page writes by hand and the server
-      // refuses reply-less.
+      // The vault's five, which the page writes by hand and the server
+      // refuses reply-less: the release and rewrite, and the restored
+      // enrol, enrolment material and direct unlock.
       conn.dispatch({ biometric_release: { enrolment: 'device-1', purpose: 'vault' } }),
+      conn.dispatch({
+        biometric_enrol: {
+          enrolment: 'device-1',
+          device: 'macOS (3f2a9c1b)',
+          purpose: 'vault',
+          blob: 'c2VhbGVk',
+        },
+      }),
       conn.dispatch({
         biometric_rewrite: { enrolment: 'device-1', purpose: 'vault', blob: 'c2VhbGVk' },
       }),
+      conn.dispatch({ vault_enrolment_material: {} }),
+      conn.dispatch({ vault_unlock: { password: 'open sesame' } }),
       conn.dispatch({ file_upload_begin: { key: ORCHESTRATOR, files: [] } }),
       conn.dispatch({ file_upload_resume: { key: ORCHESTRATOR, upload_id: 1 } }),
       conn.dispatch({ file_upload_end: { key: ORCHESTRATOR, upload_id: 1 } }),
     ];
-    await until(() => commands(server.received).length === 12, 'all twelve commands');
+    await until(() => commands(server.received).length === 15, 'all fifteen commands');
 
     const sent = commands(server.received);
     // **The same answer the desktop gives**: a no-reply command promises the
@@ -1296,8 +1307,8 @@ describe('the connection', () => {
 
     const ids = sent.slice(2).map((command) => command.reply_to);
     for (const id of ids) expect(typeof id).toBe('number');
-    // Ten asks, ten channels: a shared id hands a caller another's answer.
-    expect(new Set(ids).size).toBe(10);
+    // Thirteen asks, thirteen channels: a shared id hands a caller another's answer.
+    expect(new Set(ids).size).toBe(13);
     const uploadIds = sent.slice(-3).map((command) => command.reply_to);
     expect(new Set(uploadIds).size, 'each upload ask gets its own channel').toBe(3);
 
