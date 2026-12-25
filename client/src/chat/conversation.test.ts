@@ -9755,6 +9755,42 @@ describe('the conversation the chat draws', () => {
     stop();
   });
 
+  it('a non-evicted compacted seed owes the newest-page read', () => {
+    const prompt = {
+      type: 'user',
+      uuid: 'u-1',
+      timestamp: '2026-12-25T09:00:00.000Z',
+      message: { role: 'user', content: [{ type: 'text', text: 'first' }] },
+    };
+    const row: PageTurn = { key: 't1', messages: [prompt] };
+    const server = fakeConnection(() => ({
+      snapshot: () => ({
+        header: { session_id: 's', seq: 1, turn_in_flight: true },
+        conversation: { turns: [row], cursor: null, compaction_count: 0 },
+      }),
+      dropped: () => 0,
+      compacted: () => true,
+      updates: () => [{ chat_appended: { key: ORCHESTRATOR, msg: endedAs('r-1') } }],
+      state: () => ({ kind: 'ready' as const }),
+    }));
+    const { chat, stop } = startedChat(server, false);
+    expect(server.more(), 'the compacted seed owes the newest page').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+    const seeded = get(chat.value).turns;
+    expect(seeded.map((turn) => turn.key), 'the tail edge is not replayed').toEqual(['t1']);
+    expect(seeded[0]?.messages, 'the seeded turn carries no edge').toHaveLength(1);
+    server.send(page([{ key: 't1', messages: [prompt, endedAs('r-1')] }], null));
+    const landed = get(chat.value).turns;
+    expect(landed.map((turn) => turn.key), 'the page keeps the one turn').toEqual(['t1']);
+    expect(
+      landed[0]?.messages.filter((message) => (message as { type?: string }).type === 'result'),
+      'the page lands the result edge',
+    ).toHaveLength(1);
+    expect(landed[0]?.messages.length, 'the turn carries prompt and result').toBe(2);
+    stop();
+  });
+
   it('the evicted return clears an empty newest tail onto the floor and keeps the brief first', () => {
     for (const [name, tail, running] of EVICTED_RETURN_VARIANTS) {
       const { server, chat, stop } = evictedReturn([handoffBriefTurn()], { tail });
