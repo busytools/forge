@@ -817,8 +817,10 @@ status view and offers no install or activation for any role.
 boot of v1.2.41 or later permanently removes the `dictate_active`,
 `bench_results` and
 `speaking_bench_results` store tables and copies nothing out.
-`dictate_active` held each role's last runtime pick - the model chosen on
-the models page, before the config keys pinned roles - and the other two
+`dictate_active` held each role's last runtime pick: the model last
+activated for a role no config key pins, from v1.2.40's models page or the
+dictation panel (a config key already won over the pick in v1.2.40), and
+the other two
 held the scores saved by the models page's dictation and speaking benches;
 none of that can be restored. A v1.2.40 server still starts on the same
 store - it reads a missing table as empty - so a rollback works, with the
