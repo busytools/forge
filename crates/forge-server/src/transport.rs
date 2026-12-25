@@ -651,14 +651,14 @@ pub mod wire;
 /// (`client/src/wire/models.ts`) defaults every removed top-level field
 /// except `installed`, so the v1.2.40 client's `benchTargets` and
 /// `roleModels` (`client/src/models/view.ts`) throw a `TypeError` on the
-/// absent list (V8 words it `installed is not iterable`) when the Models page or the
-/// dictation panel reads the record. Its lifecycle command frames are
-/// refused as `dispatch` errors, whose refusal names the restart. A new
-/// client defaults every field its `modelsFrom` reader takes - the v64
-/// reader reads only `enabled`, `models_dir`, `speaking` and `in_use`, and
-/// ignores the removed fields - so a server at a skew in either direction
-/// never makes it throw; the shipped v1.2.40 client cannot be changed
-/// retroactively.
+/// absent list (V8 words it `installed is not iterable`) when the Models
+/// page or the dictation panel reads the record. Its lifecycle command
+/// frames are refused as `dispatch` errors, whose refusal names the
+/// restart. A new client defaults every field its `modelsFrom` reader takes
+/// - the v64 reader reads only `enabled`, `models_dir`, `speaking` and
+/// `in_use`, and ignores the removed fields - so a server at a skew in
+/// either direction never makes it throw; the shipped v1.2.40 client cannot
+/// be changed retroactively.
 /// `baselines/socket/64/` is the record a v64 server emits.
 ///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
