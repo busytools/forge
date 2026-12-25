@@ -16,7 +16,6 @@ import {
   onNav,
   onTabs,
   onView,
-  pageHoldsKeyboard,
   reattachesOnReconnect,
   resizeBrowser,
   showBrowser,
@@ -184,7 +183,6 @@ describe('the wire link', () => {
   /// layer to take first responder from.
   it('moves the keyboard between the page field and the bar through the document', async () => {
     install();
-    expect(pageHoldsKeyboard(), 'the canvas and its field are this document').toBe(false);
     const events = new EventTarget();
     vi.stubGlobal('window', events);
     const seen: string[] = [];

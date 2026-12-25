@@ -81,9 +81,6 @@ export class Playback {
   private queue: { pcm: Int16Array; sampleRate: number }[] = [];
   /** Whether a clip is sounding now. */
   playing = $state(false);
-  /** Clips that have begun sounding, ever. A preview press records this, so
-   * the clip it stopped cannot mark the new press as playing. */
-  started = $state(0);
 
   constructor(private readonly speaker: Speaker = webSpeaker()) {}
 
@@ -128,7 +125,6 @@ export class Playback {
       while (this.queue.length > 0) {
         const next = this.queue.shift();
         if (next === undefined) break;
-        this.started += 1;
         await this.speaker.play(next.pcm, next.sampleRate);
       }
     } catch {

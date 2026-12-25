@@ -62,6 +62,8 @@ function recording(): Connection {
       return Promise.resolve(null);
     },
     more: refuse,
+    dispatchPage: refuse,
+    watchDispatch: refuse,
     commitDiff: refuse,
     fileContent: refuse,
     readDocument: refuse,

@@ -7,6 +7,7 @@ import { reviewRows, reviewSets } from '../session/view';
 import { diffFrom, gitFrom, reviewsFrom, sessionFrom, type SessionRecord } from '../session/wire';
 import ReviewSegment from './ReviewSegment.svelte';
 import { review } from './review.svelte';
+import { stripSegment } from './testing/strip-segment';
 
 /**
  * The review row's draw condition, at the component: the door to the review
@@ -94,6 +95,17 @@ function draw(held: SessionRecord, href: string | null = null): void {
 }
 
 const toggle = () => document.querySelector<HTMLButtonElement>('.sg-tog');
+
+const ROUND = {
+  id: 'r1',
+  number: 1,
+  summary: 'the first round',
+  created_at: '2026-01-01T00:00:00Z',
+};
+/** A record whose review draws one round with one thread, so the panel has a row to focus. */
+const withRound = withThreads(record, [ROUND], 'r1');
+const list = () => document.querySelector('.sg-list');
+const rows = () => [...document.querySelectorAll<HTMLButtonElement>('.sg-thread')];
 
 describe("the review row's draw", () => {
   it('draws no row where the tree row draws none', () => {
@@ -260,4 +272,8 @@ describe("the review panel's placement", () => {
     );
     expect(list?.textContent, 'never the raw read id').not.toContain('sets-read');
   });
+});
+
+describe("the review row's interaction state machine", () => {
+  stripSegment({ draw: () => draw(withRound), toggle, list, rows });
 });

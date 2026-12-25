@@ -157,21 +157,6 @@ describe('the device id', () => {
     expect(enrolmentIdIfMinted()).toBeNull();
     expect(globalThis.localStorage.length, 'and stores nothing at all').toBe(0);
   });
-
-  /// **An id under the pre-rename key is the same device.** A client enrolled
-  /// before the device-scoped key adopts its id rather than reading "no row"
-  /// and naming a second one; the old key goes.
-  it('adopts an id enrolled under the pre-rename key', () => {
-    const legacy = 'abcdef12-3456-7890-abcd-ef1234567890';
-    globalThis.localStorage.setItem('forge.biometric.enrolment.vault', legacy);
-
-    expect(enrolmentIdIfMinted()).toBe(legacy);
-    expect(globalThis.localStorage.getItem('forge.biometric.device')).toBe(legacy);
-    expect(
-      globalThis.localStorage.getItem('forge.biometric.enrolment.vault'),
-      'the old key is cleared',
-    ).toBeNull();
-  });
 });
 
 describe('releasing the material', () => {

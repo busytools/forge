@@ -144,6 +144,8 @@ export function fakeConnection() {
     },
     onAsk: () => () => {},
     more: () => false,
+    dispatchPage: () => false,
+    watchDispatch: () => false,
     commitDiff: () => false,
     fileContent: () => false,
     readDocument: () => false,

@@ -26,11 +26,6 @@ class Files {
     return this.#tree !== null;
   }
 
-  /** The tree's own path, as the record resolved it - the panel's line. */
-  tree(): string | null {
-    return this.#tree;
-  }
-
   /** The worktree's name, or `null` when the tree is the project's own. */
   name(): string | null {
     return this.#name;

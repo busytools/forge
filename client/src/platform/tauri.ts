@@ -302,12 +302,6 @@ export const tauriPlatform: Platform = {
     };
   },
 
-  looking(): boolean {
-    // A running Tauri page that receives updates is foreground; suspension
-    // stops it.
-    return true;
-  },
-
   async biometricAvailability(): Promise<Availability> {
     try {
       return await invoke<Availability>('biometric_availability');
@@ -386,10 +380,6 @@ export const tauriPlatform: Platform = {
     } catch (why) {
       console.warn('the share intake was not told the page is listening', why);
     }
-  },
-
-  shareAck(seq: number): Promise<void> {
-    return ackShare(seq);
   },
 
   async shareRead(

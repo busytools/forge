@@ -173,8 +173,18 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   workspace keeps the machine-wide `[vault]` session and the registry
   handle, implements `VaultHost` (the live session, the caller's cwd) and
   `VaultEmit` (the wire frames its updates map onto), and registers the
-  family's `ToolProvider` and `AskSource`. No generic connector trait: the
-  variety is still small, and a trait waits until it is real.
+  family's `ToolProvider` and `AskSource`. The `native` module is the seam
+  for the tools the engine runs in-process, separate from `forge-mcp`'s MCP
+  `ToolProvider` seam: a family owns its description, validation,
+  execution and result formatting behind a host port the connector (the
+  claude-headless port) implements, while the connector keeps the tool
+  order and advertisement, the schema coercions, the permission gate and
+  its ask frames, the hooks, the tool context and the engine dispatch. The
+  first moved families are `native::lsp` (the LSP tool, behind `LspHost`)
+  and `native::web` (WebFetch and WebSearch, with their HTML-to-markdown
+  and fence helpers, behind `WebHost`); they are not MCP tools and are not
+  registered through `forge-mcp`'s `ToolProvider`. No generic connector
+  trait: the variety is still small, and a trait waits until it is real.
 - **`forge-sdk`** - owns the agent subprocess (the certified
   `claude-headless` port, or the `claude` CLI when the `cli` engine is
   named): stream-json codec, transport, control dispatch, in-process MCP
@@ -259,7 +269,7 @@ the same transport, and the Tauri shell owns no connection of its own. The
 shared core is TypeScript; the only client-specific capabilities cross a
 no-defaults `Platform` seam (`client/src/platform/index.ts`:
 `client/src/platform/web.ts` for a browser, `client/src/platform/tauri.ts`
-for the Tauri shell). **The seam's 32 members - including `shellBrowserChords()`
+for the Tauri shell). **The seam's 30 members - including `shellBrowserChords()`
 and a `setBrowserKeyboard()` returning a Promise - are all required and both
 clients implement each explicitly; there is no base implementation and no
 default method**, and a source sweep (`client/src/platform-boundary.test.ts`)
@@ -270,7 +280,7 @@ the OS capabilities - the native picker and save dialog, notifications, share
 intake, microphone capture, clipboard, biometrics, updates and the perf sink -
 and, on macOS, the local key monitor for the browser takeover's chords; most
 `Platform` members are implemented over its OS-native commands and events,
-while `looking`, `hasNativeUpdater`, `needsPdfJs` and `dictationDeviceKey`
+while `hasNativeUpdater`, `needsPdfJs` and `dictationDeviceKey`
 are plain TypeScript answers. It holds none of the socket, the records or the
 browser viewer and canvas.
 
@@ -373,6 +383,10 @@ ahead of the domain items below.
    `CronHost` and `CronFacadeHost`, the vault family's `VaultHost` and
    `VaultEmit`). A family's tools are described
    through `forge-mcp`'s `ToolProvider`, never built against forge-sdk.
+   A native tool moved out of the claude-headless port (LSP, WebFetch and
+   WebSearch today) goes in `forge-tools`'s `native` module behind a host
+   port the connector implements, not through `forge-mcp`'s
+   `ToolProvider`, which is the MCP seam.
    Two of the small families belong here on the same terms - settings and
    documents: the tool text, the facade trait and its mock live in
    `forge-tools`, and the workspace keeps only the host impl in its

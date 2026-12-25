@@ -1560,8 +1560,7 @@ type Envelope =
  * **A port of `forge_workspace::envelope::detect_inbound`, and it matches the
  * PRODUCER's strings rather than anything a renderer printed.** The producers
  * are `forge-workspace`'s `peers.rs` `to_prose`, `gotify.rs`'s `to_prose`,
- * `spawn.rs`'s Slack bundle and `voice.rs`'s note dispatch; the `[Cron]` arm
- * is an older server's live frame that no current producer emits. A matcher
+ * `spawn.rs`'s Slack bundle and `voice.rs`'s note dispatch. A matcher
  * written from a view's
  * rendered output fires on nothing, and the failure is silent - the envelope
  * draws as the reader's own turn, which is a thing that looks like content
@@ -1710,14 +1709,6 @@ export function inbound(text: string, self: Self | null): Envelope | null {
       body: said.trimEnd(),
       elevated: false,
     };
-  }
-
-  // An older server's live frame: the `[Cron]` wrapper this client used to
-  // receive before the block moved onto the row itself. No transcript ever
-  // recorded it - the file holds the raw prompt - so only a live frame from
-  // a server older than v39 takes this arm.
-  if (header === 'Cron') {
-    return { kind: 'inbound', inbound: 'cron', title: firstLine(body), body, elevated: false };
   }
 
   if (header === 'Voice') {

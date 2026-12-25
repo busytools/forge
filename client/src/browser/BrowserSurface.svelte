@@ -759,17 +759,13 @@
   function measure(): void {
     if (!pageEl) return;
     const box = pageEl.getBoundingClientRect();
-    setRegion(
-      { x: box.x, y: box.y, width: box.width, height: box.height },
-      { width: window.innerWidth, height: window.innerHeight },
-      window.devicePixelRatio || 1,
-    );
+    setRegion({ width: box.width, height: box.height }, window.devicePixelRatio || 1);
   }
 
   /**
    * **A new open is a new surface identity.** The store mints a generation
    * per Open and drops a superseded answer; the mount of a fresh takeover
-   * reports its page area once, even when the layout it measures is
+   * measures its page area once, even when the layout it measures is
    * unchanged (a retry, or a reopen at the same size).
    */
   $effect(() => {
@@ -782,29 +778,13 @@
     measure();
   });
 
-  /**
-   * **The measurement is taken again on the surface's own ask.** A transient
-   * layout can move the box without resizing it and fire no ResizeObserver;
-   * a link whose shell asks for a re-measure lands here and waits a frame so
-   * the settled box is read.
-   */
-  function remeasure(): void {
-    if (typeof requestAnimationFrame === 'undefined') {
-      measure();
-      return;
-    }
-    requestAnimationFrame(measure);
-  }
-
   onMount(() => {
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
     observer?.observe(pageEl);
     window.addEventListener('resize', measure);
-    window.addEventListener('forge-surface-remeasure', remeasure);
     return () => {
       observer?.disconnect();
       window.removeEventListener('resize', measure);
-      window.removeEventListener('forge-surface-remeasure', remeasure);
     };
   });
 

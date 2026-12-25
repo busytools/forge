@@ -239,28 +239,38 @@ pub fn fleet_news(update: &SessionUpdate) -> FleetNews<'_> {
     match update {
         // A prompt frame is a user turn: neither arm below draws anything of
         // it, so the origin does not change what the fleet folds.
-        SessionUpdate::ChatAppended { key, msg, .. } => match msg {
-            Message::Result { is_error, subtype, .. } => {
-                if is_success_result(*is_error, subtype) {
-                    FleetNews::Completed(key)
-                } else {
-                    // A failed turn can arm the row's failure mark, so the
-                    // rows are re-read; a cancelled turn only redraws the
-                    // rows it left.
-                    FleetNews::Redraw
-                }
+        SessionUpdate::ChatAppended { key, msg, .. } => {
+            // **A dispatched frame belongs to its agent card, not a row.**
+            // No fleet row shows it, so it is never news here; the transport
+            // delivers it as an elided placeholder or a watched
+            // `dispatch_frame` instead.
+            if forge_primitives::messages::dispatch_parent(msg).is_some() {
+                return FleetNews::Nothing;
             }
-            Message::System { subtype, data, .. } if subtype == "session_state_changed" => {
-                if parse_runtime_session_state(data.get("state")) == Some(RuntimeSessionState::Running)
-                {
-                    FleetNews::Running(key)
-                } else {
-                    FleetNews::Redraw
+            match msg {
+                Message::Result { is_error, subtype, .. } => {
+                    if is_success_result(*is_error, subtype) {
+                        FleetNews::Completed(key)
+                    } else {
+                        // A failed turn can arm the row's failure mark, so the
+                        // rows are re-read; a cancelled turn only redraws the
+                        // rows it left.
+                        FleetNews::Redraw
+                    }
                 }
+                Message::System { subtype, data, .. } if subtype == "session_state_changed" => {
+                    if parse_runtime_session_state(data.get("state"))
+                        == Some(RuntimeSessionState::Running)
+                    {
+                        FleetNews::Running(key)
+                    } else {
+                        FleetNews::Redraw
+                    }
+                }
+                Message::BackgroundTasksChanged { .. } => FleetNews::Redraw,
+                _ => FleetNews::Nothing,
             }
-            Message::BackgroundTasksChanged { .. } => FleetNews::Redraw,
-            _ => FleetNews::Nothing,
-        },
+        }
         // The row set, and what each row is.
         SessionUpdate::Spawning { key, .. }
         | SessionUpdate::Connected { key, .. }
@@ -343,7 +353,9 @@ pub fn fleet_news(update: &SessionUpdate) -> FleetNews<'_> {
         | SessionUpdate::TasksChanged { .. }
         | SessionUpdate::CronSchedulesChanged { .. }
         | SessionUpdate::ConnectorSubscriptionsChanged { .. } => FleetNews::Redraw,
-        // Everything else is the conversation, which no row shows.
+        // Everything else is the conversation, which no row shows. The
+        // numbered `dispatch_elided` placeholder standing in for a parented
+        // frame is no row's news either, like the parented frame itself.
         _ => FleetNews::Nothing,
     }
 }
@@ -775,6 +787,32 @@ mod tests {
             })
             .any(),
             "a chat message is not something the home draws",
+        );
+    }
+
+    /// **A dispatched frame is not fleet news.** No home or board row draws
+    /// it, so a home subscriber never re-reads for a sub-agent's frame.
+    #[test]
+    fn a_parented_frame_is_not_the_fleets_news() {
+        let slot = SessionSlot::orchestrator("Org", "forge");
+        // **The one arm that can be both parented and fleet news**: a
+        // `session_state_changed` frame normally moves the fleet's row, and
+        // when it carries a dispatch parent it must not.
+        let parented = SessionUpdate::ChatAppended {
+            key: slot.clone(),
+            source: None,
+            msg: serde_json::from_value(serde_json::json!({
+                "type": "system",
+                "subtype": "session_state_changed",
+                "session_id": "s",
+                "state": "running",
+                "parent_tool_use_id": "toolu_dispatch",
+            }))
+            .expect("a parented session_state_changed frame"),
+        };
+        assert!(
+            !fleet_news(&parented).any(),
+            "a parented session_state_changed frame says nothing to the fleet",
         );
     }
 

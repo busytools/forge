@@ -7,7 +7,7 @@
   import Icon from '../components/Icon.svelte';
   import BoardField from './BoardField.svelte';
   import BoardLine from './BoardLine.svelte';
-  import Picker from './Picker.svelte';
+  import Picker from '../components/Picker.svelte';
   import type { BoardVoice } from './voice';
   import { DISPOSITIONS } from './view';
   import type { FlightRow, NeedCard, WindowView } from './window';
@@ -30,12 +30,16 @@
     onact = null,
     onopen = null,
     voice = null,
+    snoozeChoice,
   }: {
     view: WindowView;
-    onact?: ((command: Record<string, Record<string, unknown>>) => void) | null;
+    onact?: ((command: Record<string, Record<string, unknown>>) => boolean | void) | null;
     onopen?: ((id: string, trigger: HTMLElement | null) => void) | null;
     /** The page's own take, for the card's word boxes; `null` without one. */
     voice?: BoardVoice | null;
+    /** The deferral the person chose in this page, per ask, held on the page
+     *  so a view toggle keeps it. */
+    snoozeChoice: Record<string, { until: string; confirmed: boolean }>;
   } = $props();
 
   /** The note a decision card sends with its choice, per row. */
@@ -48,13 +52,11 @@
   const evidenceOpen: Record<string, boolean> = $state({});
   /** Whether the backlog fold is open. Folded, its groups still count it. */
   let backlogOpen = $state(false);
-  /** The deferral the person chose, per row, so the control names it. */
-  const snoozeChoice: Record<string, string> = $state({});
   /** Whether a card's evidence line is actually clipped at its width: the
    *  expander is drawn only when there is something more to show. */
   const clipped: Record<string, boolean> = $state({});
 
-  /** The two deferrals the snooze control offers, one menu, one press each. */
+  /** The two deferrals the snooze control offers, one sheet, one press each. */
   const SNOOZE_OPTIONS = [
     { value: '1h', label: '1h' },
     { value: 'activity', label: 'until it moves' },
@@ -89,16 +91,29 @@
     act({ task_ack: { project: view.project, id: card.id } });
   }
 
-  /** The person deferred an ask until a time, or until the row moves. */
+  /** The person deferred an ask until a time, or until the row moves. A
+   *  dispatch the socket refuses records nothing: the trigger must not name a
+   *  deferral the transport never carried. */
   function snooze(card: NeedCard, until: string): void {
-    snoozeChoice[card.id] = until;
-    act({ task_snooze: { project: view.project, id: card.id, until } });
+    if (!act({ task_snooze: { project: view.project, id: card.id, until } })) return;
+    snoozeChoice[card.id] = { until, confirmed: card.snoozed };
   }
 
-  /** What the snooze control reads: the state it wrote, else the press. */
+  /** What the snooze trigger reads: not deferred, the option just chosen
+   *  (once the card is snoozed), or the state word a reloaded card carries. */
   function snoozeShown(card: NeedCard): string {
     if (!card.snoozed) return 'snooze';
-    return snoozeChoice[card.id] ?? 'snoozed';
+    const chosen = snoozeChoice[card.id]?.until;
+    if (chosen === undefined) return 'snoozed';
+    return SNOOZE_OPTIONS.find((option) => option.value === chosen)?.label ?? 'snoozed';
+  }
+
+  /** What the picker holds: while the card is not snoozed it holds no value;
+   *  while snoozed it is the choice this page made - which matches its option
+   *  and opens on that row - or the state word a reloaded card carries,
+   *  which matches no option so the sheet opens on its first row. */
+  function snoozeValue(card: NeedCard): string | null {
+    return card.snoozed ? (snoozeChoice[card.id]?.until ?? 'snoozed') : null;
   }
 
   /**
@@ -154,8 +169,8 @@
     };
   }
 
-  function act(command: Record<string, Record<string, unknown>>): void {
-    onact?.(command);
+  function act(command: Record<string, Record<string, unknown>>): boolean {
+    return onact?.(command) !== false;
   }
 
   /** The seat's page, where the discuss door opens the ask in the chat. */
@@ -455,10 +470,13 @@
               {/if}
               <Picker
                 label="snooze this ask"
-                value={snoozeShown(card)}
+                title="snooze"
+                variant="pill"
+                shown={snoozeShown(card)}
+                pressed={card.snoozed}
+                value={snoozeValue(card)}
                 options={SNOOZE_OPTIONS}
-                onpick={(until: string) => snooze(card, until)}
-                class={card.snoozed ? 'w-foot-pill w-foot-on' : 'w-foot-pill'}
+                onchange={(until: string) => snooze(card, until)}
               />
             </div>
           </article>

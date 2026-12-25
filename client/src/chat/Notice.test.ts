@@ -1,6 +1,7 @@
 import { render } from 'svelte/server';
 import { describe, expect, it } from 'vitest';
 
+import { cssRules } from '../testing/css';
 import Notice from './Notice.svelte';
 import { PAGE, SHEETS } from './testing/book';
 import type { NoticeSeverity } from './units';
@@ -14,84 +15,13 @@ interface Rule {
   at: string[];
 }
 
-/**
- * Split a selector list on its top-level commas.
- *
- * **A comma inside `:is()` or `:not()` is part of one member.** Splitting it
- * there leaves two fragments that each name half a selector, so a check
- * looking for one member naming both parts sees nothing: `:is(.tt, .tn)`
- * produced neither a `.nrow .tn` member nor a clamp it could read.
- */
-function selectorMembers(head: string): string[] {
-  const members: string[] = [];
-  let depth = 0;
-  let from = 0;
-  for (let at = 0; at < head.length; at += 1) {
-    const char = head[at];
-    if (char === '(' || char === '[') depth += 1;
-    else if (char === ')' || char === ']') depth -= 1;
-    else if (char === ',' && depth === 0) {
-      members.push(head.slice(from, at));
-      from = at + 1;
-    }
-  }
-  members.push(head.slice(from));
-  return members.map((member) => member.trim().replace(/\s+/g, ' ')).filter((one) => one !== '');
-}
-
-/**
- * Every style rule in a sheet, at any nesting depth.
- *
- * **A walk, not a regex.** A rule smuggled into an at-rule is what a
- * wide-width read cannot see, and a line-wise scan misses it entirely; this
- * records the nesting instead. The body of a plain rule holds declarations
- * only, so the walk steps over it whole. A statement at-rule - `@import ...;`
- * - has no block, so the walk steps to its semicolon rather than reading the
- * next rule's brace as its body.
- */
 function rulesIn(sheet: string): Rule[] {
-  const code = sheet.replace(/\/\*[\s\S]*?\*\//g, '');
-  const found: Rule[] = [];
-  const walk = (from: number, to: number, at: string[]): void => {
-    let cursor = from;
-    while (cursor < to) {
-      const open = code.indexOf('{', cursor);
-      if (open === -1 || open >= to) return;
-      const head = code.slice(cursor, open).trim();
-      if (head.startsWith('@')) {
-        const statement = code.indexOf(';', cursor);
-        if (statement !== -1 && statement < open) {
-          cursor = statement + 1;
-          continue;
-        }
-      }
-      let depth = 1;
-      let end = open + 1;
-      while (end < to && depth > 0) {
-        const char = code[end];
-        if (char === '{') depth += 1;
-        else if (char === '}') depth -= 1;
-        end += 1;
-      }
-      if (head.startsWith('@')) {
-        // **The head is carried down**, so a pin can say the rule sits under
-        // the breakpoint it means and not merely inside SOME at-rule: moving
-        // a phone block to `min-width: 900px` reads identical by nesting
-        // alone (#3206 round 3).
-        walk(open + 1, end - 1, [...at, head.replace(/\s+/g, ' ')]);
-      } else {
-        found.push({
-          selectors: selectorMembers(head),
-          body: code.slice(open + 1, end - 1),
-          nested: at.length > 0,
-          at: [...at],
-        });
-      }
-      cursor = end;
-    }
-  };
-  walk(0, code.length, []);
-  return found;
+  return cssRules(sheet).map((rule) => ({
+    selectors: rule.selectors,
+    body: rule.body,
+    nested: rule.preludes.length > 0,
+    at: rule.preludes,
+  }));
 }
 
 /** The declarations of the first top-level rule naming `selector`, or ''. */

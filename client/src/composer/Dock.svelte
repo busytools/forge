@@ -29,7 +29,7 @@
     noteFiledReview,
     filedReviewFor,
   } from '../doc/comments';
-  import { fileDocumentDrafts, type FiledDocumentReview } from '../doc/filing';
+  import { fileDocumentDrafts, uncoveredDrafts, type FiledDocumentReview } from '../doc/filing';
   import DictateControl from './DictateControl.svelte';
   import type { Dictation } from './dictate.svelte';
   import type { Command } from '../protocol';
@@ -1612,8 +1612,13 @@
       if (sent) onanswer(id);
       else documentRefusal = 'the answer was not sent';
     };
-    if (scope === null || drafts.length === 0) {
-      direct(filedDocumentReview?.reviewId ?? filedReviewFor(id)?.reviewId ?? null);
+    const known = filedDocumentReview?.reviewId ?? filedReviewFor(id)?.reviewId ?? null;
+    if (
+      scope === null ||
+      drafts.length === 0 ||
+      (known !== null && uncoveredDrafts(scope, drafts).length === 0)
+    ) {
+      direct(known);
       return;
     }
     documentFiling = true;
@@ -1880,7 +1885,7 @@
       {#if take !== null}
         <!-- A take the dock watches is one the record already has: its own
              phase is all there is to say about it here. -->
-        <TakeCard {take} phase={take.phase} {wire} oncancel={onabandon} {silent} spread />
+        <TakeCard {take} phase={take.phase} {wire} oncancel={onabandon} {silent} />
       {:else}
         <Field
           editor="dock"
@@ -2488,7 +2493,7 @@
             <!-- The take's card draws where the words will land, so a reader
                  who pressed the send-back mic sees their recording where the
                  words are going. -->
-            <TakeCard {take} phase={take.phase} {wire} oncancel={onabandon} {silent} spread />
+            <TakeCard {take} phase={take.phase} {wire} oncancel={onabandon} {silent} />
           {:else}
             <Field
               editor="feedback"

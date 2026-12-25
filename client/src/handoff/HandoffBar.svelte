@@ -13,8 +13,6 @@
     stateClass = '',
     onback,
     controls,
-    ariaLabel = undefined,
-    ariaKeyshortcuts = undefined,
   }: {
     kind: HandoffKind;
     title: string;
@@ -26,19 +24,10 @@
     stateClass?: string;
     onback: () => void;
     controls: Snippet;
-    ariaLabel?: string;
-    ariaKeyshortcuts?: string;
   } = $props();
 </script>
 
-<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-<div
-  class="hf-bar"
-  role={ariaLabel === undefined ? undefined : 'region'}
-  aria-label={ariaLabel}
-  aria-keyshortcuts={ariaKeyshortcuts}
-  tabindex={ariaLabel === undefined ? undefined : -1}
->
+<div class="hf-bar">
   <button class="hf-btn d" type="button" onclick={onback}>back to chat</button>
   <span class="hf-kind" aria-hidden="true"><KindMark {kind} /></span>
   <span class="hf-title">{title}</span>

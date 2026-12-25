@@ -1,6 +1,7 @@
 import { render } from 'svelte/server';
 import { describe, expect, it } from 'vitest';
 
+import { cssRules } from '../testing/css';
 import Forge from './Forge.svelte';
 import { PAGE, SHEET } from './testing/book';
 import type { ForgeCard } from './forge';
@@ -62,22 +63,12 @@ interface Rule {
  * sheets, so the count it read is asserted where it is used.
  */
 function rules(css: string): Rule[] {
-  const code = css.replace(/\/\*[\s\S]*?\*\//g, '');
-  const out: Rule[] = [];
-  for (const held of code.split('}')) {
-    const at = held.indexOf('{');
-    if (at === -1) continue;
-    const selector = held.slice(0, at).trim().replace(/\s+/g, ' ');
-    if (selector === '' || selector.startsWith('@')) continue;
-    out.push({
-      selector,
-      body: held
-        .slice(at + 1)
-        .trim()
-        .replace(/\s+/g, ' '),
-    });
-  }
-  return out.sort((left, right) => left.selector.localeCompare(right.selector));
+  return cssRules(css)
+    .map((rule) => ({
+      selector: rule.selector,
+      body: rule.body.trim().replace(/\s+/g, ' '),
+    }))
+    .sort((left, right) => left.selector.localeCompare(right.selector));
 }
 
 /** A rule as one string, the way two sheets are compared. */

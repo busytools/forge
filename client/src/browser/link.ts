@@ -44,15 +44,6 @@ export interface BrowserLink {
    */
   readonly reattachesOnReconnect: boolean;
   /**
-   * Whether a native layer over this page holds the keyboard while the
-   * takeover is up.
-   *
-   * On today's wire link this is false on every client: the page paints its
-   * own canvas, so the keys stay in this document where the bar's focus is
-   * real. The flag remains for a link that wraps a native layer.
-   */
-  readonly pageHoldsKeyboard: boolean;
-  /**
    * Whether the takeover pushes a page-history entry so the browser's Back
    * lowers it.
    *
@@ -73,13 +64,6 @@ export interface BrowserLink {
     page?: string | null,
   ): Promise<OpenAnswer>;
   hide(profile: string | null, seat: SessionSlot | null): Promise<HideAnswer>;
-  /** The page area's box, for a link whose shell places a native layer in
-   *  it; the wire link draws in it and reports nothing. */
-  reportRect(
-    rect: { x: number; y: number; width: number; height: number },
-    viewport: { width: number; height: number },
-    scale: number,
-  ): Promise<void>;
   /** Lay the page out to this surface, in device pixels and the ratio. */
   resize(width: number, height: number, scale: number): Promise<void>;
   navigate(direction: 'back' | 'forward'): Promise<void>;
@@ -102,42 +86,6 @@ export interface BrowserLink {
   onNav(fn: (flags: Record<string, unknown>) => void): Promise<() => void>;
   /** The viewed tab's browser stopped, and why. */
   onFailed(fn: (payload: unknown) => void): Promise<() => void>;
-  /** An optional platform hook: a shell's own keyboard way out. Today's wire
-   *  link has its own doors, so it leaves this unset. */
-  onLower?: (fn: () => void) => Promise<() => void>;
-  /** An optional platform hook: a shell's re-measure ask. Today's wire link's
-   *  layout is its own box, so it leaves this unset. */
-  onRemeasure?: (fn: () => void) => Promise<() => void>;
-  /**
-   * An optional platform hook: bare modifiers from a native layer that holds
-   * the keyboard, its raw `keyCode` and whether it is now down.
-   *
-   * While a native layer holds the keyboard the page gets no keydown at all,
-   * so a link forwards what the OS delivered and the page decides which side
-   * is its key. Today's wire link keeps the keyboard in this document and
-   * leaves this unset; the DOM window route hears the modifiers itself.
-   */
-  onModifier?: (fn: (press: { code: number; down: boolean }) => void) => Promise<() => void>;
-  /**
-   * An optional platform hook: a key that arrived while a native layer's
-   * Command or Control was held.
-   *
-   * While a native layer holds the keyboard the page sees no keydown for it,
-   * so without this a chord would leave the take its modifier's press began
-   * standing and submit it on release; a link says only that the key arrived
-   * and the page marks its own press. Today's wire link leaves this unset.
-   */
-  onModifierChord?: (fn: () => void) => Promise<() => void>;
-  /**
-   * An optional platform hook: whose keyboard it is, the native page's or
-   * this document's bar, for a link that wraps a native layer.
-   *
-   * While a native layer holds first responder the bar gets no keydown at
-   * all, so a link reports when the pane chords moved the keyboard into the
-   * webview and when the picture took it back. Today's wire link leaves this
-   * unset: the keys never leave this document.
-   */
-  onKeyboard?: (fn: (holder: 'bar' | 'page') => void) => Promise<() => void>;
 }
 
 /** A page with no connection: every ask answers the same refusal. */
@@ -147,11 +95,9 @@ const OFFLINE: BrowserLink = {
   paintsCanvas: false,
   sizesAsWatcher: false,
   reattachesOnReconnect: false,
-  pageHoldsKeyboard: false,
   usesPageHistory: false,
   show: () => Promise.resolve('this page is not connected'),
   hide: () => Promise.resolve('this page is not connected'),
-  reportRect: () => Promise.resolve(),
   resize: () => Promise.resolve(),
   navigate: () => Promise.resolve(),
   takeControl: () => Promise.resolve(),
@@ -220,12 +166,6 @@ export function usesPageHistory(): boolean {
   return browserLink().usesPageHistory;
 }
 
-/** Whether a native layer over this page holds the keyboard while it is up;
- *  false on today's wire link, whose canvas keeps the keys in this document. */
-export function pageHoldsKeyboard(): boolean {
-  return browserLink().pageHoldsKeyboard;
-}
-
 /** Hand the keyboard to the page pane, or `null` where the link has no page
  *  pane to hand it to. */
 export function focusPage(): Promise<void> | null {
@@ -253,14 +193,6 @@ export function hideBrowser(
   seat: SessionSlot | null = null,
 ): Promise<HideAnswer> {
   return browserLink().hide(profile, seat);
-}
-
-export function reportSurfaceRect(
-  rect: { x: number; y: number; width: number; height: number },
-  viewport: { width: number; height: number },
-  scale: number,
-): Promise<void> {
-  return browserLink().reportRect(rect, viewport, scale);
 }
 
 export function resizeBrowser(width: number, height: number, scale: number): Promise<void> {
@@ -301,41 +233,4 @@ export function onNav(fn: (flags: Record<string, unknown>) => void): Promise<() 
 
 export function onFailed(fn: (payload: unknown) => void): Promise<() => void> {
   return browserLink().onFailed(fn);
-}
-
-/** An optional platform hook: a shell's keyboard way out, or `null` where
- *  the link has no such door. */
-export function onLower(fn: () => void): Promise<() => void> | null {
-  const start = browserLink().onLower;
-  return start === undefined ? null : start(fn);
-}
-
-/** An optional platform hook: a shell's re-measure ask, or `null` where the
- *  page's box is its own. */
-export function onRemeasure(fn: () => void): Promise<() => void> | null {
-  const start = browserLink().onRemeasure;
-  return start === undefined ? null : start(fn);
-}
-
-/** An optional platform hook: a native layer's bare modifiers, or `null`
- *  where the link has no such hook (today's wire link answers `null`). */
-export function onModifier(
-  fn: (press: { code: number; down: boolean }) => void,
-): Promise<() => void> | null {
-  const start = browserLink().onModifier;
-  return start === undefined ? null : start(fn);
-}
-
-/** An optional platform hook: a native layer's chord signal, or `null`
- *  where the link has no such hook (today's wire link answers `null`). */
-export function onModifierChord(fn: () => void): Promise<() => void> | null {
-  const start = browserLink().onModifierChord;
-  return start === undefined ? null : start(fn);
-}
-
-/** An optional platform hook: a shell's keyboard holder, or `null` where the
- *  keys never leave this document. */
-export function onKeyboard(fn: (holder: 'bar' | 'page') => void): Promise<() => void> | null {
-  const start = browserLink().onKeyboard;
-  return start === undefined ? null : start(fn);
 }

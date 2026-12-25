@@ -35,12 +35,6 @@ import { VAULT_PURPOSE, openVaultMaterial, sealVaultMaterial, type VaultMaterial
  */
 const DEVICE_STORAGE = 'forge.biometric.device';
 
-/**
- * The purpose-scoped key shipped before this cut. A client enrolled under it
- * adopts its id rather than reading "no row" and enrolling a second one.
- */
-const LEGACY_DEVICE_STORAGE = 'forge.biometric.enrolment.vault';
-
 /** The material and wrapping key this app run last held. */
 interface Held {
   material: VaultMaterial;
@@ -95,7 +89,6 @@ export function forgetVaultMaterial(): void {
 function forgetEnrolmentId(): void {
   try {
     globalThis.localStorage.removeItem(DEVICE_STORAGE);
-    globalThis.localStorage.removeItem(LEGACY_DEVICE_STORAGE);
   } catch {
     // Storage that refuses the delete leaves the id; the next release's
     // not_enrolled tries again, so there is nothing else this can do.
@@ -316,25 +309,16 @@ async function writeRewrite(connection: VaultConnection, blob: string): Promise<
 }
 
 /**
- * The id this client already holds, or null - **a read, not a mint**. A
+ * The id this client already holds, or null - a read, not a mint. A
  * comparison against the server's list must not create an id as a side
  * effect, and since the enrol door went no shipped path mints one at all;
- * the id is only ever adopted from what an earlier client stored.
- *
- * **An id under the pre-rename key is adopted**, not read as absent: a client
- * enrolled before the device-scoped key would otherwise see "the server has
- * no row" and enrol a second one. Adoption moves the same UUID to the new key
- * and drops the old one.
+ * the id is only ever adopted from what an earlier client stored under the
+ * device-scoped key.
  */
 export function enrolmentIdIfMinted(): string | null {
   try {
     const stored = globalThis.localStorage.getItem(DEVICE_STORAGE);
-    if (stored !== null && stored !== '') return stored;
-    const legacy = globalThis.localStorage.getItem(LEGACY_DEVICE_STORAGE);
-    if (legacy === null || legacy === '') return null;
-    globalThis.localStorage.setItem(DEVICE_STORAGE, legacy);
-    globalThis.localStorage.removeItem(LEGACY_DEVICE_STORAGE);
-    return legacy;
+    return stored !== null && stored !== '' ? stored : null;
   } catch {
     return null;
   }

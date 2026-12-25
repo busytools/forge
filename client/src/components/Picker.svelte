@@ -33,8 +33,12 @@
     onchange,
     title = 'choose one',
     disabled = false,
+    variant = 'field',
+    shown = undefined,
+    pressed = false,
   }: {
-    /** The visible label beside the trigger; the trigger's name adds the seat. */
+    /** The visible label beside the field trigger; the trigger's name adds the seat.
+     *  On a compact trigger (`inline` or `pill`) it is the trigger's whole name. */
     label: string;
     options: PickOption[];
     value: string | null;
@@ -43,6 +47,12 @@
     title?: string;
     /** Whether the choice is frozen - an upload or a take already under way. */
     disabled?: boolean;
+    /** The boxed field Share draws, or the board's compact inline/pill triggers. */
+    variant?: 'field' | 'inline' | 'pill';
+    /** What a compact trigger says when no option matches its value (the snooze state words). */
+    shown?: string;
+    /** Whether a pill trigger draws pressed (the card is snoozed). */
+    pressed?: boolean;
   } = $props();
 
   /** This instance's history-entry mark, so two pickers cannot close each other. */
@@ -59,8 +69,25 @@
   let sheet = $state<HTMLElement | null>(null);
 
   const current = $derived(options.find((option) => option.value === value) ?? null);
-  /** What the trigger says it is: the field's label and the seat it holds. */
-  const name = $derived(`${label}: ${current?.label ?? 'none'}`);
+  /** What the field trigger says it is: the field's label and the seat it holds. */
+  const name = $derived(variant === 'field' ? `${label}: ${current?.label ?? 'none'}` : label);
+  /** What the trigger shows: the field's seat, or the compact trigger's mapped word,
+   *  matched option label, or raw value, as the retired board picker showed. */
+  const face = $derived(
+    variant === 'field' ? (current?.label ?? 'none') : (shown ?? current?.label ?? value ?? 'none'),
+  );
+
+  /** Move the overlay under document.body: a host running a transform
+   *  animation would otherwise become the containing block for the fixed
+   *  veil and sheet, confining them to the host until the animation ends. */
+  function overlayLayer(node: HTMLElement): { destroy(): void } {
+    document.body.appendChild(node);
+    return {
+      destroy(): void {
+        node.remove();
+      },
+    };
+  }
 
   /** The current entry's state, as an object this component can read. */
   function heldState(): Record<string, unknown> {
@@ -186,10 +213,12 @@
   });
 </script>
 
-<div class="picker">
-  <span class="lab">{label}</span>
+{#snippet triggerButton()}
   <button
     class="pick"
+    class:inline={variant === 'inline'}
+    class:pill={variant === 'pill'}
+    class:on={variant === 'pill' && pressed}
     type="button"
     bind:this={trigger}
     {disabled}
@@ -198,49 +227,60 @@
     aria-label={name}
     onclick={openSheet}
   >
-    <span class="who">{current?.label ?? 'none'}</span>
+    <span class="who">{face}</span>
     <Chevron />
   </button>
-</div>
+{/snippet}
+
+{#if variant === 'field'}
+  <div class="picker">
+    <span class="lab">{label}</span>
+    {@render triggerButton()}
+  </div>
+{:else}
+  {@render triggerButton()}
+{/if}
 
 {#if open}
   <!-- **Not `.scrim`**: that class is the session rail's, and its global rule
        keeps it invisible and off the pointer until the rail opens. -->
-  <div class="veil" role="presentation" onclick={close}></div>
-  <div
-    class="sheet"
-    role="dialog"
-    aria-modal="true"
-    aria-label={title}
-    tabindex="-1"
-    bind:this={sheet}
-  >
-    <div class="grab" aria-hidden="true"></div>
-    <h2>{title}</h2>
-    <!-- **The rows are the part that scrolls.** The sheet is bounded by the
-         viewport, with the grab bar, the title and cancel pinned, so a roster
-         longer than the screen keeps its way out and its heading instead of
-         pushing them off the top (the dock's `.opts` is the same shape). -->
-    <div class="opts">
-      {#each options as option (option.value)}
-        <button
-          class="pickopt"
-          class:current={option.value === value}
-          type="button"
-          aria-current={option.value === value ? 'true' : undefined}
-          onclick={() => choose(option.value)}
-        >
-          <span class="who">{option.label}</span>
-          {#if option.note !== undefined}<span class="note">{option.note}</span>{/if}
-          {#if option.value === value}<Icon
-              name="check"
-              class="tick"
-              label="the current choice"
-            />{/if}
-        </button>
-      {/each}
+  <div class="overlay" use:overlayLayer>
+    <div class="veil" role="presentation" onclick={close}></div>
+    <div
+      class="sheet"
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      tabindex="-1"
+      bind:this={sheet}
+    >
+      <div class="grab" aria-hidden="true"></div>
+      <h2>{title}</h2>
+      <!-- **The rows are the part that scrolls.** The sheet is bounded by the
+           viewport, with the grab bar, the title and cancel pinned, so a roster
+           longer than the screen keeps its way out and its heading instead of
+           pushing them off the top (the dock's `.opts` is the same shape). -->
+      <div class="opts">
+        {#each options as option (option.value)}
+          <button
+            class="pickopt"
+            class:current={option.value === value}
+            type="button"
+            aria-current={option.value === value ? 'true' : undefined}
+            onclick={() => choose(option.value)}
+          >
+            <span class="who">{option.label}</span>
+            {#if option.note !== undefined}<span class="note">{option.note}</span>{/if}
+            {#if option.value === value}<Icon
+                name="check"
+                class="tick"
+                label="the current choice"
+              />{/if}
+          </button>
+        {/each}
+      </div>
+      <button class="cancel" type="button" onclick={close}>cancel</button>
     </div>
-    <button class="cancel" type="button" onclick={close}>cancel</button>
   </div>
 {/if}
 
@@ -300,12 +340,105 @@
     margin-right: 6px;
   }
 
+  /* **A compact trigger keeps the board's own shape**: the inline mono
+     owner/epic trigger and the footer's 24px snooze pill, beside the boxed
+     field Share uses. The readable sentence is the trigger's aria-label; no
+     visible label is drawn. */
+  /* The inline trigger sits in a flex row (the create line, or a card's last
+     line) whose own label can be a long epic subject, so it shrinks and lets
+     `.who` wrap rather than sizing to max-content. */
+  .pick.inline {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    justify-content: flex-start;
+    gap: 5px;
+    min-height: 0;
+    padding: 5px 7px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--dim);
+    font-family: var(--mono);
+    font-size: 12.5px;
+  }
+
+  .pick.pill {
+    flex: none;
+    justify-content: flex-start;
+    gap: 5px;
+    min-height: 24px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--dim);
+    font-family: var(--mono);
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
+
+  /* The retired board picker let a long epic name wrap inside its trigger. */
+  .pick.inline .who {
+    white-space: normal;
+  }
+
+  .pick.inline:hover,
+  .pick.pill:hover,
+  .pick.pill.on {
+    background: var(--s3);
+    color: var(--text);
+  }
+
+  .pick.inline:disabled,
+  .pick.pill:disabled {
+    color: var(--dim);
+    cursor: default;
+  }
+
+  .pick.inline :global(.arw),
+  .pick.pill :global(.arw) {
+    flex: none;
+    width: 12px;
+    height: 12px;
+    opacity: 1;
+    transform: rotate(90deg);
+    color: currentColor;
+    margin-right: 0;
+  }
+
+  /* The board's own focus ring; the field variant keeps the global accent. */
+  .pick.inline:focus-visible,
+  .pick.pill:focus-visible {
+    outline: 2px solid var(--blue);
+    outline-offset: 2px;
+  }
+
+  @media (pointer: coarse) {
+    .pick.inline,
+    .pick.pill {
+      min-height: 44px;
+    }
+  }
+
+  .overlay {
+    display: contents;
+  }
+
   .veil {
     position: fixed;
     inset: 0;
     z-index: 30;
     /* The theme's own ground, not a palette value of its own (rule 21). */
     background: color-mix(in srgb, var(--bg) 62%, transparent);
+  }
+
+  /* The overlay renders under document.body (the overlayLayer action), so the
+     sheet carries its own base type and the veil and sheet reset the cursor
+     that rows and cancel do not own. */
+  .veil,
+  .sheet {
+    cursor: default;
   }
 
   .sheet {
@@ -317,6 +450,8 @@
     display: flex;
     flex-direction: column;
     max-height: min(78dvh, 640px);
+    font-family: var(--ui);
+    font-size: var(--fs-base);
     background: var(--s2);
     border-top: 1px solid var(--ctl);
     border-radius: 18px 18px 0 0;
