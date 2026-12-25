@@ -11684,9 +11684,7 @@ async fn await_dispatch_boundary(
     ask_boundary: u64,
     watches: Option<&DispatchWatches>,
 ) -> Option<u64> {
-    if state.conversations.get(seat).is_none() {
-        return None;
-    }
+    state.conversations.get(seat)?;
     loop {
         let boundary =
             watches.and_then(|watches| watches.boundary(seat, dispatch)).unwrap_or(ask_boundary);
@@ -38030,8 +38028,13 @@ mod tests {
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
         let watches = DispatchWatches::default();
-        let mut wait =
-            Box::pin(await_dispatch_boundary(&state, &seat, "toolu_dispatch", 1, Some(&watches)));
+        let mut wait = std::pin::pin!(await_dispatch_boundary(
+            &state,
+            &seat,
+            "toolu_dispatch",
+            1,
+            Some(&watches)
+        ));
         assert!(
             matches!(futures_util::poll!(wait.as_mut()), std::task::Poll::Pending),
             "the wait parks on the ask boundary",
@@ -38045,7 +38048,7 @@ mod tests {
         state.conversations.consumed(&seat, 2);
         match futures_util::poll!(wait.as_mut()) {
             std::task::Poll::Ready(boundary) => {
-                assert_eq!(boundary, Some(2), "the wait reports the watch boundary it reached")
+                assert_eq!(boundary, Some(2), "the wait reports the watch boundary it reached");
             }
             std::task::Poll::Pending => panic!("the wait did not answer at the consumed boundary"),
         }

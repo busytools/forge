@@ -2652,23 +2652,22 @@ fn dispatch_parent_chain_call_row(
     parsed_metas: Option<&[DispatchSidecarMeta]>,
 ) -> Option<forge_primitives::Message> {
     let owned;
-    let metas: &[DispatchSidecarMeta] = match parsed_metas {
-        Some(metas) => metas,
-        None => {
-            let sidecar_dir = transcript.parent()?.join(session_id).join("subagents");
-            let entries = fs::read_dir(&sidecar_dir).ok()?;
-            owned = entries
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| {
-                    path.file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| name.ends_with(".meta.json"))
-                })
-                .filter_map(|meta| parse_dispatch_sidecar_meta(&meta, session_id))
-                .collect::<Vec<_>>();
-            &owned
-        }
+    let metas: &[DispatchSidecarMeta] = if let Some(metas) = parsed_metas {
+        metas
+    } else {
+        let sidecar_dir = transcript.parent()?.join(session_id).join("subagents");
+        let entries = fs::read_dir(&sidecar_dir).ok()?;
+        owned = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.ends_with(".meta.json"))
+            })
+            .filter_map(|meta| parse_dispatch_sidecar_meta(&meta, session_id))
+            .collect::<Vec<_>>();
+        &owned
     };
     let roots: Vec<&DispatchSidecarMeta> =
         metas.iter().filter(|meta| meta.link.dispatch == dispatch).collect();
