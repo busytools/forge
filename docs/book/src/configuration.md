@@ -8,8 +8,12 @@ catalogue, validation and validated-temp-file writer, with the edit held
 for the reader's approval before it applies. Nothing else in forge does. A change is picked up while
 forge runs: the server watches this one file, re-reads it whole, and
 applies what can take effect without a restart. A running session keeps
-the account it spawned on, its model, mode, cwd and child environment;
-its credential is resolved per request, so a re-minted token reaches it.
+the account it spawned on and its model, except when the gateway's
+rotation moves the account off an exhausted one or a `/new`, `/resume` or
+handoff respawn re-evaluates the account and re-reads the project's
+current `model`; its mode, cwd and child environment stay what they
+spawned with. Its credential is resolved per request, so a re-minted
+token reaches it.
 Everything a subsystem reads per use takes the new value, and the table
 below says what waits for a restart.
 
@@ -455,9 +459,10 @@ account's upstream slug is spliced in, so a block keyed by the upstream
 slug is never read: key the table by the name the client sends. A
 `[models."<name>".provider]` table with no keys is allowed: it sets
 nothing, sends nothing, does not shadow a block keyed by the account's
-declared name, and may remain on disk. Every other forward - a
-non-OpenRouter account, or a model the account does not declare - is
-byte-identical.
+declared name, and may remain on disk. A forward on a non-OpenRouter
+account is byte-identical to one with no `provider` block. Whatever the
+provider, a bound session whose bound account does not declare the
+request's model is refused with 503 before any forward.
 
 | Key                  | Type            | Notes                                                                    |
 | -------------------- | --------------- | ------------------------------------------------------------------------ |
@@ -1788,10 +1793,10 @@ for all three, and a test fails when a key the loader accepts has no class.
 | `[[orgs]]` - `name`, `accounts`, `fallback_accounts`, `browser_profile`; `[orgs.slack] workspace`, `[orgs.projects.slack] workspace` | Live. The roster, pins and the next tool call read the new values. A Slack binding to a label already in `[[slack]]` applies to the next tool call. |
 | `[[orgs]]` - `engine` | Next session. The next spawn of any project in the org reads it unless a project's own `engine` overrides it, a thread's row records one, or the spawn states one. |
 | `[[orgs.projects]]` - `name`, `path` | Live. The roster re-reads them; a removed project leaves it, and sessions already running keep running. |
-| `[[orgs.projects]]` - `model`, `permission_mode`, `max_threads`, `env`, `env_file`, `browser_profile`, `engine` | Next session. The next spawn reads them; a running session keeps what it spawned with. For `engine`, a thread's own recorded engine or a spawn's `engine` argument outranks the key. A project added by an edit starts when you open it; an edit does not start anything by itself. |
+| `[[orgs.projects]]` - `model`, `permission_mode`, `max_threads`, `env`, `env_file`, `browser_profile`, `engine` | Next session. The next spawn reads them; a running session keeps what it spawned with. A `/new`, `/resume` or handoff respawn re-reads `model` and tries to re-select the seat's account from the org's pinned accounts when the bound account does not declare the re-read model or is cooling; if no account can be selected (declaring accounts still Loading after an edit, all of them cooling, the org is unknown, or no account declares the model), it keeps the bound account and logs a warning. If the project has no `model` or is no longer configured, the respawn runs no selection, keeps the bound account without a warning, and binds it to the new id even when it is cooling. When the kept account does not declare the model, the gateway refuses requests for it with 503; a kept account that declares the model still serves requests on it. Once an eligible account is Ready, a Bailed account (the last resort), or a cooled account's cooldown has ended, a `/new`, `/resume` or handoff respawn selects it. A respawn rebind moves only the gateway binding and the recorded account; the child keeps its original spawn account env, so close and restart the session to pick up a `[accounts.env]` change. For `engine`, a thread's own recorded engine or a spawn's `engine` argument outranks the key. A project added by an edit starts when you open it; an edit does not start anything by itself. |
 | `[[orgs.projects]]` - `document_roots` | Live. The next document read or hand-off consults the reloaded list; the seat's cwd and configured roots come from one config snapshot, while the seat's documents root stays the root remembered from its launch stamp when present and falls back to that snapshot's live derived root otherwise. |
 | `[[orgs.projects]]` - `connector` | Live. The next sweep refreshes the project's links through it, or stops asking for any when it is removed. |
-| `[[accounts]]` - `display_name`, `provider`, `base_url`, `token`, `models`, `model_slugs`, `model_aliases` | Live. The pool gains or changes accounts, and retires a removed one: sessions bound to it keep working, new selections never see it, and usage probes follow the new set. A re-minted token reaches a bound session on its next request. |
+| `[[accounts]]` - `display_name`, `provider`, `base_url`, `token`, `models`, `model_slugs`, `model_aliases` | Live. The pool gains or changes accounts, and retires a removed one: a retired account keeps the model declarations it had, sessions bound to it keep working on models it declares, new selections never see it, and usage probes follow the new set. A re-minted token reaches a bound session on its next request. Editing `models` or `model_aliases` affects a bound session's next request: a model its bound account no longer declares is refused with 503 and nothing is forwarded. A `/new`, `/resume` or handoff respawn re-selects the account for the project model when its bound account does not declare that model or is cooling; an account that declares the model and is not cooling stays bound (see the project `model` row above). A respawn rebind moves only the gateway binding and the recorded account; the child keeps its original spawn account env. |
 | `[[accounts]]` - `env` | Next session. Folded into each account's env at load, so the next spawn carries it; a running child keeps its own environment. |
 | `[env]` | Next session. Folded into each account's env at load, so the next spawn carries it. |
 | `[models."<name>"]` `auto_compact_window`, `max_output_tokens`, `max_context_tokens`, `effort`, `max_thinking_tokens`, `disable_thinking` | Next session. Read on a new spawn, which stamps the new parameters; a running session's `/new` or `/resume` re-spawns on the same seat and keeps its spawn env, so close the session and start it again to pick up an edit. |
@@ -1823,12 +1828,7 @@ for all three, and a test fails when a key the loader accepts has no class.
 | `[[slack]]` `thread_idle_days`, `stale_after_hours` | Live. `thread_idle_days` is read by each sweep and `stale_after_hours` when a block is drawn. |
 | `[gotify]` `url`, `client_token` | Restart-only. The `gotify__*` tools read the section on every call, so a new url or token reaches the tools at once; the stream pump captured its connection when it started and keeps it until a restart. A change is stored and the log names it. |
 
-**A running session is never reconfigured.** Its account (except when the
-gateway's own rotation moves it off an exhausted one), model, permission mode,
-cwd and child environment stay what they spawned with; the credential itself
-is resolved per request, so a re-minted token for that same account applies at
-once. To pick up a changed variable or account, close that session and start
-it again.
+**A running session is never reconfigured.** Its account and model (except when the gateway's own rotation moves the account off an exhausted one, or when a `/new`, `/resume` or handoff respawn re-evaluates the account and re-reads the model against the project's current `model`; see the reload table), permission mode, cwd and child environment stay what they spawned with; the credential itself is resolved per request, so a re-minted token for that same account applies at once. To pick up a changed variable, `[models]` parameter, or account env, close that session and start it again.
 
 ## What forge does at startup
 
