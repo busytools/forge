@@ -3188,7 +3188,10 @@ fn dispatch_sidecar_rows_with_budget(
         // **A page never straddles a frontier.** When an interior frontier
         // falls inside the span, the read grows across it first; when growth
         // cannot proceed, the page is cut at the newest frontier inside the
-        // span, whose row names the next cursor.
+        // span, whose oldest served row names the next cursor when the fold
+        // keeps it and its uuid fits the grammar; when it names none and no
+        // cursor-bearing row is reachable without stepping past the frontier
+        // into its unread older rows, the read refuses.
         if let Some(&f) =
             composition.frontiers.iter().filter(|&&f| f > start && f < candidate_len).max()
         {
