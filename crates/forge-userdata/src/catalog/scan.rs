@@ -3010,14 +3010,15 @@ fn scan_dispatch_call_row(
 /// `None` when the session id is not a valid uuid, `before` is empty, the
 /// session transcript is missing, no meta names `dispatch`, a selected meta
 /// or body is unreadable, the aggregate byte budget cannot give every
-/// selected body its first read window, the sidecar tree cannot place its
-/// nested blocks or grow a body with no loaded row within the aggregate
-/// budget, a page's top boundary lands on an unread frontier that cannot
-/// grow, or older rows remain with no cursor-bearing row reachable without
-/// stepping below a frontier within the loaded windows and the aggregate
-/// byte budget. A `before` the sidecars cannot resolve serves the newest
-/// sidecar rows rather than failing: a wire-only store frame or an unknown
-/// uuid falls back to the newest page, and the client's identity join
+/// selected body its first read window, a nested block stays unplaced while
+/// another source holds unread bytes, and a body with unread bytes holds no
+/// loaded row, and the aggregate budget cannot grow the tree, a page's top
+/// boundary lands on an unread frontier that cannot grow, or older rows
+/// remain with no cursor-bearing row reachable without stepping past a
+/// frontier into its unread older rows within the loaded windows and the
+/// aggregate byte budget. A `before` the sidecars cannot resolve serves the
+/// newest sidecar rows rather than failing: a wire-only store frame or an
+/// unknown uuid falls back to the newest page, and the client's identity join
 /// deduplicates the overlap.
 pub fn dispatch_sidecar_rows(
     config_dir: &Path,
