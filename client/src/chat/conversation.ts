@@ -1790,9 +1790,11 @@ export class Chat {
   private readonly connection: Connection;
   private readonly slot: SessionSlot;
   /**
-   * Whether this conversation starts on a seat the held set evicted, so it
-   * owes exactly one newest-page read after seeding to catch up what arrived
-   * while nothing folded the seat's frames.
+   * Whether this conversation owes exactly one newest-page read after seeding
+   * to catch up what arrived while nothing folded the seat's frames: it starts
+   * on a seat the held set evicted, or it seeds from a seat store whose
+   * compacted tail is not replayed (a seat first opened after a non-Chat page
+   * compacted its store).
    *
    * Cleared once that read commits, or when a path hands the debt on to
    * `deferredAsk` or `missed`, so no later landing asks a second time.
@@ -2731,14 +2733,33 @@ export class Chat {
       this.askedBySeed();
       return;
     }
+    // **A compacted tail is complete for its two readers and is not a frame
+    // sequence for the chat.** `compact()` keeps only the newest chat edge
+    // that moves the in-flight state and the newest voice state, and resets
+    // `dropped` to 0 because `runningAt` and the voice control fold those two
+    // frames - but replaying the one chat frame left attaches a later turn's
+    // result to the seed's last turn (the handoff brief): a full tail carries
+    // the frames that open its later turns, so its result frame closes its own
+    // turn, while the compacted edge has no opening frame and can only attach
+    // to the brief. `takePage` then matches the brief to the page row carrying
+    // that frame and draws it last, merged. So a compacted tail is not
+    // replayed, and this seed owes the newest-page read instead - setting
+    // `evictedReturn` is what makes `takePage`'s closing `evictedReturnRead`
+    // send that read, and a hidden seed defers it to `showing()`. The read is
+    // owed on every fresh Chat seeded from a compacted store, not only an
+    // evicted return: a non-Chat page (Board, Review, Files, Document, Share,
+    // Terminal) can open a seat's store and compact it on leaving before the
+    // seat's first Chat mounts.
+    const compacted = store.compacted();
+    if (compacted) this.evictedReturn = true;
     // The store's record is the seat's own answer, so its page may steer the
     // walk even with no ask in flight (see takePage's `asked`).
     this.takePage(rows, cursor, 'newest', true, 'seed', named);
-    // **A tail the store dropped the head of is not replayed**, the rule
-    // `runningAt` reads too: the frames left are not the whole story, and only
-    // a page is. The frames the page already carries are dropped by the same
-    // identity every other replay is.
-    if (store.dropped() === 0) {
+    // **A full tail replays; a tail the store dropped the head of does not**,
+    // the rule `runningAt` reads too: the frames left are not the whole story,
+    // and only a page is. The frames the page already carries are dropped by
+    // the same identity every other replay is.
+    if (store.dropped() === 0 && !compacted) {
       for (const update of store.updates()) {
         if (variantOf(update)[0] !== 'chat_appended') continue;
         // **Not the reader's own send**: these were written before this column
