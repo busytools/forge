@@ -2978,10 +2978,13 @@ fn scan_dispatch_call_row(
 ///   source holds unread bytes.
 /// - Touching a frontier grows the tree first. When growth cannot proceed, a
 ///   page whose span holds an interior frontier is cut at the newest frontier
-///   inside the span, whose row names the cursor when its uuid fits the
-///   grammar; a top boundary on a frontier refuses. Older rows never remain
-///   without a cursor unless no cursor-bearing row is reachable without
-///   stepping below a frontier.
+///   inside the span: its oldest served row names the cursor when the fold
+///   keeps it and its uuid fits the grammar (a row the fold drops cannot
+///   mint a cursor); a top boundary on a frontier refuses; when the cut page
+///   names no cursor and no cursor-bearing row is reachable without stepping
+///   below the frontier, the read refuses. Older rows never remain without a
+///   cursor unless no cursor-bearing row is reachable without stepping below
+///   a frontier.
 ///
 /// `None` when the session id is not a valid uuid, `before` is empty, the
 /// session transcript is missing, no meta names `dispatch`, a selected meta
