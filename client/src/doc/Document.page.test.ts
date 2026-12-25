@@ -4971,7 +4971,7 @@ describe("the block's own take", () => {
       text: 'a note to fix',
       context: ['line two'],
     });
-    drawWithDictation(null);
+    drawWithDictation('h-1');
     push(dictateSeat(DICTATE_IDLE));
     flushSync();
     blockTarget('line two').click();
@@ -4996,8 +4996,8 @@ describe("the block's own take", () => {
       'the composer does not draw it',
     ).toBeNull();
     expect(
-      document.querySelector('.doc-bottom .hf-line'),
-      'the deep-link box does not draw it',
+      document.querySelector('.hf-ask .hf-line'),
+      'the parked deck does not draw it',
     ).toBeNull();
   });
 
@@ -14709,6 +14709,10 @@ describe('the HTML and SVG document viewer', () => {
       document.querySelector('.doc-compose .doc-dictateline'),
       'the feedback failure is not the block composer to draw',
     ).toBeNull();
+    expect(
+      document.querySelector('.doc-bottom .hf-line')?.textContent,
+      'the feedback failure stays in the bottom box while the composer is open',
+    ).toContain('the mic is gone');
 
     props.path = HTML_PATH;
     flushSync();
@@ -18043,6 +18047,10 @@ describe('the HTML and SVG document viewer', () => {
       document.querySelector('.doc-compose .doc-dictateline'),
       'the refused press is not the block composer to draw',
     ).toBeNull();
+    expect(
+      document.querySelector('.doc-bottom .hf-line')?.textContent,
+      'the refused press line stays in the bottom box while the composer is open',
+    ).toContain('the microphone is in use by session');
   });
 
   /** **A refused edit-box press stays in the edit box.** A take still live on
