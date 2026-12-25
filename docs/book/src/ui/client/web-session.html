@@ -931,7 +931,7 @@
     padding: 0 7px; flex: none; }
   details.leaf > summary .sg-fig { margin-left: auto; color: var(--dim); flex: none;
     font-family: var(--mono); font-size: var(--fs-data); }
-  details.leaf > summary .sg-fig + .arw { margin-left: 8px; }
+  details.leaf > summary .sg-fields:has(.sg-fig) + .arw { margin-left: 8px; }
   /* A narrow agent row keeps its name on the first line and wraps its fields
      onto a second line under it, so every field stays drawn at phone width. */
   @media (max-width: 560px) {
@@ -954,6 +954,11 @@
     cursor: pointer; }
   .sg-older:hover { color: var(--text); }
   .sg-older[aria-disabled='true'] { color: var(--dim); cursor: default; }
+  .sg-older-err { color: var(--bad); font-size: var(--fs-data); }
+  .sg-retry { display: inline-flex; align-items: center; padding: 2px 0; border: 0;
+    background: none; color: var(--accent); font: inherit; font-size: var(--fs-data);
+    cursor: pointer; }
+  .sg-retry:hover { color: var(--text); }
   .sg-brief { color: var(--dim); font-size: var(--fs-base); padding: 2px 0 6px; }
   .sg-brief .sg-lb { color: var(--warn); font-family: var(--mono);
     font-size: var(--fs-label); letter-spacing: .06em; text-transform: uppercase; }
@@ -971,7 +976,7 @@
     font-family: var(--mono); font-size: var(--fs-label);
     text-transform: uppercase; letter-spacing: .08em; padding-bottom: 3px; }
   .sg-result .prose { font-size: var(--fs-data); color: var(--dim); }
-  @media (pointer: coarse) { .sg-older { min-height: 44px; min-width: 44px; } }
+  @media (pointer: coarse) { .sg-older, .sg-retry { min-height: 44px; min-width: 44px; } }
   /* A stopped task wears the warning tone, and one that ended badly the bad one. */
   .term .warn, .bodytext .warn { color: var(--warn); }
   .term .fail, .bodytext .fail { color: var(--bad); }
@@ -4168,31 +4173,41 @@ branch main, nothing to commit</div>
   the own frames. A frame the fetched page and the watch both carry joins by identity
   - its top-level <span class="mono">uuid</span>, or its serialised shape where it has
   none - so one line draws once. The page read and the watch see one boundary: the
-  boundary is the seat frame the watch was registered at when one is held, else the
-  seat stream at the ask; the read waits, bounded, for the server's frame fold to
-  consume the seat's frames up to it, and if the wait expires the store's coverage is
-  unknown and the read falls through to the sidecar. The watch carries the dispatch's
-  own frames minted live and its parented frames. Each open row holds one entry in
+  boundary is the seat stream position (the newest numbered seat frame) recorded when
+  the server registers the watch when one is held, else where the stream stood when
+  the ask arrived; the read waits, bounded (250 ms), for the server's frame fold (its
+  in-order handling of the seat's frames) to consume the seat's frames up to it, and
+  serves the store page only when the fold has consumed to that boundary at snapshot
+  time. With no copy held yet, a store rebuilding, or the fold behind the boundary -
+  the bounded wait expired before it reached - the read falls through to the
+  sidecar. The watch carries the dispatch's own task lifecycle frames minted live
+  (never the call frame) and its parented frames. Each open row holds one entry in
   the page's entry store - the connection's record of an opened dispatch, keyed by
   seat and dispatch id - shared by any two rows naming the same tool-use id:
   collapsing sends the watch false and drops the fetched frames only when the last of
   them closes; reopening asks for the newest page again, and a reconnect re-arms the
   watch and refetches every open row. The expanded row's states are drawn below: a
-  dispatch the store or the server knows with no frames answers empty and draws
+  dispatch the server knows with no frames (a store entry or a sidecar meta exists
+  for it, with no frames) answers empty and draws
   <span class="mono">No agent transcript yet</span>, a ready row whose timeline has no
   lines (its own call frame alone) draws the brief and
-  <span class="mono">No agent transcript yet</span> under it, an unknown dispatch with
-  no sidecar - a cold seat (the server holds no copy of the seat's conversation), no
-  sidecar meta naming it, an unreadable sidecar, a malformed dispatch or cursor, or a
-  read that did not finish - answers unavailable and draws
-  <span class="mono">Agent transcript not available</span>, and a dispatch error for
+  <span class="mono">No agent transcript yet</span> under it, and an unavailable
+  answer draws <span class="mono">Agent transcript not available</span> for a
+  dispatch neither a store entry nor a sidecar meta knows (a cold seat - the server
+  holds no copy of the seat's conversation - with no sidecar meta naming it), an
+  unreadable sidecar, a malformed dispatch or cursor, or a read that did not finish.
+  A dispatch error for
   the seat on a page still loading, or a send the connection could not take, draws
   <span class="mono">Could not load the agent transcript</span>. An empty answer to an
   earlier-page ask keeps the timeline and drops
   <span class="mono">Load earlier</span>. While an earlier-page ask is in flight the
   control stays focusable and is marked
   <span class="mono">aria-disabled</span> (a press is ignored), with the
-  <span class="mono">Loading earlier...</span> status line beside it; when the last
+  <span class="mono">Loading earlier...</span> status line beside it; a failed
+  earlier-page ask keeps the drawn timeline and its cursor, clears the in-flight ask,
+  and draws <span class="mono">Could not load earlier frames</span> beside
+  <span class="mono">Load earlier</span> with a
+  <span class="mono">Retry</span> control; when the last
   earlier page lands and the control goes, focus moves to the row's summary. Below the
   timeline the row draws the task facts (its meta line: the model, the task type, the
   agent id, the depth, the isolation and, for a foreground instance, the output file)
@@ -4253,6 +4268,18 @@ branch main, nothing to commit</div>
           </details>
         </div></div>
       </div>
+      <div class="col">
+        <div class="lab">earlier page failed</div>
+        <div class="readwait"><div class="conv">
+          <details class="leaf" open>
+            <summary><svg class="ic gl"><use href="#i-subagents"/></svg><span class="tn">review the fold</span><span class="sg-fields"><span class="sg-ty">code-reviewer</span><span class="sg-fig">3 calls &#183; 12.4k tokens &#183; 1m 12s</span></span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body">
+              <div class="sg-older-row"><button class="sg-older" type="button">Load earlier</button><span class="sg-older-err" role="alert">Could not load earlier frames</span><button class="sg-retry" type="button">Retry</button></div>
+              <div class="sg-tl"><div class="prose"><p>The timeline already held stays drawn; Retry asks again for the failed earlier page.</p></div></div>
+            </div>
+          </details>
+        </div></div>
+      </div>
     </div>
     <div class="row">
       <div class="col">
@@ -4287,7 +4314,7 @@ branch main, nothing to commit</div>
       </div>
     </div>
   </div>
-  <div class="annot"><span class="dim">the load-earlier control is a native button, reachable by keyboard, and takes a 44px target under a coarse pointer</span></div>
+  <div class="annot"><span class="dim">the load-earlier and Retry controls are native buttons, reachable by keyboard, and take a 44px target under a coarse pointer</span></div>
 </div>
 
 <!-- ============ THE COMMAND PALETTE (Cmd+K) ============ -->
