@@ -1793,6 +1793,77 @@ describe('the dispatch row, mounted', () => {
     }
   });
 
+  it('re-asks a shared terminal entry when another row expands on it', async () => {
+    const stub = chatStub(ORCHESTRATOR);
+    subagents.sync([card]);
+    const binding: DispatchAccess = {
+      open: (id) => dispatches.open(stub.connection, ORCHESTRATOR, id),
+      close: (id) => dispatches.close(stub.connection, ORCHESTRATOR, id),
+      earlier: (id) => dispatches.earlier(stub.connection, ORCHESTRATOR, id),
+      view: (id) => dispatches.view(ORCHESTRATOR, id),
+    };
+    let first: ReturnType<typeof mount> | null = mount(Call, {
+      target: document.body,
+      props: { k: 'dispatch-1', call: dispatchLeaf, open: true, dispatch: binding },
+    });
+    const second = mount(Call, {
+      target: document.body,
+      props: { k: 'dispatch-2', call: dispatchLeaf, open: true, dispatch: binding },
+    });
+    let third: ReturnType<typeof mount> | null = null;
+    try {
+      flushSync();
+      expect(stub.asks.dispatchPage, 'the shared entry asks one first page').toHaveLength(1);
+      stub.send({
+        kind: 'dispatch_page',
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        messages: [],
+        cursor: null,
+        state: 'unavailable',
+      });
+      expect(document.body.textContent ?? '', 'the terminal state draws').toContain(
+        'Agent transcript not available',
+      );
+
+      await unmount(first);
+      first = null;
+      flushSync();
+      expect(stub.asks.watchDispatch, 'closing one owner keeps the watch').toHaveLength(1);
+
+      third = mount(Call, {
+        target: document.body,
+        props: { k: 'dispatch-3', call: dispatchLeaf, open: true, dispatch: binding },
+      });
+      flushSync();
+      expect(stub.asks.watchDispatch, 'the re-expand sends no extra watch').toHaveLength(1);
+      expect(stub.asks.dispatchPage, 'the re-expand re-asks the first page').toHaveLength(2);
+      expect(stub.asks.dispatchPage.at(-1), 'as the newest page').toEqual({
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        before: null,
+      });
+
+      stub.send({
+        kind: 'dispatch_page',
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        messages: [dispatchFrame(), prose('p1', 'recovered-line')],
+        cursor: null,
+        state: 'frames',
+      });
+      expect(document.body.textContent ?? '', 'the fresh page draws for the open rows').toContain(
+        'recovered-line',
+      );
+    } finally {
+      if (third !== null) await unmount(third);
+      await unmount(second);
+      if (first !== null) await unmount(first);
+      subagents.sync(null);
+      document.body.innerHTML = '';
+    }
+  });
+
   it('keeps a shared dispatch entry and watch until the last open row closes', async () => {
     const stub = chatStub(ORCHESTRATOR);
     subagents.sync([card]);

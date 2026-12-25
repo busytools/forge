@@ -114,6 +114,11 @@ function firstState(state: DispatchPageState, count: number): Entry['state'] {
   return 'ready';
 }
 
+/** Whether a first-page answer left the entry with nothing more coming. */
+function isTerminal(state: Entry['state']): boolean {
+  return state === 'empty' || state === 'unavailable' || state === 'failed';
+}
+
 /** The connection's page ask. */
 function askPage(
   connection: Connection,
@@ -166,6 +171,14 @@ class Dispatches {
     return ask ?? null;
   }
 
+  /** Whether the connection has an ask in flight for this entry's dispatch. */
+  #asking(connection: Connection, entry: Entry): boolean {
+    const queue = this.#pending.get(connection) ?? [];
+    return queue.some(
+      (ask) => ask.dispatch === entry.dispatch && subjectKey({ session: ask.slot }) === entry.seat,
+    );
+  }
+
   /**
    * Open a row's dispatch: a loading entry, the newest page, and a watch.
    *
@@ -180,12 +193,49 @@ class Dispatches {
       // **A second row sharing the tool_use id shares the entry.** Engines
       // repeat ids, so the entry lives until the last owner closes and its
       // watch starts and ends once.
+      const owners = previous.owners + 1;
+      if ((previous.loaded && !isTerminal(previous.state)) || this.#asking(connection, previous)) {
+        this.#entries.set(key, {
+          ...previous,
+          owners,
+          watched: true,
+        });
+        if (!previous.watched) askWatch(connection, previous.slot, previous.dispatch, true);
+        return;
+      }
+      // **A shared entry with nothing coming retries its first page.** A
+      // terminal first-page answer or an unloaded entry holds no ask, so the
+      // new owner asks again under a fresh generation; the watch already held
+      // on this connection stays as it is.
+      const generation = ++nextGeneration;
       this.#entries.set(key, {
         ...previous,
-        owners: previous.owners + 1,
+        owners,
         watched: true,
+        generation,
+        cursor: null,
+        state: previous.messages.length > 0 ? 'ready' : 'loading',
+        loaded: false,
+        earlierInFlight: false,
+        earlierError: null,
       });
-      if (!previous.watched) askWatch(connection, previous.slot, previous.dispatch, true);
+      const sent = askPage(connection, previous.slot, previous.dispatch, null);
+      if (sent) {
+        this.#enqueue(connection, {
+          slot: previous.slot,
+          dispatch: previous.dispatch,
+          before: null,
+          generation,
+        });
+      } else {
+        const current = this.#entries.get(key);
+        if (current !== undefined && current.generation === generation) {
+          this.#entries.set(key, {
+            ...current,
+            state: current.messages.length > 0 ? 'ready' : 'failed',
+          });
+        }
+      }
       return;
     }
     if (previous !== undefined) {
