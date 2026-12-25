@@ -5169,19 +5169,38 @@ describe("the block's own take", () => {
     flushSync();
     expect(document.querySelector('.doc-editbox'), 'precondition: the edit box closed').toBeNull();
 
-    // A record notice belonging to the feedback box is drawn there rather
-    // than hidden by a stale edit take binding.
+    // A fresh feedback take landing draws its own warning: the closed edit
+    // binding neither captures feedback's landing nor hides its warning.
+    const feedbackMic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (feedbackMic === null) throw new Error('the deep-link feedback box drew no mic');
+    feedbackMic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-bottom .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
     push(
       dictateSeat({
         ...DICTATE_IDLE,
-        notice: { kind: 'line', tone: 'warn', text: 'the feedback notice draws' },
+        notice: {
+          kind: 'landed',
+          text: 'the fresh feedback words',
+          truncated: true,
+          generation: 3,
+        },
       }),
     );
     flushSync();
     expect(
       document.querySelector('.doc-bottom .hf-line.warn')?.textContent,
-      'the stale edit binding hides no feedback notice',
-    ).toContain('the feedback notice draws');
+      'the fresh feedback warning draws in the feedback box',
+    ).toContain(TRUNCATED);
   });
 
   /** **An edit take's landed warning stays in the edit box.** The binding
@@ -5260,6 +5279,261 @@ describe("the block's own take", () => {
       document.querySelector('.doc-bottom .hf-line')?.textContent ?? '',
       'the closed edit box takes its landed warning with it',
     ).not.toContain(TRUNCATED);
+  });
+
+  /** **The truncated warning survives a repeat feedback take.** A landed
+   *  truncated notice stays on the record while the box's mic opens again:
+   *  the opening line owns the status slot until the take ends, and the
+   *  warning returns with the words still in the box once the take is
+   *  cancelled. */
+  it('keeps the truncated warning through a repeat feedback take', async () => {
+    drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+    await landTruncatedFeedback();
+
+    let release: (value: OpenedMic) => void = () => {};
+    const opened = new Promise<OpenedMic>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(Microphone, 'open').mockReturnValue(opened);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+      if (mic === null) throw new Error('the deep-link feedback box drew no mic');
+      mic.click();
+      flushSync();
+      expect(
+        document.querySelector('.doc-bottom .hf-line')?.textContent ?? '',
+        'a quick press flashes nothing over the landed warning',
+      ).toBe('');
+      await vi.advanceTimersByTimeAsync(260);
+      flushSync();
+      const status = document.querySelector('.doc-bottom .hf-line');
+      expect(status?.textContent, 'the opening line owns the status slot').toContain(
+        'opening the microphone...',
+      );
+      expect(status?.classList.contains('muted'), 'the opening line uses muted').toBe(true);
+      expect(document.querySelector('.doc-bottom .hf-line .hf-ring')).not.toBeNull();
+      expect(status?.textContent, 'the landed warning waits').not.toContain(TRUNCATED);
+
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+      flushSync();
+      release({
+        onFrame: null,
+        resolved: undefined,
+        flush: () => null,
+        flushWorklet: () => undefined,
+        stop: () => undefined,
+      } as unknown as OpenedMic);
+      await Promise.resolve();
+      await Promise.resolve();
+      flushSync();
+      vi.useRealTimers();
+
+      expect(
+        document.querySelector('.doc-bottom .hf-line.warn')?.textContent,
+        'the warning returns once the repeat take is cancelled',
+      ).toContain(TRUNCATED);
+      expect(
+        document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea')?.value,
+        'and the landed words stay in the box',
+      ).toBe('the second line reads well');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /** **The deck's landed warning survives its repeat take too**, drawing its
+   *  opening line in the deck's own slot and coming back after the cancel. */
+  it('keeps the truncated warning through a repeat deck feedback take', async () => {
+    drawWithDictation('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    const deckMic = (): HTMLButtonElement => {
+      const found = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+      if (found === null) throw new Error('the deck drew no mic');
+      return found;
+    };
+    deckMic().click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    deckMic().click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+    push(dictateSeat({ ...DICTATE_IDLE, notice: TRUNCATED_LANDED }));
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask .hf-line.warn')?.textContent,
+      'precondition: the truncated deck take warns in the deck',
+    ).toContain(TRUNCATED);
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.hf-ask .mic')?.getAttribute('aria-label'),
+          'the deck feedback take has ended',
+        ).toBe('dictate');
+      },
+      { timeout: 2000 },
+    );
+
+    let release: (value: OpenedMic) => void = () => {};
+    const opened = new Promise<OpenedMic>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(Microphone, 'open').mockReturnValue(opened);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      deckMic().click();
+      flushSync();
+      await vi.advanceTimersByTimeAsync(260);
+      flushSync();
+      const status = document.querySelector('.hf-ask .hf-line');
+      expect(status?.textContent, 'the deck opening line owns the status slot').toContain(
+        'opening the microphone...',
+      );
+      expect(status?.classList.contains('muted'), 'the opening line uses muted').toBe(true);
+      expect(document.querySelector('.hf-ask .hf-line .hf-ring')).not.toBeNull();
+      expect(status?.textContent, 'the landed warning waits').not.toContain(TRUNCATED);
+
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+      flushSync();
+      release({
+        onFrame: null,
+        resolved: undefined,
+        flush: () => null,
+        flushWorklet: () => undefined,
+        stop: () => undefined,
+      } as unknown as OpenedMic);
+      await Promise.resolve();
+      await Promise.resolve();
+      flushSync();
+      vi.useRealTimers();
+
+      expect(
+        document.querySelector('.hf-ask .hf-line.warn')?.textContent,
+        'the deck warning returns once the repeat take is cancelled',
+      ).toContain(TRUNCATED);
+      expect(
+        document.querySelector<HTMLTextAreaElement>('.hf-ask textarea')?.value,
+        'and the landed words stay in the deck',
+      ).toBe('the second line reads well');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /** **A truncated composer take's warning goes with its composer.** Bound to
+   *  the box that received the landing, it never falls into the feedback box
+   *  once the composer closes - even over a landed feedback warning. */
+  it('does not show a composer take truncated warning in the feedback box', async () => {
+    drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+    await landTruncatedFeedback();
+    blockTarget('line two').click();
+    flushSync();
+    composeMic().click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-compose .takeline'), "the take's bar").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    composeMic().click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+    push(
+      dictateSeat({
+        ...DICTATE_IDLE,
+        notice: {
+          kind: 'landed',
+          text: 'the comment words',
+          truncated: true,
+          generation: 3,
+        },
+      }),
+    );
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value ?? '',
+          'the truncated composer take lands in the box',
+        ).toBe('the comment words');
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline')?.textContent,
+      'the truncated warning draws in the composer',
+    ).toContain(TRUNCATED);
+
+    cancelComposer();
+    expect(document.querySelector('.doc-compose'), 'precondition: composer closed').toBeNull();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.doc-bottom .mic')?.getAttribute('aria-label'),
+          'the composer take has ended',
+        ).toBe('dictate');
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      document.querySelector('.doc-bottom .hf-line')?.textContent ?? '',
+      'the composer warning never draws in the feedback box',
+    ).not.toContain(TRUNCATED);
+  });
+
+  /** **A feedback warning stays out of another box's take line.** A composer
+   *  opened and recording over a landed feedback warning draws the record
+   *  notice only in the feedback box that received it. */
+  it('keeps a landed feedback warning out of the composer take', async () => {
+    drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+    await landTruncatedFeedback();
+
+    blockTarget('line two').click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline'),
+      'opening the composer draws no feedback warning in it',
+    ).toBeNull();
+    expect(
+      document.querySelector('.doc-bottom .hf-line.warn')?.textContent,
+      'the feedback warning stays in the feedback box',
+    ).toContain(TRUNCATED);
+
+    composeMic().click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-compose .takeline'), "the take's bar").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat({ ...DICTATE_TAKE, notice: TRUNCATED_LANDED }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline'),
+      'the composer take does not draw the feedback warning',
+    ).toBeNull();
+    expect(
+      document.querySelector('.doc-bottom .hf-line.warn')?.textContent,
+      'the feedback warning stays in the feedback box',
+    ).toContain(TRUNCATED);
   });
 
   /** Write one draft through the page's own comment box. */

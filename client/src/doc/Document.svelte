@@ -1166,9 +1166,10 @@
    *  late microphone failure still names its box after a reset cleared the
    *  take binding. */
   let startedIn = $state<'composing' | 'feedback' | 'edit' | null>(null);
-  /** Whether a feedback take just landed in the deck's box, so its status
-   *  line (a truncated take's warning) outlives the take's binding. */
-  let feedbackLanded = $state(false);
+  /** The box whose take placed the record's current landed notice: the
+   *  notice's line (a truncated take's warning) draws only in that box while
+   *  it is drawn, independent of the next take's binding. */
+  let noticeIn = $state<'composing' | 'feedback' | 'edit' | null>(null);
   /** Whether the take being attempted began at the feedback box's mic. */
   let pressedFeedback = $state(false);
   /** Whether the take being attempted began at an EDIT box's mic. */
@@ -1350,7 +1351,6 @@
       // with the take rather than masking its opening and failure lines.
       if (takeIn === 'feedback') {
         deckLine = null;
-        feedbackLanded = false;
         if (finishState.kind === 'refused') finishState = { kind: 'idle' };
       }
       // The arm this take's landing waits on, set at the press, on the seat
@@ -1410,6 +1410,12 @@
   const deckPhase = $derived(takeIn === 'feedback' ? rowPhase : null);
   /** Whether the deck's own microphone open has outlasted the delay. */
   const feedbackOpening = $derived(takeIn === 'feedback' && openingShown);
+  /** Whether a feedback take's microphone is still opening: its opening line
+   *  owns the status slot, so a landed warning waits until the take is over
+   *  or the opening line appears. */
+  const feedbackOpeningPending = $derived(
+    takeIn === 'feedback' && (dictate.opening || feedbackOpening),
+  );
   /** Whether a feedback take owns the box: its card is drawn, or the
    *  microphone open is in flight or past its drawn delay. */
   const feedbackTakeOpen = $derived(
@@ -1541,6 +1547,7 @@
       dictateLine = null;
       lineIn = null;
     }
+    if (noticeIn === 'edit') noticeIn = null;
   }
 
   /** **Composer state belongs to one document.** A route address change
@@ -1609,8 +1616,10 @@
       pressedFeedback = false;
       feedbackText = '';
       feedbackHint = false;
-      feedbackLanded = false;
     }
+    // The parked deck keeps its landed warning across a document change; a
+    // composed or edit notice belongs to the document that reset drops it.
+    if (!(deckHere && noticeIn === 'feedback')) noticeIn = null;
     if (!deckLineHome) {
       dictateLine = null;
       lineIn = null;
@@ -1716,12 +1725,16 @@
       // submitted take that landed after its box closed still put its words
       // in `edit.draft` and drops its binding so no stale edit box owns the
       // page's notices.
-      if (editBoxOpen) return;
+      if (editBoxOpen) {
+        noticeIn = 'edit';
+        return;
+      }
       forgetTake();
       if (lineIn === 'edit') {
         dictateLine = null;
         lineIn = null;
       }
+      noticeIn = null;
       return;
     }
     if (takeIn === 'feedback') {
@@ -1729,9 +1742,13 @@
       takeIn = null;
       takeAsk = null;
       // The words belong to the ask they were spoken into: once the route
-      // moved on, the binding is dropped without filling the new box.
-      if (!sameAsk) return;
-      feedbackLanded = true;
+      // moved on, the binding is dropped without filling the new box, and
+      // the feedback box loses the owner it had.
+      if (!sameAsk) {
+        if (noticeIn === 'feedback') noticeIn = null;
+        return;
+      }
+      noticeIn = 'feedback';
       feedbackText = joined(feedbackText, words);
       feedbackField?.focus();
       // The landing is the take's end: nothing is left on its way back, so
@@ -1755,6 +1772,7 @@
     if (at !== null) {
       const found = resolveComposingTarget(at, takeAnchor, htmlTargets);
       if (found.kind !== 'matched') {
+        noticeIn = null;
         forgetTake();
         return;
       }
@@ -1781,6 +1799,7 @@
     } else {
       const row = findTakeRow(takeLine ?? takeIn, takeLineText);
       if (row === null) {
+        noticeIn = null;
         forgetTake();
         return;
       }
@@ -1801,6 +1820,7 @@
       }
     }
     commentText = joined(commentText, words);
+    noticeIn = 'composing';
     field?.focus();
   });
 
@@ -1832,6 +1852,7 @@
     // keeps its binding so its landing can bring the box back with its words.
     if (!takeToLand()) {
       forgetTake();
+      if (noticeIn === 'composing') noticeIn = null;
       if (lineIn === 'composing') {
         dictateLine = null;
         lineIn = null;
@@ -1839,24 +1860,39 @@
     }
   });
 
-  /**
-   * The box that owns the record's notice line: the take's box, or the
-   * feedback box after its landing (a landing clears feedback's take binding
-   * and leaves `feedbackLanded`). A composer take owns its box only while that
-   * box still stands on the taken target, and an edit take owns its box only
-   * while the edit box is drawn; a landed feedback warning stands behind any
-   * take that owns no box.
-   */
-  const noticeBox = $derived<'composing' | 'feedback' | 'edit' | null>(
+  /** Whether a box that received the record's landed notice is drawn: the
+   *  composer while it owns the take, the edit box while open, or either
+   *  feedback box home. */
+  function noticeDrawn(box: 'composing' | 'feedback' | 'edit'): boolean {
+    if (box === 'composing') return composerOwnsTake();
+    if (box === 'edit') return editBoxOpen;
+    return feedbackHome;
+  }
+
+  /** The box a running take draws the record's line in. */
+  const activeNoticeBox = $derived<'composing' | 'feedback' | 'edit' | null>(
     takeIn === 'feedback'
       ? 'feedback'
       : takeIn === 'edit' && editBoxOpen
         ? 'edit'
         : composerOwnsTake()
           ? 'composing'
-          : feedbackLanded
-            ? 'feedback'
-            : null,
+          : null,
+  );
+
+  /**
+   * The box that owns the record's notice line. A record line notice follows
+   * the take that is running, falling back to the box that received the
+   * landing; a landed notice - a truncation warning - draws only in the box
+   * whose take placed it (`noticeIn`), and only while that box is drawn. The
+   * owner is independent of the next take's binding.
+   */
+  const noticeBox = $derived<'composing' | 'feedback' | 'edit' | null>(
+    composer.notice?.kind === 'line'
+      ? (activeNoticeBox ?? (noticeIn !== null && noticeDrawn(noticeIn) ? noticeIn : null))
+      : noticeIn !== null && noticeDrawn(noticeIn)
+        ? noticeIn
+        : null,
   );
   const noticeTakeLine = $derived(noticeLine(composer.notice, landing.holds(composer.notice)));
 
@@ -1873,7 +1909,7 @@
   /** The line drawn in `box`. A non-null `dictateLine` belongs only to
    *  `lineIn`'s box, and hides every record notice line while that box is
    *  drawn; once its box is closed or the line is gone, the record's notice
-   *  line shows only in the box that owns the take. */
+   *  line shows only in the box that owns it. */
   function boxLine(box: 'composing' | 'feedback' | 'edit'): TakeLine | null {
     if (dictateLine !== null) {
       if (lineIn === box && lineDrawn(box)) return dictateLine;
@@ -2131,15 +2167,15 @@
   }
 
   /** What the deck's status line says: a not-now refusal, the answer's
-   *  refusal, or the deck's own take's line. */
-  const deckStatusLine = $derived<HandoffLine | null>(
-    deckLine ??
-      (pendingAnswer === 'not_now'
-        ? { tone: 'muted', text: 'sending...' }
-        : finishState.kind === 'refused'
-          ? { tone: 'bad', text: finishState.why }
-          : handoffLine(feedbackLine)),
-  );
+   *  refusal, or the deck's own take's line. While the deck's microphone is
+   *  opening the opening line owns the slot, so a landed warning waits. */
+  const deckStatusLine = $derived.by((): HandoffLine | null => {
+    if (feedbackOpeningPending) return null;
+    if (deckLine !== null) return deckLine;
+    if (pendingAnswer === 'not_now') return { tone: 'muted', text: 'sending...' };
+    if (finishState.kind === 'refused') return { tone: 'bad', text: finishState.why };
+    return handoffLine(feedbackLine);
+  });
 
   /** What the deep-link box's status line says, narrowed through the deck's
    *  own tone vocabulary so both boxes draw the same classes. */
@@ -2198,6 +2234,7 @@
         dictateLine = null;
         lineIn = null;
       }
+      if (noticeIn === 'feedback') noticeIn = null;
       if (pressedFeedback) {
         pressedFeedback = false;
         dictate.panel = false;
@@ -2293,7 +2330,7 @@
         // A comment or edit panel is not the deck's to close.
         if (deckPanel) dictate.panel = false;
         deckLine = null;
-        feedbackLanded = false;
+        if (noticeIn === 'feedback') noticeIn = null;
         // A refused seat read is not the ask leaving, and an ask the seat
         // still lists is not gone either: its filed review stays on record.
         if (session.refused === null && !docAskPending(previous)) forgetFiledReview(previous);
@@ -2316,7 +2353,7 @@
     feedbackText = '';
     feedbackHint = false;
     deckLine = null;
-    feedbackLanded = false;
+    if (noticeIn === 'feedback') noticeIn = null;
     finishState = { kind: 'idle' };
     pendingAnswer = null;
     filedReview = null;
@@ -2414,9 +2451,12 @@
     revealPending = false;
     // A failed composer take's line goes with its closed box unless a
     // submitted take is still on its way back to bring the box reopen.
-    if (lineIn === 'composing' && !takeToLand()) {
-      dictateLine = null;
-      lineIn = null;
+    if (!takeToLand()) {
+      if (noticeIn === 'composing') noticeIn = null;
+      if (lineIn === 'composing') {
+        dictateLine = null;
+        lineIn = null;
+      }
     }
     const trigger = composerTrigger;
     composerTrigger = null;
@@ -4227,12 +4267,12 @@
         <p class="doc-said" style="margin: 0; text-align: left">{deckLine.text}</p>
       {:else if finishState.kind === 'refused'}
         <p class="doc-said" style="margin: 0; text-align: left">{finishState.why}</p>
-      {:else if feedbackBox && feedbackStatusLine !== null}
-        <div class="hf-line {feedbackStatusLine.tone}">{feedbackStatusLine.text}</div>
       {:else if feedbackBox && feedbackOpening}
         <div class="hf-line muted">
           <span class="hf-ring" aria-hidden="true"></span>opening the microphone...
         </div>
+      {:else if feedbackBox && !feedbackOpeningPending && feedbackStatusLine !== null}
+        <div class="hf-line {feedbackStatusLine.tone}">{feedbackStatusLine.text}</div>
       {/if}
       {#if drafts.length > 0}
         <div class="line" class:takeline={takeIn === 'feedback' && rowPhase !== null}>
