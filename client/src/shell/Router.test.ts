@@ -144,6 +144,45 @@ describe('the router at the home address', () => {
   });
 });
 
+describe('the router at the vault address', () => {
+  /**
+   * **The vault page reads its facts off the home wire.** A refused or
+   * unreadable home read is an answer, not a silence: without these arms the
+   * route drew the page's "Reading the vault..." forever.
+   */
+  function drawVault(home: HomeRead): string {
+    return render(Router, {
+      props: {
+        route: { name: 'vault' },
+        settings: DEFAULT_SETTINGS,
+        address: '127.0.0.1:8790',
+        home,
+        failure: null,
+        connected: true,
+        connection: untouched(),
+        notice: null,
+        onconnect: () => {},
+      },
+    }).body;
+  }
+
+  it('draws the refused home read rather than waiting for a wire', () => {
+    const body = drawVault({ wire: null, refused: 'not this client', failed: null, report: null });
+    expect(body, 'the vault route left the refused home read unsaid').toContain(
+      'This forge would not answer for the home: not this client',
+    );
+    expect(body).not.toContain('Reading the vault...');
+  });
+
+  it('draws the unreadable home read rather than waiting for a wire', () => {
+    const body = drawVault({ wire: null, refused: null, failed: 'a bad frame', report: null });
+    expect(body, 'the vault route left the unreadable home read unsaid').toContain(
+      'This forge sent a home this client could not read: a bad frame',
+    );
+    expect(body).not.toContain('Reading the vault...');
+  });
+});
+
 describe('the router at a session address', () => {
   /**
    * The conversation column is where the seat's history draws, and it is the

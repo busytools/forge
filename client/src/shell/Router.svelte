@@ -470,10 +470,25 @@
   {/if}
 {:else if route.name === 'vault'}
   {#if connection !== null}
-    <!-- The vault page reads the home wire it is handed: the session, this
-         client's row and the clients list all cross on the home read, and
-         the gate read is local. Nothing outside the page draws its states. -->
-    <VaultPage {connection} wire={home.wire ?? lastHomeWire} mark={settings.mark} />
+    {#if home.wire === null && home.refused !== null}
+      <!-- A refused home read is an answer, not a silence: the vault page
+           reads its facts off the home wire, so say why rather than waiting
+           on a fleet that will never arrive. -->
+      <main class="wrap">
+        <p class="pending">This forge would not answer for the home: {home.refused}</p>
+      </main>
+    {:else if home.wire === null && home.failed !== null}
+      <!-- The read landed and this client could not draw it: the vault page's
+           own state, not an endless wait on a wire it cannot read. -->
+      <main class="wrap">
+        <p class="pending">This forge sent a home this client could not read: {home.failed}</p>
+      </main>
+    {:else}
+      <!-- The vault page reads the home wire it is handed: the session, this
+           client's row and the clients list all cross on the home read, and
+           the gate read is local. Nothing outside the page draws its states. -->
+      <VaultPage {connection} wire={home.wire ?? lastHomeWire} mark={settings.mark} />
+    {/if}
   {:else}
     <Connect {settings} initialAddress={address} launchFailure={failure} {notice} {onconnect} />
   {/if}
