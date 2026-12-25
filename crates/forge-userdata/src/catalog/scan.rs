@@ -5962,6 +5962,102 @@ mod tests {
         }
     }
 
+    /// One assistant sidecar row line, padded with `pad` bytes of text after
+    /// a `row ` prefix.
+    fn sidecar_text_row_line(uuid: &str, pad: usize) -> String {
+        format!(
+            "{{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{{\"id\":\"msg_{uuid}\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{{\"type\":\"text\",\"text\":\"row {}\"}}]}},\"uuid\":\"{uuid}\"}}\n",
+            "x".repeat(pad),
+        )
+    }
+
+    /// One assistant sidecar row line whose turn calls `dispatch`.
+    fn sidecar_naming_row_line(uuid: &str, dispatch: &str) -> String {
+        format!(
+            "{{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{{\"id\":\"msg_{uuid}\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{{\"type\":\"tool_use\",\"id\":\"{dispatch}\",\"name\":\"Agent\",\"input\":{{\"prompt\":\"child\"}}}}]}},\"uuid\":\"{uuid}\"}}\n"
+        )
+    }
+
+    /// A root sidecar of `root_rows` small rows naming `toolu_child` at
+    /// `naming_at`, and a child sidecar of thirty rows of about 50 KB each.
+    /// The child body spans more than one read window, so its newest window
+    /// loads `c11..c30` while `c1..c10` stay unread.
+    fn nested_dispatch_sidecar_fixture(
+        session_id: &str,
+        directory: &str,
+        root_rows: usize,
+        naming_at: usize,
+    ) -> (tempfile::TempDir, PathBuf) {
+        use std::fmt::Write as _;
+        let (config_dir, sidecars) = dispatch_sidecar_fixture(session_id, directory);
+        fs::write(
+            sidecars.join("agent-root.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_dispatch\"}",
+        )
+        .unwrap();
+        fs::write(
+            sidecars.join("agent-child.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_child\",\"parentAgentId\":\"root\"}",
+        )
+        .unwrap();
+        let mut root = String::new();
+        for at in 0..root_rows {
+            if at == naming_at {
+                let _ =
+                    write!(root, "{}", sidecar_naming_row_line(&format!("r{at}"), "toolu_child"));
+            } else {
+                let _ = write!(root, "{}", sidecar_text_row_line(&format!("r{at}"), 0));
+            }
+        }
+        fs::write(sidecars.join("agent-root.jsonl"), root).unwrap();
+        let mut child = String::new();
+        for at in 1..=30 {
+            let _ = write!(child, "{}", sidecar_text_row_line(&format!("c{at}"), 50_000));
+        }
+        assert!(
+            u64::try_from(child.len()).unwrap() > SPAN_STEP_BYTES,
+            "precondition: the child body spans more than its first window",
+        );
+        fs::write(sidecars.join("agent-child.jsonl"), child).unwrap();
+        (config_dir, sidecars)
+    }
+
+    /// Walk a dispatch's sidecar pages from the newest end, passing each
+    /// returned cursor's bare uuid as the next `before`, until a page carries
+    /// no cursor. Each page answers with its served uuids and its cursor.
+    fn walk_dispatch_sidecar_pages(
+        config_dir: &Path,
+        session_id: &str,
+        directory: &str,
+        rows_wanted: usize,
+    ) -> Vec<(Vec<String>, Option<String>)> {
+        let mut pages = Vec::new();
+        let mut before: Option<String> = None;
+        loop {
+            let page = dispatch_sidecar_rows(
+                config_dir,
+                session_id,
+                Some(directory),
+                "toolu_dispatch",
+                before.as_deref(),
+                rows_wanted,
+            )
+            .expect("every page of the walk answers");
+            let cursor = page.cursor;
+            pages.push((
+                page.messages.iter().filter_map(served_uuid).map(str::to_owned).collect::<Vec<_>>(),
+                cursor.clone(),
+            ));
+            let Some(cursor) = cursor else {
+                break;
+            };
+            let bare = cursor.strip_prefix("u:").expect("a u:<uuid> cursor");
+            before = Some(bare.to_owned());
+            assert!(pages.len() < 32, "the walk reaches a page with no cursor");
+        }
+        pages
+    }
+
     /// **One dispatch's sidecar rows answer on demand with the dispatch
     /// stamped.** A cold seat expanding a dispatch row reads only that
     /// dispatch's sidecar: the root's frames come oldest first, the typed
@@ -6243,10 +6339,11 @@ mod tests {
     }
 
     /// **A repeated store-path nested call-frame lookup answers from the memo**
-    /// without rescanning the sidecar meta directory; a directory change
-    /// re-reads it.
+    /// without rescanning the sidecar meta directory; a rewritten ancestor
+    /// body, a directory change and an evicted key each re-read it.
     #[test]
     fn a_store_path_nested_call_frame_lookup_memoises_the_meta_directory_scan() {
+        use std::time::{Duration, SystemTime};
         let session_id = "550e8400-e29b-41d4-a716-446655440025";
         let directory = "/Users/me/Projects/playground";
         let (config_dir, sidecars) = dispatch_sidecar_fixture(session_id, directory);
@@ -6257,8 +6354,9 @@ mod tests {
             "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_dispatch\"}",
         )
         .unwrap();
+        let outer_body = sidecars.join("agent-outer.jsonl");
         fs::write(
-            sidecars.join("agent-outer.jsonl"),
+            &outer_body,
             "{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{\"id\":\"msg_call\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_nested\",\"name\":\"Agent\",\"input\":{\"prompt\":\"nested\"}}]},\"uuid\":\"o0\"}\n",
         )
         .unwrap();
@@ -6272,6 +6370,13 @@ mod tests {
             "{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{\"id\":\"msg_n1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"text\",\"text\":\"inner\"}]},\"uuid\":\"n1\"}\n",
         )
         .unwrap();
+        // Set the directory mtime back before reading it, so the later meta
+        // write moves it by a minute whatever the filesystem's tick is.
+        fs::File::open(&sidecars)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(60))
+            .unwrap();
+        let dir_modified = fs::metadata(&sidecars).unwrap().modified().unwrap();
         let lookup =
             || dispatch_call_frame(config_dir.path(), session_id, Some(directory), "toolu_nested");
 
@@ -6292,7 +6397,26 @@ mod tests {
             "a repeated lookup answers from the memo without rescanning the directory",
         );
 
-        let dir_modified = fs::metadata(&sidecars).unwrap().modified().unwrap();
+        // A rewritten ancestor body misses the memo on its identity while the
+        // directory mtime is unchanged.
+        fs::write(
+            &outer_body,
+            "{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{\"id\":\"msg_call\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_nested\",\"name\":\"Agent\",\"input\":{\"prompt\":\"nested and longer\"}}]},\"uuid\":\"o9\"}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            fs::metadata(&sidecars).unwrap().modified().unwrap(),
+            dir_modified,
+            "precondition: rewriting a body leaves the directory mtime alone",
+        );
+        let after_rewrite = lookup().expect("the nested call frame after the body rewrite");
+        assert_eq!(served_uuid(&after_rewrite), Some("o9"), "the rewritten body's row is served");
+        assert_eq!(
+            dispatch_parent_chain_meta_scans() - before,
+            2,
+            "a rewritten ancestor body misses the memo and rescans the directory",
+        );
+
         fs::write(
             sidecars.join("agent-extra.meta.json"),
             "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_extra\"}",
@@ -6301,12 +6425,48 @@ mod tests {
         let changed = fs::metadata(&sidecars).unwrap().modified().unwrap();
         assert_ne!(changed, dir_modified, "precondition: adding a meta moves the directory mtime");
         let after_change = lookup().expect("the nested call frame after the directory change");
-        assert_eq!(served_uuid(&after_change), Some("o0"));
+        assert_eq!(served_uuid(&after_change), Some("o9"));
         assert_eq!(
             dispatch_parent_chain_meta_scans() - before,
-            2,
+            3,
             "a directory change re-reads the meta directory",
         );
+
+        // The bounded memo keeps the newest keys: the existing key inserted
+        // first is evicted once the bound is passed, and re-reads.
+        dispatch_call_row_cache().lock().expect("the call-row memo").clear();
+        dispatch_parent_chain_cache().lock().expect("the parent-chain memo").clear();
+        let seeded = lookup().expect("the existing key before the bound sweep");
+        assert_eq!(served_uuid(&seeded), Some("o9"));
+        assert!(
+            dispatch_parent_chain_cache()
+                .lock()
+                .expect("the parent-chain memo")
+                .iter()
+                .any(|entry| entry.session_id == session_id && entry.dispatch == "toolu_nested"),
+            "precondition: the existing key is cached",
+        );
+        for at in 0..DISPATCH_PARENT_CHAIN_CACHE {
+            let dispatch = format!("toolu_sweep_{at}");
+            assert!(
+                dispatch_call_frame(config_dir.path(), session_id, Some(directory), &dispatch)
+                    .is_none(),
+                "an unknown dispatch names no call frame",
+            );
+        }
+        let cache_len = dispatch_parent_chain_cache().lock().expect("the parent-chain memo").len();
+        assert!(
+            cache_len <= DISPATCH_PARENT_CHAIN_CACHE,
+            "the parent-chain memo stays bounded: {cache_len} > {DISPATCH_PARENT_CHAIN_CACHE}",
+        );
+        let before_repeat = dispatch_parent_chain_meta_scans();
+        let after_bound = lookup().expect("the evicted key re-reads its frame");
+        assert_eq!(
+            dispatch_parent_chain_meta_scans() - before_repeat,
+            1,
+            "the evicted key scans the meta directory again",
+        );
+        assert_eq!(served_uuid(&after_bound), Some("o9"), "the evicted key serves its row");
     }
 
     /// **Two metas sharing one dispatch both answer.** The CLI can write two
@@ -7071,6 +7231,299 @@ mod tests {
             .is_none(),
             "nine bodies past one read window exceed the shipped aggregate budget and refuse",
         );
+    }
+
+    /// **Eight sidecar bodies past one read window fit the shipped aggregate
+    /// budget**: the admit side of the nine-body refusal, so a lowered budget
+    /// cannot stay green here.
+    #[test]
+    fn a_dispatch_sidecar_read_admits_eight_first_windows_at_the_shipped_budget() {
+        let session_id = "550e8400-e29b-41d4-a716-446655440028";
+        let directory = "/Users/me/Projects/playground";
+        let (config_dir, sidecars) = dispatch_sidecar_fixture(session_id, directory);
+        for at in 0..8 {
+            let stem = format!("agent-{at}");
+            fs::write(
+                sidecars.join(format!("{stem}.meta.json")),
+                "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_dispatch\"}",
+            )
+            .unwrap();
+            let body = fs::File::create(sidecars.join(format!("{stem}.jsonl"))).unwrap();
+            body.set_len(SPAN_STEP_BYTES + 1).unwrap();
+        }
+        assert!(
+            dispatch_sidecar_rows(
+                config_dir.path(),
+                session_id,
+                Some(directory),
+                "toolu_dispatch",
+                None,
+                50,
+            )
+            .is_some(),
+            "eight bodies past one read window fit the shipped aggregate budget",
+        );
+    }
+
+    /// **A selected body whose first window the remaining budget cannot fund
+    /// in full refuses the read.** Three bodies past one read window under two
+    /// full windows and half a window refuse; two such bodies under exactly
+    /// two full windows are admitted.
+    #[test]
+    fn a_dispatch_sidecar_tree_refuses_when_a_first_window_does_not_fit() {
+        use std::fmt::Write as _;
+        let directory = "/Users/me/Projects/playground";
+        let write_padded = |sidecars: &Path, count: u64| {
+            for at in 0..count {
+                let stem = format!("agent-p{at}");
+                fs::write(
+                    sidecars.join(format!("{stem}.meta.json")),
+                    "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_dispatch\"}",
+                )
+                .unwrap();
+                let mut body = String::new();
+                for row in 0..20 {
+                    let _ = writeln!(
+                        body,
+                        "{{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{{\"id\":\"msg_{at}_{row}\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{{\"type\":\"text\",\"text\":\"{}\"}}]}},\"uuid\":\"b{at}-{row}\"}}",
+                        "x".repeat(60_000),
+                    );
+                }
+                assert!(
+                    u64::try_from(body.len()).unwrap() > SPAN_STEP_BYTES,
+                    "precondition: each body spans more than its first window",
+                );
+                fs::write(sidecars.join(format!("{stem}.jsonl")), body).unwrap();
+            }
+        };
+
+        let session_id = "550e8400-e29b-41d4-a716-446655440029";
+        let (config_dir, sidecars) = dispatch_sidecar_fixture(session_id, directory);
+        write_padded(&sidecars, 3);
+        assert!(
+            dispatch_sidecar_rows_with_budget(
+                config_dir.path(),
+                session_id,
+                Some(directory),
+                "toolu_dispatch",
+                None,
+                50,
+                2 * SPAN_STEP_BYTES + 512 * 1024,
+            )
+            .is_none(),
+            "a third first window that does not fit the remaining budget refuses the read",
+        );
+
+        let two_session = "550e8400-e29b-41d4-a716-446655440034";
+        let (two_config, two_sidecars) = dispatch_sidecar_fixture(two_session, directory);
+        write_padded(&two_sidecars, 2);
+        assert!(
+            dispatch_sidecar_rows_with_budget(
+                two_config.path(),
+                two_session,
+                Some(directory),
+                "toolu_dispatch",
+                None,
+                50,
+                2 * SPAN_STEP_BYTES,
+            )
+            .is_some(),
+            "two first windows that fit the budget in full are admitted",
+        );
+    }
+
+    /// **An inline child's unread frontier grows when a cursor ask lands on
+    /// it.** The root holds 150 rows before the row naming the child; the
+    /// child's first window loads c11..c30 while c1..c10 stay unread. Ask 1
+    /// serves the newest page and names `u:c11`; ask 2 lands on the child's
+    /// frontier and grows the child rather than serving the root's rows
+    /// around the gap.
+    #[test]
+    fn a_dispatch_sidecar_inline_child_cursor_grows_across_its_unread_frontier() {
+        let session_id = "550e8400-e29b-41d4-a716-446655440030";
+        let directory = "/Users/me/Projects/playground";
+        let (config_dir, _sidecars) =
+            nested_dispatch_sidecar_fixture(session_id, directory, 280, 149);
+
+        let first = dispatch_sidecar_rows(
+            config_dir.path(),
+            session_id,
+            Some(directory),
+            "toolu_dispatch",
+            None,
+            150,
+        )
+        .expect("the newest page");
+        let mut expected_first: Vec<String> = (11..=30).map(|at| format!("c{at}")).collect();
+        expected_first.extend((150..=279).map(|at| format!("r{at}")));
+        assert_eq!(
+            first.messages.iter().filter_map(served_uuid).map(str::to_owned).collect::<Vec<_>>(),
+            expected_first,
+            "the newest page is the child's loaded window then the root's rows above it",
+        );
+        assert_eq!(first.cursor.as_deref(), Some("u:c11"));
+
+        let second = dispatch_sidecar_rows(
+            config_dir.path(),
+            session_id,
+            Some(directory),
+            "toolu_dispatch",
+            Some("c11"),
+            150,
+        )
+        .expect("the page before the child's frontier");
+        let mut expected_second: Vec<String> = (10..=149).map(|at| format!("r{at}")).collect();
+        expected_second.extend((1..=10).map(|at| format!("c{at}")));
+        assert_eq!(
+            second.messages.iter().filter_map(served_uuid).map(str::to_owned).collect::<Vec<_>>(),
+            expected_second,
+            "the frontier grew: the page carries the root's rows and the child's unread head",
+        );
+        assert_eq!(second.cursor.as_deref(), Some("u:r10"));
+    }
+
+    /// **A page straddling a frontier cuts at it when growth cannot proceed.**
+    /// Both first windows spend the read's aggregate budget, so the child
+    /// cannot grow. The newest ask cuts its page at the frontier row (c11);
+    /// the next ask lands on that frontier as its top boundary and refuses.
+    #[test]
+    fn a_dispatch_sidecar_page_straddling_a_frontier_cuts_at_it_when_growth_cannot_proceed() {
+        let session_id = "550e8400-e29b-41d4-a716-446655440031";
+        let directory = "/Users/me/Projects/playground";
+        let (config_dir, sidecars) =
+            nested_dispatch_sidecar_fixture(session_id, directory, 111, 100);
+        let root_len = fs::metadata(sidecars.join("agent-root.jsonl")).unwrap().len();
+        let budget = root_len + SPAN_STEP_BYTES;
+
+        let cut = dispatch_sidecar_rows_with_budget(
+            config_dir.path(),
+            session_id,
+            Some(directory),
+            "toolu_dispatch",
+            None,
+            150,
+            budget,
+        )
+        .expect("the page cut at the frontier");
+        let mut expected: Vec<String> = (11..=30).map(|at| format!("c{at}")).collect();
+        expected.extend((101..=110).map(|at| format!("r{at}")));
+        assert_eq!(
+            cut.messages.iter().filter_map(served_uuid).map(str::to_owned).collect::<Vec<_>>(),
+            expected,
+            "the page starts at the frontier row and skips the root's rows below it",
+        );
+        assert_eq!(cut.cursor.as_deref(), Some("u:c11"));
+
+        assert!(
+            dispatch_sidecar_rows_with_budget(
+                config_dir.path(),
+                session_id,
+                Some(directory),
+                "toolu_dispatch",
+                Some("c11"),
+                150,
+                budget,
+            )
+            .is_none(),
+            "the top boundary is the unread frontier and the spent budget cannot grow it",
+        );
+    }
+
+    /// **A first window that parses no whole row grows before serving.** The
+    /// child's one row is longer than a read window, so its first window
+    /// parses nothing; the window doubles at the same end until the row is
+    /// whole. The walk then serves every row of both bodies once, and the
+    /// same fixture at a budget spent on the two first windows refuses.
+    #[test]
+    fn a_dispatch_sidecar_zero_row_first_window_grows_before_serving() {
+        use std::fmt::Write as _;
+        let session_id = "550e8400-e29b-41d4-a716-446655440032";
+        let directory = "/Users/me/Projects/playground";
+        let (config_dir, sidecars) = dispatch_sidecar_fixture(session_id, directory);
+        fs::write(
+            sidecars.join("agent-root.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_dispatch\"}",
+        )
+        .unwrap();
+        fs::write(
+            sidecars.join("agent-child.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_child\",\"parentAgentId\":\"root\"}",
+        )
+        .unwrap();
+        let mut root = String::new();
+        for at in 0..160 {
+            if at == 10 {
+                let _ = write!(root, "{}", sidecar_naming_row_line("r10", "toolu_child"));
+            } else {
+                let _ = write!(root, "{}", sidecar_text_row_line(&format!("r{at}"), 0));
+            }
+        }
+        fs::write(sidecars.join("agent-root.jsonl"), &root).unwrap();
+        fs::write(sidecars.join("agent-child.jsonl"), sidecar_text_row_line("c0", 1_500_000))
+            .unwrap();
+
+        let pages = walk_dispatch_sidecar_pages(config_dir.path(), session_id, directory, 150);
+        let mut collected: Vec<String> =
+            pages.into_iter().flat_map(|(rows, _cursor)| rows).collect();
+        assert_eq!(collected.len(), 161, "the walk serves every row once");
+        collected.sort();
+        let mut expected: Vec<String> = (0..160).map(|at| format!("r{at}")).collect();
+        expected.push("c0".to_owned());
+        expected.sort();
+        assert_eq!(collected, expected, "the long-row child's row is served with the root's");
+
+        let budget = u64::try_from(root.len()).expect("the root length fits") + SPAN_STEP_BYTES;
+        assert!(
+            dispatch_sidecar_rows_with_budget(
+                config_dir.path(),
+                session_id,
+                Some(directory),
+                "toolu_dispatch",
+                None,
+                150,
+                budget,
+            )
+            .is_none(),
+            "the retry finds the spent budget and the read refuses",
+        );
+    }
+
+    /// **A nested tree walk serves every row exactly once.** The walk follows
+    /// returned cursors through the root's rows and the child's unread head:
+    /// each page is contiguous in composed order and the pages together cover
+    /// the whole tree without a gap or a repeat.
+    #[test]
+    fn a_dispatch_sidecar_walk_serves_every_row_once_across_a_nested_tree() {
+        let session_id = "550e8400-e29b-41d4-a716-446655440033";
+        let directory = "/Users/me/Projects/playground";
+        let (config_dir, _sidecars) =
+            nested_dispatch_sidecar_fixture(session_id, directory, 280, 149);
+
+        let pages = walk_dispatch_sidecar_pages(config_dir.path(), session_id, directory, 150);
+        assert_eq!(pages.len(), 3, "the walk takes three pages to reach the root's start");
+        let mut first: Vec<String> = (11..=30).map(|at| format!("c{at}")).collect();
+        first.extend((150..=279).map(|at| format!("r{at}")));
+        assert_eq!(pages[0].0, first, "page 1: the child's loaded window then the root's rows");
+        assert_eq!(pages[0].1.as_deref(), Some("u:c11"));
+        let mut second: Vec<String> = (10..=149).map(|at| format!("r{at}")).collect();
+        second.extend((1..=10).map(|at| format!("c{at}")));
+        assert_eq!(pages[1].0, second, "page 2: the root's rows then the child's unread head");
+        assert_eq!(pages[1].1.as_deref(), Some("u:r10"));
+        assert_eq!(
+            pages[2].0,
+            (0..=9).map(|at| format!("r{at}")).collect::<Vec<_>>(),
+            "page 3: the root's oldest rows",
+        );
+        assert_eq!(pages[2].1, None, "page 3 reaches the root's start");
+
+        let mut collected: Vec<String> =
+            pages.into_iter().flat_map(|(rows, _cursor)| rows).collect();
+        assert_eq!(collected.len(), 310, "each row is served once");
+        collected.sort();
+        let mut expected: Vec<String> = (0..280).map(|at| format!("r{at}")).collect();
+        expected.extend((1..=30).map(|at| format!("c{at}")));
+        expected.sort();
+        assert_eq!(collected, expected, "the walk covers the whole tree exactly once");
     }
 
     /// **A uuid-less served page grows back until it serves a row that can
