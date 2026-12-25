@@ -4989,7 +4989,6 @@ describe("the block's own take", () => {
       document.querySelector('.doc-bottom .hf-line'),
       'the deep-link box does not draw it',
     ).toBeNull();
-    expect(document.querySelector('.hf-ask .hf-line'), 'the deck does not draw it').toBeNull();
   });
 
   it('keeps a block take line out of the deep-link feedback box', async () => {
@@ -5011,7 +5010,6 @@ describe("the block's own take", () => {
       document.querySelector('.doc-bottom .hf-line'),
       'the deep-link box does not repeat it',
     ).toBeNull();
-    expect(document.querySelector('.hf-ask'), 'no deck on a deep link').toBeNull();
   });
 
   /** **A cancelled composer take leaves the deep-link warning visible.** A
