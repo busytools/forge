@@ -1180,12 +1180,18 @@ pub(crate) struct DispatchStore {
 
 /// One dispatch's retained frames, newest kept.
 pub(crate) struct DispatchEntry {
-    /// The newest frames, oldest first, within the per-dispatch caps.
+    /// The newest parented frames, oldest first, within the per-dispatch
+    /// caps. Cursor and page-cut arithmetic count these and never `own`.
     messages: Vec<Message>,
-    /// Charged bytes of `messages`.
+    /// The frames the dispatch itself owns as they crossed the main stream:
+    /// its Task/Agent call frame (the brief and model it launched with) and
+    /// its own task lifecycle frames. **Prepend to every page, ahead of the
+    /// parented slice, and keep out of cursor and cut arithmetic.**
+    own: Vec<Message>,
+    /// Charged bytes of `messages` and `own`.
     charged: usize,
-    /// Whether any older frame was dropped by a cap, so a read past the
-    /// store's oldest frame falls to the sidecar instead of ending.
+    /// Whether any older parented frame was dropped by a cap, so a read past
+    /// the store's oldest frame falls to the sidecar instead of ending.
     trimmed_older: bool,
     /// Whether the dispatch's own Task/Agent call frame was seen in the fold
     /// seam. **What makes the store complete**: a store born mid-stream, or
@@ -1198,6 +1204,7 @@ pub(crate) struct DispatchEntry {
 /// lock for the read handler's page cut.
 pub(crate) struct DispatchSnapshot {
     pub(crate) messages: Vec<Message>,
+    pub(crate) own: Vec<Message>,
     pub(crate) trimmed_older: bool,
     pub(crate) witnessed_start: bool,
 }
@@ -1223,6 +1230,79 @@ fn dispatch_calls(message: &Message) -> impl Iterator<Item = &str> {
         }
         _ => None,
     })
+}
+
+/// The dispatch a main-thread task lifecycle frame names as its own call,
+/// when it names one. A backgrounded command's task names its Bash call and
+/// no dispatch, so only an entry already opened by a Task/Agent call takes
+/// these frames.
+fn own_task_call(message: &Message) -> Option<&str> {
+    if forge_primitives::messages::dispatch_parent(message).is_some() {
+        return None;
+    }
+    let tool_use_id = match message {
+        Message::TaskStarted { tool_use_id, .. }
+        | Message::TaskProgress { tool_use_id, .. }
+        | Message::TaskNotification { tool_use_id, .. } => tool_use_id.as_deref(),
+        _ => None,
+    };
+    tool_use_id.filter(|id| !id.trim().is_empty())
+}
+
+/// Drop the frames a dispatch's ceilings no longer admit: the oldest parented
+/// frames of `dispatch` first, then the oldest frames of whichever dispatch
+/// holds the most charged bytes until the seat fits. Answers the charged
+/// bytes dropped. Own frames are never dropped here; the per-dispatch loop
+/// stops when no parented frame is left and the per-seat loop skips an entry
+/// with none.
+fn trim_dispatch_store(
+    store: &mut DispatchStore,
+    dispatch: &str,
+    cap_count: usize,
+    dispatch_cap_bytes: usize,
+    seat_cap_bytes: usize,
+) -> usize {
+    let mut dropped = 0usize;
+    if let Some(entry) = store.by_dispatch.get_mut(dispatch) {
+        // The per-dispatch ceilings: drop the oldest frames until the
+        // dispatch fits both its count and its byte cap.
+        while entry.messages.len() > cap_count || entry.charged > dispatch_cap_bytes {
+            let Some(oldest) = entry.messages.first() else {
+                break;
+            };
+            let removed = dispatch_frame_charge(oldest).min(entry.charged);
+            entry.messages.remove(0);
+            entry.charged = entry.charged.saturating_sub(removed);
+            entry.trimmed_older = true;
+            store.charged = store.charged.saturating_sub(removed);
+            dropped = dropped.saturating_add(removed);
+        }
+    }
+    // The per-seat ceiling: drop oldest frames from the dispatch holding the
+    // most charged bytes until the seat is under it.
+    while store.charged > seat_cap_bytes {
+        let Some(heaviest) = store
+            .by_dispatch
+            .iter()
+            .filter(|(_, entry)| !entry.messages.is_empty())
+            .max_by(|(id_a, entry_a), (id_b, entry_b)| {
+                entry_a.charged.cmp(&entry_b.charged).then_with(|| id_a.cmp(id_b))
+            })
+            .map(|(id, _)| id.clone())
+        else {
+            break;
+        };
+        let Some(entry) = store.by_dispatch.get_mut(&heaviest) else {
+            break;
+        };
+        let oldest = entry.messages.remove(0);
+        let removed = dispatch_frame_charge(&oldest).min(entry.charged);
+        entry.charged = entry.charged.saturating_sub(removed);
+        entry.trimmed_older = true;
+        store.charged = store.charged.saturating_sub(removed);
+        dropped = dropped.saturating_add(removed);
+    }
+    dropped
 }
 
 /// What one retained dispatch frame is charged: its wire bytes plus the
@@ -1663,9 +1743,9 @@ impl Conversations {
     }
 
     /// One frame's fold seam: a parented `ChatAppended` feeds the seat's
-    /// dispatch store and moves the copy's watermark; every other frame folds
-    /// through [`apply_frame_with`], after a main-thread dispatch call frame
-    /// has witnessed its own dispatch's start.
+    /// dispatch store and moves the copy's watermark; every other frame's
+    /// dispatch-owning frames are captured before it folds through
+    /// [`apply_frame_with`].
     ///
     /// **The copy never holds a parented frame**, so the chat pages,
     /// snapshots and settled deltas built from it stay main-thread only while
@@ -1686,20 +1766,88 @@ impl Conversations {
                 }
                 return;
             }
-            for dispatch in dispatch_calls(msg) {
-                self.dispatch_witness_start(slot, dispatch);
-            }
+            self.capture_own_frames(slot, msg);
         }
         apply_frame_with(conversation, update, seq, slot, forged);
     }
 
-    /// Mark that `dispatch`'s own Task/Agent call frame crossed the fold
-    /// seam, so the store's coverage can be told from a mid-stream birth.
+    /// Capture the frames a dispatch owns as they cross the main stream.
+    ///
+    /// **Own frames are the brief and task facts an expanded row draws**: the
+    /// Task/Agent call frame names the model, isolation and prompt it launched
+    /// with, and its own task lifecycle frames name its handle, depth and
+    /// output file. They are kept apart from the parented frames so the page
+    /// cut and cursor arithmetic never count them, and every page carries them
+    /// ahead of the parented slice. The call frame is also the store's start
+    /// witness: an entry opened without it has unknown coverage.
+    fn capture_own_frames(&self, slot: &SessionSlot, message: &Message) {
+        // **A once-per-dispatch event**: only a Task/Agent call frame or one
+        // of its own task frames reaches here, never a parented frame.
+        let starts: Vec<&str> = dispatch_calls(message).collect();
+        let task_call = own_task_call(message);
+        if starts.is_empty() && task_call.is_none() {
+            return;
+        }
+        let size = dispatch_frame_charge(message);
+        let mut delta = 0isize;
+        {
+            let mut dispatches = self.dispatches.lock().unwrap_or_else(PoisonError::into_inner);
+            let store = dispatches.entry(slot.clone()).or_default();
+            for dispatch in starts {
+                let entry =
+                    store.by_dispatch.entry(dispatch.to_owned()).or_insert_with(|| DispatchEntry {
+                        messages: Vec::new(),
+                        own: Vec::new(),
+                        charged: 0,
+                        trimmed_older: false,
+                        witnessed_start: false,
+                    });
+                entry.own.push(message.clone());
+                entry.charged = entry.charged.saturating_add(size);
+                store.charged = store.charged.saturating_add(size);
+                entry.witnessed_start = true;
+                let dropped = trim_dispatch_store(
+                    store,
+                    dispatch,
+                    CONVERSATION_CAP,
+                    CONVERSATION_CAP_BYTES,
+                    CONVERSATION_CAP_BYTES,
+                );
+                delta += size.cast_signed() - dropped.cast_signed();
+            }
+            // A task frame attaches only to an entry its Task/Agent call
+            // already opened: a backgrounded command's task names its Bash
+            // call and opens no dispatch.
+            if let Some(call) = task_call
+                && store.by_dispatch.contains_key(call)
+            {
+                if let Some(entry) = store.by_dispatch.get_mut(call) {
+                    entry.own.push(message.clone());
+                    entry.charged = entry.charged.saturating_add(size);
+                    store.charged = store.charged.saturating_add(size);
+                }
+                let dropped = trim_dispatch_store(
+                    store,
+                    call,
+                    CONVERSATION_CAP,
+                    CONVERSATION_CAP_BYTES,
+                    CONVERSATION_CAP_BYTES,
+                );
+                delta += size.cast_signed() - dropped.cast_signed();
+            }
+        }
+        self.adjust_total(delta);
+    }
+
+    /// Mark that `dispatch`'s own Task/Agent call frame was seen, so a test
+    /// can model a live store's coverage without a full fold.
+    #[cfg(test)]
     pub(crate) fn dispatch_witness_start(&self, slot: &SessionSlot, dispatch: &str) {
         let mut dispatches = self.dispatches.lock().unwrap_or_else(PoisonError::into_inner);
         let store = dispatches.entry(slot.clone()).or_default();
         let entry = store.by_dispatch.entry(dispatch.to_owned()).or_insert_with(|| DispatchEntry {
             messages: Vec::new(),
+            own: Vec::new(),
             charged: 0,
             trimmed_older: false,
             witnessed_start: false,
@@ -1762,6 +1910,7 @@ impl Conversations {
             let entry =
                 store.by_dispatch.entry(dispatch.to_owned()).or_insert_with(|| DispatchEntry {
                     messages: Vec::new(),
+                    own: Vec::new(),
                     charged: 0,
                     trimmed_older: false,
                     witnessed_start: false,
@@ -1769,43 +1918,9 @@ impl Conversations {
             entry.messages.push(message.clone());
             entry.charged = entry.charged.saturating_add(size);
             store.charged = store.charged.saturating_add(size);
-            // The per-dispatch ceilings: drop the oldest frames until the
-            // dispatch fits both its count and its byte cap.
-            while entry.messages.len() > cap_count || entry.charged > dispatch_cap_bytes {
-                let Some(oldest) = entry.messages.first() else {
-                    break;
-                };
-                let removed = dispatch_frame_charge(oldest).min(entry.charged);
-                entry.messages.remove(0);
-                entry.charged = entry.charged.saturating_sub(removed);
-                entry.trimmed_older = true;
-                store.charged = store.charged.saturating_sub(removed);
-                delta -= removed.cast_signed();
-            }
-            // The per-seat ceiling: drop oldest frames from the dispatch
-            // holding the most charged bytes until the seat is under it.
-            while store.charged > seat_cap_bytes {
-                let Some(heaviest) = store
-                    .by_dispatch
-                    .iter()
-                    .filter(|(_, entry)| !entry.messages.is_empty())
-                    .max_by(|(id_a, entry_a), (id_b, entry_b)| {
-                        entry_a.charged.cmp(&entry_b.charged).then_with(|| id_a.cmp(id_b))
-                    })
-                    .map(|(id, _)| id.clone())
-                else {
-                    break;
-                };
-                let Some(entry) = store.by_dispatch.get_mut(&heaviest) else {
-                    break;
-                };
-                let oldest = entry.messages.remove(0);
-                let removed = dispatch_frame_charge(&oldest).min(entry.charged);
-                entry.charged = entry.charged.saturating_sub(removed);
-                entry.trimmed_older = true;
-                store.charged = store.charged.saturating_sub(removed);
-                delta -= removed.cast_signed();
-            }
+            let dropped =
+                trim_dispatch_store(store, dispatch, cap_count, dispatch_cap_bytes, seat_cap_bytes);
+            delta -= dropped.cast_signed();
         }
         self.adjust_total(delta);
     }
@@ -1839,6 +1954,7 @@ impl Conversations {
         }
         Some(DispatchSnapshot {
             messages: entry.messages.clone(),
+            own: entry.own.clone(),
             trimmed_older: entry.trimmed_older,
             witnessed_start: entry.witnessed_start,
         })

@@ -11305,6 +11305,7 @@ fn dispatch_store_page(
     let Some(snapshot) = conversations.dispatch_snapshot(seat, dispatch) else {
         return DispatchStoreRead::FallThrough;
     };
+    let own = dispatch_own_values(snapshot.own, cap, seat);
     let messages = snapshot.messages;
     let covered = snapshot.witnessed_start && !snapshot.trimmed_older;
     let max_index = match before_uuid {
@@ -11327,6 +11328,11 @@ fn dispatch_store_page(
     };
     let cut = page_dispatch_frames(&messages, max_index, budget, cap, seat);
     if cut.messages.is_empty() {
+        // A first page with no parented frame still carries the dispatch's
+        // own frames; an earlier-page ask at the start carries none (C5).
+        if covered && before_uuid.is_none() && !own.is_empty() {
+            return DispatchStoreRead::Frames { messages: own, cursor: None };
+        }
         return if covered { DispatchStoreRead::Empty } else { DispatchStoreRead::FallThrough };
     }
     let older_exists = cut.start > 0 || !covered;
@@ -11338,7 +11344,25 @@ fn dispatch_store_page(
     if older_exists && cursor.is_none() {
         return DispatchStoreRead::FallThrough;
     }
-    DispatchStoreRead::Frames { messages: cut.messages, cursor }
+    let mut served = own;
+    served.extend(cut.messages);
+    DispatchStoreRead::Frames { messages: served, cursor }
+}
+
+/// Serialise a dispatch's own frames for a page, record-capped like any
+/// client frame. **Own frames are prepended to every page and never counted
+/// in the page cut or cursor arithmetic.**
+fn dispatch_own_values(
+    own: Vec<forge_primitives::Message>,
+    cap: usize,
+    seat: &SessionSlot,
+) -> Vec<serde_json::Value> {
+    own.into_iter()
+        .map(|mut message| {
+            cap_message_record(&mut message, cap, seat);
+            serde_json::to_value(&message).unwrap_or(serde_json::Value::Null)
+        })
+        .collect()
 }
 
 /// A dispatch read's answer when the read could not start or finish.
@@ -11490,6 +11514,7 @@ async fn dispatch_page(
     let surface = Arc::clone(&state.surface);
     let seat = conversation.clone();
     let wanted = dispatch.clone();
+    let first_page = before_uuid.is_none();
     let before_for_read = before_uuid;
     let cwd_for_read = cwd;
     let rows = tokio::task::spawn_blocking(move || {
@@ -11518,7 +11543,22 @@ async fn dispatch_page(
     let Some(rows) = rows else {
         return unavailable(conversation, dispatch);
     };
-    if rows.messages.is_empty() {
+    // **Own frames ride ahead of the page and never through its cut**: the
+    // sidecar read puts them first and counts them, so the page budget and
+    // cursor arithmetic see only the parented sidecar rows.
+    let mut messages = rows.messages;
+    let own_count = rows.own_count.min(messages.len());
+    let own = dispatch_own_values(messages.drain(..own_count).collect(), cap, &conversation);
+    if messages.is_empty() {
+        if first_page && !own.is_empty() {
+            return ServerMessage::DispatchPage {
+                conversation,
+                dispatch,
+                messages: own,
+                cursor: rows.cursor,
+                state: DispatchPageState::Frames,
+            };
+        }
         return ServerMessage::DispatchPage {
             conversation,
             dispatch,
@@ -11527,16 +11567,18 @@ async fn dispatch_page(
             state: DispatchPageState::Empty,
         };
     }
-    let cut = page_dispatch_frames(&rows.messages, rows.messages.len(), budget, cap, &conversation);
+    let cut = page_dispatch_frames(&messages, messages.len(), budget, cap, &conversation);
     let cursor = if cut.start > 0 {
         cut.messages.iter().find_map(served_frame_uuid).map(|uuid| format!("u:{uuid}"))
     } else {
         rows.cursor
     };
+    let mut served = own;
+    served.extend(cut.messages);
     ServerMessage::DispatchPage {
         conversation,
         dispatch,
-        messages: cut.messages,
+        messages: served,
         cursor,
         state: DispatchPageState::Frames,
     }
@@ -36540,7 +36582,7 @@ mod tests {
         };
         assert_eq!(state_word, DispatchPageState::Frames);
         let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
-        assert_eq!(uuids, vec!["d1"], "the stored frame is served");
+        assert_eq!(uuids, vec!["start", "d1"], "the own call frame then the stored frame");
         assert_eq!(cursor, None, "a witnessed store at its oldest frame has nothing older");
 
         let older = dispatch_page(
@@ -36668,5 +36710,157 @@ mod tests {
         drop(to_server);
         let _ = driven.await;
         drop(fold);
+    }
+
+    /// The main-thread `task_started` frame naming `dispatch` as its call.
+    fn a_task_started(dispatch: &str, task_id: &str, uuid: &str) -> forge_primitives::Message {
+        serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": task_id,
+            "description": "explore",
+            "uuid": uuid,
+            "session_id": "s1",
+            "tool_use_id": dispatch,
+            "task_type": "Explore",
+        }))
+        .expect("a task_started frame")
+    }
+
+    /// **A dispatch page carries the dispatch's own frames ahead of its
+    /// parented slice**, and the own frames stay out of cursor arithmetic.
+    #[tokio::test]
+    async fn a_dispatch_store_page_prepends_the_dispatches_own_frames() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let sidecar = vec![a_sidecar_row("s0", "child 0")];
+        let (_fleet, state) = a_cold_dispatch_fleet(dir.path(), "", "toolu_dispatch", &sidecar);
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        state
+            .conversations
+            .apply(&a_chat_update(&seat, a_dispatch_start("toolu_dispatch", "start")), Some(1));
+        state.conversations.apply(
+            &a_chat_update(&seat, a_task_started("toolu_dispatch", "t1", "task-uuid")),
+            Some(2),
+        );
+        state.conversations.apply(
+            &a_chat_update(&seat, a_parented_frame("toolu_dispatch", "d1", "child")),
+            Some(3),
+        );
+
+        let answer =
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1, 0).await;
+        let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = answer else {
+            panic!("a dispatch read answers a dispatch_page: {answer:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Frames);
+        let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(
+            uuids,
+            vec!["start", "task-uuid", "d1"],
+            "the own call frame and task frame ride first, then the parented slice",
+        );
+        assert_eq!(cursor, None, "no older frame exists and own frames name no cursor");
+        assert_eq!(
+            messages[0]["message"]["content"][0]["id"], "toolu_dispatch",
+            "the own frame is the Agent call itself",
+        );
+    }
+
+    /// **A cold seat's sidecar page prepends the dispatch's own Task/Agent
+    /// call frame from the main transcript**, once per page and outside the
+    /// cursor and page-cut arithmetic.
+    #[tokio::test]
+    async fn a_dispatch_sidecar_page_prepends_the_call_frame_from_the_transcript() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet = crate::testing::Fleet::in_dir_with_server(
+            dir.path(),
+            &[("TestOrg", &["proj"])],
+            "[server]\nmore_page_cap_kb = 1\n",
+        )
+        .expect("a fleet");
+        let seat = orchestrator();
+        let call = serde_json::to_string(&serde_json::json!({
+            "type": "assistant",
+            "message": {
+                "id": "msg_call",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-sonnet-5",
+                "content": [{
+                    "type": "tool_use",
+                    "id": "toolu_dispatch",
+                    "name": "Agent",
+                    "input": {"prompt": "explore"},
+                }],
+            },
+            "uuid": "call-own",
+            "session_id": "s1",
+        }))
+        .expect("the call row encodes");
+        fleet
+            .seed_transcript(
+                "TestOrg",
+                "proj",
+                "orchestrator",
+                &[
+                    call.as_str(),
+                    r#"{"type":"user","uuid":"main-1","session_id":"s1","message":{"role":"user","content":"main"}}"#,
+                ],
+            )
+            .expect("the seat's transcript");
+        let sidecar: Vec<String> =
+            (0..12).map(|at| a_sidecar_row(&format!("s{at}"), &format!("child {at}"))).collect();
+        seed_dispatch_sidecar(dir.path(), &fleet, &seat, "root", "toolu_dispatch", &sidecar);
+        let state = Arc::new(a_transport(&fleet.workspace()));
+
+        let mut pages: Vec<(Vec<String>, Option<String>)> = Vec::new();
+        let mut before: Option<String> = None;
+        for _ in 0..8 {
+            let answer = dispatch_page(
+                &state,
+                seat.clone(),
+                "toolu_dispatch".to_owned(),
+                before.take(),
+                1,
+                0,
+            )
+            .await;
+            let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = answer
+            else {
+                panic!("a cold dispatch read answers a dispatch_page: {answer:?}");
+            };
+            assert_eq!(state_word, DispatchPageState::Frames);
+            let uuids: Vec<String> = messages
+                .iter()
+                .filter_map(|frame| frame["uuid"].as_str().map(str::to_owned))
+                .collect();
+            assert_eq!(
+                uuids.first().map(String::as_str),
+                Some("call-own"),
+                "every page opens with the dispatch's own call frame",
+            );
+            let sidecar_uuids: Vec<String> = uuids.iter().skip(1).cloned().collect();
+            assert!(!sidecar_uuids.is_empty(), "the page carries sidecar rows beside it");
+            if let Some(cursor) = &cursor {
+                assert_eq!(
+                    cursor,
+                    &format!("u:{}", sidecar_uuids[0]),
+                    "the cursor names the oldest served sidecar row, never the own frame",
+                );
+            }
+            pages.push((sidecar_uuids, cursor.clone()));
+            match cursor {
+                Some(cursor) => before = Some(cursor),
+                None => break,
+            }
+        }
+        assert!(pages.len() >= 2, "the tight budget pages the sidecar: {}", pages.len());
+        assert!(pages.last().expect("a page").1.is_none(), "the last page carries no cursor");
+        let walked: Vec<String> = pages.iter().rev().flat_map(|(uuids, _)| uuids.clone()).collect();
+        let expected: Vec<String> = (0..12).map(|at| format!("s{at}")).collect();
+        assert_eq!(walked, expected, "the sidecar rows are covered once, own frames excluded");
     }
 }

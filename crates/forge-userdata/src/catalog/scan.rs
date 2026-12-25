@@ -2012,7 +2012,12 @@ fn session_row(line: &str) -> Option<SessionMessage> {
 /// The rows and cursor a cold seat's dispatch row reads from its sidecar.
 pub struct DispatchSidecarRows {
     /// The dispatch's rows, oldest first, stamped with the dispatch id.
+    /// **The first `own_count` entries are the dispatch's own main-thread
+    /// frames** (its Task/Agent call), prepended ahead of the sidecar rows
+    /// and kept out of the page cut and cursor arithmetic.
     pub messages: Vec<forge_primitives::Message>,
+    /// How many leading entries of `messages` are the dispatch's own frames.
+    pub own_count: usize,
     /// Cursor naming the oldest emitted uuid-bearing row when older rows
     /// remain in the sidecars, in the `u:<uuid>` form a dispatch page takes.
     pub cursor: Option<String>,
@@ -2343,7 +2348,61 @@ fn fold_dispatch_rows(
         messages.extend(converted);
     }
     let cursor = if older_remain { oldest_uuid.map(|uuid| format!("u:{uuid}")) } else { None };
-    DispatchSidecarRows { messages, cursor }
+    DispatchSidecarRows { messages, own_count: 0, cursor }
+}
+
+/// The dispatch's own Task/Agent call frame in the main transcript, when the
+/// transcript carries it: the assistant row holding a `Task`/`Agent` tool_use
+/// whose id is the dispatch. A cold page prepends it so the expanded row
+/// keeps the brief and model it launched with; it is never part of the page
+/// cut or cursor arithmetic.
+///
+/// **Streamed line by line, parsing only lines that mention `dispatch`**: the
+/// main transcript can be large and the one row this wants usually names the
+/// dispatch it looks for.
+fn dispatch_call_row(
+    transcript: &Path,
+    session_id: &str,
+    dispatch: &str,
+) -> Option<forge_primitives::Message> {
+    use std::io::BufRead as _;
+    let file = fs::File::open(transcript).ok()?;
+    for line in std::io::BufReader::new(file).lines() {
+        let Ok(line) = line else {
+            break;
+        };
+        if !line.contains(dispatch) {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if value.get("type").and_then(Value::as_str) != Some("assistant") {
+            continue;
+        }
+        let carries = value
+            .get("message")
+            .and_then(|message| message.get("content"))
+            .and_then(Value::as_array)
+            .is_some_and(|blocks| {
+                blocks.iter().any(|block| {
+                    block.get("type").and_then(Value::as_str) == Some("tool_use")
+                        && block.get("id").and_then(Value::as_str) == Some(dispatch)
+                        && matches!(
+                            block.get("name").and_then(Value::as_str),
+                            Some("Task" | "Agent")
+                        )
+                })
+            });
+        if !carries {
+            continue;
+        }
+        let Some(row) = session_row(&line) else {
+            continue;
+        };
+        return messages_from_rows(vec![row], session_id).into_iter().next();
+    }
+    None
 }
 
 /// Read one dispatch's sidecar rows on demand for a seat the server holds no
@@ -2377,6 +2436,7 @@ pub fn dispatch_sidecar_rows(
     }
     let transcript = session_transcript(config_dir, session_id, directory)?;
     let files = dispatch_sidecar_files(&transcript, session_id, dispatch)?;
+    let own_frame = dispatch_call_row(&transcript, session_id, dispatch);
     let mut sources: Vec<DispatchSidecarSource> = Vec::with_capacity(files.len());
     for body in files {
         let meta_path = sidecar_meta_path(&body)?;
@@ -2442,7 +2502,17 @@ pub fn dispatch_sidecar_rows(
             let start = candidate_len.saturating_sub(rows_wanted);
             let older_remain = start > 0 || !all_reached_start;
             let page_rows = composed[start..candidate_len].to_vec();
-            return Some(fold_dispatch_rows(page_rows, older_remain, session_id, dispatch));
+            let mut rows = fold_dispatch_rows(page_rows, older_remain, session_id, dispatch);
+            // **Own frames are prepended to every page that carries any**;
+            // an earlier-page ask that reached the sidecar's start stays
+            // empty (C5), so it carries none.
+            if before.is_none() || !rows.messages.is_empty() {
+                if let Some(frame) = &own_frame {
+                    rows.messages.insert(0, frame.clone());
+                    rows.own_count = 1;
+                }
+            }
+            return Some(rows);
         }
         grow_dispatch_sources(&mut sources, session_id)?;
     }
@@ -5775,6 +5845,79 @@ mod tests {
         assert_eq!(served_uuid(&read.messages[0]), Some("w0"));
         assert_eq!(served_uuid(&read.messages[rows - 1]), Some("w12999"));
         assert_eq!(read.cursor, None);
+    }
+
+    /// **The read prepends the dispatch's own Task/Agent call frame from the
+    /// main transcript**, once per page that carries rows, and keeps it out
+    /// of the cursor arithmetic. An earlier-page ask at the sidecar's start
+    /// carries no frames at all (C5).
+    #[test]
+    fn a_dispatch_sidecar_read_prepends_the_call_frame_from_the_transcript() {
+        let session_id = "550e8400-e29b-41d4-a716-446655440015";
+        let directory = "/Users/me/Projects/playground";
+        let (config_dir, sidecars) = dispatch_sidecar_fixture(session_id, directory);
+        let project = project_dir_for(config_dir.path(), directory);
+        write_session_jsonl(
+            &project,
+            session_id,
+            "{\"type\":\"assistant\",\"message\":{\"id\":\"msg_call\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_dispatch\",\"name\":\"Agent\",\"input\":{\"prompt\":\"explore\"}}]},\"uuid\":\"a1\",\"session_id\":\"s1\"}\n\
+             {\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"main\"},\"uuid\":\"a2\",\"session_id\":\"s1\"}\n",
+        );
+        fs::write(
+            sidecars.join("agent-abc.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_dispatch\"}",
+        )
+        .unwrap();
+        fs::write(
+            sidecars.join("agent-abc.jsonl"),
+            "{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{\"id\":\"msg_u1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"text\",\"text\":\"one\"}]},\"uuid\":\"u1\"}\n\
+             {\"type\":\"assistant\",\"isSidechain\":true,\"message\":{\"id\":\"msg_u2\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"text\",\"text\":\"two\"}]},\"uuid\":\"u2\"}\n",
+        )
+        .unwrap();
+
+        let newest = dispatch_sidecar_rows(
+            config_dir.path(),
+            session_id,
+            Some(directory),
+            "toolu_dispatch",
+            None,
+            1,
+        )
+        .expect("the newest page");
+        assert_eq!(newest.own_count, 1, "the own call frame leads the page");
+        let uuids: Vec<_> = newest.messages.iter().filter_map(served_uuid).collect();
+        assert_eq!(uuids, vec!["a1", "u2"], "own call frame first, then the sidecar page");
+        assert_eq!(newest.cursor.as_deref(), Some("u:u2"), "the cursor names a sidecar row");
+
+        let older = dispatch_sidecar_rows(
+            config_dir.path(),
+            session_id,
+            Some(directory),
+            "toolu_dispatch",
+            Some("u2"),
+            1,
+        )
+        .expect("the older page");
+        assert_eq!(older.own_count, 1);
+        let uuids: Vec<_> = older.messages.iter().filter_map(served_uuid).collect();
+        assert_eq!(uuids, vec!["a1", "u1"], "the own frame rides the older page too");
+        assert_eq!(older.cursor, None, "no sidecar row remains below");
+
+        let exhausted = dispatch_sidecar_rows(
+            config_dir.path(),
+            session_id,
+            Some(directory),
+            "toolu_dispatch",
+            Some("u1"),
+            1,
+        )
+        .expect("the empty tail above the sidecar's start");
+        assert_eq!(exhausted.own_count, 0);
+        assert!(
+            exhausted.messages.is_empty(),
+            "an earlier-page ask at the sidecar's start carries no frames",
+        );
+        assert_eq!(exhausted.cursor, None);
     }
 
     /// A resumed git thread anchors its history read at the worktree run
