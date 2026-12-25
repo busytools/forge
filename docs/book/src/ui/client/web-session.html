@@ -4135,26 +4135,45 @@ branch main, nothing to commit</div>
   fetches that dispatch's own transcript.</b> A dispatch is the sub-agent run its
   <span class="mono">Task</span>/<span class="mono">Agent</span> call started, keyed by
   the call's tool-use id. The collapsed row carries the card's liveness, call count
-  and figures; the expansion asks for the dispatch's newest page - bounded by the same
-  <span class="mono">more_page_cap_kb</span> budget as any page, a call and its result
-  kept together (the cut steps back up to 8 frames past the budget for the call, which
-  may exceed the budget, and a call further than 8 frames back leaves the result served
-  alone) - and watches the dispatch while the row stays open. The page carries the
-  dispatch's own frames first - the call frame and its own
-  <span class="mono">task_started</span> and <span class="mono">task_notification</span>
-  frames when present - then its parented frames; the brief, the prompt the call
-  carried, draws from the own frames, which sit outside the cursor. A frame the
-  fetched page and the watch both carry joins by identity, so one line draws once, and
-  the watch carries parented frames only. Each open row holds one entry shared by any
-  two rows naming the same tool-use id: collapsing sends the watch false and drops the
-  fetched frames only when the last of them closes; reopening asks for the newest page
-  again, and a reconnect refetches every open row. The expanded row's states are drawn
-  below: a dispatch with no frames draws
-  <span class="mono">No agent transcript yet</span>, a cold seat (the server holds no
-  copy of the seat's conversation) with no sidecar - the sub-agent's transcript on
-  disk - naming it or an unreadable sidecar draws
-  <span class="mono">Agent transcript not available</span>, and a dispatch error for the
-  seat on a page still loading, or a send the connection could not take, draws
+  and figures; the expansion registers its watch first (<span class="mono">watch_dispatch</span>
+  with <span class="mono">watch: true</span>) and asks for the dispatch's newest page
+  (the <span class="mono">dispatch</span> read), the page cut under the page budget
+  <span class="mono">[server] more_page_cap_kb</span> sets in forge.toml: a call and
+  its result stay on one page (the cut steps back up to 8 frames past the budget for
+  the call, which may exceed the budget, and a call further than 8 frames back leaves
+  the result served alone), and a page that serves frames carries at least one while
+  an empty answer carries none. The page carries the dispatch's own frames first - the
+  <span class="mono">Task</span>/<span class="mono">Agent</span> call frame and the own
+  task lifecycle frames the store kept (<span class="mono">task_started</span> and
+  <span class="mono">task_notification</span>, repeated
+  <span class="mono">task_progress</span> coalesced to the newest or dropped, capped
+  and charged like the rest of the store) - then the page slice of its parented
+  frames (the frames the sub-agent ran under, each carrying the dispatch's call id in
+  <span class="mono">parent_tool_use_id</span>); the own frames count against the page
+  budget and sit outside the cursor. A sidecar page prepends the call frame alone when
+  the main transcript carries it. The brief, the prompt the call carried, draws from
+  the own frames. A frame the fetched page and the watch both carry joins by identity
+  - its top-level <span class="mono">uuid</span>, or its serialised shape where it has
+  none - so one line draws once. The page read and the watch see one boundary: the
+  boundary is the seat frame the watch was registered at when one is held, else the
+  seat stream at the ask; the read waits, bounded, for the server's frame fold to
+  consume the seat's frames up to it, and if the wait expires the store's coverage is
+  unknown and the read falls through to the sidecar. The watch carries the dispatch's
+  own frames minted live and its parented frames. Each open row holds one entry in
+  the page's entry store - the connection's record of an opened dispatch, keyed by
+  seat and dispatch id - shared by any two rows naming the same tool-use id:
+  collapsing sends the watch false and drops the fetched frames only when the last of
+  them closes; reopening asks for the newest page again, and a reconnect re-arms the
+  watch and refetches every open row. The expanded row's states are drawn below: a
+  dispatch the store or the server knows with no frames answers empty and draws
+  <span class="mono">No agent transcript yet</span>, a ready row whose timeline has no
+  lines (its own call frame alone) draws the brief and
+  <span class="mono">No agent transcript yet</span> under it, an unknown dispatch with
+  no sidecar - a cold seat (the server holds no copy of the seat's conversation), no
+  sidecar meta naming it, an unreadable sidecar, a malformed dispatch or cursor, or a
+  read that did not finish - answers unavailable and draws
+  <span class="mono">Agent transcript not available</span>, and a dispatch error for
+  the seat on a page still loading, or a send the connection could not take, draws
   <span class="mono">Could not load the agent transcript</span>. An empty answer to an
   earlier-page ask keeps the timeline and drops
   <span class="mono">Load earlier</span>. While an earlier-page ask is in flight the
@@ -4222,7 +4241,10 @@ branch main, nothing to commit</div>
         <div class="readwait"><div class="conv">
           <details class="leaf" open>
             <summary><svg class="ic gl"><use href="#i-subagents"/></svg><span class="tn">review the fold</span><span class="sg-fields"><span class="sg-ty">code-reviewer</span><span class="sg-fig">3 calls &#183; 12.4k tokens &#183; 1m 12s</span></span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
-            <div class="body"><div class="sg-pr">No agent transcript yet</div></div>
+            <div class="body">
+              <div class="sg-brief"><span class="sg-lb">brief</span><div class="prose"><p>Review the fold against the trim contract.</p></div></div>
+              <div class="sg-pr">No agent transcript yet</div>
+            </div>
           </details>
         </div></div>
       </div>

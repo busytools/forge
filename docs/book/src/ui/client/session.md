@@ -272,43 +272,59 @@ of its own.
   failed, call count, tokens and duration, the agent type and background mark
   the agents strip reads - keeps updating live from the session record whether
   the row is collapsed or open; a collapsed row asks for nothing. Opening the
-  row sends a `dispatch` read for the newest page of that dispatch's frames
-  and a `watch_dispatch` for it over the connection. The server answers from
-  its per-seat dispatch store - every dispatch's frames charged in
-  `[server] conversation_memory_budget_bytes` beside the seat's held copy (the
-  server's in-memory copy of the seat's conversation) and dropped with it -
-  and falls through to the dispatch's sidecar on disk when the store cannot
-  serve the page. The sidecar is the sub-agent's own transcript beside the
-  session transcript, each file named by a meta whose `toolUseId` links it to
-  its dispatch and whose `parentAgentId` links a nested agent; a sidecar read
-  prepends the dispatch's own frames it finds in the main transcript, and a
-  cursor it cannot resolve serves its newest rows instead, the page's
-  identity join carrying the overlap once. A store that never saw the
-  dispatch's own call frame, or that trimmed its oldest frames, is not
-  complete: a read that reaches the store's oldest frame falls through to the
-  sidecar rather than ending the walk. The page is cut under the same
-  `[server] more_page_cap_kb` budget as any `more` page and serves at least
-  one frame; a call and its result stay on the same page by stepping back up
-  to 8 frames past the budget to reach the call - a step-back that may exceed
-  the budget - and a call further than 8 frames back leaves the result served
-  alone. The page carries the dispatch's own frames first - the `Task`/`Agent`
-  call frame and its own `task_started` and `task_notification` frames when
-  the server has them - then the page slice of its parented frames; the own
-  frames sit outside the cursor and cut arithmetic. The page read and the
-  watch see one boundary: the read waits, bounded, for the fold to consume up
-  to the seat's watermark when the watch was registered, so a frame is either
-  in the page or arrives as a `dispatch_frame`. The open row watches the
-  dispatch, so its new frames arrive live as `dispatch_frame` pushes - the
-  parented frames only, since the own frames already arrive on the main
-  stream. A frame the fetched page also carried is joined by its top-level
-  `uuid` (or its serialised shape where it has none), so one line draws once.
-  Each open row holds one entry in the page's own entry store, keyed by the
-  seat and dispatch id; two open rows naming the same tool-use id share one
-  entry and one watch, and the watch ends and the entry drops only when the
-  last of them collapses. Collapsing the row sends the watch false and drops
-  the fetched frames; opening it again asks for the newest page again, and a
-  reconnect refetches the newest page and re-arms the watch for every open
-  row.
+  row registers its `watch_dispatch` first and then sends a `dispatch` read
+  for the newest page of that dispatch's frames over the connection. The
+  server answers from its per-seat dispatch store - every dispatch's frames
+  charged in `[server] conversation_memory_budget_bytes` beside the seat's
+  held copy (the server's in-memory copy of the seat's conversation) and
+  dropped with it - and falls through to the dispatch's sidecar on disk when
+  the store cannot serve the page or for an older dispatch page past what the
+  store retained. The store keeps, as a dispatch's own frames, the
+  `Task`/`Agent` call frame and at most the newest own task lifecycle frames
+  (`task_started` and `task_notification` per kind, repeated `task_progress`
+  coalesced to the newest or dropped), count- and byte-capped inside the
+  dispatch and seat caps and the total budget; a trim drops non-witness own
+  frames newest-first and never the call frame. The sidecar is the sub-agent's
+  own transcript beside the session transcript, each file named by a meta
+  whose `toolUseId` links it to its dispatch and whose `parentAgentId` links a
+  nested agent; a sidecar read prepends the dispatch's own call frame alone,
+  when the main transcript carries it - a nested dispatch whose call frame is
+  not in the main transcript resolves it from the parent chain's sidecar rows -
+  and a cursor it cannot resolve serves its newest rows instead, the page's
+  identity join - matching a frame by its top-level `uuid`, or by its
+  serialised shape where it has none - carrying the overlap once. A store
+  entry that never witnessed the call frame takes it from the main transcript,
+  or falls through to the sidecar; one that trimmed its oldest frames is not
+  complete either, and a read that reaches the store's oldest frame falls
+  through to the sidecar rather than ending the walk. The page is cut under
+  the same `[server] more_page_cap_kb` budget as any `more` page: a page that
+  serves frames carries at least one, while an empty answer carries none; a
+  call and its result stay on the same page by stepping back up to 8 frames
+  past the budget to reach the call - a step-back that may exceed the budget -
+  and a call further than 8 frames back leaves the result served alone. The
+  page carries the dispatch's own frames first - the `Task`/`Agent` call
+  frame and the own task lifecycle frames the store kept - then the page slice
+  of its parented frames; the own frames count against the page budget and
+  sit outside the cursor and cut arithmetic. **A page read and a watch see one
+  boundary.** The client registers the watch before it asks for the page; the
+  boundary is the seat frame the watch was registered at when a watch for that
+  dispatch is held, else the seat stream at the ask; the read waits, bounded,
+  for the server's frame fold to consume the seat's frames up to it, so a
+  frame minted before it is either in the page or arrives as a
+  `dispatch_frame`. If the wait expires, the store's coverage is unknown and
+  the read falls through to the sidecar rather than serving the store as a
+  complete page. The open row watches the dispatch, so its new frames arrive
+  live as `dispatch_frame` pushes - its own task lifecycle frames minted live
+  and its parented frames; the seat stream still carries the own frames as
+  main chat rows and the parented ones as `dispatch_elided` placeholders. A
+  frame the fetched page also carried is joined by that identity, so one line
+  draws once. Each open row holds one entry in the page's own entry store,
+  keyed by the seat and dispatch id; two open rows naming the same tool-use id
+  share one entry and one watch, and the watch ends and the entry drops only
+  when the last of them collapses. Collapsing the row sends the watch false
+  and drops the fetched frames; opening it again asks for the newest page
+  again, and a reconnect re-arms the watch and refetches the newest page for
+  every open row.
 - **An open agent row draws its own states, and pages older frames on
   request.** While the first page is out and no frame has arrived the row
   draws `Loading agent transcript...`; when it lands, the expansion draws the
@@ -317,16 +333,18 @@ of its own.
   task facts and the result. Frames always draw: a buffered or live frame
   promotes a loading, empty, unavailable or failed entry to the ready
   timeline, and a first-page `unavailable` answer keeps the frames already
-  buffered. A dispatch with no frames at all draws `No agent transcript yet`,
-  a dispatch the server cannot answer draws `Agent transcript not available`
-  (a cold seat - the server holds no copy of the seat's conversation, after a
-  restart, an eviction or an older session - with no sidecar meta naming it,
-  an unreadable sidecar, a malformed dispatch or cursor, or a read that did
-  not finish), and a dispatch error for the seat on a loading entry (a seat
-  forge holds no session for) or a send the connection could not take draws
-  `Could not load the agent transcript`; that is the dispatch read's own
-  failure, not a refused seat read (the server turning the seat's subscription
-  down). While older frames remain, a `Load
+  buffered. A ready row whose timeline has no lines - its own call frame
+  alone - draws the brief and `No agent transcript yet` under it. An empty
+  answer - a dispatch the store or the server knows with no frames at all -
+  draws `No agent transcript yet`, an unknown dispatch with no sidecar draws
+  `Agent transcript not available` (a cold seat - the server holds no copy of
+  the seat's conversation, after a restart, an eviction or an older session -
+  with no sidecar meta naming it, an unreadable sidecar, a malformed dispatch
+  or cursor, or a read that did not finish), and a dispatch error for the
+  seat on a loading entry (a seat forge holds no session for) or a send the
+  connection could not take draws `Could not load the agent transcript`; that
+  is the dispatch read's own failure, not a refused seat read (the server
+  turning the seat's subscription down). While older frames remain, a `Load
   earlier` button above the timeline asks for the page above by the server's
   `u:<uuid>` cursor; while that ask is out it stays focusable and is marked
   `aria-disabled` (a press while a page is in flight is ignored) with a
