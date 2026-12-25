@@ -7,6 +7,8 @@ import { hideBrowser, onModifier, onModifierChord, showBrowser } from '../browse
 import { openSurface, selectTab, surface } from '../browser/surface.svelte';
 import { repoPath } from '../repo';
 import { handOff, surface as terminalSurface } from '../terminal/surface.svelte';
+import { selectorMembers } from '../testing/css';
+import { baseRule, RAW_SHEET, sheetRule } from '../testing/sheet';
 // One frame shared with forge-server's decode test, so the dock's literal and
 // the Rust decoder cannot drift into different nesting.
 import vaultAnswerFrames from './vault-answer-frames.json';
@@ -5905,37 +5907,7 @@ describe('the seat the box belongs to', () => {
   });
 });
 
-// A path rather than a URL: this file runs under jsdom, where `import.meta.url`
-// is the dev server's and not a file the disk can be read at. It resolves
-// against the client directory, which is where every recipe runs this from.
-const sheet = readFileSync('src/assets/web.css', 'utf8');
-
-/** The last rule body the sheet writes for this exact selector. */
-function sheetRule(selector: string): string {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const found = [...sheet.matchAll(new RegExp(`^\\s*${escaped}\\s*\\{([^}]*)\\}`, 'gm'))];
-  const body = found.at(-1)?.[1];
-  // A miss must not read as an empty rule: a not.toContain leg would pass on it.
-  if (body === undefined) throw new Error(`the sheet writes no rule for ${selector}`);
-  return body;
-}
-
-/**
- * The FIRST rule body the sheet writes for this exact selector: the base rule,
- * which a media block may override later.
- *
- * **The two helpers are not interchangeable, and reaching for the wrong one
- * makes a test that cannot fail.** `.dict` is re-written inside the narrow
- * media block for its wrap, so resolving the LAST match reads that rule and an
- * inset put back on the base one passes the suite while the browser paints it.
- */
-function baseRule(selector: string): string {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const found = [...sheet.matchAll(new RegExp(`^\\s*${escaped}\\s*\\{([^}]*)\\}`, 'gm'))];
-  const body = found[0]?.[1];
-  if (body === undefined) throw new Error(`the sheet writes no rule for ${selector}`);
-  return body;
-}
+const sheet = RAW_SHEET;
 
 /**
  * A rule's left padding, from its `padding` shorthand or its own property.
@@ -6058,24 +6030,6 @@ function painted(body: string): string | null {
 /** A selector naming the frame itself: the class is bounded after its letters. */
 const BOX = /^\.surf(?![a-z0-9-])/;
 
-/** The parts of a selector list, split outside any parentheses - a `:not(...)` carries its own commas. */
-function listed(selector: string): string[] {
-  const parts: string[] = [];
-  let depth = 0;
-  let at = 0;
-  for (let i = 0; i < selector.length; i += 1) {
-    const ch = selector[i];
-    if (ch === '(') depth += 1;
-    else if (ch === ')') depth -= 1;
-    else if (ch === ',' && depth === 0) {
-      parts.push(selector.slice(at, i));
-      at = i + 1;
-    }
-  }
-  parts.push(selector.slice(at));
-  return parts.map((part) => part.trim()).filter((part) => part !== '');
-}
-
 /**
  * Every rule the sheet writes that names the box itself, in source order.
  *
@@ -6094,7 +6048,7 @@ function boxRules(text: string): BoxRule[] {
   const rules = [...sheet.matchAll(/^[ \t]*([^@{}][^{}]*?)\s*\{([^{}]*)\}/gm)];
   for (const rule of rules) {
     const body = rule[2] ?? '';
-    for (const selector of listed(rule[1] ?? '')) {
+    for (const selector of selectorMembers(rule[1] ?? '')) {
       if (!BOX.test(selector)) continue;
       const ask = need(selector);
       if (ask === null) continue;

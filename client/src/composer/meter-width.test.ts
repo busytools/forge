@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
-
 import { describe, expect, it } from 'vitest';
+
+import { RAW_SHEET as SHEET, sheetRuleSlice as rule } from '../testing/sheet';
 
 /**
  * The width the card's graph draws its bars at.
@@ -18,15 +18,6 @@ import { describe, expect, it } from 'vitest';
  * squeezing it, and the readings it holds are the newest forty whatever the
  * track is doing.
  */
-
-const SHEET = readFileSync(new URL('../assets/web.css', import.meta.url), 'utf8');
-
-/** One rule's declarations, from its selector to the brace that closes it. */
-function rule(selector: string): string {
-  const at = SHEET.indexOf(`${selector} {`);
-  expect(at, `the sheet has no rule for ${selector}`).toBeGreaterThan(-1);
-  return SHEET.slice(at, SHEET.indexOf('}', at));
-}
 
 /** `flex`, as the three things it sets. */
 function flex(): { grow: number; shrink: number; basis: string } {

@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
-
 import { describe, expect, it } from 'vitest';
+
+import { RAW_SHEET as SHEET, sheetRuleSlice as rule } from '../testing/sheet';
 
 /**
  * The band's height, kept from growing by a rule.
@@ -14,15 +14,6 @@ import { describe, expect, it } from 'vitest';
  * **121px** at 430 with a coarse pointer. A browser measurement, not a jsdom
  * one, is what those numbers are; a rule that grows either band breaks them.
  */
-const SHEET = readFileSync(new URL('../assets/web.css', import.meta.url), 'utf8');
-
-/** One rule's declarations, from its selector to the brace that closes it. */
-function rule(selector: string): string {
-  const at = SHEET.indexOf(`${selector} {`);
-  expect(at, `the sheet has no rule for ${selector}`).toBeGreaterThan(-1);
-  return SHEET.slice(at, SHEET.indexOf('}', at));
-}
-
 /** A declaration's value, from the rule's own text. */
 function value(declared: string, property: string): string {
   return new RegExp(`(?:^|[;{])\\s*${property}:\\s*([^;]+)`).exec(declared)?.[1]?.trim() ?? '';

@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-
 import { render } from 'svelte/server';
 import { writable } from 'svelte/store';
 import { describe, expect, it } from 'vitest';
@@ -8,6 +6,7 @@ import { homeWire } from '../dev/fixture.data';
 import { PROTOCOL_VERSION } from '../protocol';
 import type { ServerMessage } from '../protocol';
 import type { Connection } from '../socket';
+import { RAW_SHEET as sheet, sheetRuleSlice as rule } from '../testing/sheet';
 import type { AgentRow, ChipState, HomeWire } from '../wire/home';
 import type { SessionSlot } from '../wire/types';
 import { closeSeat, forgetClosed, watchReleases } from './close';
@@ -23,8 +22,6 @@ import Rail from './Rail.svelte';
  * it: that one is read off the sheet by name. Neither claims anything about
  * what a browser paints - the by-width measurement in the pull request does.
  */
-
-const sheet = readFileSync(new URL('../assets/web.css', import.meta.url), 'utf8');
 
 const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
@@ -94,14 +91,6 @@ const footer = render(Rail, {
     engine: 'cli',
   },
 }).body;
-
-/** One rule's declarations, from its selector to the brace that closes it. */
-function rule(selector: string): string {
-  const at = sheet.indexOf(`${selector} {`);
-  expect(at, `${selector} is in the sheet`).toBeGreaterThan(-1);
-  const end = sheet.indexOf('}', at);
-  return sheet.slice(at, end);
-}
 
 describe('the rail footer', () => {
   it('states the server and client protocol pair', () => {

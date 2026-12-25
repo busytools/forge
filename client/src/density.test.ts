@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { readFileSync } from 'node:fs';
-
 import { describe, expect, it } from 'vitest';
+
+import { cssRules } from './testing/css';
+import { SHEET } from './testing/sheet';
 
 /**
  * The conversation's density, pinned to numbers.
@@ -22,25 +23,6 @@ import { describe, expect, it } from 'vitest';
  */
 
 /**
- * A sheet, in the shape the two readers below parse.
- *
- * **Comments go first.** The patterns read everything between `}` and `{` as
- * a selector, and a comment may name another selector - the notice rules name
- * the conversation's, to say why they are scoped to `.comp` - which would then
- * read as a rule for the selector it mentions. `does not read a comment as a
- * selector` below is the pin: drop this stripping and it fails by its own
- * message.
- */
-function readable(raw: string): string {
-  return raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s*\{/g, ' {');
-}
-
-// A path rather than `new URL(..., import.meta.url)`: jsdom hands a test an
-// http URL, which `readFileSync` refuses. The npm script runs from the client
-// root, and a wrong directory fails this loudly rather than silently.
-const SHEET = readable(readFileSync('src/assets/web.css', 'utf8'));
-
-/**
  * The declarations of the first rule whose selector contains `fragment`.
  *
  * A fragment rather than a whole selector, because the heading rule is a list
@@ -48,11 +30,7 @@ const SHEET = readable(readFileSync('src/assets/web.css', 'utf8'));
  * the test about the declaration rather than about the spelling of the list.
  */
 function body(fragment: string): string {
-  // Escaped: `.prose p + p` is a selector, and an unescaped `+` is a
-  // quantifier that then matches nothing and reports the rule as missing.
-  const escaped = fragment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const pattern = new RegExp(`(^|\\})([^{}]*${escaped}[^{}]*)\\{([^{}]*)\\}`, 'm');
-  const found = pattern.exec(SHEET)?.[3];
+  const found = cssRules(SHEET).find((rule) => rule.selector.includes(fragment))?.body;
   expect(found, `the sheet has no rule for ${fragment}`).toBeDefined();
   return found ?? '';
 }
@@ -82,36 +60,21 @@ function ruleOf(selector: string): string {
     .split(',')
     .map((member) => member.trim().replace(/\s+/g, ' '))
     .filter((member) => member !== '');
-  const code = SHEET.replace(/\/\*[\s\S]*?\*\//g, '');
-  let found: string | undefined;
-  for (const rule of code.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-    // **A selector may be one member of a list.** The ending row shares the
-    // notice's edge rules (#3206), so the list is split and the whole member
-    // matched - the rule name is the member, not the first one written. A
-    // caller that names several members needs a rule carrying all of them.
-    const members = (rule[1] ?? '').split(',').map((member) => member.trim().replace(/\s+/g, ' '));
-    const matches =
-      wanted.length > 1
-        ? wanted.every((member) => members.includes(member))
-        : members.includes(wanted[0] ?? '');
-    if (matches) {
-      found = rule[2];
-      break;
-    }
-  }
-  // A control: an unmatched selector would let an assertion read green over
-  // nothing.
-  expect(found, `the sheet has no rule of its own for ${selector}`).toBeDefined();
-  return found ?? '';
+  const rule = cssRules(SHEET).find((candidate) =>
+    wanted.length > 1
+      ? wanted.every((member) => candidate.selectors.includes(member))
+      : candidate.selectors.includes(wanted[0] ?? ''),
+  );
+  expect(rule, `the sheet has no rule of its own for ${selector}`).toBeDefined();
+  return rule?.body ?? '';
 }
 
 /** The same read over any sheet, so the reader itself can be pinned. */
 function declaredIn(sheet: string, fragment: string, property: string): string | undefined {
-  const escaped = fragment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const rules = new RegExp(`(^|\\})([^{}]*${escaped}[^{}]*)\\{([^{}]*)\\}`, 'gm');
-  return [...sheet.matchAll(rules)]
-    .flatMap((hit) => {
-      const value = new RegExp(`(?:^|;)\\s*${property}:\\s*([^;]+)`).exec(hit[3] ?? '')?.[1];
+  return cssRules(sheet)
+    .filter((rule) => rule.selector.includes(fragment))
+    .flatMap((rule) => {
+      const value = new RegExp(`(?:^|;)\\s*${property}:\\s*([^;]+)`).exec(rule.body)?.[1];
       return value === undefined ? [] : [value];
     })
     .at(-1);
@@ -478,15 +441,13 @@ describe("an icon's optical alignment", () => {
 describe('the sheet reader', () => {
   /**
    * **A comment is not a selector.** The defect shape: a comment naming
-   * `.conv` sitting above a rule of its own. The readers here take everything
-   * between `}` and `{` as a selector, so without the stripping that rule's
-   * declarations are read as `.conv`'s - which is exactly how a new rule's
-   * line-height became the conversation's. The fixture is that shape, so
-   * dropping the strip fails this by its own message rather than silently
-   * handing one selector's assertions to another rule.
+   * `.conv` sitting above a rule of its own. The shared parser strips comments
+   * first, so dropping its strip fails this control by its own message rather
+   * than silently handing one selector's assertions to another rule. The
+   * fixture is that shape, raw rather than pre-stripped.
    */
   it('does not read a comment as a selector', () => {
-    const sheet = readable('/* scoped like `.conv` */\n.tc .sr { line-height: 1.5; }\n');
+    const sheet = '/* scoped like `.conv` */\n.tc .sr { line-height: 1.5; }\n';
 
     expect(
       declaredIn(sheet, '.conv', 'line-height'),
