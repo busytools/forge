@@ -6110,7 +6110,7 @@ describe("the block's own take", () => {
     flushSync();
     expect(
       document.querySelector('.doc-editbox'),
-      'the edit box went with its filed draft',
+      'precondition: the unmounted box is gone',
     ).toBeNull();
     expect(draftsFor(docScope(PATH)), 'the filing cleared the draft').toHaveLength(0);
 
@@ -6231,7 +6231,7 @@ describe("the block's own take", () => {
     flushSync();
     expect(
       document.querySelector('.rv-turnedit'),
-      'the resolved card collapsed its edit box',
+      'precondition: the unmounted box is gone',
     ).toBeNull();
     expect(
       document.querySelector('.doc-bottom .hf-line.warn')?.textContent,
