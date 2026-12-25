@@ -581,13 +581,14 @@ feedback box does too: a press starts or ends a take; a hold (or Shift+Enter
 on the focused mic) opens the dictation settings panel for that box; and the
 take's bar takes the box's own line while the take runs. A line a take
 leaves draws in the box that began it and never in another box: the
-feedback boxes draw their opening line and a take's line - a failed take's
-sentence, a refused mic press's sentence or a landed take's truncation
-warning - `this is what fitted · part of the take is missing`, when the server
-capped the take - in the status line above their row; the block composer draws its
-line in its own `.doc-dictateline` and an edit take's in its `.rv-dictateline`,
-both below their acts; the opening line is the feedback boxes' only. A
-refused `done` filing draws its `.doc-said` sentence above the box instead.
+feedback boxes draw their opening line and a take's line in the status line
+above their row - a failed take's sentence, a refused mic press's sentence
+or a landed take's truncation warning (`this is what fitted · part of the
+take is missing`, when the server capped the take); the block composer
+draws its line in its own `.doc-dictateline` and an edit take's in its
+`.rv-dictateline`, both below their acts; the opening line is the feedback
+boxes' only. A refused `done` filing draws its `.doc-said` sentence above
+the box instead.
 When the take settles, the words are appended to the end of the box that began it, read
 off the seat's record. A dictation take whose comment box closed or moved
 before its words landed - a take the reader submitted, finished with the
@@ -867,7 +868,8 @@ row with no count, and done sends nothing.
   of the done row, no hint line and no answer buttons; the done button stands
   disabled while a take owns the box. The feedback box draws its status line
   above the row - the opening line, a failed take's sentence, a refused mic
-  press's sentence, or a landed take's truncation warning (`this is what fitted · part of the take is missing`); a refused `done`
+  press's sentence, or a landed take's truncation warning
+  (`this is what fitted · part of the take is missing`); a refused `done`
   filing draws its `.doc-said` sentence above the box instead; the block
   composer and the edit box draw a take's line in their own `.doc-dictateline`
   and `.rv-dictateline` below their acts, and a line a take leaves is drawn
