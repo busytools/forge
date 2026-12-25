@@ -13,7 +13,7 @@
 //! `ANTHROPIC_API_KEY`, so an inherited value from the server
 //! environment cannot reach the child.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use forge_primitives::account::Provider;
 use parking_lot::Mutex;
@@ -64,27 +64,63 @@ impl EnvSet {
     }
 }
 
+/// The most closed-session tombstones kept; beyond it the oldest is
+/// evicted so a long-running server's closed set stays bounded.
+const MAX_CLOSED_TOMBSTONES: usize = 4096;
+
+/// The session bindings, keyed by the three routing segments, plus the
+/// triples a close marked so a late bind cannot resurrect them: a released
+/// session's triple, and the id a respawn replaced.
+#[derive(Default)]
+struct BindingState {
+    by_session: HashMap<(String, String, String), AccountKey>,
+    closed: HashSet<(String, String, String)>,
+    closed_order: VecDeque<(String, String, String)>,
+}
+
+impl BindingState {
+    /// Close one triple: drop its binding and remember it, evicting the
+    /// oldest tombstone once the cap is exceeded.
+    fn close_segment(&mut self, segments: (String, String, String)) {
+        self.by_session.remove(&segments);
+        if !self.closed.insert(segments.clone()) {
+            return;
+        }
+        // Re-inserting at the back keeps this triple's order entry the
+        // one eviction counts, never an older entry.
+        self.closed_order.retain(|entry| entry != &segments);
+        self.closed_order.push_back(segments);
+        while self.closed.len() > MAX_CLOSED_TOMBSTONES {
+            let Some(oldest) = self.closed_order.pop_front() else {
+                break;
+            };
+            self.closed.remove(&oldest);
+        }
+    }
+
+    /// Clear one closed mark and drop its place in the eviction order, so
+    /// the order queue stays bounded with the set.
+    fn clear_closed(&mut self, segments: &(String, String, String)) {
+        self.closed.remove(segments);
+        self.closed_order.retain(|entry| entry != segments);
+    }
+}
+
 /// The session bindings, keyed by the three routing segments.
 #[derive(Default)]
 pub struct Bindings {
-    by_session: Mutex<HashMap<(String, String, String), AccountKey>>,
+    state: Mutex<BindingState>,
 }
 
 impl Bindings {
-    /// Register `registration` and derive the env set its child is
-    /// stamped with, from the account's real env. Re-registering the
-    /// same three segments replaces the prior binding, so a respawned
-    /// CLI answers to this generation of the session, not the last.
-    pub fn register(
-        &self,
+    /// The env set a child is stamped with for `registration`, derived
+    /// from the account's real env. The five gateway-owned keys are
+    /// stamped fresh; every other key rides through untouched.
+    pub fn registration_env(
         registration: &Registration,
         listener_base: &str,
         account_env: &HashMap<String, String>,
     ) -> EnvSet {
-        let segments =
-            (registration.org.clone(), registration.project.clone(), registration.session.clone());
-        self.by_session.lock().insert(segments, registration.account.clone());
-
         let mut env: Vec<(String, String)> = account_env
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
@@ -106,6 +142,31 @@ impl Bindings {
         EnvSet(env)
     }
 
+    /// Publish `registration`'s binding: clear the closed mark for its
+    /// triple and insert the account, under one state lock.
+    pub fn bind_registration(&self, registration: &Registration) {
+        let segments =
+            (registration.org.clone(), registration.project.clone(), registration.session.clone());
+        let mut state = self.state.lock();
+        state.clear_closed(&segments);
+        state.by_session.insert(segments, registration.account.clone());
+    }
+
+    /// Register `registration` and derive the env set its child is
+    /// stamped with, from the account's real env. Re-registering the
+    /// same three segments replaces the prior binding, so a respawned
+    /// CLI answers to this generation of the session, not the last. It
+    /// clears the closed mark for the triple it binds.
+    pub fn register(
+        &self,
+        registration: &Registration,
+        listener_base: &str,
+        account_env: &HashMap<String, String>,
+    ) -> EnvSet {
+        self.bind_registration(registration);
+        Self::registration_env(registration, listener_base, account_env)
+    }
+
     /// Re-register `registration` and return ONLY the non-empty
     /// gateway-owned keys for a respawn's launch-settings overrides:
     /// the base URL naming this listener, the alt base-url slot, and
@@ -119,9 +180,13 @@ impl Bindings {
     ///
     /// `registration.session` is the segment the respawned child runs
     /// under; `replaced_session` is the one the child it replaces ran
-    /// under, dropped under the same lock as the insert, so no lookup
-    /// lands between the two. Without that drop a session keeps one
-    /// binding for every id it has ever held.
+    /// under, dropped and closed under the same lock as the insert, so
+    /// no lookup lands between the two. Without that close a session
+    /// keeps one binding for every id it has ever held, and a late bind
+    /// could resurrect the id it left. A respawn clears the closed mark
+    /// for the triple it binds; when `replaced_session` is that same
+    /// segment the respawn keeps it: the mark is cleared and the binding
+    /// reinserted, never closed.
     pub fn respawn_env_overrides(
         &self,
         registration: &Registration,
@@ -129,20 +194,22 @@ impl Bindings {
         listener_base: &str,
     ) -> HashMap<String, String> {
         {
-            let mut map = self.by_session.lock();
-            map.remove(&(
+            let mut state = self.state.lock();
+            let segments = (
+                registration.org.clone(),
+                registration.project.clone(),
+                registration.session.clone(),
+            );
+            state.clear_closed(&segments);
+            let replaced = (
                 registration.org.clone(),
                 registration.project.clone(),
                 replaced_session.to_owned(),
-            ));
-            map.insert(
-                (
-                    registration.org.clone(),
-                    registration.project.clone(),
-                    registration.session.clone(),
-                ),
-                registration.account.clone(),
             );
+            if replaced != segments {
+                state.close_segment(replaced);
+            }
+            state.by_session.insert(segments, registration.account.clone());
         }
         stamped_gateway_keys(registration, listener_base)
             .into_iter()
@@ -152,10 +219,17 @@ impl Bindings {
 
     /// The account bound to the three routing segments, if any.
     pub fn binding_for(&self, org: &str, project: &str, session: &str) -> Option<AccountKey> {
-        self.by_session
+        self.state
             .lock()
+            .by_session
             .get(&(org.to_owned(), project.to_owned(), session.to_owned()))
             .cloned()
+    }
+
+    /// Whether the three routing segments carry a closed mark, so a
+    /// forward answers 410 without selecting an account.
+    pub fn is_closed(&self, org: &str, project: &str, session: &str) -> bool {
+        self.state.lock().closed.contains(&(org.to_owned(), project.to_owned(), session.to_owned()))
     }
 
     /// Remove and return the binding for the three routing segments,
@@ -164,26 +238,73 @@ impl Bindings {
     /// not race a re-bind of the same triple between the two, or it
     /// cools one account and drops another's binding.
     pub fn take_binding(&self, org: &str, project: &str, session: &str) -> Option<AccountKey> {
-        self.by_session.lock().remove(&(org.to_owned(), project.to_owned(), session.to_owned()))
+        self.state.lock().by_session.remove(&(
+            org.to_owned(),
+            project.to_owned(),
+            session.to_owned(),
+        ))
     }
 
-    /// Bind a selected account to the three routing segments.
-    pub fn bind(&self, org: &str, project: &str, session: &str, account: AccountKey) {
-        self.by_session
-            .lock()
-            .insert((org.to_owned(), project.to_owned(), session.to_owned()), account);
+    /// Bind a selected account to the three routing segments. Returns
+    /// whether the binding was inserted; a triple a release or a
+    /// respawn's replaced id closed stays unbound until a fresh
+    /// registration or respawn for that triple clears the mark. The
+    /// closed-mark set keeps the most recent 4096 triples; an older mark
+    /// is evicted, so a bind for it is accepted again.
+    pub fn bind(&self, org: &str, project: &str, session: &str, account: AccountKey) -> bool {
+        let segments = (org.to_owned(), project.to_owned(), session.to_owned());
+        let mut state = self.state.lock();
+        if state.closed.contains(&segments) {
+            return false;
+        }
+        state.by_session.insert(segments, account);
+        true
     }
 
     /// Drop the binding, so the session's next request selects again.
     pub fn unbind(&self, org: &str, project: &str, session: &str) {
-        self.by_session.lock().remove(&(org.to_owned(), project.to_owned(), session.to_owned()));
+        self.state.lock().by_session.remove(&(
+            org.to_owned(),
+            project.to_owned(),
+            session.to_owned(),
+        ));
+    }
+
+    /// Drop the binding for the three routing segments only when it
+    /// still names `account`, so a concurrent re-bind to another account
+    /// keeps its binding. Returns whether the binding was removed.
+    pub fn unbind_if_account(
+        &self,
+        org: &str,
+        project: &str,
+        session: &str,
+        account: &AccountKey,
+    ) -> bool {
+        let segments = (org.to_owned(), project.to_owned(), session.to_owned());
+        let mut state = self.state.lock();
+        if state.by_session.get(&segments) != Some(account) {
+            return false;
+        }
+        state.by_session.remove(&segments);
+        true
+    }
+
+    /// Drop the binding and close the triple, so a late request cannot
+    /// re-bind a released session. A fresh registration or respawn for
+    /// that triple clears the mark; the set keeps the most recent 4096
+    /// closed triples and evicts the oldest beyond that. Together with
+    /// the replaced id a respawn closes, this is the only source of
+    /// closed marks.
+    pub fn close(&self, org: &str, project: &str, session: &str) {
+        let segments = (org.to_owned(), project.to_owned(), session.to_owned());
+        self.state.lock().close_segment(segments);
     }
 
     /// Drop every binding onto `account`, so those sessions select
     /// again. The usage probe knows only the account it proved
     /// exhausted.
     pub fn unbind_for_account(&self, account: &AccountKey) {
-        self.by_session.lock().retain(|_, bound| bound != account);
+        self.state.lock().by_session.retain(|_, bound| bound != account);
     }
 }
 
@@ -455,6 +576,231 @@ mod tests {
     fn an_unregistered_session_has_no_binding() {
         let bindings = Bindings::default();
         assert_eq!(bindings.binding_for("Busytools", "forge", "ghost"), None);
+    }
+
+    #[test]
+    fn a_closed_session_refuses_a_late_bind_until_it_registers_again() {
+        let bindings = Bindings::default();
+        assert!(
+            bindings.bind("Busytools", "forge", "session-1", AccountKey("OpenRouter".to_owned()),),
+            "bind inserts an open triple",
+        );
+        bindings.close("Busytools", "forge", "session-1");
+        assert_eq!(
+            bindings.binding_for("Busytools", "forge", "session-1"),
+            None,
+            "close removes the binding",
+        );
+        assert!(
+            !bindings.bind("Busytools", "forge", "session-1", AccountKey("Late".to_owned())),
+            "a late bind for a closed triple is refused",
+        );
+        assert_eq!(
+            bindings.binding_for("Busytools", "forge", "session-1"),
+            None,
+            "a late bind for a closed triple stays unbound",
+        );
+        bindings.register(
+            &registration(Provider::Anthropic),
+            "http://127.0.0.1:8787",
+            &anthropic_env(),
+        );
+        assert_eq!(
+            bindings.binding_for("Busytools", "forge", "session-1"),
+            Some(AccountKey("OpenRouter".to_owned())),
+            "register clears the closed mark and binds again",
+        );
+        assert!(
+            bindings.bind("Busytools", "forge", "session-1", AccountKey("Fresh".to_owned())),
+            "register clears the closed mark, so a fresh bind is accepted",
+        );
+        assert_eq!(
+            bindings.binding_for("Busytools", "forge", "session-1"),
+            Some(AccountKey("Fresh".to_owned())),
+            "the binding reflects the fresh bind",
+        );
+    }
+
+    #[test]
+    fn unbind_if_account_only_removes_the_matching_account() {
+        let bindings = Bindings::default();
+        let bound = AccountKey("OpenRouter".to_owned());
+        bindings.bind("Busytools", "forge", "session-1", bound.clone());
+        assert!(
+            !bindings.unbind_if_account(
+                "Busytools",
+                "forge",
+                "session-1",
+                &AccountKey("Other".to_owned()),
+            ),
+            "a different account leaves the binding in place",
+        );
+        assert_eq!(
+            bindings.binding_for("Busytools", "forge", "session-1"),
+            Some(bound.clone()),
+            "the binding still names the original account",
+        );
+        assert!(
+            bindings.unbind_if_account("Busytools", "forge", "session-1", &bound),
+            "the matching account clears the binding",
+        );
+        assert_eq!(
+            bindings.binding_for("Busytools", "forge", "session-1"),
+            None,
+            "the cleared binding is gone",
+        );
+    }
+
+    #[test]
+    fn the_closed_tombstone_set_stays_bounded() {
+        let bindings = Bindings::default();
+        let session = |index: usize| format!("closed-{index}");
+        let newest = MAX_CLOSED_TOMBSTONES;
+        for index in 0..=newest {
+            bindings.close("Busytools", "forge", &session(index));
+        }
+        assert!(
+            bindings.bind("Busytools", "forge", &session(0), AccountKey("Late".to_owned())),
+            "the oldest tombstone is evicted once the cap is exceeded",
+        );
+        assert_eq!(
+            bindings.binding_for("Busytools", "forge", &session(0)),
+            Some(AccountKey("Late".to_owned())),
+            "the evicted triple binds again",
+        );
+        assert!(
+            !bindings.bind("Busytools", "forge", &session(newest), AccountKey("Late".to_owned()),),
+            "the newest tombstone stays refused",
+        );
+        assert_eq!(
+            bindings.binding_for("Busytools", "forge", &session(newest)),
+            None,
+            "the newest closed triple keeps no binding",
+        );
+
+        // Clearing a mark leaves no order entry behind: repeated close and
+        // register cycles over distinct triples must not grow the queue.
+        let cleared = Bindings::default();
+        for index in 0..=MAX_CLOSED_TOMBSTONES {
+            let session = format!("cleared-{index}");
+            cleared.close("Busytools", "forge", &session);
+            cleared.register(
+                &Registration {
+                    org: "Busytools".to_owned(),
+                    project: "forge".to_owned(),
+                    session,
+                    account: AccountKey("OpenRouter".to_owned()),
+                    provider: Provider::Anthropic,
+                },
+                "http://127.0.0.1:8787",
+                &anthropic_env(),
+            );
+        }
+        let state = cleared.state.lock();
+        assert!(
+            state.closed.is_empty() && state.closed_order.is_empty(),
+            "clearing a mark removes its order entry too: {} closed, {} ordered",
+            state.closed.len(),
+            state.closed_order.len(),
+        );
+        drop(state);
+
+        // A triple cleared and closed again takes the newest position in
+        // the eviction order, so closing more tombstones drops older ones
+        // and keeps this triple refused.
+        let recency = Bindings::default();
+        let recency_session = "recency-session";
+        recency.close("Busytools", "forge", recency_session);
+        recency.register(
+            &Registration {
+                org: "Busytools".to_owned(),
+                project: "forge".to_owned(),
+                session: recency_session.to_owned(),
+                account: AccountKey("OpenRouter".to_owned()),
+                provider: Provider::Anthropic,
+            },
+            "http://127.0.0.1:8787",
+            &anthropic_env(),
+        );
+        for index in 0..MAX_CLOSED_TOMBSTONES - 1 {
+            recency.close("Busytools", "forge", &session(index));
+        }
+        recency.close("Busytools", "forge", recency_session);
+        recency.close("Busytools", "forge", &session(MAX_CLOSED_TOMBSTONES - 1));
+        assert!(
+            !recency.bind("Busytools", "forge", recency_session, AccountKey("Late".to_owned())),
+            "the recently re-closed triple survives eviction",
+        );
+        assert!(
+            recency.state.lock().closed_order.len() <= MAX_CLOSED_TOMBSTONES,
+            "the closed order queue stays bounded with the tombstone set",
+        );
+    }
+
+    #[test]
+    fn a_respawn_binding_clears_a_closed_mark() {
+        let bindings = Bindings::default();
+        bindings.close("Busytools", "forge", "session-2");
+        let mut respawned = registration(Provider::Anthropic);
+        respawned.session = "session-2".to_owned();
+        bindings.respawn_env_overrides(&respawned, "session-1", "http://127.0.0.1:8787");
+        assert_eq!(
+            bindings.binding_for("Busytools", "forge", "session-2"),
+            Some(AccountKey("OpenRouter".to_owned())),
+            "respawn_env_overrides clears the closed mark for the segment it binds",
+        );
+        assert!(
+            bindings.bind("Busytools", "forge", "session-2", AccountKey("Fresh".to_owned())),
+            "respawn_env_overrides clears the closed mark, so a fresh bind is accepted",
+        );
+        assert_eq!(
+            bindings.binding_for("Busytools", "forge", "session-2"),
+            Some(AccountKey("Fresh".to_owned())),
+            "the binding reflects the fresh bind",
+        );
+        assert_eq!(
+            bindings.binding_for("Busytools", "forge", "session-1"),
+            None,
+            "the replaced segment stays unbound",
+        );
+        bindings.bind("Busytools", "forge", "session-1", AccountKey("Late".to_owned()));
+        assert_eq!(
+            bindings.binding_for("Busytools", "forge", "session-1"),
+            None,
+            "a late bind for the replaced session id is refused after respawn",
+        );
+    }
+
+    #[test]
+    fn a_respawn_onto_the_same_session_id_keeps_the_binding_open() {
+        let bindings = Bindings::default();
+        bindings.register(
+            &registration(Provider::Anthropic),
+            "http://127.0.0.1:8787",
+            &anthropic_env(),
+        );
+        let respawned = registration(Provider::Anthropic);
+        let overrides =
+            bindings.respawn_env_overrides(&respawned, "session-1", "http://127.0.0.1:8787");
+        assert_eq!(
+            overrides.get("ANTHROPIC_BASE_URL").map(String::as_str),
+            Some("http://127.0.0.1:8787/Busytools/forge/session-1"),
+            "the same-id respawn still names the segment the child runs under",
+        );
+        assert_eq!(
+            bindings.binding_for("Busytools", "forge", "session-1"),
+            Some(AccountKey("OpenRouter".to_owned())),
+            "the same-id respawn keeps the segment bound",
+        );
+        assert!(
+            bindings.bind("Busytools", "forge", "session-1", AccountKey("Next".to_owned())),
+            "the same-id respawn does not close the segment it keeps",
+        );
+        assert_eq!(
+            bindings.binding_for("Busytools", "forge", "session-1"),
+            Some(AccountKey("Next".to_owned())),
+            "the binding reflects the fresh bind",
+        );
     }
 
     /// The set carries live values for the keys the gateway does not

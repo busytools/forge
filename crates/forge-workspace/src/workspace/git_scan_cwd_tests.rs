@@ -2331,10 +2331,9 @@ fn a_stale_respawn_stamp_cannot_overwrite_a_successors_root_or_registration() {
     let project_path = dir.path().join("project");
     std::fs::create_dir_all(&project_path).expect("project dir");
     let cfg = dir.path().join("cfg");
-    let ws = ws_with_loaded_projects(
-        &cfg,
-        vec![loaded_project_with_roots("TestOrg", "fenced", &project_path, Vec::new())],
-    );
+    let mut project = loaded_project_with_roots("TestOrg", "fenced", &project_path, Vec::new());
+    project.model = Some("claude-sonnet-5".to_owned());
+    let ws = ws_with_loaded_projects(&cfg, vec![project]);
     let slot = SessionSlot::orchestrator("TestOrg", "fenced");
     let (successor, _successor_rx) = Workspace::testing_stub_handle();
     let successor = Arc::new(successor);
@@ -2372,9 +2371,21 @@ fn a_stale_respawn_stamp_cannot_overwrite_a_successors_root_or_registration() {
         "the control: the successor's configured engine is recorded",
     );
 
-    let mut settings = SessionLaunchSettings::default();
+    let mut settings = SessionLaunchSettings {
+        settings: Some(serde_json::json!({"model": "caller-pin"})),
+        ..SessionLaunchSettings::default()
+    };
     let write = ws.stamp_respawn_overrides(&slot, "stale-id", &stale, &mut settings);
     assert!(write.is_none(), "a stale owner gets no remembered-root receipt");
+    assert_eq!(
+        settings
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.get("model"))
+            .and_then(serde_json::Value::as_str),
+        Some("caller-pin"),
+        "the stale stamp leaves the caller's pinned model alone",
+    );
     assert_eq!(
         ws.remembered_documents_root(&slot),
         successor_root,
@@ -2458,6 +2469,7 @@ fn the_matching_owners_respawn_stamp_remembers_the_root_and_updates_the_pool() {
         engine: Engine::Cli,
         scope: EngineScope::Project { org: "TestOrg".to_owned(), project: "owner".to_owned() },
     };
+    project.model = Some("claude-sonnet-5".to_owned());
     let ws = ws_with_loaded_projects(&cfg, vec![project]);
     let slot = SessionSlot::orchestrator("TestOrg", "owner");
     let (owner, _owner_rx) = Workspace::testing_stub_handle();
@@ -2486,10 +2498,22 @@ fn the_matching_owners_respawn_stamp_remembers_the_root_and_updates_the_pool() {
         "the control: no engine is recorded before the stamp",
     );
 
-    let mut settings = SessionLaunchSettings::default();
+    let mut settings = SessionLaunchSettings {
+        settings: Some(serde_json::json!({"model": "caller-pin"})),
+        ..SessionLaunchSettings::default()
+    };
     let write = ws
         .stamp_respawn_overrides(&slot, "new-id", &owner, &mut settings)
         .expect("the matching owner's stamp returns the remembered-root receipt");
+    assert_eq!(
+        settings
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.get("model"))
+            .and_then(serde_json::Value::as_str),
+        Some("claude-sonnet-5"),
+        "the live owner's stamp pins the project's model over the caller's pin",
+    );
     let stamped = expected_documents_root(&cfg, &project_path);
     assert_eq!(
         ws.remembered_documents_root(&slot),

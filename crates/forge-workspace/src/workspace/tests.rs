@@ -7,6 +7,7 @@ use tempfile::tempdir;
 #[derive(Clone, Default)]
 struct CapturedEventNames {
     names: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    levels: std::sync::Arc<std::sync::Mutex<Vec<tracing::Level>>>,
     fields: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
 }
 
@@ -49,12 +50,25 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CapturedEventNames
             .expect("capture")
             .push((visitor.name.clone(), visitor.fields.join(", ")));
         self.names.lock().expect("capture").push(visitor.name);
+        self.levels.lock().expect("capture").push(*event.metadata().level());
     }
 }
 
 impl CapturedEventNames {
     fn contains(&self, name: &str) -> bool {
         self.names.lock().expect("capture").iter().any(|logged| logged == name)
+    }
+
+    /// The level of the last event carrying `name`.
+    fn level_for(&self, name: &str) -> Option<tracing::Level> {
+        let names = self.names.lock().expect("capture");
+        let levels = self.levels.lock().expect("capture");
+        names
+            .iter()
+            .zip(levels.iter())
+            .rev()
+            .find(|(event, _)| event.as_str() == name)
+            .map(|(_, level)| *level)
     }
 
     /// The rendered fields of the last event carrying `name`.
@@ -445,6 +459,84 @@ fn a_release_retires_the_seat_before_sweeping_its_asks() {
         assert!(ws.pending_asks(&key).is_empty(), "{door}: the released seat holds no ask");
         assert!(!ws.vault_asks.is_waiting(vault_id, &key), "{door}: the vault ask ended");
     }
+}
+
+/// A release drops the gateway binding of the occupant it removes, on
+/// both release doors; a superseded handle's release removes nothing.
+#[test]
+fn releasing_a_seat_drops_its_gateway_binding() {
+    for if_current in [false, true] {
+        let (ws, _rx) = Workspace::testing_stub();
+        let key = SessionSlot::from_str_for_test("release-binding");
+        let (handle, _handle_rx) = Workspace::testing_stub_handle();
+        let handle = Arc::new(handle);
+        ws.pool.lock().insert(
+            key.clone(),
+            PooledAgent {
+                handle: Arc::clone(&handle),
+                account: AccountKey("A".to_owned()),
+                permission_mode: None,
+                registration: Some(forge_gateway::binding::Registration {
+                    org: "Org".to_owned(),
+                    project: "forge".to_owned(),
+                    session: "bound-id".to_owned(),
+                    account: AccountKey("A".to_owned()),
+                    provider: forge_primitives::account::Provider::Anthropic,
+                }),
+                session_id: "bound-id".to_owned(),
+            },
+        );
+        ws.gateway.bindings.bind("Org", "forge", "bound-id", AccountKey("A".to_owned()));
+        let door = if if_current { "release_session_if_current" } else { "release_session" };
+        if if_current {
+            ws.release_session_if_current(&key, &handle);
+        } else {
+            ws.release_session(&key);
+        }
+        assert_eq!(
+            ws.gateway.bindings.binding_for("Org", "forge", "bound-id"),
+            None,
+            "{door}: the released occupant's gateway binding is dropped",
+        );
+        ws.gateway.bindings.bind("Org", "forge", "bound-id", AccountKey("Late".to_owned()));
+        assert_eq!(
+            ws.gateway.bindings.binding_for("Org", "forge", "bound-id"),
+            None,
+            "{door}: a late bind for the released session is refused",
+        );
+    }
+
+    // A superseded handle's release removes nothing and leaves the live
+    // occupant's binding intact.
+    let (ws, _rx) = Workspace::testing_stub();
+    let key = SessionSlot::from_str_for_test("stale-release-binding");
+    let (stale, _stale_rx) = Workspace::testing_stub_handle();
+    let stale = Arc::new(stale);
+    let (current, _current_rx) = Workspace::testing_stub_handle();
+    let current = Arc::new(current);
+    ws.pool.lock().insert(
+        key.clone(),
+        PooledAgent {
+            handle: Arc::clone(&current),
+            account: AccountKey("B".to_owned()),
+            permission_mode: None,
+            registration: Some(forge_gateway::binding::Registration {
+                org: "Org".to_owned(),
+                project: "forge".to_owned(),
+                session: "successor-id".to_owned(),
+                account: AccountKey("B".to_owned()),
+                provider: forge_primitives::account::Provider::Anthropic,
+            }),
+            session_id: "successor-id".to_owned(),
+        },
+    );
+    ws.gateway.bindings.bind("Org", "forge", "successor-id", AccountKey("B".to_owned()));
+    assert!(!ws.release_session_if_current(&key, &stale), "the stale handle releases nothing");
+    assert_eq!(
+        ws.gateway.bindings.binding_for("Org", "forge", "successor-id"),
+        Some(AccountKey("B".to_owned())),
+        "the live occupant's gateway binding survives a superseded release",
+    );
 }
 
 /// A task row for the board tests: project `proj`, test-commit evidence
@@ -5386,6 +5478,21 @@ async fn a_spawn_refused_by_a_changed_config_rolls_back_its_id_and_domain() {
         !workspace.domain_handles.lock().contains_key(&slot),
         "the domain handle the spawn created went",
     );
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Default", "forge", "previous-id"),
+        None,
+        "the refused spawn leaves no gateway binding",
+    );
+    assert!(
+        workspace.gateway.bindings.bind(
+            "Default",
+            "forge",
+            "previous-id",
+            AccountKey("Stargate".to_owned()),
+        ),
+        "the refused spawn leaves no closed tombstone: a later bind is accepted",
+    );
+    workspace.gateway.bindings.unbind("Default", "forge", "previous-id");
 }
 
 /// **A close that lands after the spawn's own write is not undone by
@@ -5499,6 +5606,169 @@ async fn a_refused_spawn_leaves_the_remembered_documents_root_unchanged() {
         workspace.remembered_documents_root(&key),
         existing,
         "a spawn refused before the commit point leaves the existing root alone",
+    );
+}
+
+/// **A spawn refused before the launch commit sends its child no launch
+/// command.** The binding is published and the child is launched only inside
+/// the pool commit block, so a closed-seat refusal hands the child nothing.
+#[tokio::test]
+async fn a_refused_spawn_hands_its_child_no_launch_command() {
+    use crate::store::sessions::SeatState;
+
+    let dir = tempdir().expect("tempdir");
+    let project = tempdir().expect("project");
+    let workspace = resume_workspace(dir.path(), project.path());
+    let key = SessionSlot::orchestrator("Default", "forge");
+    workspace.record_session_id("Default", "forge", "orchestrator", "existing-id");
+    workspace.record_seat_state(&key, SeatState::Closed);
+    let (handle, mut agent_rx) = Workspace::testing_stub_handle();
+    workspace.install_test_spawn_handle(handle);
+
+    let outcome = workspace.get_agent_handle_at_key(
+        SessionTarget::Session(key.clone()),
+        SessionLaunchSettings::default(),
+        None,
+        &crate::protocol::SpawnRole::Orchestrator,
+        false,
+        SpawnFreshness::Resume,
+    );
+    let Err(error) = outcome else {
+        panic!("the non-opening spawn on a closed seat is refused");
+    };
+    assert!(
+        matches!(
+            error.downcast_ref::<WorkspaceError>(),
+            Some(WorkspaceError::SeatClosedDuringSpawn { .. })
+        ),
+        "the refusal is the closed-seat one: {error:#}",
+    );
+    assert!(agent_rx.try_recv().is_err(), "a refused spawn hands its child no launch command");
+}
+
+/// **A launch that fails reverts the gateway binding and answers the
+/// minted teardown.** The binding is published before the child is
+/// launched, so a launch error must undo exactly that publication - a
+/// closed tombstone stays one - and mark the slot's teardown answered so
+/// the slot does not read as still spawning.
+#[tokio::test]
+async fn a_failed_launch_reverts_the_binding_and_answers_the_teardown() {
+    use crate::store::sessions::SeatState;
+
+    let dir = tempdir().expect("tempdir");
+    let project = tempdir().expect("project");
+    let workspace = resume_workspace(dir.path(), project.path());
+    let key = SessionSlot::orchestrator("Default", "forge");
+    workspace.record_session_id("Default", "forge", "orchestrator", "dead-id");
+    let (handle, agent_rx) = Workspace::testing_stub_handle();
+    drop(agent_rx);
+    workspace.install_test_spawn_handle(handle);
+
+    let outcome = workspace.get_agent_handle_at_key(
+        SessionTarget::Session(key.clone()),
+        SessionLaunchSettings::default(),
+        None,
+        &crate::protocol::SpawnRole::Orchestrator,
+        false,
+        SpawnFreshness::Resume,
+    );
+    let Err(error) = outcome else {
+        panic!("a launch whose dispatcher is gone fails the spawn");
+    };
+    assert!(
+        error.to_string().contains("dispatcher shut down"),
+        "the launch error names the dead dispatcher: {error}",
+    );
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Default", "forge", "dead-id"),
+        None,
+        "the published binding is reverted",
+    );
+    assert!(
+        !workspace.gateway.bindings.is_closed("Default", "forge", "dead-id"),
+        "an open triple stays open",
+    );
+    assert!(
+        workspace.gateway.bindings.bind(
+            "Default",
+            "forge",
+            "dead-id",
+            AccountKey("Stargate".to_owned()),
+        ),
+        "a failed launch leaves no closed tombstone: a later bind is accepted",
+    );
+    workspace.gateway.bindings.unbind("Default", "forge", "dead-id");
+    assert!(
+        workspace.session_teardown(&key).is_none(),
+        "the minted teardown signal is answered, so the slot does not read as still spawning",
+    );
+    assert!(workspace.pool.lock().get(&key).is_none(), "no pooled entry");
+    assert!(
+        !workspace.domain_handles.lock().contains_key(&key),
+        "the domain handle the spawn created went",
+    );
+    assert_eq!(
+        workspace
+            .stored_session_id("Default", "forge", "orchestrator")
+            .expect("store readable")
+            .as_deref(),
+        Some("dead-id"),
+        "the recorded id is back to the store's own",
+    );
+
+    workspace.record_session_id("Default", "forge", "orchestrator", "reopened-id");
+    workspace.record_seat_state(&key, SeatState::Closed);
+    workspace.gateway.bindings.close("Default", "forge", "reopened-id");
+    assert!(
+        workspace.gateway.bindings.is_closed("Default", "forge", "reopened-id"),
+        "precondition: the reopened id carries a closed tombstone",
+    );
+    let (handle, agent_rx) = Workspace::testing_stub_handle();
+    drop(agent_rx);
+    workspace.install_test_spawn_handle(handle);
+
+    let outcome = workspace.get_agent_handle_at_key(
+        SessionTarget::Session(key.clone()),
+        SessionLaunchSettings::default(),
+        None,
+        &crate::protocol::SpawnRole::Orchestrator,
+        true,
+        SpawnFreshness::Resume,
+    );
+    let Err(error) = outcome else {
+        panic!("the reopening launch against a dead dispatcher fails the spawn");
+    };
+    assert!(
+        error.to_string().contains("dispatcher shut down"),
+        "the launch error names the dead dispatcher: {error}",
+    );
+    assert!(
+        workspace.gateway.bindings.is_closed("Default", "forge", "reopened-id"),
+        "a failed reopen launch keeps the closed tombstone",
+    );
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Default", "forge", "reopened-id"),
+        None,
+        "the reopened binding is reverted",
+    );
+    assert!(
+        !workspace.gateway.bindings.bind(
+            "Default",
+            "forge",
+            "reopened-id",
+            AccountKey("Stargate".to_owned()),
+        ),
+        "the tombstone still refuses a late bind",
+    );
+    assert!(
+        workspace.session_teardown(&key).is_none(),
+        "the second minted teardown is answered too",
+    );
+    assert!(workspace.pool.lock().get(&key).is_none(), "no pooled entry");
+    assert_eq!(
+        workspace.stored_seat_state(&key),
+        Some(SeatState::Closed),
+        "the rollback restored the closed seat state",
     );
 }
 
@@ -8476,15 +8746,16 @@ fn respawn_commands_on_a_pooled_session_carry_its_mode() {
     assert_eq!(overrides.len(), 3, "only the non-empty gateway-owned keys are respawn overrides");
 }
 
-/// `/new` and `/resume` re-spawn on the already-pooled handle, where
-/// the spawn-path stamp never runs - the launch settings must pick
-/// the project's canonical model up at dispatch instead, the way
-/// they pick up the mode.
+/// `/new` and `/resume` re-spawn on the already-pooled handle, where the
+/// spawn-path stamp never runs. The project's canonical model is pinned
+/// inside `stamp_respawn_overrides` (the `SessionTask` on the routed path,
+/// the dispatch fallback in this test), not at the pre-dispatch
+/// permission-mode block.
 #[test]
 fn respawn_commands_on_a_pooled_session_carry_the_project_model() {
     let dir = make_workspace_dir_declaring_model();
     let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
-    let key = SessionSlot::from_str_for_test("respawn-model-test");
+    let key = SessionSlot::thread("Default", "forge", "respawn-model-test");
     let (handle, mut agent_rx) = Workspace::testing_stub_handle();
     workspace.pool.lock().insert(
         key.clone(),
@@ -8552,6 +8823,878 @@ fn respawn_commands_on_a_pooled_session_carry_the_project_model() {
         carried_model(&resume).as_deref(),
         Some("deepseek-v4.1-flash"),
         "/resume must carry the project's canonical model, not the caller's pin",
+    );
+}
+
+/// The shared staging for the respawn account tests: a tempdir carrying the
+/// `Default/proj` config, the workspace booted on it, and a pooled live owner
+/// for the orchestrator slot. `bound_account` binds `old-id` to an account
+/// when set.
+struct RespawnFixture {
+    dir: tempfile::TempDir,
+    workspace: Arc<Workspace>,
+    slot: SessionSlot,
+    owner: Arc<forge_agent::AgentHandle>,
+    project_spelled: String,
+}
+
+impl RespawnFixture {
+    fn new(
+        org_accounts: &[&str],
+        project_model: Option<&str>,
+        accounts: &[AccountSpec<'_>],
+        ready: &[&str],
+        pooled_account: &str,
+        pooled_provider: forge_primitives::account::Provider,
+        bound_account: Option<&str>,
+    ) -> Self {
+        let dir = tempdir().expect("tempdir");
+        let project_path = dir.path().join("project");
+        std::fs::create_dir_all(&project_path).expect("project dir");
+        let project_spelled = project_path.to_string_lossy().into_owned();
+        write_forge_toml(
+            dir.path(),
+            "Default",
+            org_accounts,
+            "",
+            &[("proj", &project_spelled, project_model)],
+            accounts,
+        );
+        let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
+        for account in ready {
+            workspace.account_pool().set_loading(
+                &AccountKey((*account).to_owned()),
+                forge_gateway::LoadingState::Ready,
+            );
+        }
+        let slot = SessionSlot::orchestrator("Default", "proj");
+        let (handle, _handle_rx) = Workspace::testing_stub_handle();
+        let owner = Arc::new(handle);
+        workspace.pool.lock().insert(
+            slot.clone(),
+            PooledAgent {
+                handle: Arc::clone(&owner),
+                account: AccountKey(pooled_account.to_owned()),
+                permission_mode: None,
+                registration: Some(forge_gateway::binding::Registration {
+                    org: "Default".to_owned(),
+                    project: "proj".to_owned(),
+                    session: "old-id".to_owned(),
+                    account: AccountKey(pooled_account.to_owned()),
+                    provider: pooled_provider,
+                }),
+                session_id: "old-id".to_owned(),
+            },
+        );
+        if let Some(bound) = bound_account {
+            workspace.gateway.bindings.bind(
+                "Default",
+                "proj",
+                "old-id",
+                AccountKey(bound.to_owned()),
+            );
+        }
+        Self { dir, workspace, slot, owner, project_spelled }
+    }
+
+    fn rewrite_config(
+        &self,
+        org_accounts: &[&str],
+        project_model: Option<&str>,
+        accounts: &[AccountSpec<'_>],
+    ) {
+        write_forge_toml(
+            self.dir.path(),
+            "Default",
+            org_accounts,
+            "",
+            &[("proj", &self.project_spelled, project_model)],
+            accounts,
+        );
+    }
+}
+
+/// A respawn after the project's model pin moves to a model another account
+/// serves rebinds the seat to that account, rather than keeping the
+/// predecessor's account.
+#[test]
+fn respawn_after_a_project_model_change_rebinds_to_the_new_account() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let accounts: [AccountSpec<'_>; 2] = [
+        ("Old", "t-old", &["old-model"], "anthropic", None),
+        ("New", "t-new", &["new-model"], "openrouter", Some("https://openrouter.ai/api")),
+    ];
+    let fixture = RespawnFixture::new(
+        &["Old", "New"],
+        Some("old-model"),
+        &accounts,
+        &["Old", "New"],
+        "Old",
+        forge_primitives::account::Provider::Anthropic,
+        Some("Old"),
+    );
+    fixture.rewrite_config(&["Old", "New"], Some("new-model"), &accounts);
+    let workspace = Arc::clone(&fixture.workspace);
+    let slot = fixture.slot.clone();
+    let owner = Arc::clone(&fixture.owner);
+    workspace.reload_config().expect("the project pin change loads");
+    assert_eq!(
+        workspace.config_arc().projects[0].model.as_deref(),
+        Some("new-model"),
+        "precondition: the project pins the new model",
+    );
+
+    let logged = CapturedEventNames::default();
+    let subscriber = tracing_subscriber::registry().with(logged.clone());
+    let mut settings = SessionLaunchSettings::default();
+    tracing::subscriber::with_default(subscriber, || {
+        workspace
+            .stamp_respawn_overrides(&slot, "new-id", &owner, &mut settings)
+            .expect("the live owner's stamp returns its receipt");
+    });
+
+    assert!(logged.contains("respawn_rebound_account"), "the rebind is logged");
+    let fields = logged.fields_for("respawn_rebound_account").expect("the rebind's fields");
+    for needed in [
+        "slot=Default/proj/orchestrator",
+        "org=Default",
+        "project=proj",
+        "model=new-model",
+        "from_account=Old",
+        "to_account=New",
+    ] {
+        assert!(fields.contains(needed), "the rebind carries `{needed}`, got: {fields}");
+    }
+    assert_eq!(
+        workspace
+            .pool
+            .lock()
+            .get(&slot)
+            .and_then(|entry| entry.registration.as_ref())
+            .map(|registration| registration.account.clone()),
+        Some(AccountKey("New".to_owned())),
+        "the respawned registration names the account serving the project's new model",
+    );
+    assert_eq!(
+        workspace
+            .pool
+            .lock()
+            .get(&slot)
+            .and_then(|entry| entry.registration.as_ref())
+            .map(|registration| registration.provider),
+        Some(forge_primitives::account::Provider::Openrouter),
+        "the respawned registration provider follows the rebound account",
+    );
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Default", "proj", "new-id"),
+        Some(AccountKey("New".to_owned())),
+        "the respawned child is bound to the new account",
+    );
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Default", "proj", "old-id"),
+        None,
+        "the predecessor's binding is dropped",
+    );
+    assert_eq!(
+        settings
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.get("model"))
+            .and_then(serde_json::Value::as_str),
+        Some("new-model"),
+        "the respawned launch pins the project's new model",
+    );
+    assert_eq!(
+        workspace.pool.lock().get(&slot).map(|entry| entry.account.clone()),
+        Some(AccountKey("New".to_owned())),
+        "the pooled entry records the new account too",
+    );
+}
+
+/// A respawn with no live binding falls back to the registration account;
+/// when that account declares the project's model it keeps it without
+/// running selection, which would have picked the first pinned account.
+#[test]
+fn respawn_falls_back_to_the_registration_account_without_a_live_binding() {
+    let accounts: [AccountSpec<'_>; 2] = [
+        ("First", "t-first", &["shared-model"], "anthropic", None),
+        ("Second", "t-second", &["shared-model"], "openrouter", Some("https://openrouter.ai/api")),
+    ];
+    let fixture = RespawnFixture::new(
+        &["First", "Second"],
+        Some("shared-model"),
+        &accounts,
+        &["First", "Second"],
+        "Second",
+        forge_primitives::account::Provider::Openrouter,
+        None,
+    );
+    let workspace = Arc::clone(&fixture.workspace);
+    assert_eq!(
+        workspace
+            .gateway
+            .select_for("Default", "shared-model")
+            .expect("both accounts declare the model"),
+        AccountKey("First".to_owned()),
+        "precondition: selection would pick First",
+    );
+    let slot = fixture.slot.clone();
+    let owner = Arc::clone(&fixture.owner);
+
+    let mut settings = SessionLaunchSettings::default();
+    workspace
+        .stamp_respawn_overrides(&slot, "new-id", &owner, &mut settings)
+        .expect("the live owner's stamp returns its receipt");
+
+    assert_eq!(
+        workspace
+            .pool
+            .lock()
+            .get(&slot)
+            .and_then(|entry| entry.registration.as_ref())
+            .map(|registration| registration.account.clone()),
+        Some(AccountKey("Second".to_owned())),
+        "the respawn keeps the registration account that declares the model",
+    );
+    assert_eq!(
+        workspace.pool.lock().get(&slot).map(|entry| entry.account.clone()),
+        Some(AccountKey("Second".to_owned())),
+        "the pooled entry records the same account",
+    );
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Default", "proj", "new-id"),
+        Some(AccountKey("Second".to_owned())),
+        "the new id binds to the registration account",
+    );
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Default", "proj", "old-id"),
+        None,
+        "the predecessor's binding stays absent",
+    );
+}
+
+/// A respawn keeps the live bound account when it still declares the
+/// project's model, even when re-running selection would pick another
+/// account; the live binding is the candidate and is written back to the
+/// registration when it differs from the spawn-time account.
+#[test]
+fn respawn_keeps_a_declaring_bound_account_over_selection() {
+    let accounts: [AccountSpec<'_>; 2] = [
+        ("First", "t-first", &["shared-model"], "anthropic", None),
+        ("Second", "t-second", &["shared-model"], "openrouter", Some("https://openrouter.ai/api")),
+    ];
+    let fixture = RespawnFixture::new(
+        &["First", "Second"],
+        Some("shared-model"),
+        &accounts,
+        &["First", "Second"],
+        "First",
+        forge_primitives::account::Provider::Anthropic,
+        Some("Second"),
+    );
+    let workspace = Arc::clone(&fixture.workspace);
+    assert_eq!(
+        workspace
+            .gateway
+            .select_for("Default", "shared-model")
+            .expect("both accounts declare the model"),
+        AccountKey("First".to_owned()),
+        "precondition: selection would pick First",
+    );
+    let slot = fixture.slot.clone();
+    let owner = Arc::clone(&fixture.owner);
+
+    let mut settings = SessionLaunchSettings::default();
+    workspace
+        .stamp_respawn_overrides(&slot, "new-id", &owner, &mut settings)
+        .expect("the live owner's stamp returns its receipt");
+
+    assert_eq!(
+        workspace
+            .pool
+            .lock()
+            .get(&slot)
+            .and_then(|entry| entry.registration.as_ref())
+            .map(|registration| registration.account.clone()),
+        Some(AccountKey("Second".to_owned())),
+        "the respawn keeps the live bound account that declares the model",
+    );
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Default", "proj", "new-id"),
+        Some(AccountKey("Second".to_owned())),
+        "and binds the new id to it",
+    );
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Default", "proj", "old-id"),
+        None,
+        "the predecessor's binding is dropped",
+    );
+    assert_eq!(
+        workspace.pool.lock().get(&slot).map(|entry| entry.account.clone()),
+        Some(AccountKey("Second".to_owned())),
+        "the pooled entry records the same account",
+    );
+    assert_eq!(
+        workspace
+            .pool
+            .lock()
+            .get(&slot)
+            .and_then(|entry| entry.registration.as_ref())
+            .map(|registration| registration.provider),
+        Some(forge_primitives::account::Provider::Openrouter),
+        "the registration provider follows the kept live bound account",
+    );
+}
+
+/// A respawn whose live binding names a cooling account moves to an
+/// eligible account declaring the project's model instead of keeping the
+/// cooled one.
+#[test]
+fn respawn_moves_off_a_cooling_bound_account() {
+    let accounts: [AccountSpec<'_>; 2] = [
+        ("First", "t-first", &["shared-model"], "anthropic", None),
+        ("Second", "t-second", &["shared-model"], "openrouter", Some("https://openrouter.ai/api")),
+    ];
+    let fixture = RespawnFixture::new(
+        &["First", "Second"],
+        Some("shared-model"),
+        &accounts,
+        &["First", "Second"],
+        "Second",
+        forge_primitives::account::Provider::Openrouter,
+        Some("Second"),
+    );
+    let workspace = Arc::clone(&fixture.workspace);
+    let slot = fixture.slot.clone();
+    let owner = Arc::clone(&fixture.owner);
+    let future = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    let future_unix_secs = future
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the future lies after the Unix epoch")
+        .as_secs();
+    assert!(
+        workspace.gateway.bindings.bind(
+            "Default",
+            "proj",
+            "other-id",
+            AccountKey("Second".to_owned()),
+        ),
+        "the helper segment binds Second",
+    );
+    workspace.gateway.report_rate_limit("Default", "proj", "other-id", Some(future_unix_secs));
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Default", "proj", "old-id"),
+        Some(AccountKey("Second".to_owned())),
+        "precondition: the replaced occupant's live binding still names the cooling account",
+    );
+
+    let mut settings = SessionLaunchSettings::default();
+    workspace
+        .stamp_respawn_overrides(&slot, "new-id", &owner, &mut settings)
+        .expect("the live owner's stamp returns its receipt");
+
+    assert_eq!(
+        workspace
+            .pool
+            .lock()
+            .get(&slot)
+            .and_then(|entry| entry.registration.as_ref())
+            .map(|registration| registration.account.clone()),
+        Some(AccountKey("First".to_owned())),
+        "the respawn moves off the cooling account to one that can serve the model",
+    );
+    assert_eq!(
+        workspace
+            .pool
+            .lock()
+            .get(&slot)
+            .and_then(|entry| entry.registration.as_ref())
+            .map(|registration| registration.provider),
+        Some(forge_primitives::account::Provider::Anthropic),
+        "the registration provider follows the replacement account",
+    );
+    assert_eq!(
+        workspace.pool.lock().get(&slot).map(|entry| entry.account.clone()),
+        Some(AccountKey("First".to_owned())),
+        "the pooled entry records the replacement account",
+    );
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Default", "proj", "new-id"),
+        Some(AccountKey("First".to_owned())),
+        "the respawned child is bound to the replacement account",
+    );
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Default", "proj", "old-id"),
+        None,
+        "the predecessor's binding is dropped",
+    );
+}
+
+/// A respawn whose every account is cooling cannot select a replacement:
+/// the failed selection keeps the live bound account, logs the failure at
+/// warn and moves its binding to the new id.
+#[test]
+fn respawn_keeps_a_cooling_bound_account_when_every_account_is_cooling() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let accounts: [AccountSpec<'_>; 2] = [
+        ("First", "t-first", &["shared-model"], "anthropic", None),
+        ("Second", "t-second", &["shared-model"], "openrouter", Some("https://openrouter.ai/api")),
+    ];
+    let fixture = RespawnFixture::new(
+        &["First", "Second"],
+        Some("shared-model"),
+        &accounts,
+        &["First", "Second"],
+        "Second",
+        forge_primitives::account::Provider::Openrouter,
+        Some("Second"),
+    );
+    let workspace = Arc::clone(&fixture.workspace);
+    let slot = fixture.slot.clone();
+    let owner = Arc::clone(&fixture.owner);
+    let future = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    let future_unix_secs = future
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the future lies after the Unix epoch")
+        .as_secs();
+    assert!(
+        workspace.gateway.bindings.bind(
+            "Default",
+            "proj",
+            "cool-first",
+            AccountKey("First".to_owned()),
+        ),
+        "the helper segment binds First",
+    );
+    workspace.gateway.report_rate_limit("Default", "proj", "cool-first", Some(future_unix_secs));
+    assert!(
+        workspace.gateway.bindings.bind(
+            "Default",
+            "proj",
+            "cool-second",
+            AccountKey("Second".to_owned()),
+        ),
+        "the helper segment binds Second",
+    );
+    workspace.gateway.report_rate_limit("Default", "proj", "cool-second", Some(future_unix_secs));
+    assert!(
+        workspace.gateway.is_cooling(&AccountKey("First".to_owned())),
+        "precondition: First is cooling",
+    );
+    assert!(
+        workspace.gateway.is_cooling(&AccountKey("Second".to_owned())),
+        "precondition: Second is cooling",
+    );
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Default", "proj", "old-id"),
+        Some(AccountKey("Second".to_owned())),
+        "precondition: the replaced occupant's live binding still names Second",
+    );
+
+    let logged = CapturedEventNames::default();
+    let subscriber = tracing_subscriber::registry().with(logged.clone());
+    let mut settings = SessionLaunchSettings::default();
+    tracing::subscriber::with_default(subscriber, || {
+        workspace
+            .stamp_respawn_overrides(&slot, "new-id", &owner, &mut settings)
+            .expect("the live owner's stamp returns its receipt");
+    });
+
+    assert!(logged.contains("respawn_account_selection_failed"), "the failed selection is logged");
+    assert_eq!(
+        logged.level_for("respawn_account_selection_failed"),
+        Some(tracing::Level::WARN),
+        "the selection failure logs at warn",
+    );
+    let fields =
+        logged.fields_for("respawn_account_selection_failed").expect("the warning's fields");
+    for needed in [
+        "slot=Default/proj/orchestrator",
+        "org=Default",
+        "project=proj",
+        "model=shared-model",
+        "account=Second",
+        "error=BudgetExhausted",
+    ] {
+        assert!(fields.contains(needed), "the warning carries `{needed}`, got: {fields}");
+    }
+    assert_eq!(
+        workspace
+            .pool
+            .lock()
+            .get(&slot)
+            .and_then(|entry| entry.registration.as_ref())
+            .map(|registration| registration.account.clone()),
+        Some(AccountKey("Second".to_owned())),
+        "the failed selection keeps the cooling bound account",
+    );
+    assert_eq!(
+        workspace
+            .pool
+            .lock()
+            .get(&slot)
+            .and_then(|entry| entry.registration.as_ref())
+            .map(|registration| registration.provider),
+        Some(forge_primitives::account::Provider::Openrouter),
+        "the registration provider stays the kept account's provider",
+    );
+    assert_eq!(
+        workspace.pool.lock().get(&slot).map(|entry| entry.account.clone()),
+        Some(AccountKey("Second".to_owned())),
+        "the pooled entry records the kept account",
+    );
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Default", "proj", "new-id"),
+        Some(AccountKey("Second".to_owned())),
+        "the kept account's binding follows the new id",
+    );
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Default", "proj", "old-id"),
+        None,
+        "the predecessor's binding is dropped",
+    );
+    assert_eq!(
+        settings.env_overrides.len(),
+        3,
+        "the respawn stamps the three non-empty gateway keys",
+    );
+}
+
+/// A respawn whose account selection cannot run keeps the bound account
+/// and moves its binding to the new id; the bound-forward refusal is covered
+/// by the gateway's `a_bound_forward_with_an_undeclared_model_refuses_loudly`
+/// and this test covers binding carry-over.
+#[test]
+fn respawn_keeps_the_bound_account_when_selection_cannot_run() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let accounts: [AccountSpec<'_>; 2] = [
+        ("Old", "t-old", &["old-model"], "anthropic", None),
+        ("New", "t-new", &["new-model"], "anthropic", None),
+    ];
+    // New stays Loading, so the walk finds no eligible account.
+    let fixture = RespawnFixture::new(
+        &["Old", "New"],
+        Some("new-model"),
+        &accounts,
+        &["Old"],
+        "Old",
+        forge_primitives::account::Provider::Anthropic,
+        Some("Old"),
+    );
+    let workspace = Arc::clone(&fixture.workspace);
+    let slot = fixture.slot.clone();
+    let owner = Arc::clone(&fixture.owner);
+
+    let logged = CapturedEventNames::default();
+    let subscriber = tracing_subscriber::registry().with(logged.clone());
+    let mut settings = SessionLaunchSettings::default();
+    tracing::subscriber::with_default(subscriber, || {
+        workspace
+            .stamp_respawn_overrides(&slot, "new-id", &owner, &mut settings)
+            .expect("the live owner's stamp returns its receipt");
+    });
+
+    assert!(logged.contains("respawn_account_selection_failed"), "the failed selection is logged");
+    assert_eq!(
+        logged.level_for("respawn_account_selection_failed"),
+        Some(tracing::Level::WARN),
+        "the selection failure logs at warn",
+    );
+    let fields =
+        logged.fields_for("respawn_account_selection_failed").expect("the warning's fields");
+    for needed in [
+        "slot=Default/proj/orchestrator",
+        "org=Default",
+        "project=proj",
+        "model=new-model",
+        "account=Old",
+        "error=NoEligibleAccount",
+    ] {
+        assert!(fields.contains(needed), "the warning carries `{needed}`, got: {fields}");
+    }
+    assert_eq!(
+        workspace
+            .pool
+            .lock()
+            .get(&slot)
+            .and_then(|entry| entry.registration.as_ref())
+            .map(|registration| registration.account.clone()),
+        Some(AccountKey("Old".to_owned())),
+        "a selection that cannot run leaves the bound account in place",
+    );
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Default", "proj", "new-id"),
+        Some(AccountKey("Old".to_owned())),
+        "the bound account's binding follows the new id",
+    );
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Default", "proj", "old-id"),
+        None,
+        "and the old id keeps no binding",
+    );
+}
+
+/// A project with no model runs no account re-evaluation: a respawn keeps
+/// the bound account silently, logging neither a rebind nor a failure.
+#[test]
+fn respawn_with_no_project_model_keeps_candidate_without_warning() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let accounts: [AccountSpec<'_>; 1] = [("Old", "t-old", &["old-model"], "anthropic", None)];
+    let fixture = RespawnFixture::new(
+        &["Old"],
+        None,
+        &accounts,
+        &["Old"],
+        "Old",
+        forge_primitives::account::Provider::Anthropic,
+        Some("Old"),
+    );
+    let workspace = Arc::clone(&fixture.workspace);
+    let slot = fixture.slot.clone();
+    let owner = Arc::clone(&fixture.owner);
+
+    let logged = CapturedEventNames::default();
+    let subscriber = tracing_subscriber::registry().with(logged.clone());
+    let mut settings = SessionLaunchSettings::default();
+    tracing::subscriber::with_default(subscriber, || {
+        workspace
+            .stamp_respawn_overrides(&slot, "new-id", &owner, &mut settings)
+            .expect("the live owner's stamp returns its receipt");
+    });
+
+    assert!(
+        !logged.contains("respawn_account_selection_failed"),
+        "a project without a model logs no selection failure",
+    );
+    assert!(
+        !logged.contains("respawn_rebound_account"),
+        "a project without a model logs no account rebind",
+    );
+    assert_eq!(
+        workspace
+            .pool
+            .lock()
+            .get(&slot)
+            .and_then(|entry| entry.registration.as_ref())
+            .map(|registration| registration.account.clone()),
+        Some(AccountKey("Old".to_owned())),
+        "the pooled registration keeps the bound account",
+    );
+    assert_eq!(
+        workspace.pool.lock().get(&slot).map(|entry| entry.account.clone()),
+        Some(AccountKey("Old".to_owned())),
+        "the pooled entry keeps the bound account",
+    );
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Default", "proj", "new-id"),
+        Some(AccountKey("Old".to_owned())),
+        "the bound account's binding follows the new id",
+    );
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Default", "proj", "old-id"),
+        None,
+        "and the old id keeps no binding",
+    );
+}
+
+/// The shared assertions after a no-model respawn stamps: the cooling bound
+/// account is kept, the gateway keys are stamped, the new id carries the
+/// binding, the old id's is dropped, and no account selection ran.
+fn assert_respawn_kept_the_cooling_account(
+    workspace: &Workspace,
+    slot: &SessionSlot,
+    settings: &SessionLaunchSettings,
+    logged: &CapturedEventNames,
+    kept_message: &str,
+) {
+    assert_eq!(
+        workspace
+            .pool
+            .lock()
+            .get(slot)
+            .and_then(|entry| entry.registration.as_ref())
+            .map(|registration| registration.account.clone()),
+        Some(AccountKey("Old".to_owned())),
+        "{kept_message}",
+    );
+    assert_eq!(
+        workspace
+            .pool
+            .lock()
+            .get(slot)
+            .and_then(|entry| entry.registration.as_ref())
+            .map(|registration| registration.provider),
+        Some(forge_primitives::account::Provider::Anthropic),
+        "the registration provider stays the kept account's provider",
+    );
+    assert_eq!(
+        workspace.pool.lock().get(slot).map(|entry| entry.account.clone()),
+        Some(AccountKey("Old".to_owned())),
+        "the pooled entry records the kept account",
+    );
+    assert_eq!(
+        settings.env_overrides.len(),
+        3,
+        "the respawn stamps the three non-empty gateway keys",
+    );
+    assert!(
+        settings
+            .env_overrides
+            .get("ANTHROPIC_BASE_URL")
+            .is_some_and(|base| base.ends_with("/Default/proj/new-id")),
+        "the base URL names this listener and the three routing segments",
+    );
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Default", "proj", "new-id"),
+        Some(AccountKey("Old".to_owned())),
+        "the kept account's binding follows the new id",
+    );
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Default", "proj", "old-id"),
+        None,
+        "the predecessor's binding is dropped",
+    );
+    assert!(
+        !logged.contains("respawn_account_selection_failed"),
+        "no selection runs, so no selection failure is logged",
+    );
+    assert!(
+        !logged.contains("respawn_rebound_account"),
+        "no selection runs, so no account rebind is logged",
+    );
+}
+
+/// A respawn with no project model runs no account selection: a cooling
+/// bound account is kept and bound to the new id rather than spinning on
+/// the cooling check under the pool lock.
+#[test]
+fn respawn_keeps_a_cooling_bound_account_when_no_project_model_runs_no_selection() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let accounts: [AccountSpec<'_>; 1] = [("Old", "t-old", &["old-model"], "anthropic", None)];
+    let fixture = RespawnFixture::new(
+        &["Old"],
+        None,
+        &accounts,
+        &["Old"],
+        "Old",
+        forge_primitives::account::Provider::Anthropic,
+        Some("Old"),
+    );
+    let workspace = Arc::clone(&fixture.workspace);
+    let slot = fixture.slot.clone();
+    let owner = Arc::clone(&fixture.owner);
+    let future = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    let future_unix_secs = future
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the future lies after the Unix epoch")
+        .as_secs();
+    assert!(
+        workspace.gateway.bindings.bind(
+            "Default",
+            "proj",
+            "cool-old",
+            AccountKey("Old".to_owned()),
+        ),
+        "the helper segment binds Old",
+    );
+    workspace.gateway.report_rate_limit("Default", "proj", "cool-old", Some(future_unix_secs));
+    assert!(
+        workspace.gateway.is_cooling(&AccountKey("Old".to_owned())),
+        "precondition: the bound account is cooling",
+    );
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Default", "proj", "old-id"),
+        Some(AccountKey("Old".to_owned())),
+        "precondition: the replaced occupant's live binding names the cooling account",
+    );
+
+    let logged = CapturedEventNames::default();
+    let subscriber = tracing_subscriber::registry().with(logged.clone());
+    let mut settings = SessionLaunchSettings::default();
+    tracing::subscriber::with_default(subscriber, || {
+        workspace
+            .stamp_respawn_overrides(&slot, "new-id", &owner, &mut settings)
+            .expect("the live owner's stamp returns its receipt");
+    });
+
+    assert_respawn_kept_the_cooling_account(
+        &workspace,
+        &slot,
+        &settings,
+        &logged,
+        "no project model runs no selection, so the cooling bound account is kept",
+    );
+}
+
+/// A respawn whose project disappeared from the config runs no account
+/// selection either: a cooling bound account is kept and bound to the new
+/// id rather than spinning on the cooling check under the pool lock.
+#[test]
+fn respawn_keeps_a_cooling_bound_account_when_the_project_is_gone() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let accounts: [AccountSpec<'_>; 1] = [("Old", "t-old", &["old-model"], "anthropic", None)];
+    let fixture = RespawnFixture::new(
+        &["Old"],
+        None,
+        &accounts,
+        &["Old"],
+        "Old",
+        forge_primitives::account::Provider::Anthropic,
+        Some("Old"),
+    );
+    // The org must keep a project for the config to load, so rename the
+    // project out from under the slot rather than emptying the org.
+    write_forge_toml(
+        fixture.dir.path(),
+        "Default",
+        &["Old"],
+        "",
+        &[("other", &fixture.project_spelled, None)],
+        &accounts,
+    );
+    let workspace = Arc::clone(&fixture.workspace);
+    let slot = fixture.slot.clone();
+    let owner = Arc::clone(&fixture.owner);
+    workspace.reload_config().expect("the project removal loads");
+    assert!(
+        workspace.project_for_slot(&slot).is_none(),
+        "precondition: the project is gone from the config",
+    );
+    let future = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    let future_unix_secs = future
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the future lies after the Unix epoch")
+        .as_secs();
+    assert!(
+        workspace.gateway.bindings.bind(
+            "Default",
+            "proj",
+            "cool-old",
+            AccountKey("Old".to_owned()),
+        ),
+        "the helper segment binds Old",
+    );
+    workspace.gateway.report_rate_limit("Default", "proj", "cool-old", Some(future_unix_secs));
+    assert!(
+        workspace.gateway.is_cooling(&AccountKey("Old".to_owned())),
+        "precondition: the bound account is cooling",
+    );
+
+    let logged = CapturedEventNames::default();
+    let subscriber = tracing_subscriber::registry().with(logged.clone());
+    let mut settings = SessionLaunchSettings::default();
+    tracing::subscriber::with_default(subscriber, || {
+        workspace
+            .stamp_respawn_overrides(&slot, "new-id", &owner, &mut settings)
+            .expect("the live owner's stamp returns its receipt");
+    });
+
+    assert_respawn_kept_the_cooling_account(
+        &workspace,
+        &slot,
+        &settings,
+        &logged,
+        "no project runs no selection, so the cooling bound account is kept",
     );
 }
 

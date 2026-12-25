@@ -214,7 +214,9 @@ async fn capture_a_real_messages_request_body() {
         display_name: "Capture".to_owned(),
         provider: Provider::Anthropic,
         base_url: None,
-        models: vec!["claude-sonnet-5".to_owned()],
+        // The captured body asks for glm-5.3-flash; the account must
+        // declare it or the model gate answers 503 before the stub.
+        models: vec!["claude-sonnet-5".to_owned(), "glm-5.3-flash".to_owned()],
         model_aliases: std::collections::HashMap::new(),
         model_slugs: std::collections::HashMap::new(),
         env: account_env.clone(),

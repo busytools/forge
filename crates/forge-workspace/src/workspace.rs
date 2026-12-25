@@ -136,6 +136,17 @@ impl Drop for SpawnRollback {
     }
 }
 
+/// The launch command a spawn sends its child once the gateway binding is
+/// published: a fresh session, a resume, or the orchestrator's resume-or-new
+/// path, each with its cwd resolved before the pool lock from its own source:
+/// the settled project's path, the thread's stated or project tree, or the
+/// slot's resume cwd (empty when none resolves).
+enum SpawnLaunch {
+    New { cwd: String },
+    Resume { cwd: String },
+    ResumeOrNew { cwd: String },
+}
+
 /// A documents root remembered for one seat together with the attempt token
 /// that wrote it, so a rollback removes or restores only its own write.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1413,7 +1424,8 @@ pub struct Workspace {
 /// for its project, and the session registration a respawn re-sends.
 pub(crate) struct PooledAgent {
     pub handle: Arc<AgentHandle>,
-    /// The account the subprocess is bound to, resolved at spawn.
+    /// The account the subprocess is bound to, resolved at spawn and
+    /// refreshed when a respawn re-evaluates the account.
     pub account: AccountKey,
     /// The permission mode this session spawned with, from its
     /// project; `None` when the spawn resolved to no project and the
@@ -4099,10 +4111,11 @@ impl Workspace {
         // while it still holds the dummy credential - the silent bypass
         // the stamp exists to close, reopened one layer up.
         let merged_env = session_env_for(&project, &account_env);
-        // Register the session and let the gateway stamp the child's
-        // env: the base URL names this listener, the credential the
-        // child holds is a dummy, and the real one stays in the
-        // gateway.
+        // Stamp the child's env from the registration: the base URL
+        // names this listener, the credential the child holds is a
+        // dummy, and the real one stays in the gateway. The binding is
+        // published at the pool commit below and reverted if the launch
+        // fails, so a refused or raced spawn leaves no binding behind.
         let registration = self.accounts.provider(&account_key).map(|provider| {
             forge_gateway::binding::Registration {
                 org: project.org.clone(),
@@ -4113,11 +4126,12 @@ impl Workspace {
             }
         });
         let mut session_env = match &registration {
-            Some(registration) => self
-                .gateway
-                .bindings
-                .register(registration, &self.gateway_listener_url(), &merged_env)
-                .into_map(),
+            Some(registration) => forge_gateway::binding::Bindings::registration_env(
+                registration,
+                &self.gateway_listener_url(),
+                &merged_env,
+            )
+            .into_map(),
             None => merged_env,
         };
         if let Some(model) = project.model.as_ref() {
@@ -4285,28 +4299,28 @@ impl Workspace {
         let handle = self.take_test_spawn_handle().unwrap_or_else(spawn_agent);
         #[cfg(not(any(test, feature = "testing")))]
         let handle = spawn_agent();
-        // Project-rooted targets (`Default` / `Named`) resume the
-        // project's orchestrator session when the on-disk catalog has one,
-        // and fall back to a fresh session in that project's cwd
-        // otherwise. Pool key = orchestrator's session id from the catalog
-        // so it stays consistent with the running session id.
+        let arc = Arc::new(handle);
         // A project-rooted target (`Default` / `Named`) resumes the
         // project's orchestrator session when its row holds an id, and starts a
         // fresh session under a minted one otherwise. The id is the
         // CLI's argument, so it is named here rather than derived.
-        match target {
+        //
+        // The launch command is only prepared here and sent inside the pool
+        // commit block, after the gateway binding is published: a refused
+        // spawn starts no child, and a launched child can never request
+        // before its binding exists. Each cwd is resolved from its own
+        // source before the pool lock is taken: the settled project's path
+        // for a project-rooted launch, the thread's stated cwd or the
+        // project's for a thread launch, or the slot's resume cwd (empty
+        // when none resolves).
+        let launch = match target {
             SessionTarget::Default | SessionTarget::Named(_) => {
                 Self::apply_orchestrator_delegation(&mut settings, session_kind);
                 let cwd = launch_cwd.to_string_lossy().to_string();
-                if resuming {
-                    handle.resume_or_new_session(session_id.clone(), cwd, settings)?;
-                } else {
-                    handle.new_session(Some(session_id.clone()), cwd, settings)?;
-                }
+                if resuming { SpawnLaunch::ResumeOrNew { cwd } } else { SpawnLaunch::New { cwd } }
             }
             SessionTarget::Session(slot) => {
-                let cwd = self.resume_cwd_for_slot_in(&slot, &project, &config);
-                handle.resume_session(session_id.clone(), cwd, settings)?;
+                SpawnLaunch::Resume { cwd: self.resume_cwd_for_slot_in(&slot, &project, &config) }
             }
             SessionTarget::FreshInProject { cwd, .. } => {
                 // Threadspawn: a fresh session in the tree the spawn
@@ -4314,16 +4328,28 @@ impl Workspace {
                 // project's. Skip the orchestrator-resume path so each thread
                 // runs under the id its caller already minted and
                 // recorded.
-                let cwd = cwd.as_ref().map_or_else(
+                let cwd = cwd.map_or_else(
                     || launch_cwd.to_string_lossy().to_string(),
                     |cwd| cwd.to_string_lossy().into_owned(),
                 );
-                handle.new_session(Some(session_id.clone()), cwd, settings)?;
+                SpawnLaunch::New { cwd }
             }
-        }
-        // The session is up; whatever is buffered on it belongs to the live
-        // SessionTask to drain on Connected.
-        let arc = Arc::new(handle);
+        };
+        let send_launch = |handle: &forge_agent::AgentHandle,
+                           session_id: &str,
+                           settings: SessionLaunchSettings| {
+            match launch {
+                SpawnLaunch::New { cwd } => {
+                    handle.new_session(Some(session_id.to_owned()), cwd, settings)
+                }
+                SpawnLaunch::Resume { cwd } => {
+                    handle.resume_session(session_id.to_owned(), cwd, settings)
+                }
+                SpawnLaunch::ResumeOrNew { cwd } => {
+                    handle.resume_or_new_session(session_id.to_owned(), cwd, settings)
+                }
+            }
+        };
 
         // Insert: a concurrent caller's live session wins the slot and hands
         // its handle back (ours drops at end-of-scope); an entry whose task
@@ -4334,7 +4360,7 @@ impl Workspace {
         // **A session may not bind to a project the config no longer
         // holds.** A save's identity diff and this bind are serialized on
         // the settings write lock: either the save lands first (this
-        // refuses, and the child drops at end of scope) or the session is
+        // refuses, and the handle drops at end of scope) or the session is
         // pooled first (the save's guard sees it and refuses). Without
         // that, a spawn resolving mid-save leaves a session running but
         // off every roster.
@@ -4419,8 +4445,8 @@ impl Workspace {
             // window where a concurrent spawn released the winner and both
             // tasks ran (#2683). The order is the invariant and no test can
             // observe its violation: the entry goes in last, under the lock
-            // the readers take. A shutdown here starts no session, and the
-            // child this spawn already started goes with it.
+            // the readers take. A shutdown here starts no session; no child
+            // has been launched yet.
             let Some(teardown_done) = self.mint_session_teardown(&session_slot) else {
                 arc.kill_process_group();
                 return Err(forge_sdk::Error::Connection {
@@ -4428,6 +4454,41 @@ impl Workspace {
                 }
                 .into());
             };
+            // **The binding is published before the child is launched.**
+            // A child that requests the moment it starts already finds its
+            // route bound, and a refused spawn starts no child. On a launch
+            // error the publication is reverted exactly - a closed tombstone
+            // stays one - and the teardown signal answers so the slot reads
+            // as no live task.
+            let was_closed = registration.as_ref().is_some_and(|registration| {
+                self.gateway.bindings.is_closed(
+                    &registration.org,
+                    &registration.project,
+                    &registration.session,
+                )
+            });
+            if let Some(registration) = registration.as_ref() {
+                self.gateway.bindings.bind_registration(registration);
+            }
+            if let Err(error) = send_launch(&arc, &session_id, settings) {
+                if let Some(registration) = registration.as_ref() {
+                    if was_closed {
+                        self.gateway.bindings.close(
+                            &registration.org,
+                            &registration.project,
+                            &registration.session,
+                        );
+                    } else {
+                        self.gateway.bindings.unbind(
+                            &registration.org,
+                            &registration.project,
+                            &registration.session,
+                        );
+                    }
+                }
+                let _ = teardown_done.send_replace(true);
+                return Err(error.into());
+            }
             // **A fresh occupant starts with an empty approval cache, and
             // so does a seat whose last pre-connect attempt failed.** The
             // clear sits inside the pool lock at registration, before the
@@ -5569,6 +5630,20 @@ impl Workspace {
     /// owned by a successor: the launch then keeps the account env the
     /// original spawn laid down.
     ///
+    /// The respawn re-evaluates the seat's account against the project's
+    /// current model: when the candidate (the live binding when present,
+    /// else the stored registration account) no longer declares that model,
+    /// or is cooling, it selects a replacement. The chosen candidate and its
+    /// provider are written back to `registration.account`,
+    /// `registration.provider` and `entry.account` on every resolved respawn -
+    /// kept, rebound or failed selection - and the binding moves to the new
+    /// id. A rebind moves only `registration.account`/`registration.provider`,
+    /// `entry.account` and the gateway binding; the child keeps its original
+    /// spawn account env. Only a `Rebound` outcome logs
+    /// `respawn_rebound_account`; a `Kept` or `KeptUnchecked` write-back syncs
+    /// the stored account silently; a failed selection logs
+    /// `respawn_account_selection_failed`.
+    ///
     /// The tools forge has replaced are denied unconditionally, because a
     /// respawn's settings are built by a view and carry no spawn-time
     /// flags - so `/new` and `/resume` are exactly where those denials
@@ -5577,14 +5652,15 @@ impl Workspace {
     /// `interactive` flag decides the question.
     ///
     /// `owner` fences the remembered-documents-root write, the pool
-    /// registration update and the seat's configured-engine record: only
-    /// the task holding the pool entry's handle may make them. The fence
-    /// returns `None` before the gateway half runs, so a superseded task
-    /// whose seat now belongs to a successor still stamps
-    /// engine/charter/blocks/documents_root in its own launch settings, but
-    /// returns `None` without remembering a root, updating the pool entry or
-    /// moving the seat record, and without stamping gateway env overrides; a
-    /// slot with no pool entry also returns `None`.
+    /// registration update, the seat's configured-engine record and the
+    /// project model stamp: only the task holding the pool entry's handle
+    /// may make them. The fence returns `None` before the gateway half runs,
+    /// so a superseded task whose seat now belongs to a successor still
+    /// stamps engine/charter/blocks/documents_root in its own launch
+    /// settings, but returns `None` without remembering a root, updating the
+    /// pool entry, moving the seat record, pinning the project model (the
+    /// caller's model stays) or stamping gateway env overrides; a slot with
+    /// no pool entry also returns `None` and keeps the caller's model.
     ///
     /// Returns the receipt for the remembered documents root write when
     /// this owner made it. A caller whose dispatch fails hands the receipt
@@ -5600,6 +5676,24 @@ impl Workspace {
         owner: &Arc<AgentHandle>,
         launch_settings: &mut SessionLaunchSettings,
     ) -> Option<DocumentsRootWrite> {
+        enum AccountOutcome {
+            Kept,
+            KeptUnchecked,
+            Rebound {
+                org: String,
+                project: String,
+                model: String,
+                from: String,
+                to: String,
+            },
+            SelectionFailed {
+                org: String,
+                project: String,
+                model: String,
+                account: String,
+                error: forge_gateway::SelectFailure,
+            },
+        }
         // One project snapshot answers the engine fallback and the
         // documents root, so a reload between them cannot pair a seat's
         // engine with another generation's directory.
@@ -5664,7 +5758,20 @@ impl Workspace {
             }
             Self::apply_orchestrator_delegation(launch_settings, kind);
         }
-        let (registration, replaced, documents_root_write) = {
+        // A respawn re-evaluates the gateway account against the project's
+        // current model: a seat whose candidate (the live binding when
+        // present, else the stored registration account) no longer declares
+        // it must not spawn under the predecessor's account. The project
+        // snapshot and account selection must come from one settled config
+        // generation, so a reload between them retries rather than pairing a
+        // stale model with a fresh pool. The candidate read, the account
+        // selection (including the cooling check), the registration
+        // write-back and the binding move all run inside the pool commit
+        // block below, behind the owner fence. With no registration the stamp
+        // returns early without an account plan; a project with no model (or
+        // no project at all) or a selection failure keeps the candidate.
+        let listener_base = self.gateway_listener_url();
+        let (documents_root_write, env_overrides) = {
             let mut pool = self.pool.lock();
             let entry = pool.get_mut(slot)?;
             if !std::sync::Arc::ptr_eq(&entry.handle, owner) {
@@ -5686,16 +5793,128 @@ impl Workspace {
             let Some(registration) = entry.registration.as_mut() else {
                 return Some(write);
             };
-            let replaced = std::mem::replace(&mut registration.session, session_id.to_owned());
-            let current_registration = registration.clone();
+            let snapshot = registration.clone();
+            let (fresh_project, chosen, provider, outcome, env_overrides) = loop {
+                let (fresh_project, resolved) = loop {
+                    let generation =
+                        self.reload_generation.load(std::sync::atomic::Ordering::Acquire);
+                    if !generation.is_multiple_of(2) {
+                        // The swap holds `reload_gate` from odd to even, so taking
+                        // it is waiting for the generation to settle - no spin.
+                        drop(
+                            self.reload_gate
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner),
+                        );
+                        continue;
+                    }
+                    let fresh_project = self.project_for_slot(slot);
+                    let candidate = self
+                        .gateway
+                        .bindings
+                        .binding_for(&snapshot.org, &snapshot.project, &snapshot.session)
+                        .unwrap_or_else(|| snapshot.account.clone());
+                    let model = fresh_project.as_ref().and_then(|project| project.model.as_deref());
+                    let (chosen, outcome) = match (fresh_project.as_ref(), model) {
+                        (Some(project), Some(model)) => {
+                            if !self.accounts.declares(&candidate, model)
+                                || self.gateway.is_cooling(&candidate)
+                            {
+                                match self.gateway.select_for(&project.org, model) {
+                                    Ok(selected) => {
+                                        let outcome = AccountOutcome::Rebound {
+                                            org: project.org.clone(),
+                                            project: project.name.clone(),
+                                            model: model.to_owned(),
+                                            from: candidate.0.clone(),
+                                            to: selected.0.clone(),
+                                        };
+                                        (selected, outcome)
+                                    }
+                                    Err(failure) => {
+                                        let outcome = AccountOutcome::SelectionFailed {
+                                            org: project.org.clone(),
+                                            project: project.name.clone(),
+                                            model: model.to_owned(),
+                                            account: candidate.0.clone(),
+                                            error: failure,
+                                        };
+                                        (candidate, outcome)
+                                    }
+                                }
+                            } else {
+                                (candidate, AccountOutcome::Kept)
+                            }
+                        }
+                        _ => (candidate, AccountOutcome::KeptUnchecked),
+                    };
+                    let provider = self.accounts.provider(&chosen).unwrap_or(snapshot.provider);
+                    let settled = self.reload_generation.load(std::sync::atomic::Ordering::Acquire);
+                    if Self::resolution_held(generation, settled) {
+                        break (fresh_project, (chosen, provider, outcome));
+                    }
+                };
+                let (chosen, provider, outcome) = resolved;
+                // `KeptUnchecked` (no project or no project model) runs no
+                // selection, so requiring availability would spin on a
+                // cooling candidate forever under the pool lock.
+                // `SelectionFailed` keeps the candidate deliberately.
+                // `Rebound` and evaluated `Kept` bind under the rotation
+                // lock so a candidate that cooled between the check and the
+                // bind re-runs selection.
+                let require_available =
+                    matches!(outcome, AccountOutcome::Rebound { .. } | AccountOutcome::Kept);
+                if let Some(env_overrides) = self.gateway.respawn_binding(
+                    &snapshot.org,
+                    &snapshot.project,
+                    session_id,
+                    &snapshot.session,
+                    &chosen,
+                    provider,
+                    &listener_base,
+                    require_available,
+                ) {
+                    break (fresh_project, chosen, provider, outcome, env_overrides);
+                }
+            };
+            apply_project_model(fresh_project.as_ref(), launch_settings);
+            match &outcome {
+                AccountOutcome::Kept | AccountOutcome::KeptUnchecked => {}
+                AccountOutcome::Rebound { org, project, model, from, to } => {
+                    tracing::info!(
+                        target: "forge_workspace::account",
+                        event_name = "respawn_rebound_account",
+                        slot = %slot.display(),
+                        org = %org,
+                        project = %project,
+                        model = %model,
+                        from_account = %from,
+                        to_account = %to,
+                        "the respawn rebound the seat to an account serving the project's model",
+                    );
+                }
+                AccountOutcome::SelectionFailed { org, project, model, account, error } => {
+                    tracing::warn!(
+                        target: "forge_workspace::account",
+                        event_name = "respawn_account_selection_failed",
+                        slot = %slot.display(),
+                        org = %org,
+                        project = %project,
+                        model = %model,
+                        account = %account,
+                        error = ?error,
+                        "the respawn could not select an account for the project's model; keeping the bound account",
+                    );
+                }
+            }
+            registration.account.clone_from(&chosen);
+            registration.provider = provider;
+            session_id.clone_into(&mut registration.session);
             session_id.clone_into(&mut entry.session_id);
-            (current_registration, replaced, write)
+            entry.account = chosen;
+            (write, env_overrides)
         };
-        launch_settings.env_overrides = self.gateway.bindings.respawn_env_overrides(
-            &registration,
-            &replaced,
-            &self.gateway_listener_url(),
-        );
+        launch_settings.env_overrides = env_overrides;
         Some(documents_root_write)
     }
 
@@ -7954,11 +8173,8 @@ impl Workspace {
             if let Command::NewSession { launch_settings, .. }
             | Command::ResumeSession { launch_settings, .. } = &mut cmd
             {
-                let pooled = self
-                    .pool
-                    .lock()
-                    .get(&key)
-                    .map(|p| (p.permission_mode, p.registration.clone(), p.account.clone()));
+                let pooled =
+                    self.pool.lock().get(&key).map(|p| (p.permission_mode, p.account.clone()));
                 match pooled {
                     // A resume on a seat whose task has gone has no pooled
                     // handle by design; the wake's own spawn stamps it. The
@@ -7976,17 +8192,7 @@ impl Workspace {
                         "permission_mode stamp skipped: respawn routed but no pool entry \
                          (release_session teardown window)",
                     ),
-                    Some((mode, registration, account)) => {
-                        // The respawned CLI runs the project's model too:
-                        // this path bypasses the spawn-time stamp.
-                        let config = self.config_arc();
-                        let project = registration.as_ref().and_then(|registration| {
-                            config
-                                .projects
-                                .iter()
-                                .find(|project| project.name == registration.project)
-                        });
-                        apply_project_model(project, launch_settings);
+                    Some((mode, account)) => {
                         if let Some(mode) = mode {
                             spawn::stamp_permission_mode(launch_settings, mode);
                         } else {
@@ -9760,8 +9966,11 @@ impl Workspace {
     }
 
     /// Non-cascading single-session release - the primitive. Drops
-    /// the pool entry, command sender, and domain handle for
-    /// `session_key`. No side effects beyond that single session.
+    /// the pool entry, command sender, domain handle, and gateway binding
+    /// for `session_key`. It closes the gateway binding as well as dropping
+    /// it: the triple is marked closed so a late bind is refused until a
+    /// fresh registration or respawn. No side effects beyond that single
+    /// session.
     ///
     /// Use this for ANY session close where cascade semantics are
     /// undesirable or undefined:
@@ -9803,6 +10012,13 @@ impl Workspace {
         self.domain_handles.lock().remove(session_key);
         let mut pool = self.pool.lock();
         let removed = pool.remove(session_key);
+        if let Some(registration) = removed.as_ref().and_then(|entry| entry.registration.as_ref()) {
+            self.gateway.bindings.close(
+                &registration.org,
+                &registration.project,
+                &registration.session,
+            );
+        }
         // **The remembered documents root leaves under the pool lock**, the
         // order the spawn commit path takes when it remembers one (pool ->
         // session_documents_roots), so a successor spawn cannot insert
@@ -9909,16 +10125,16 @@ impl Workspace {
     }
 
     /// Supersession-safe release: drop `session_key`'s pool entry,
-    /// command sender, and domain handle ONLY when the pooled agent is
-    /// still `handle` (by `Arc` identity). A SessionTask whose session
-    /// was re-spawned under the same key is a
+    /// command sender, domain handle, and gateway binding ONLY when the
+    /// pooled agent is still `handle` (by `Arc` identity). A SessionTask
+    /// whose session was re-spawned under the same key is a
     /// stale predecessor - when it exits and runs this cleanup, the
     /// pool already holds the successor's handle, so the guard no-ops
     /// and the live re-spawned session is left intact. Gating all three
-    /// maps on the one identity check keeps a superseded task from
-    /// half-cleaning its successor. Answers whether this task owned the
-    /// seat and released it, so a caller may clear seat-scoped state only
-    /// when the release was its own.
+    /// maps and the gateway binding close on the one identity check
+    /// keeps a superseded task from half-cleaning its successor. Answers
+    /// whether this task owned the seat and released it, so a caller may
+    /// clear seat-scoped state only when the release was its own.
     pub(crate) fn release_session_if_current(
         &self,
         session_key: &SessionSlot,
@@ -9929,6 +10145,13 @@ impl Workspace {
             return false;
         }
         let removed = pool.remove(session_key);
+        if let Some(registration) = removed.as_ref().and_then(|entry| entry.registration.as_ref()) {
+            self.gateway.bindings.close(
+                &registration.org,
+                &registration.project,
+                &registration.session,
+            );
+        }
         drop(removed);
         // **The seat's domain retires under the same pool lock.** A successor
         // spawn hoists the seat's domain first and only then takes the pool

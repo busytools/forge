@@ -6,14 +6,20 @@
 //!   upstream leg - the CLI's connectivity probe must not become an
 //!   authenticated request to a third party on a path that needs no
 //!   auth.
+//! - A closed session triple on a `/v1/messages` request answers 410
+//!   GONE before any account is selected, forwarding nothing: a release
+//!   closes the triple and a respawn closes the id it replaced, and a
+//!   fresh registration or respawn for that triple clears the mark.
 //! - `<segments>/v1/messages` (query ignored) resolves the binding and
 //!   forwards to the bound account's upstream with the real credential
 //!   attached and the CLI's dummy stripped. A bound session keeps its
-//!   account for its whole life: an account the config removes is retired
-//!   rather than dropped, and a model the account does not declare is still
-//!   forwarded, because the account was the spawn's choice and a running
-//!   session is not reconfigured. An unbound session selects an account
-//!   now, from the model in its own body.
+//!   account for its whole life while that account declares the model in
+//!   the request body, directly or through an alias: an account the config
+//!   removes is retired rather than dropped, and a model the account does
+//!   not declare is refused with a 503 naming the account, session and
+//!   model, forwarding nothing. An unbound session selects an account now,
+//!   from the model in its own body; an unknown org answers 404 and no
+//!   eligible or all-cooling walk answers 503, forwarding nothing.
 //! - The failing response streams back to the CLI untouched, but the
 //!   triggers it carries mark the account exhausted and rotate the
 //!   binding, so the CLI's retry lands on the next account with
@@ -838,6 +844,13 @@ pub enum SelectFailure {
     BudgetExhausted { tried: usize, org: String, model: String, reset_in: Duration },
 }
 
+/// Why the forward's select-and-bind step produced no account: either
+/// selection failed or the session triple the bind would use is closed.
+enum RouteSelectionFailure {
+    Select(SelectFailure),
+    Closed { org: String, project: String, session: String },
+}
+
 /// The gateway's route handler: bindings + the account pool +
 /// rotation state + the upstream client.
 pub struct Gateway {
@@ -1080,9 +1093,15 @@ impl Gateway {
         project: &str,
         session: &str,
         model: &str,
-    ) -> Result<AccountKey, SelectFailure> {
-        let account = self.select_for(org, model)?;
-        self.bindings.bind(org, project, session, account.clone());
+    ) -> Result<AccountKey, RouteSelectionFailure> {
+        let account = self.select_for(org, model).map_err(RouteSelectionFailure::Select)?;
+        if !self.bindings.bind(org, project, session, account.clone()) {
+            return Err(RouteSelectionFailure::Closed {
+                org: org.to_owned(),
+                project: project.to_owned(),
+                session: session.to_owned(),
+            });
+        }
         Ok(account)
     }
 
@@ -1120,6 +1139,60 @@ impl Gateway {
             .unwrap_or_else(|| self.rotation.lock().no_reset_cooldown())
     }
 
+    /// The loud refusal for a forward whose account does not declare
+    /// the requested model: logged with the account, org, project,
+    /// session and model, and answering 503 with nothing forwarded.
+    fn undeclared_model_response(
+        account: &AccountKey,
+        org: &str,
+        project: &str,
+        session: &str,
+        model: &str,
+    ) -> hyper::Response<StreamBody> {
+        tracing::warn!(
+            target: "forge_gateway::forward",
+            event_name = "gateway_bound_model_undeclared",
+            account = %account.0,
+            org = %org,
+            project = %project,
+            session = %session,
+            model = %model,
+            "the bound account does not declare the requested model; nothing was forwarded",
+        );
+        text_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!(
+                "account '{}' for session '{session}' does not declare model \
+                 '{model}'; nothing was forwarded",
+                account.0
+            ),
+        )
+    }
+
+    /// The loud refusal for a forward addressed to a closed session
+    /// segment: logged and answering 410, nothing forwarded.
+    fn closed_session_response(
+        org: &str,
+        project: &str,
+        session: &str,
+    ) -> hyper::Response<StreamBody> {
+        tracing::debug!(
+            target: "forge_gateway::forward",
+            event_name = "gateway_closed_session_refused",
+            org = %org,
+            project = %project,
+            session = %session,
+            "the forward addressed a closed session segment; nothing was forwarded",
+        );
+        text_response(
+            StatusCode::GONE,
+            format!(
+                "session '{session}' in org '{org}' has been closed; nothing was \
+                 forwarded"
+            ),
+        )
+    }
+
     /// Selection, or the loud response its failure produces.
     fn select_or_fail(
         &self,
@@ -1130,26 +1203,36 @@ impl Gateway {
     ) -> Result<AccountKey, Box<hyper::Response<StreamBody>>> {
         match self.select_and_bind(org, project, session, model) {
             Ok(account) => Ok(account),
-            Err(SelectFailure::UnknownOrg { org }) => Err(Box::new(text_response(
-                StatusCode::NOT_FOUND,
-                format!("org '{org}' is not known to the gateway"),
-            ))),
-            Err(SelectFailure::NoEligibleAccount { model, org }) => Err(Box::new(text_response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                format!(
-                    "no account in org '{org}' serves model '{model}'; the session is \
-                     unbound and nothing was forwarded"
-                ),
-            ))),
-            Err(SelectFailure::BudgetExhausted { tried, org, model, reset_in }) => {
+            Err(RouteSelectionFailure::Select(SelectFailure::UnknownOrg { org })) => {
+                Err(Box::new(text_response(
+                    StatusCode::NOT_FOUND,
+                    format!("org '{org}' is not known to the gateway"),
+                )))
+            }
+            Err(RouteSelectionFailure::Select(SelectFailure::NoEligibleAccount { model, org })) => {
                 Err(Box::new(text_response(
                     StatusCode::SERVICE_UNAVAILABLE,
                     format!(
-                        "every account serving model '{model}' in org '{org}' is cooling; \
-                         tried {tried} account(s), soonest reset in {}s",
-                        reset_in.as_secs()
+                        "no account in org '{org}' serves model '{model}'; the session is \
+                     unbound and nothing was forwarded"
                     ),
                 )))
+            }
+            Err(RouteSelectionFailure::Select(SelectFailure::BudgetExhausted {
+                tried,
+                org,
+                model,
+                reset_in,
+            })) => Err(Box::new(text_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!(
+                    "every account serving model '{model}' in org '{org}' is cooling; \
+                     tried {tried} account(s), soonest reset in {}s",
+                    reset_in.as_secs()
+                ),
+            ))),
+            Err(RouteSelectionFailure::Closed { org, project, session }) => {
+                Err(Box::new(Self::closed_session_response(&org, &project, &session)))
             }
         }
     }
@@ -1237,6 +1320,39 @@ impl Gateway {
     /// account's loading row.
     pub fn is_cooling(&self, account: &AccountKey) -> bool {
         self.rotation.lock().is_cooling_down(account, SystemTime::now())
+    }
+
+    /// The env overrides for a respawn that binds `new_session` to
+    /// `account` and closes `replaced_session`, taken under the rotation
+    /// lock so the cooling check and the bind are one step: `None` when
+    /// `require_available` is set and the account is cooling (including
+    /// one that started cooling after the caller's selection), so the
+    /// caller re-selects and retries. The lock order is rotation then
+    /// bindings; `rotate_off` and `report_probe_limit` take each lock
+    /// alone.
+    pub fn respawn_binding(
+        &self,
+        org: &str,
+        project: &str,
+        new_session: &str,
+        replaced_session: &str,
+        account: &AccountKey,
+        provider: crate::Provider,
+        listener_base: &str,
+        require_available: bool,
+    ) -> Option<HashMap<String, String>> {
+        let rotation = self.rotation.lock();
+        if require_available && rotation.is_cooling_down(account, SystemTime::now()) {
+            return None;
+        }
+        let registration = crate::binding::Registration {
+            org: org.to_owned(),
+            project: project.to_owned(),
+            session: new_session.to_owned(),
+            account: account.clone(),
+            provider,
+        };
+        Some(self.bindings.respawn_env_overrides(&registration, replaced_session, listener_base))
     }
 
     /// The usage probe's verdict: a snapshot with any window at the
@@ -1429,17 +1545,26 @@ impl RouteHandler for Gateway {
             Err(error) => return text_response(StatusCode::BAD_REQUEST, error.to_string()),
         };
 
-        // A bound session keeps its account: a model change is forwarded
-        // on the account the session spawned under, because that choice
-        // was the spawn's and a running session is not reconfigured. An
-        // unbound session selects now, from the model in its own body and
-        // the org named in its path; the selection failure names both.
-        let account = match self.bindings.binding_for(org, project, session) {
-            Some(bound) => bound,
-            None => match self.select_or_fail(org, project, session, &model) {
-                Ok(account) => account,
-                Err(response) => return *response,
-            },
+        // A bound session keeps its account while that account declares the
+        // model in the body, directly or through an alias. A model it does
+        // not declare is refused loudly: forwarding it would ask an upstream
+        // to serve a model this account was never selected for. An unbound
+        // session selects now, from the model in its own body and the org
+        // named in its path; the selection failure names both.
+        let (account, freshly_selected) = match self.bindings.binding_for(org, project, session) {
+            Some(bound) if self.pool.declares(&bound, &model) => (bound, false),
+            Some(bound) => {
+                return Self::undeclared_model_response(&bound, org, project, session, &model);
+            }
+            None => {
+                if self.bindings.is_closed(org, project, session) {
+                    return Gateway::closed_session_response(org, project, session);
+                }
+                match self.select_or_fail(org, project, session, &model) {
+                    Ok(account) => (account, true),
+                    Err(response) => return *response,
+                }
+            }
         };
         let Some((upstream, credential)) = self.credential_for(&account) else {
             return text_response(
@@ -1501,6 +1626,20 @@ impl RouteHandler for Gateway {
             }
             None => spliced,
         };
+
+        // A config reload can remove the model's declaration from the
+        // account after the gate or selection read it; re-read it here
+        // so the request never reaches an upstream on an account that
+        // no longer declares the model. A binding this request selected
+        // is this request's own: clear it before refusing, so the next
+        // request selects again rather than landing on the stale account.
+        // An earlier binding stays where it was.
+        if !self.pool.declares(&account, &model) {
+            if freshly_selected {
+                self.bindings.unbind_if_account(org, project, session, &account);
+            }
+            return Self::undeclared_model_response(&account, org, project, session, &model);
+        }
 
         // The CLI's headers forward verbatim - anthropic-beta,
         // anthropic-version, user-agent, x-app: the betas and the API
@@ -2356,8 +2495,9 @@ mod tests {
     /// `ANTHROPIC_API_KEY` set would produce.
     async fn post_as_cli(url: &str) -> reqwest::Response {
         // The harness session is bound to the OpenRouter account, so
-        // the body carries a model that account declares: a claude
-        // model here would rotate the binding instead of forwarding.
+        // the body carries a model that account declares: a model the
+        // bound account does not declare is refused with 503 and the
+        // binding stays.
         reqwest::Client::new()
             .post(url)
             .header(hyper::header::AUTHORIZATION, "Bearer forge-gateway-unused")
@@ -3488,6 +3628,106 @@ mod tests {
         harness.gateway.report_rate_limit("Busytools", "forge", "ghost", None);
     }
 
+    /// A respawn bind refuses an account that started cooling when
+    /// availability is required, leaving both bindings untouched; with
+    /// availability not required it binds the cooling account and moves
+    /// the replacement's id.
+    #[tokio::test]
+    async fn respawn_binding_refuses_a_cooling_account_when_availability_is_required() {
+        let harness = harness(Duration::ZERO).await;
+        let reset = std::time::SystemTime::now() + Duration::from_secs(3600);
+        let reset_secs = reset
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .expect("future reset")
+            .as_secs();
+        assert!(
+            harness.gateway.bindings.bind(
+                "Busytools",
+                "forge",
+                "cool-openrouter",
+                AccountKey("OpenRouter".to_owned()),
+            ),
+            "the helper segment binds OpenRouter",
+        );
+        harness.gateway.report_rate_limit(
+            "Busytools",
+            "forge",
+            "cool-openrouter",
+            Some(reset_secs),
+        );
+        assert!(
+            harness.gateway.is_cooling(&AccountKey("OpenRouter".to_owned())),
+            "precondition: OpenRouter is cooling",
+        );
+        assert!(
+            harness.gateway.bindings.bind(
+                "Busytools",
+                "forge",
+                "old-id",
+                AccountKey("OpenRouter".to_owned()),
+            ),
+            "the candidate's live segment binds OpenRouter",
+        );
+        let listener_base = "http://127.0.0.1:9";
+
+        let refused = harness.gateway.respawn_binding(
+            "Busytools",
+            "forge",
+            "new-id",
+            "old-id",
+            &AccountKey("OpenRouter".to_owned()),
+            forge_primitives::account::Provider::Openrouter,
+            listener_base,
+            true,
+        );
+        assert!(refused.is_none(), "a cooling account is refused when availability is required");
+        assert_eq!(
+            harness.gateway.bindings.binding_for("Busytools", "forge", "old-id"),
+            Some(AccountKey("OpenRouter".to_owned())),
+            "the refusal leaves the replaced segment bound",
+        );
+        assert_eq!(
+            harness.gateway.bindings.binding_for("Busytools", "forge", "new-id"),
+            None,
+            "the refusal leaves the new segment unbound",
+        );
+
+        let overrides = harness
+            .gateway
+            .respawn_binding(
+                "Busytools",
+                "forge",
+                "new-id",
+                "old-id",
+                &AccountKey("OpenRouter".to_owned()),
+                forge_primitives::account::Provider::Openrouter,
+                listener_base,
+                false,
+            )
+            .expect("a cooling account binds when availability is not required");
+        let expected_base = format!("{listener_base}/Busytools/forge/new-id");
+        assert_eq!(
+            overrides.get("ANTHROPIC_BASE_URL").map(String::as_str),
+            Some(expected_base.as_str()),
+            "the base URL names the listener and the three routing segments",
+        );
+        assert_eq!(
+            overrides.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str),
+            Some(crate::binding::DUMMY_CREDENTIAL),
+            "the child holds the dummy credential",
+        );
+        assert_eq!(
+            harness.gateway.bindings.binding_for("Busytools", "forge", "new-id"),
+            Some(AccountKey("OpenRouter".to_owned())),
+            "the bind moves the new segment to the chosen account",
+        );
+        assert_eq!(
+            harness.gateway.bindings.binding_for("Busytools", "forge", "old-id"),
+            None,
+            "the replaced segment is dropped",
+        );
+    }
+
     #[tokio::test]
     async fn a_probe_report_cools_the_account_and_unbinds_every_session_on_it() {
         let harness = harness(Duration::ZERO).await;
@@ -3670,16 +3910,9 @@ mod tests {
     /// `provider` object in declaration order plus the account's upstream
     /// spelling. Optionality at the wire: a block that sets one key sends
     /// one key; **an empty block sends nothing** (the forward skips
-    /// `"provider":{}`, byte-identical to a no-block forward); and a model
-    /// the bound OpenRouter account does not declare takes no block, even
-    /// one the routing map holds under the body's own spelling, because
-    /// the declared-model gate comes before the lookup (AC8).
+    /// `"provider":{}`, byte-identical to a no-block forward).
     #[tokio::test]
     async fn a_model_provider_block_rides_the_openrouter_body() {
-        enum Request<'a> {
-            Cli,
-            Model(&'a str),
-        }
         let cases = [
             (
                 "full five-key block",
@@ -3693,7 +3926,6 @@ mod tests {
                         require_parameters: Some(true),
                     },
                 )),
-                Request::Cli,
                 r#"{"model":"zai-org/glm-5.3-flash","messages":[],"provider":{"sort":"price","order":["deepinfra"],"quantizations":["fp8"],"allow_fallbacks":false,"require_parameters":true}}"#,
                 "the provider block is the model's own, spliced before the closing brace",
             ),
@@ -3706,62 +3938,29 @@ mod tests {
                         ..ProviderRouting::default()
                     },
                 )),
-                Request::Cli,
                 r#"{"model":"zai-org/glm-5.3-flash","messages":[],"provider":{"quantizations":["fp8"]}}"#,
                 "a one-key block sends exactly that key",
             ),
             (
                 "empty block",
                 Some(("glm-5.3-flash", ProviderRouting::default())),
-                Request::Cli,
                 r#"{"model":"zai-org/glm-5.3-flash","messages":[]}"#,
                 "an empty block splices no provider key",
             ),
             (
                 "no block",
                 None,
-                Request::Cli,
                 r#"{"model":"zai-org/glm-5.3-flash","messages":[]}"#,
                 "with no routing block the body carries no provider key",
             ),
-            (
-                "undeclared model with a block for another model",
-                Some((
-                    "glm-5.3-flash",
-                    ProviderRouting {
-                        quantizations: Some(vec!["fp8".to_owned()]),
-                        ..ProviderRouting::default()
-                    },
-                )),
-                Request::Model("other-model"),
-                r#"{"model":"other-model","messages":[]}"#,
-                "an undeclared model takes no block and keeps its own spelling",
-            ),
-            (
-                "undeclared model with a block keyed by its spelling",
-                Some((
-                    "other-model",
-                    ProviderRouting {
-                        quantizations: Some(vec!["fp8".to_owned()]),
-                        ..ProviderRouting::default()
-                    },
-                )),
-                Request::Model("other-model"),
-                r#"{"model":"other-model","messages":[]}"#,
-                "an undeclared model takes no block even one keyed by its spelling",
-            ),
         ];
-        for (case, routing, request, expected, message) in cases {
+        for (case, routing, expected, message) in cases {
             let harness = harness(Duration::ZERO).await;
             if let Some((model, routing)) = routing {
                 harness.gateway.set_provider_routing(HashMap::from([(model.to_owned(), routing)]));
             }
-            let response = match request {
-                Request::Cli => {
-                    post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await
-                }
-                Request::Model(model) => post_model(&harness.client_url, model).await,
-            };
+            let response =
+                post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
             assert_eq!(response.status(), StatusCode::OK, "{case}");
             let recorded =
                 harness.requests.lock().first().expect("the upstream saw a request").clone();
@@ -4211,68 +4410,205 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_model_change_keeps_the_bound_account() {
+    async fn a_declared_model_change_keeps_the_bound_account() {
         let harness = harness(Duration::ZERO).await;
-        pin_only(&harness, "Anthropic");
-        harness
-            .gateway
-            .pool
-            .set_loading(&AccountKey("Anthropic".to_owned()), crate::LoadingState::Ready);
-        // session-1 is bound to OpenRouter; the body now asks for a
-        // claude model. The binding stays: a running session keeps the
-        // account it spawned under.
-        let response = post_model(&harness.client_url, "claude-sonnet-5").await;
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(
-            harness.gateway.bindings.binding_for("Busytools", "forge", "session-1"),
-            Some(AccountKey("OpenRouter".to_owned())),
-            "the model change leaves the binding where it was",
-        );
-        assert_eq!(harness.requests.lock().len(), 1, "the request was forwarded once");
-    }
-
-    #[tokio::test]
-    async fn a_model_change_with_no_serving_account_still_uses_the_binding() {
-        let harness = harness(Duration::ZERO).await;
-        pin_only(&harness, "OpenRouter");
-        harness
-            .gateway
-            .pool
-            .set_loading(&AccountKey("OpenRouter".to_owned()), crate::LoadingState::Ready);
-        // Bound to OpenRouter and asking for claude: the bound account is
-        // still the session's account, so the request is forwarded rather
-        // than failing on a selection walk nobody asked for.
-        let response = post_model(&harness.client_url, "claude-sonnet-5").await;
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(
-            harness.gateway.bindings.binding_for("Busytools", "forge", "session-1"),
-            Some(AccountKey("OpenRouter".to_owned())),
-            "the binding is kept",
-        );
-        assert_eq!(harness.requests.lock().len(), 1, "the request is forwarded once");
-    }
-
-    #[tokio::test]
-    async fn a_non_claude_model_on_an_anthropic_binding_sticks() {
-        let harness = harness(Duration::ZERO).await;
-        pin_only(&harness, "OpenRouter");
-        harness
-            .gateway
-            .pool
-            .set_loading(&AccountKey("OpenRouter".to_owned()), crate::LoadingState::Ready);
+        let account = |name: &str, token: &str| forge_primitives::account::LoadedAccount {
+            display_name: name.to_owned(),
+            provider: forge_primitives::account::Provider::Anthropic,
+            base_url: Some(harness.upstream_url.clone()),
+            models: vec!["claude-sonnet-5".to_owned(), "claude-opus-5".to_owned()],
+            model_aliases: std::collections::HashMap::new(),
+            model_slugs: std::collections::HashMap::new(),
+            env: HashMap::from([
+                ("ANTHROPIC_BASE_URL".to_owned(), harness.upstream_url.clone()),
+                ("CLAUDE_CODE_OAUTH_TOKEN".to_owned(), token.to_owned()),
+                ("ANTHROPIC_API_KEY".to_owned(), String::new()),
+            ]),
+        };
+        harness.gateway.pool.replace_accounts(&[
+            account("First", "first-token"),
+            account("Second", "second-token"),
+        ]);
+        for name in ["First", "Second"] {
+            harness
+                .gateway
+                .pool
+                .set_loading(&AccountKey(name.to_owned()), crate::LoadingState::Ready);
+        }
+        harness.gateway.set_org_pins([(
+            "Busytools".to_owned(),
+            crate::selection::OrgPin {
+                accounts: vec!["First".to_owned(), "Second".to_owned()],
+                fallback_accounts: Vec::new(),
+            },
+        )]);
         harness.gateway.bindings.bind(
             "Busytools",
             "forge",
-            "session-2",
-            AccountKey("Anthropic".to_owned()),
+            "session-1",
+            AccountKey("Second".to_owned()),
         );
-        let session_2_url = harness.client_url.replacen("session-1", "session-2", 1);
-        let response = post_model(&session_2_url, "glm-5.3-flash").await;
+        // First is pinned ahead of the bound Second and both declare
+        // claude-opus-5, so a re-select would pick First. The body asks
+        // for claude-opus-5; the binding stays: a declared model change
+        // keeps the bound account.
+        let response = post_model(&harness.client_url, "claude-opus-5").await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
-            harness.gateway.bindings.binding_for("Busytools", "forge", "session-2"),
-            Some(AccountKey("Anthropic".to_owned())),
-            "a bound session is not moved by the model in a request body",
+            harness.gateway.bindings.binding_for("Busytools", "forge", "session-1"),
+            Some(AccountKey("Second".to_owned())),
+            "the declared model change leaves the binding where it was",
+        );
+        let requests = harness.requests.lock();
+        assert_eq!(requests.len(), 1, "the request was forwarded once");
+        assert_eq!(
+            requests[0].first("authorization"),
+            Some("Bearer second-token"),
+            "the forward rode the bound account, not the ahead-pinned one",
+        );
+    }
+
+    /// A bound session asking for a model its account does not declare is
+    /// refused loudly and nothing is forwarded: the bound account cannot
+    /// serve the request, and a same-named model upstream must never be
+    /// reached through it.
+    #[tokio::test]
+    async fn a_bound_forward_with_an_undeclared_model_refuses_loudly() {
+        let harness = harness(Duration::ZERO).await;
+        pin_only(&harness, "OpenRouter");
+        harness
+            .gateway
+            .pool
+            .set_loading(&AccountKey("OpenRouter".to_owned()), crate::LoadingState::Ready);
+        // session-1 is bound to OpenRouter, which declares only glm-5.3-flash.
+        let response = post_model(&harness.client_url, "claude-sonnet-5").await;
+        assert_eq!(
+            response.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "an account that does not declare the requested model must not serve it",
+        );
+        let body = response.text().await.expect("body");
+        assert!(
+            body.contains("OpenRouter")
+                && body.contains("session-1")
+                && body.contains("claude-sonnet-5"),
+            "the refusal names the bound account, session and requested model, got: {body}",
+        );
+        assert!(
+            harness.requests.lock().is_empty(),
+            "nothing reaches an upstream for a model the bound account does not declare",
+        );
+        assert_eq!(
+            harness.gateway.bindings.binding_for("Busytools", "forge", "session-1"),
+            Some(AccountKey("OpenRouter".to_owned())),
+            "the refusal leaves the binding where it was",
+        );
+    }
+
+    /// A session whose triple a release closed cannot bind again: a late
+    /// forward selects nothing into it and answers 410 without reaching
+    /// an upstream.
+    #[tokio::test]
+    async fn a_closed_session_segment_refuses_forwarding_with_410_gone() {
+        let bound = harness(Duration::ZERO).await;
+        pin_only(&bound, "OpenRouter");
+        bound
+            .gateway
+            .pool
+            .set_loading(&AccountKey("OpenRouter".to_owned()), crate::LoadingState::Ready);
+        bound.gateway.bindings.close("Busytools", "forge", "session-1");
+
+        let response = post_as_cli(&format!("{}/v1/messages?beta=true", bound.client_url)).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::GONE,
+            "a closed session segment refuses the forward",
+        );
+        let body = response.text().await.expect("body");
+        assert!(
+            body.contains("Busytools") && body.contains("session-1"),
+            "the refusal names the org and session, got: {body}",
+        );
+        assert!(
+            bound.requests.lock().is_empty(),
+            "nothing reaches an upstream for a closed session segment",
+        );
+        assert_eq!(
+            bound.gateway.bindings.binding_for("Busytools", "forge", "session-1"),
+            None,
+            "the closed triple stays unbound",
+        );
+
+        // A closed triple whose pinned account does not serve the
+        // requested model would fail selection; the closed check runs
+        // before selection, so it still answers 410 with no upstream.
+        let selectless = harness(Duration::ZERO).await;
+        pin_only(&selectless, "Anthropic");
+        selectless
+            .gateway
+            .pool
+            .set_loading(&AccountKey("Anthropic".to_owned()), crate::LoadingState::Ready);
+        selectless.gateway.bindings.close("Busytools", "forge", "session-1");
+
+        let response = post_model(&selectless.client_url, "glm-5.3-flash").await;
+        assert_eq!(
+            response.status(),
+            StatusCode::GONE,
+            "a closed triple answers 410 even when selection would fail",
+        );
+        let body = response.text().await.expect("body");
+        assert!(
+            body.contains("Busytools") && body.contains("session-1"),
+            "the refusal names the org and session, got: {body}",
+        );
+        assert!(
+            selectless.requests.lock().is_empty(),
+            "nothing reaches an upstream for a closed session segment",
+        );
+        assert_eq!(
+            selectless.gateway.bindings.binding_for("Busytools", "forge", "session-1"),
+            None,
+            "the closed triple stays unbound",
+        );
+    }
+
+    /// A closed triple is refused by `select_and_bind` itself, so the
+    /// selection never writes a binding into a closed segment; the
+    /// loud route refusal answers 410.
+    #[tokio::test]
+    async fn select_and_bind_refuses_a_closed_segment() {
+        let harness = harness(Duration::ZERO).await;
+        pin_only(&harness, "OpenRouter");
+        harness
+            .gateway
+            .pool
+            .set_loading(&AccountKey("OpenRouter".to_owned()), crate::LoadingState::Ready);
+        harness.gateway.bindings.close("Busytools", "forge", "session-1");
+
+        let result =
+            harness.gateway.select_and_bind("Busytools", "forge", "session-1", "glm-5.3-flash");
+        assert!(
+            matches!(
+                &result,
+                Err(RouteSelectionFailure::Closed { org, project, session })
+                    if org == "Busytools" && project == "forge" && session == "session-1"
+            ),
+            "a closed segment is refused rather than rebound",
+        );
+        assert_eq!(
+            harness.gateway.bindings.binding_for("Busytools", "forge", "session-1"),
+            None,
+            "the closed segment stays unbound",
+        );
+
+        let response = harness
+            .gateway
+            .select_or_fail("Busytools", "forge", "session-1", "glm-5.3-flash")
+            .expect_err("a closed segment fails the route selection");
+        assert_eq!(
+            response.status(),
+            StatusCode::GONE,
+            "the route answers 410 for a closed segment",
         );
     }
 
