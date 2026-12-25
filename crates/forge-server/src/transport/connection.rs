@@ -579,16 +579,31 @@ fn release_admitted(watching: &mut Watching, holds: &mut Holds<'_>, subject: &Su
     true
 }
 
-/// Stop a released seat's call-output watches once no subscription or pending
-/// watch keeps the seat held, and clear its dispatch watches with them.
+/// Stop a released seat's call-output watches once no subscription, pending
+/// watch or queued subscribe keeps the seat held, and clear its dispatch
+/// watches with them.
+///
+/// **A queued Subscribe for the seat is still held.** It drains after the
+/// release and subscribes the seat again, so clearing the watches here would
+/// leave the re-subscribed seat with no live watch for its open agent rows.
 fn release_seat_watches(
     watching: &mut Watching,
+    reads: &Reads,
     watches: &mut CallOutputWatches,
     slot: &SessionSlot,
 ) {
-    let still_held =
-        watching.subjects.iter().any(|what| matches!(what, Subject::Session(held) if held == slot))
-            || watching.pending.iter().any(|pending| pending.slot == *slot);
+    let queued = reads.waiting.iter().any(|entry| match entry {
+        Queued::Ask(_, ClientMessage::Subscribe { what: Subject::Session(held), .. }) => {
+            held == slot
+        }
+        _ => false,
+    });
+    let still_held = queued
+        || watching
+            .subjects
+            .iter()
+            .any(|what| matches!(what, Subject::Session(held) if held == slot))
+        || watching.pending.iter().any(|pending| pending.slot == *slot);
     if !still_held {
         watches.drop_seat(slot);
         watching.dispatch_watches.remove(slot);
@@ -5176,7 +5191,7 @@ where
         release_admitted(watching, holds, &subject);
         if let Subject::Session(seat) = &subject {
             prune_push(socket, state, watching, held, seal_pending, settles, reads, seat).await?;
-            release_seat_watches(watching, watches, seat);
+            release_seat_watches(watching, reads, watches, seat);
         }
         send(
             socket,
@@ -5560,7 +5575,7 @@ where
     release_admitted(watching, holds, subject);
     if let Subject::Session(slot) = subject {
         prune_push(socket, state, watching, held, seal_pending, settles, reads, slot).await?;
-        release_seat_watches(watching, watches, slot);
+        release_seat_watches(watching, reads, watches, slot);
     }
     send(
         socket,
@@ -7192,7 +7207,7 @@ where
                 if let Subject::Session(slot) = &what {
                     prune_push(socket, state, watching, held, seal_pending, settles, reads, slot)
                         .await?;
-                    release_seat_watches(watching, watches, slot);
+                    release_seat_watches(watching, reads, watches, slot);
                     if !subscribed_session(watching, slot)
                         && let Some(dropped) = settles.pending.remove(slot)
                         && !dropped.is_empty()
@@ -7256,7 +7271,7 @@ where
                 if let Subject::Session(slot) = &what {
                     prune_push(socket, state, watching, held, seal_pending, settles, reads, slot)
                         .await?;
-                    release_seat_watches(watching, watches, slot);
+                    release_seat_watches(watching, reads, watches, slot);
                     if !watches_session(watching, slot)
                         && let Some(dropped) = settles.pending.remove(slot)
                         && !dropped.is_empty()
@@ -7331,7 +7346,7 @@ where
                 if let Subject::Session(slot) = &what {
                     prune_push(socket, state, watching, held, seal_pending, settles, reads, slot)
                         .await?;
-                    release_seat_watches(watching, watches, slot);
+                    release_seat_watches(watching, reads, watches, slot);
                     if !subscribed_session(watching, slot)
                         && let Some(dropped) = settles.pending.remove(slot)
                         && !dropped.is_empty()
@@ -37070,5 +37085,91 @@ mod tests {
         let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
         assert_eq!(uuids, vec!["s0", "s1", "s2"], "the newest sidecar rows answer");
         assert_eq!(cursor, None, "the whole sidecar fits one page");
+    }
+
+    /// **A queued Subscribe for the seat keeps its dispatch watches alive
+    /// through a release.** The queued subscribe drains after the release and
+    /// subscribes the seat again, so the watch clears only on the true last
+    /// release.
+    #[tokio::test]
+    async fn a_queued_subscribe_keeps_the_seats_dispatch_watches() {
+        let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("a fleet");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        // The first subscribe's page read parks, so the second subscribe
+        // queues behind it.
+        let page_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_the_page(&seat, Arc::clone(&page_hold));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed(&to_server, &seat);
+        tokio::time::timeout(Duration::from_secs(10), page_hold.entered.notified())
+            .await
+            .expect("the first seat read is in flight");
+
+        send_client(
+            &to_server,
+            &ClientMessage::WatchDispatch {
+                conversation: seat.clone(),
+                dispatch: "toolu_dispatch".to_owned(),
+                watch: true,
+            },
+        );
+        send_client(
+            &to_server,
+            &ClientMessage::Subscribe {
+                what: Subject::Session(seat.clone()),
+                answering: false,
+                review: false,
+                ask: 2,
+            },
+        );
+        fence(&to_server, &written).await;
+        send_client(
+            &to_server,
+            &ClientMessage::Unsubscribe { what: Subject::Session(seat.clone()) },
+        );
+        fence(&to_server, &written).await;
+        page_hold.release.add_permits(1);
+        // The queued subscribe drains after the release and answers its own
+        // snapshot.
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Snapshot {
+                            subject: Subject::Session(slot),
+                            ask: Some(2),
+                            ..
+                        } if slot == &seat
+                    )
+                })
+            },
+            "the queued subscribe drained and subscribed the seat again",
+        )
+        .await;
+
+        fleet.emit(a_chat_update(
+            &seat,
+            a_parented_frame("toolu_dispatch", "d-1", "after the queued subscribe"),
+        ));
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::DispatchFrame { dispatch, .. }
+                            if dispatch == "toolu_dispatch"
+                    )
+                })
+            },
+            "the dispatch watch survived the release beside the queued subscribe",
+        )
+        .await;
+        drop(to_server);
+        let _ = driven.await;
     }
 }
