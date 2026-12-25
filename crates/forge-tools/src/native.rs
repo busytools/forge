@@ -117,12 +117,22 @@ impl NativeResult {
 }
 
 /// A validation refusal: the wrapped `<tool_use_error>` result content and
-/// the `Error: `-prefixed `tool_use_result` the invalid call records.
+/// the `tool_use_result` string the invalid call records. That string has
+/// two shapes, chosen by the producer: a schema refusal from
+/// [`lsp::validate_input`] or [`web::validate`] is
+/// `InputValidationError: <pretty JSON issue array>`, while a refusal of the
+/// input's resolved value - the path check in [`lsp::validate`], and
+/// [`web::validate`]'s `WebSearch` domain conflict, whose message already
+/// begins with `Error: ` so the prefix appears twice - is `Error: <message>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeInvalid {
     /// The `<tool_use_error>`-wrapped content block the result carries.
     pub content: String,
-    /// The `Error: `-prefixed `tool_use_result` string.
+    /// The `tool_use_result` string: `InputValidationError: <pretty JSON
+    /// issue array>` for a schema refusal ([`lsp::validate_input`],
+    /// [`web::validate`]) and `Error: <message>` for a value refusal
+    /// ([`lsp::validate`]'s path check, [`web::validate`]'s `WebSearch`
+    /// domain conflict).
     pub tool_use_result: String,
 }
 
