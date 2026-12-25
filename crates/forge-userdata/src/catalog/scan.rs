@@ -8052,9 +8052,13 @@ mod tests {
     /// than one read window is served when the granted retry window reaches
     /// byte 0 of the body: a budget of 2 * SPAN_STEP_BYTES pays 1 MiB on
     /// admission, grants the retry only 1 MiB and refuses, while a budget of
-    /// 1 MiB plus the body's length (or 3 * SPAN_STEP_BYTES for this 1.5 MB
-    /// row) serves it; a full 2 MiB grant that leaves bytes before a longer
-    /// row unread still refuses.
+    /// 1 MiB plus the body's length serves a row that fits the retry's first
+    /// doubled window (2 MiB; as this 1.5 MB row), or 3 * SPAN_STEP_BYTES
+    /// serves it; a body longer than that needs the retry's further doublings,
+    /// each charged in full (1 + 2 + 4 MiB for a row between 2 and 4 MiB,
+    /// inside the shipped 8 MiB budget); a full 2 MiB grant that leaves bytes
+    /// before a longer row unread still refuses when the budget is spent on it
+    /// (as with 3 * SPAN_STEP_BYTES).
     #[test]
     fn a_dispatch_sidecar_zero_row_retry_is_charged_to_the_budget() {
         let session_id = "550e8400-e29b-41d4-a716-446655440038";
