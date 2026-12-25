@@ -11492,13 +11492,16 @@ fn dispatch_store_page(
     let crate::transport::conversation::DispatchSnapshot {
         messages,
         own: mut own_frames,
+        own_charges: mut charges,
         trimmed_older,
         witnessed_start,
     } = snapshot;
     let covered = witnessed_start && !trimmed_older;
     // **The cursor and coverage decisions come before any own serialisation**:
     // an empty or fall-through answer carries no own frames, so it must not
-    // pay to serialise them.
+    // pay to serialise them. The parented cut's budget is charged from the
+    // own frames' stored charges, and the own values are built only once the
+    // answer is known to be Frames.
     let max_index = match before_uuid {
         None => messages.len(),
         Some(uuid) => {
@@ -11543,9 +11546,19 @@ fn dispatch_store_page(
         };
         // The fetched call frame is the witness and leads the own frames,
         // ahead of any task frames an unwitnessed entry already holds.
+        let charge = crate::transport::conversation::dispatch_frame_charge(&frame);
         own_frames.insert(0, Arc::new(frame));
+        charges.insert(0, charge);
     }
-    let (own, own_bytes) = dispatch_own_values(own_frames, cap, seat);
+    // The own page bytes are the stored charges less the per-message
+    // overhead the store adds, so the cut is sized without serialising own
+    // values for an answer that may fall through.
+    let own_bytes: usize = charges
+        .iter()
+        .map(|charge| {
+            charge.saturating_sub(forge_workspace::conversation_window::MESSAGE_OVERHEAD_BYTES)
+        })
+        .sum();
     let cut =
         page_dispatch_frames(&messages, max_index, budget.saturating_sub(own_bytes), cap, seat);
     let older_exists = cut.start > 0 || !covered;
@@ -11553,6 +11566,7 @@ fn dispatch_store_page(
     if older_exists && cursor.is_none() {
         return DispatchStoreRead::FallThrough;
     }
+    let (own, _) = dispatch_own_values(own_frames, cap, seat);
     let served = fit_dispatch_page(own, cut.messages, cut.bytes, budget);
     DispatchStoreRead::Frames { messages: served, cursor }
 }
@@ -38504,6 +38518,37 @@ mod tests {
             "the missing sidecar leaves the cursor unanswered",
         );
         assert!(!serialised("probe-own-18"), "a FallThrough answer serialised no own frame");
+
+        // A trimmed store whose served cut has no cursor-grammar uuid also
+        // falls through, before its own frames are serialised either.
+        state.conversations.apply(
+            &a_chat_update(&seat, a_dispatch_start("toolu_dispatch_trimmed", "probe-own-19")),
+            Some(3),
+        );
+        for uuid in ["queue-remove-1:2", "queue-remove-2:3"] {
+            state.conversations.dispatch_append_with(
+                &seat,
+                "toolu_dispatch_trimmed",
+                &a_parented_frame("toolu_dispatch_trimmed", uuid, "child"),
+                1,
+                usize::MAX,
+                usize::MAX,
+            );
+        }
+        let missing_cursor =
+            dispatch_page(&state, seat.clone(), "toolu_dispatch_trimmed".to_owned(), None, 1, 0)
+                .await;
+        assert!(
+            matches!(
+                missing_cursor,
+                ServerMessage::DispatchPage { state: DispatchPageState::Unavailable, .. }
+            ),
+            "the cursor-less cut falls through to a missing sidecar",
+        );
+        assert!(
+            !serialised("probe-own-19"),
+            "a cursor-missing FallThrough serialised no own frame",
+        );
 
         let frames =
             dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1, 0).await;

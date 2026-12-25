@@ -1286,6 +1286,9 @@ impl DispatchEntry {
 pub(crate) struct DispatchSnapshot {
     pub(crate) messages: Vec<Arc<Message>>,
     pub(crate) own: Vec<Arc<Message>>,
+    /// The stored charge of each own frame, parallel to `own`, so a read can
+    /// size its parented cut before serialising the own values.
+    pub(crate) own_charges: Vec<usize>,
     pub(crate) trimmed_older: bool,
     pub(crate) witnessed_start: bool,
 }
@@ -1434,7 +1437,7 @@ fn store_own_frame(
 
 /// What one retained dispatch frame is charged: its wire bytes plus the
 /// fixed per-message overhead the conversation copy charges.
-fn dispatch_frame_charge(message: &Message) -> usize {
+pub(crate) fn dispatch_frame_charge(message: &Message) -> usize {
     struct Counter(usize);
     impl std::io::Write for Counter {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -2153,6 +2156,7 @@ impl Conversations {
         Some(DispatchSnapshot {
             messages: entry.messages.iter().map(|(message, _)| Arc::clone(message)).collect(),
             own: entry.own.iter().map(|frame| Arc::clone(&frame.message)).collect(),
+            own_charges: entry.own.iter().map(|frame| frame.charge).collect(),
             trimmed_older: entry.trimmed_older,
             witnessed_start: entry.witnessed_start,
         })
