@@ -840,8 +840,9 @@ three dictate tables are the only ones this pass drops.
 check and the phone's update link offer only a newer release, and the web
 image's poller follows the latest release's manifest, so none of the three
 rolls back by itself. A v1.2.41 client left against a v1.2.40 server warns
-about the skew and keeps working; replace it by hand only where it must
-match the server. To roll back: in a forge checkout run `git checkout
+about the skew and keeps working, so the client steps below are optional -
+do them only to match the server. To roll back: in a forge checkout run
+`git checkout
 v1.2.40` and `./scripts/install.sh` to build and install that server (`just
 install` runs `scripts/require-main.sh`, which refuses a detached tag or
 any branch other than `main`), then restart forge. For the desktop app,
