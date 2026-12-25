@@ -12,9 +12,10 @@
 //!
 //! The seam's shapes come from what the moved families actually return:
 //! [`NativeTool`] is a tool's name, description and input schema,
-//! [`NativeResult`] is its content blocks, error flag and structured
-//! `tool_use_result`, and [`NativeOutcome`] adds the validation refusal and
-//! the interrupt outcome the engine renders separately.
+//! [`NativeResult`] is its content blocks, error flag, structured
+//! `tool_use_result` and line counts, and [`NativeOutcome`] adds the
+//! validation refusal and the interrupt outcome the engine renders
+//! separately.
 
 use serde_json::Value;
 
@@ -45,8 +46,9 @@ pub enum NativeBlock {
 }
 
 /// A native tool call's answer: the content blocks in order, whether the
-/// result is an error, and the tool-specific `tool_use_result` value the
-/// event and transcript record.
+/// result is an error, the tool-specific `tool_use_result` value the event
+/// and transcript record, and the line counts the connector's turn
+/// accounting consumes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NativeResult {
     /// The result content blocks.
@@ -55,27 +57,45 @@ pub struct NativeResult {
     pub is_error: bool,
     /// The structured tool-specific result, when the tool has one.
     pub tool_use_result: Option<Value>,
+    /// Lines a file tool added, counted for the connector's turn accounting;
+    /// zero for tools that report no line counts.
+    pub lines_added: u64,
+    /// Lines a file tool removed, counted for the connector's turn
+    /// accounting; zero for tools that report no line counts.
+    pub lines_removed: u64,
 }
 
 impl NativeResult {
     /// A successful single-text-block result with its structured
-    /// `tool_use_result`.
+    /// `tool_use_result` and zero line counts.
     pub fn ok(content: impl Into<String>, tool_use_result: Value) -> Self {
         Self {
             blocks: vec![NativeBlock::Text(content.into())],
             is_error: false,
             tool_use_result: Some(tool_use_result),
+            lines_added: 0,
+            lines_removed: 0,
         }
     }
 
     /// A failed single-text-block result: the message the reference renders,
-    /// with no structured `tool_use_result`.
+    /// with no structured `tool_use_result` and zero line counts.
     pub fn failed(message: impl Into<String>) -> Self {
         Self {
             blocks: vec![NativeBlock::Text(message.into())],
             is_error: true,
             tool_use_result: None,
+            lines_added: 0,
+            lines_removed: 0,
         }
+    }
+
+    /// Sets the line counts a file tool's edit reports to the connector's
+    /// turn accounting.
+    pub fn with_lines(mut self, lines_added: u64, lines_removed: u64) -> Self {
+        self.lines_added = lines_added;
+        self.lines_removed = lines_removed;
+        self
     }
 
     /// The concatenated text of the result's blocks.
@@ -115,4 +135,21 @@ pub enum NativeOutcome {
         /// The denial kind the result records.
         kind: &'static str,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn native_results_default_to_zero_lines_and_take_the_builder() {
+        let ok = NativeResult::ok("done", json!({"ok": true}));
+        assert_eq!((ok.lines_added, ok.lines_removed), (0, 0));
+        let failed = NativeResult::failed("bad");
+        assert_eq!((failed.lines_added, failed.lines_removed), (0, 0));
+        let edited = NativeResult::ok("edited", json!({})).with_lines(3, 1);
+        assert_eq!((edited.lines_added, edited.lines_removed), (3, 1));
+        assert!(!edited.is_error);
+    }
 }
