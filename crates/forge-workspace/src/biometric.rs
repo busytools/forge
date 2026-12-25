@@ -265,7 +265,7 @@ impl Workspace {
         };
         session.lock();
         self.rebase_vault_asks();
-        tracing::info!(event_name = "vault_locked", "the vault was locked by the rotation watcher");
+        tracing::info!(event_name = "vault_locked", "the vault locked");
         true
     }
 
