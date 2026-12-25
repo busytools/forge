@@ -123,24 +123,24 @@ function firstState(state: DispatchPageState, count: number): Entry['state'] {
   return 'ready';
 }
 
-/** The connection's page ask, answering `false` for a connection double that omits it. */
+/** The connection's page ask. */
 function askPage(
   connection: Connection,
   slot: SessionSlot,
   dispatch: string,
   before: string | null,
 ): boolean {
-  return connection.dispatchPage?.(slot, dispatch, before) ?? false;
+  return connection.dispatchPage(slot, dispatch, before);
 }
 
-/** The connection's watch ask, answering `false` for a connection double that omits it. */
+/** The connection's watch ask. */
 function askWatch(
   connection: Connection,
   slot: SessionSlot,
   dispatch: string,
   watch: boolean,
 ): boolean {
-  return connection.watchDispatch?.(slot, dispatch, watch) ?? false;
+  return connection.watchDispatch(slot, dispatch, watch);
 }
 
 class Dispatches {

@@ -222,18 +222,16 @@ export interface Connection {
    *
    * `false` means the socket was not open and no page is coming. The answer is
    * a `dispatch_page` message read off `onMessage`, naming the conversation
-   * and dispatch back so several open rows route their own pages. Optional
-   * only for a connection double that omits it.
+   * and dispatch back so several open rows route their own pages.
    */
-  dispatchPage?(conversation: SessionSlot, dispatch: string, before: string | null): boolean;
+  dispatchPage(conversation: SessionSlot, dispatch: string, before: string | null): boolean;
   /**
    * Start or stop tailing one dispatch's new frames on this connection.
    *
    * A state assertion, not a request: set semantics on the server, and
-   * nothing answers it. `false` means the socket was not open. Optional only
-   * for a connection double that omits it.
+   * nothing answers it. `false` means the socket was not open.
    */
-  watchDispatch?(conversation: SessionSlot, dispatch: string, watch: boolean): boolean;
+  watchDispatch(conversation: SessionSlot, dispatch: string, watch: boolean): boolean;
   /**
    * Ask for one commit's own diff, for a review page's commit scopes.
    *

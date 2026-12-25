@@ -2419,6 +2419,8 @@ function drivable(refusedAtFirst = false, rangeAskFails = false): Driveable {
       throw new Error('this page dispatched a command the case did not expect');
     },
     more: () => false,
+    dispatchPage: () => false,
+    watchDispatch: () => false,
     commitDiff: () => false,
     fileContent: () => false,
     readDocument: () => false,
