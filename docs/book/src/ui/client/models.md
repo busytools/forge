@@ -105,8 +105,11 @@ the engine's compiled pin sets it, or `pinned by [dictate] <key>` naming the
 config key (`transcribe_model` or `cleanup_model`) that sets a dictation role;
 the speaking role names `pinned by [tts] speaking_model`. A source outside
 config and pin reads `set by another forge build` rather than claiming the
-compiled default. The choice is the config key else the compiled pin; nothing
-on this machine sits between them.
+compiled default: the client and the server can be different forge builds,
+and a `from` value this client does not know - a newer server's new tag, or
+a v1.2.40 server's retired `installed` runtime pick - is named without
+claiming a direction. The choice is the config key else the compiled pin;
+nothing on this machine sits between them.
 
 **The chip is the live state, in the home's words.** A chip is a span, never
 a control - the state marks carry the meaning as well as the colour: `waiting`
@@ -169,8 +172,9 @@ monthly skill is where the recommendation that earns one is made.
   unchanged snapshot, so a dictation row's failed chip is seen only on a fresh
   read until another push lands; a speaking install's failure is pushed with
   `dictate_models_changed` like any install move.
-- **A source outside config and pin**: the line reads `set by another forge
-  build` rather than naming the compiled default.
+- **A source outside config and pin** (a newer server's unknown `from` tag,
+  or a v1.2.40 server's retired `installed` runtime pick): the line reads
+  `set by another forge build` rather than naming the compiled default.
 - **A role or state this client is older than**: the role draws `model` and a
   state outside the known set narrows once where the snapshot enters:
   `stateFrom` in `wire/models.ts` narrows an object state (`downloading`,
