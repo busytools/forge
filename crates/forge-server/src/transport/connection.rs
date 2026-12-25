@@ -182,6 +182,73 @@ impl Drop for PendingPush {
     }
 }
 
+/// The dispatch watches one connection holds, with the seat stream boundary
+/// captured when each was registered.
+///
+/// **Shared between the connection loop and its in-flight dispatch reads** so
+/// a page read re-reads the boundary just before snapshotting the store: a
+/// watch registered while the read is in flight raises the boundary to the
+/// frames it may have missed on the seat stream.
+#[derive(Default)]
+struct DispatchWatches {
+    inner: std::sync::Mutex<HashMap<SessionSlot, HashMap<String, u64>>>,
+}
+
+impl DispatchWatches {
+    fn boundary(&self, slot: &SessionSlot, dispatch: &str) -> Option<u64> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(slot)
+            .and_then(|watches| watches.get(dispatch))
+            .copied()
+    }
+
+    fn watches(&self, slot: &SessionSlot, dispatch: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(slot)
+            .is_some_and(|watches| watches.contains_key(dispatch))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty()
+    }
+
+    fn count(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .map(HashMap::len)
+            .sum()
+    }
+
+    fn insert(&self, slot: SessionSlot, dispatch: String, boundary: u64) {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(slot)
+            .or_default()
+            .insert(dispatch, boundary);
+    }
+
+    fn remove(&self, slot: &SessionSlot, dispatch: &str) {
+        let mut inner = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(watches) = inner.get_mut(slot) {
+            watches.remove(dispatch);
+            if watches.is_empty() {
+                inner.remove(slot);
+            }
+        }
+    }
+
+    fn remove_seat(&self, slot: &SessionSlot) {
+        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(slot);
+    }
+}
+
 /// What this connection is watching, and which of it is on screen.
 ///
 /// The two travel together because only a subject this connection watches can
@@ -279,8 +346,10 @@ struct Watching {
     /// it were minted before the watch existed and may already have passed
     /// this connection's stream branch, so they must be folded into the
     /// dispatch store before a page can claim them; frames above it arrive
-    /// on this connection as `dispatch_frame`.
-    dispatch_watches: HashMap<SessionSlot, HashMap<String, u64>>,
+    /// on this connection as `dispatch_frame`. Shared with in-flight page
+    /// reads so a read re-reads the boundary just before it snapshots the
+    /// store.
+    dispatch_watches: Arc<DispatchWatches>,
     /// The highest numbered-seal stream epoch this connection has handled per
     /// seat. **A seal minted in an older epoch is superseded**: the newer seal
     /// already reset the seat's numbering and its push was written or is owed
@@ -394,20 +463,14 @@ const PATCH_COALESCE: Duration = Duration::from_millis(150);
 const MAX_PATCH_RETRIES: u32 = 1;
 
 impl Watching {
-    /// The stream boundary captured when this connection's watch for
-    /// `(slot, dispatch)` was registered, if it holds one.
-    fn dispatch_watch_boundary(&self, slot: &SessionSlot, dispatch: &str) -> Option<u64> {
-        self.dispatch_watches.get(slot).and_then(|watches| watches.get(dispatch)).copied()
-    }
-
     /// Whether this connection watches `dispatch` on `slot`.
     fn watches_dispatch(&self, slot: &SessionSlot, dispatch: &str) -> bool {
-        self.dispatch_watches.get(slot).is_some_and(|watches| watches.contains_key(dispatch))
+        self.dispatch_watches.watches(slot, dispatch)
     }
 
     /// How many `(seat, dispatch)` watches this connection holds.
     fn dispatch_watch_count(&self) -> usize {
-        self.dispatch_watches.values().map(HashMap::len).sum()
+        self.dispatch_watches.count()
     }
 
     /// Mint the next internal id for an admitted pending subscribe.
@@ -606,7 +669,7 @@ fn release_seat_watches(
         || watching.pending.iter().any(|pending| pending.slot == *slot);
     if !still_held {
         watches.drop_seat(slot);
-        watching.dispatch_watches.remove(slot);
+        watching.dispatch_watches.remove_seat(slot);
     }
 }
 
@@ -6629,18 +6692,27 @@ where
             let seat = conversation.clone();
             let refused_seat = conversation.clone();
             let refused_dispatch = dispatch.clone();
-            // **The boundary the page waits on**: the watch's own registration
-            // point when one is held, else the seat's stream as of this ask.
-            let boundary = watching
-                .dispatch_watch_boundary(&conversation, &dispatch)
-                .unwrap_or_else(|| state.surface.seat_next_seq(&conversation).saturating_sub(1));
+            // **The boundary the page waits on**: re-read at snapshot time as
+            // the watch's own registration point when one is held then, else
+            // the seat's stream as of this ask.
+            let ask_boundary = state.surface.seat_next_seq(&conversation).saturating_sub(1);
+            let watches = Arc::clone(&watching.dispatch_watches);
             reads.serve(
                 seq,
                 Some(seat),
                 "dispatch",
                 move |why| dispatch_unanswered(why, &refused_seat, &refused_dispatch),
                 async move {
-                    dispatch_page(&state, conversation, dispatch, before, turns, boundary).await
+                    dispatch_page_watched(
+                        &state,
+                        conversation,
+                        dispatch,
+                        before,
+                        turns,
+                        ask_boundary,
+                        Some(watches),
+                    )
+                    .await
                 },
             );
             Ok(())
@@ -7454,12 +7526,7 @@ where
         // the set stays as it was and no frame is sent.
         ClientMessage::WatchDispatch { conversation, dispatch, watch } => {
             if !watch {
-                if let Some(watches) = watching.dispatch_watches.get_mut(&conversation) {
-                    watches.remove(&dispatch);
-                    if watches.is_empty() {
-                        watching.dispatch_watches.remove(&conversation);
-                    }
-                }
+                watching.dispatch_watches.remove(&conversation, &dispatch);
                 return Ok(());
             }
             if !valid_dispatch_id(&dispatch) {
@@ -7500,7 +7567,7 @@ where
             // the watch existed, so a page read waits for the fold to cover
             // them; frames above it arrive here as `dispatch_frame`.
             let boundary = state.surface.seat_next_seq(&conversation).saturating_sub(1);
-            watching.dispatch_watches.entry(conversation).or_default().insert(dispatch, boundary);
+            watching.dispatch_watches.insert(conversation, dispatch, boundary);
             Ok(())
         }
         // **The peer's own liveness probe, answered here rather than by the
@@ -11467,40 +11534,63 @@ fn dispatch_unanswered(_why: ReadUnanswered, seat: &SessionSlot, dispatch: &str)
     }
 }
 
-/// Wait, bounded, for the fold to consume `boundary` frames of `seat` before
-/// a dispatch page snapshots the store, so a frame minted before the watch
-/// was registered is either in the page or already carried live.
+/// Wait, bounded, for the fold to consume the boundary a dispatch page must
+/// cover before snapshotting the store, answering whether it reached it.
 ///
-/// **A seat with no held copy is not a fold lag.** The store lives beside the
-/// copy and a cold seat answers from its sidecar, so the wait is skipped
-/// there; a fold that never catches up answers the page with the store as it
-/// stands rather than stalling the read.
-async fn await_dispatch_boundary(state: &TransportState, seat: &SessionSlot, boundary: u64) {
-    if boundary == 0
-        || state.conversations.consumed_for(seat) >= boundary
-        || state.conversations.get(seat).is_none()
-    {
-        return;
+/// **The boundary is re-read at snapshot time**: a watch registered while the
+/// read is in flight raises it to that watch's registration watermark, so a
+/// frame that crossed before the watch existed lands in the page instead of
+/// in neither the page nor the live watch. Without a held watch the boundary
+/// is the seat's stream at the ask. A seat with no held copy is not a fold
+/// lag - the store lives beside the copy and the read answers from the
+/// sidecar - so the wait is skipped there. A wait that expires answers
+/// `false`, and the caller falls through to the sidecar rather than serving
+/// an unawaited store as a complete page.
+async fn await_dispatch_boundary(
+    state: &TransportState,
+    seat: &SessionSlot,
+    dispatch: &str,
+    ask_boundary: u64,
+    watches: Option<&DispatchWatches>,
+) -> bool {
+    if state.conversations.get(seat).is_none() {
+        return true;
     }
-    let waited = state
-        .conversations
-        .await_consumed(seat, boundary, crate::transport::wire::CATCH_UP_WAIT)
-        .await;
-    if !waited {
-        tracing::debug!(
-            event_name = "dispatch_page_boundary_wait_expired",
-            slot = %seat.display(),
-            boundary,
-            consumed = state.conversations.consumed_for(seat),
-            "the fold did not reach the watch boundary within the wait; the page reads the store \
-             as it stands",
-        );
+    loop {
+        let boundary =
+            watches.and_then(|watches| watches.boundary(seat, dispatch)).unwrap_or(ask_boundary);
+        if boundary > 0 && state.conversations.consumed_for(seat) < boundary {
+            let waited = state
+                .conversations
+                .await_consumed(seat, boundary, crate::transport::wire::CATCH_UP_WAIT)
+                .await;
+            if !waited {
+                tracing::debug!(
+                    event_name = "dispatch_page_boundary_wait_expired",
+                    slot = %seat.display(),
+                    dispatch = %dispatch,
+                    boundary,
+                    consumed = state.conversations.consumed_for(seat),
+                    "the fold did not reach the page boundary within the wait; the read falls \
+                     through to the sidecar rather than serving an unawaited store"
+                );
+                return false;
+            }
+        }
+        // **Re-read just before the snapshot.** A watch registered while the
+        // read waited may name a later boundary the page has to cover too.
+        let latest =
+            watches.and_then(|watches| watches.boundary(seat, dispatch)).unwrap_or(ask_boundary);
+        if latest <= boundary {
+            return true;
+        }
     }
 }
 
 /// One dispatch's own transcript, read off the connection loop: the retained
 /// store first, then the sidecar on demand for a cold seat or a page past
 /// what the store kept.
+#[cfg(test)]
 async fn dispatch_page(
     state: &Arc<TransportState>,
     conversation: SessionSlot,
@@ -11508,6 +11598,20 @@ async fn dispatch_page(
     before: Option<String>,
     turns: u32,
     boundary: u64,
+) -> ServerMessage {
+    dispatch_page_watched(state, conversation, dispatch, before, turns, boundary, None).await
+}
+
+/// [`dispatch_page`] with the connection's live dispatch watches, so the page
+/// re-reads a watch boundary registered while the read is in flight.
+async fn dispatch_page_watched(
+    state: &Arc<TransportState>,
+    conversation: SessionSlot,
+    dispatch: String,
+    before: Option<String>,
+    turns: u32,
+    ask_boundary: u64,
+    watches: Option<Arc<DispatchWatches>>,
 ) -> ServerMessage {
     #[cfg(any(test, feature = "testing"))]
     state.conversations.pass_the_read_hold().await;
@@ -11543,17 +11647,19 @@ async fn dispatch_page(
             None => return unavailable(conversation, dispatch),
         },
     };
-    // **The page waits for the fold to reach the watch boundary before it
-    // snapshots the store**, so a frame minted before the watch registered is
-    // either in the page or already delivered live. Bounded: a stuck fold or
-    // a cold seat falls through to the sidecar rather than stalling the read.
-    await_dispatch_boundary(state, &conversation, boundary).await;
+    // **The page waits for the fold to reach the boundary before it snapshots
+    // the store**, so a frame minted before the watch registered is either in
+    // the page or already delivered live. Bounded: a stuck fold falls through
+    // to the sidecar rather than serving an unawaited store as complete.
+    let reached =
+        await_dispatch_boundary(state, &conversation, &dispatch, ask_boundary, watches.as_deref())
+            .await;
     let cap = state.surface.tool_record_cap_bytes();
     let budget = state.surface.more_page_cap_bytes();
     // **The retained store answers first.** A live seat holds the dispatch's
     // frames; a cold seat, a trimmed store and a cursor the store no longer
     // carries fall through to the sidecar.
-    let store_read = {
+    let store_read = if reached {
         let conversations = Arc::clone(&state.conversations);
         let seat = conversation.clone();
         let wanted = dispatch.clone();
@@ -11562,6 +11668,8 @@ async fn dispatch_page(
             dispatch_store_page(&conversations, &seat, &wanted, before_uuid.as_deref(), budget, cap)
         })
         .await
+    } else {
+        Ok(DispatchStoreRead::FallThrough)
     };
     match store_read {
         Ok(DispatchStoreRead::Frames { messages, cursor }) => {
@@ -37050,6 +37158,159 @@ mod tests {
         drop(to_server);
         let _ = driven.await;
         drop(fold);
+    }
+
+    /// **A watch registered while a page read is in flight raises the
+    /// boundary the read waits on.** The frame landed between the dispatch
+    /// ask and the watch registration, so the seat stream never sent it live
+    /// and the read must cover the watch's registration watermark before it
+    /// snapshots the store.
+    #[tokio::test(start_paused = true)]
+    async fn a_dispatch_read_re_reads_a_watch_registered_while_it_is_in_flight() {
+        let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("a fleet");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        let fold = crate::transport::spawn_fold_thread(
+            Arc::clone(&state),
+            state.surface.subscribe_mirror(),
+        )
+        .expect("the fold thread starts");
+        let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
+
+        state.conversations.hold_the_fold(true);
+        let read_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_reads(Arc::clone(&read_hold));
+        // The read is asked before any watch exists, so its ask boundary is
+        // the empty seat stream; it parks at the read hold while we create
+        // the race the watch registration must close.
+        send_client(
+            &to_server,
+            &ClientMessage::Dispatch {
+                conversation: seat.clone(),
+                dispatch: "toolu_dispatch".to_owned(),
+                before: None,
+                turns: 1,
+            },
+        );
+        fence(&to_server, &written).await;
+        tokio::time::timeout(Duration::from_secs(10), read_hold.entered.notified())
+            .await
+            .expect("the first-page read is parked in flight");
+
+        fleet.emit(a_chat_update(
+            &seat,
+            a_parented_frame("toolu_dispatch", "d-1", "between ask and watch"),
+        ));
+        advance_until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Update { update, .. }
+                            if matches!(&**update, SessionUpdate::DispatchElided { .. })
+                    )
+                })
+            },
+            "the placeholder crossed while no watch existed",
+        )
+        .await;
+        send_client(
+            &to_server,
+            &ClientMessage::WatchDispatch {
+                conversation: seat.clone(),
+                dispatch: "toolu_dispatch".to_owned(),
+                watch: true,
+            },
+        );
+        fence(&to_server, &written).await;
+        read_hold.release.add_permits(1);
+        advance_and_settle(Duration::from_millis(50)).await;
+        assert!(
+            !written
+                .lock()
+                .expect("the frame log")
+                .iter()
+                .any(|frame| matches!(frame, ServerMessage::DispatchPage { .. })),
+            "the read waits on the watch boundary registered while it was in flight",
+        );
+
+        state.conversations.hold_the_fold(false);
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .any(|frame| matches!(frame, ServerMessage::DispatchPage { .. }))
+            },
+            "the read answered once the fold caught up to the watch boundary",
+        )
+        .await;
+        let page = written
+            .lock()
+            .expect("the frame log")
+            .iter()
+            .find_map(|frame| match frame {
+                ServerMessage::DispatchPage { messages, state, .. } => {
+                    Some((messages.clone(), *state))
+                }
+                _ => None,
+            })
+            .expect("the dispatch page crossed");
+        let uuids: Vec<String> =
+            page.0.iter().filter_map(|frame| frame["uuid"].as_str().map(str::to_owned)).collect();
+        assert_eq!(page.1, DispatchPageState::Frames, "the page carries the frame");
+        assert_eq!(
+            uuids,
+            vec!["d-1".to_owned()],
+            "the frame that landed between the ask and the watch is in the page",
+        );
+        assert!(
+            !written
+                .lock()
+                .expect("the frame log")
+                .iter()
+                .any(|frame| matches!(frame, ServerMessage::DispatchFrame { .. })),
+            "the watch missed that frame, so no live dispatch frame duplicated it",
+        );
+        drop(to_server);
+        let _ = driven.await;
+        drop(fold);
+    }
+
+    /// **A page that cannot reach its boundary within the bounded wait falls
+    /// through to the sidecar** rather than serving an unawaited store as a
+    /// complete page.
+    #[tokio::test(start_paused = true)]
+    async fn a_dispatch_read_past_its_boundary_wait_falls_through_to_the_sidecar() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let sidecar = vec![a_sidecar_row("s0", "child 0"), a_sidecar_row("s1", "child 1")];
+        let (_fleet, state) = a_cold_dispatch_fleet(dir.path(), "", "toolu_dispatch", &sidecar);
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        state.conversations.dispatch_witness_start(&seat, "toolu_dispatch");
+        state.conversations.dispatch_append(
+            &seat,
+            "toolu_dispatch",
+            &a_parented_frame("toolu_dispatch", "store-frame", "live"),
+        );
+
+        // The boundary is 1 and the fold is held behind it, so the wait
+        // expires; the paused clock advances the catch-up wait to its end.
+        let answer =
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1, 1).await;
+        let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = answer else {
+            panic!("a dispatch read answers a dispatch_page: {answer:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Frames);
+        let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(uuids, vec!["s0", "s1"], "the sidecar answered instead of the unawaited store",);
+        assert_eq!(cursor, None, "the whole sidecar fits one page");
     }
 
     /// The main-thread `task_started` frame naming `dispatch` as its call.
