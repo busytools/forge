@@ -17718,6 +17718,262 @@ describe('the HTML and SVG document viewer', () => {
     ).toBeNull();
   });
 
+  it('clears a sheet edit when another target refilters the sheet cards', () => {
+    const model = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    const support = anchorFor('support', 'Support is extra.', 'Pricing · p');
+    mountHtml(TWO_BLOCK_HTML, {
+      threads: [
+        htmlThread('t-refilter-edit', model, { line: 2 }),
+        htmlThread('t-refilter-other', support, { line: 4 }),
+      ],
+    });
+    const control = commentsControl();
+    expect(control?.textContent?.trim(), 'the bar counts both comments').toBe('2 comments');
+    control?.click();
+    flushSync();
+    expect(
+      document.querySelectorAll('.doc-html-panel .doc-html-card'),
+      'precondition: the sheet lists both cards',
+    ).toHaveLength(2);
+    const edit = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-html-panel .doc-html-card .rv-a'),
+    ].find((button) => button.textContent?.trim() === 'edit');
+    if (edit === undefined) throw new Error('the first sheet card drew no edit act');
+    edit.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel .rv-turnedit'),
+      'precondition: the edit box is open in the sheet',
+    ).not.toBeNull();
+
+    document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="4"]')?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel .rv-turnedit'),
+      'precondition: the sheet refiltered onto the other target and unmounted the edit',
+    ).toBeNull();
+    document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'precondition: the sheet closed').toBeNull();
+    commentsControl()?.click();
+    flushSync();
+    expect(
+      document.querySelectorAll('.doc-html-panel .doc-html-card'),
+      'precondition: the reopened sheet lists both cards again',
+    ).toHaveLength(2);
+    expect(
+      document.querySelector('.doc-html-panel .rv-turnedit'),
+      'the refilter cleared the edit state rather than hiding it',
+    ).toBeNull();
+  });
+
+  it('clears a collapsed-rail narrow sheet edit and cancels its live take when the layout widens', async () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    const page = mountHtml(SAMPLE_HTML, {
+      threads: [htmlThread('t-collapsed-flip', anchor, { line: 2 })],
+      dictation: true,
+      wide: true,
+    });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-track'),
+      'precondition: the wide rail draws before the collapse',
+    ).not.toBeNull();
+    commentsControl()?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-track'),
+      'precondition: the bar control collapsed the rail',
+    ).toBeNull();
+
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1024,
+    });
+    window.dispatchEvent(new Event('resize'));
+    flushSync();
+    commentsControl()?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel'),
+      'precondition: the narrow sheet opened',
+    ).not.toBeNull();
+    const edit = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-html-panel .doc-html-card .rv-a'),
+    ].find((button) => button.textContent?.trim() === 'edit');
+    if (edit === undefined) throw new Error('the sheet card drew no edit act');
+    edit.click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-panel .rv-turnedit .rv-txarea',
+    );
+    if (box === null) throw new Error('the sheet edit box did not open');
+    box.value = 'words typed in the collapsed sheet';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-panel .rv-turnedit .mic');
+    if (mic === null) throw new Error('the sheet edit box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.doc-html-panel .rv-turnedit .takeline'),
+          'precondition: the edit take is running in the sheet',
+        ).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1600,
+    });
+    window.dispatchEvent(new Event('resize'));
+    flushSync();
+    expect(
+      document.querySelector('.rv-turnedit'),
+      'no edit box is drawn after the collapsed-wide flip',
+    ).toBeNull();
+    expect(page.sent, 'the flip cancelled the live edit take').toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+
+    commentsControl()?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-track'),
+      'precondition: the rail reopened after the flip',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-html-track .rv-turnedit'),
+      'the flipped edit state was cleared, not hidden',
+    ).toBeNull();
+  });
+
+  it('keeps a narrow sheet edit box and its words when the layout widens with the rail open', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    const page = mountHtml(SAMPLE_HTML, {
+      threads: [htmlThread('t-open-flip', anchor, { line: 2 })],
+      dictation: true,
+    });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-track'),
+      'precondition: no rail draws at narrow',
+    ).toBeNull();
+    commentsControl()?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel'),
+      'precondition: the narrow sheet opened',
+    ).not.toBeNull();
+    const edit = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-html-panel .doc-html-card .rv-a'),
+    ].find((button) => button.textContent?.trim() === 'edit');
+    if (edit === undefined) throw new Error('the sheet card drew no edit act');
+    edit.click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-panel .rv-turnedit .rv-txarea',
+    );
+    if (box === null) throw new Error('the sheet edit box did not open');
+    box.value = 'words kept across the flip';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1600,
+    });
+    window.dispatchEvent(new Event('resize'));
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'the narrow sheet closed').toBeNull();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-html-track .rv-turnedit .rv-txarea')?.value,
+      'the rail draws the edit box with its typed words',
+    ).toBe('words kept across the flip');
+    expect(page.sent, 'the flip kept the edit take binding').not.toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+  });
+
+  it('closes a placed draft edit when the narrow sheet closes', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    addDraft(docScope(HTML_PATH), {
+      id: 'draft-sheet-close',
+      line: 2,
+      text: 'a sheet draft',
+      context: [anchor.quote],
+      html: anchor,
+    });
+    mountHtml(SAMPLE_HTML);
+    commentsControl()?.click();
+    flushSync();
+    const edit = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-html-panel .doc-html-card .rv-a'),
+    ].find((button) => button.textContent?.trim() === 'edit');
+    if (edit === undefined) throw new Error('the placed draft card drew no edit act');
+    edit.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel .doc-editbox'),
+      'precondition: the draft edit box is open in the sheet',
+    ).not.toBeNull();
+    document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'precondition: the sheet closed').toBeNull();
+    commentsControl()?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel .doc-draft'),
+      'precondition: the reopened sheet lists the draft',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-html-panel .doc-editbox'),
+      'the sheet close cleared the placed draft edit state',
+    ).toBeNull();
+  });
+
+  it('keeps an unplaceable thread edit box and its words across a sheet open and close', () => {
+    const gone = anchorFor('gone-key', 'Vanished words.', 'Document · p');
+    const keep = anchorFor('keep', 'Kept words.', 'Document · p');
+    mountHtml('<p data-anchor="keep">Kept words.</p>', {
+      threads: [htmlThread('keep-thread', keep, { line: 1 }), htmlThread('gone-thread-edit', gone)],
+    });
+    const edit = document.querySelector<HTMLButtonElement>('.doc-stale .doc-note button.rv-edit');
+    if (edit === null) throw new Error('the unplaceable turn drew no edit act');
+    edit.click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-stale .rv-turnedit .rv-txarea');
+    if (box === null) throw new Error('the unplaceable thread editor did not open');
+    box.value = 'words kept in the stale section';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    commentsControl()?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel'),
+      'precondition: the narrow sheet opened',
+    ).not.toBeNull();
+    document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'precondition: the sheet closed').toBeNull();
+    expect(
+      document.querySelector('.doc-stale .rv-turnedit'),
+      'the unplaceable thread edit box stays in the stale section',
+    ).not.toBeNull();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-stale .rv-turnedit .rv-txarea')?.value,
+      'the typed words stay in the stale thread editor',
+    ).toBe('words kept in the stale section');
+  });
+
   it('opens the narrow composer at the top of the bottom sheet without reflowing the document', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });

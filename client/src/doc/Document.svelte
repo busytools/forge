@@ -1244,37 +1244,81 @@
    *  the same rule every surface keeps. */
   const opened = new SvelteSet<string>();
 
-  /** **An edit box whose item left the page closes with it.** A filing
-   *  clears the scope's drafts and a re-read can resolve or remove the edited
-   *  thread, unmounting the box while its id stayed set; clearing the state
-   *  here keeps `editBoxOpen` off a box nothing draws. A reading gap holds
-   *  no threads, so the thread check waits for a landed read rather than
-   *  closing the box and cancelling its take on an empty revision. */
-  $effect(() => {
+  /** Whether the current layout draws the edit box's editor: the flow rows or
+   *  stale section of a markdown or text document, the wide margin track
+   *  while it is open, or the narrow sheet's current cards. An HTML/SVG draft
+   *  or thread that is not a placed card draws in the stale section. */
+  function editBoxDrawn(): boolean {
     if (edit.draftId !== null) {
       const id = edit.draftId;
-      if (!drafts.some((draft) => draft.id === id)) {
-        edit.draftId = null;
-        edit.draft = '';
-        clearClosedEditState();
-      }
+      if (!drafts.some((draft) => draft.id === id)) return false;
+      if (htmlKind === null) return true;
+      const card = htmlCards.find(
+        (placedCard) => placedCard.kind === 'draft' && placedCard.placement.draft.id === id,
+      );
+      if (card === undefined) return true;
+      if (layoutWide) return trackOpen;
+      return (
+        panelOpen &&
+        panelCards.some(
+          (panelCard) => panelCard.kind === 'draft' && panelCard.placement.draft.id === id,
+        )
+      );
     }
     if (edit.thread !== null) {
       const id = edit.thread;
-      if (held.state === 'landed') {
-        const drawn =
-          held.threads.some(
-            (thread) =>
-              thread.id === id && (statusName(thread.status) !== 'resolved' || opened.has(id)),
-          ) || unplaceable.some((spot) => spot.thread.id === id);
-        if (!drawn) {
-          edit.thread = null;
-          edit.index = null;
-          edit.draft = '';
-          clearClosedEditState();
-        }
-      }
+      const openedHere = opened.has(id);
+      if (held.state !== 'landed') return true;
+      const thread = held.threads.find((candidate) => candidate.id === id);
+      if (thread === undefined) return false;
+      if (unplaceable.some((spot) => spot.thread.id === id)) return true;
+      if (statusName(thread.status) === 'resolved' && !openedHere) return false;
+      if (htmlKind === null) return true;
+      const card = htmlCards.find(
+        (placedCard) => placedCard.kind === 'thread' && placedCard.placement.thread.id === id,
+      );
+      if (card === undefined) return false;
+      if (layoutWide) return trackOpen;
+      return (
+        panelOpen &&
+        panelCards.some(
+          (panelCard) => panelCard.kind === 'thread' && panelCard.placement.thread.id === id,
+        )
+      );
     }
+    return false;
+  }
+
+  /** **An edit box whose editor is not drawn closes with it.** A filing clears
+   *  the scope's drafts and a re-read can resolve or remove the edited thread,
+   *  unmounting the box while its id stayed set; the narrow sheet refilters or
+   *  closes, and the wide rail hides or the layout flips, unmounting the
+   *  editor the edit state belongs to. Clear the state whenever the current
+   *  container does not draw the item, and cancel any unsubmitted take the
+   *  closed box held. A reading gap holds no threads, so the thread side waits
+   *  for a landed read rather than closing the box and cancelling its take on
+   *  an empty revision. */
+  $effect(() => {
+    void layoutWide;
+    void trackOpen;
+    void panelOpen;
+    void panelCards;
+    void htmlCards;
+    void held;
+    void drafts;
+    void unplaceable;
+    if (edit.draftId === null && edit.thread === null) return;
+    if (editBoxDrawn()) return;
+    if (edit.draftId !== null) {
+      edit.draftId = null;
+      edit.draft = '';
+    }
+    if (edit.thread !== null) {
+      edit.thread = null;
+      edit.index = null;
+      edit.draft = '';
+    }
+    clearClosedEditState();
   });
 
   /**
@@ -3089,22 +3133,6 @@
     }
   }
 
-  /** Whether the open edit box belongs to one of the narrow sheet's cards,
-   *  which the sheet close unmounts. An HTML/SVG unplaceable item's editor
-   *  draws in the document body outside the sheet and stays open. */
-  function editInSheet(): boolean {
-    if (layoutWide || !panelOpen) return false;
-    if (edit.draftId !== null) {
-      const id = edit.draftId;
-      return panelCards.some((card) => card.kind === 'draft' && card.placement.draft.id === id);
-    }
-    if (edit.thread !== null) {
-      const id = edit.thread;
-      return panelCards.some((card) => card.kind === 'thread' && card.placement.thread.id === id);
-    }
-    return false;
-  }
-
   /** The close itself: no history, just the state and the keyboard. An open
    *  sheet composer goes with the sheet, without focusing the composer's own
    *  trigger (the panel's opener handles the return). */
@@ -3122,13 +3150,6 @@
       selectedOrdinal = null;
       revealPending = false;
       clearComposerState();
-    }
-    if (editInSheet()) {
-      edit.thread = null;
-      edit.draftId = null;
-      edit.index = null;
-      edit.draft = '';
-      clearClosedEditState();
     }
     const wasOpen = panelOpen;
     cardHoverOrdinal = null;
