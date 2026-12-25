@@ -2884,13 +2884,14 @@ fn scan_dispatch_call_row(
 /// start.
 ///
 /// `None` when the session id is not a valid uuid, `before` is empty, the
-/// session transcript is missing, no meta names `dispatch`, a selected meta,
-/// body or body's first window is unreadable, or older rows remain but no
-/// cursor-bearing row can be reached within the windows and the aggregate
-/// budget (a refusal rather than a page that looks complete). A `before` the
-/// sidecars cannot resolve serves the newest sidecar rows rather than
-/// failing: a wire-only store frame or an unknown uuid falls back to the
-/// newest page, and the client's identity join deduplicates the overlap.
+/// session transcript is missing, no meta names `dispatch`, a selected meta
+/// or body is unreadable, the aggregate budget cannot admit every selected
+/// body's first window, or older rows remain but no cursor-bearing row can
+/// be reached within the windows and the aggregate budget (a refusal rather
+/// than a page that looks complete). A `before` the sidecars cannot resolve
+/// serves the newest sidecar rows rather than failing: a wire-only store
+/// frame or an unknown uuid falls back to the newest page, and the client's
+/// identity join deduplicates the overlap.
 pub fn dispatch_sidecar_rows(
     config_dir: &Path,
     session_id: &str,
