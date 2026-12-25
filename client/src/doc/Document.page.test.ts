@@ -5280,10 +5280,11 @@ describe("the block's own take", () => {
   });
 
   /** **The truncated warning survives a repeat feedback take.** The repeat
-   *  take is cancelled while its microphone open is still pending - before
-   *  the take starts and the seat's record clears the landed notice - so
-   *  the opening line owns the status slot while it opens and the warning
-   *  returns with the words still in the box once the cancel settles. */
+   *  take is cancelled while its microphone open is still pending. In this
+   *  page test the mocked seat record still carries the landed notice (no
+   *  take frame is delivered), so the warning returns while the record
+   *  carries it once the cancel settles; a real take start clears the
+   *  record notice. The opening line owns the status slot while it opens. */
   it('keeps the truncated warning through a repeat feedback take', async () => {
     drawWithDictation(null);
     push(dictateSeat(DICTATE_IDLE));
@@ -5348,10 +5349,12 @@ describe("the block's own take", () => {
   });
 
   /** **The deck's landed warning survives its repeat take too.** The repeat
-   *  take is cancelled while its microphone open is still pending - before
-   *  the take starts and the seat's record clears the landed notice - so
-   *  the opening line owns the deck's status slot while it opens and the
-   *  warning returns once the cancel settles. */
+   *  take is cancelled while its microphone open is still pending. In this
+   *  page test the mocked seat record still carries the landed notice (no
+   *  take frame is delivered), so the warning returns while the record
+   *  carries it once the cancel settles; a real take start clears the
+   *  record notice. The opening line owns the deck's status slot while it
+   *  opens. */
   it('keeps the truncated warning through a repeat deck feedback take', async () => {
     drawWithDictation('h-1');
     push(dictateSeat(DICTATE_IDLE));
@@ -5580,9 +5583,9 @@ describe("the block's own take", () => {
   });
 
   /** **A composer's landed warning stays with its box while another box's
-   *  take runs.** The warning belongs to the composer that received it, not
-   *  to the take binding the next press overwrites. */
-  it('keeps a composer landed warning while another box take runs', async () => {
+   *  microphone opens.** The warning belongs to the composer that received
+   *  it, not to the take binding the next press overwrites. */
+  it('keeps a composer landed warning while another box microphone opens', async () => {
     drawWithDictation(null);
     push(dictateSeat(DICTATE_IDLE));
     draftOneComment();
@@ -5636,7 +5639,7 @@ describe("the block's own take", () => {
     flushSync();
     expect(
       document.querySelector('.doc-compose .doc-dictateline.warn')?.textContent,
-      'the composer warning stays while the other box opens its mic',
+      "the composer warning stays while the other box's microphone opens",
     ).toContain(TRUNCATED);
     expect(
       document.querySelector('.doc-bottom .hf-line')?.textContent ?? '',
@@ -5659,7 +5662,7 @@ describe("the block's own take", () => {
     flushSync();
     expect(
       document.querySelector('.doc-compose .doc-dictateline.warn')?.textContent,
-      'the composer warning survives the cancelled other take',
+      'the composer warning survives the cancelled other microphone open',
     ).toContain(TRUNCATED);
 
     cancelComposer();
