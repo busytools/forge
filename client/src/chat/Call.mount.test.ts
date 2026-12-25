@@ -1303,6 +1303,40 @@ describe('the dispatch row, mounted', () => {
     }
   });
 
+  it('keeps keyboard focus in the row when Retry is pressed', () => {
+    const m = mounted();
+    try {
+      m.open();
+      answer(m, [dispatchFrame(), prose('p2', 'newer-line')], 'u:c1');
+      const older = m.row().querySelector('button.sg-older');
+      if (!(older instanceof HTMLButtonElement)) throw new Error('no load-earlier button');
+      older.click();
+      flushSync();
+      answer(m, [], 'u:c1', 'unavailable');
+      const retry = [...m.row().querySelectorAll('button')].find(
+        (candidate) => candidate.textContent?.trim() === 'Retry',
+      );
+      if (!(retry instanceof HTMLButtonElement)) throw new Error('no retry button');
+      retry.focus();
+      expect(document.activeElement, 'precondition: Retry holds focus').toBe(retry);
+      retry.click();
+      flushSync();
+      expect(m.stub.asks.dispatchPage.at(-1), 'the retry asks the same page').toEqual({
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        before: 'u:c1',
+      });
+      expect(
+        m.row().querySelector('[role="status"]')?.textContent,
+        'the in-flight status draws',
+      ).toBe('Loading earlier...');
+      expect(document.activeElement, 'focus stays in the row, on Load earlier').toBe(older);
+      expect(document.activeElement, 'not on the document body').not.toBe(document.body);
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
   it('keeps the drawn timeline when an earlier answer reaches the start', () => {
     const m = mounted();
     try {

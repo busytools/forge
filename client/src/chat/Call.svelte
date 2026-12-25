@@ -627,6 +627,19 @@
     if (rowSummary !== null) rowSummary.focus({ preventScroll: true });
   });
 
+  /**
+   * Retry the failed earlier page, keeping keyboard focus in the row.
+   *
+   * **The pressed Retry button is swapped out for the in-flight status**, so
+   * without a handoff focus would drop to the document body and the next Tab
+   * would land in the composer. Load earlier stays mounted and focusable
+   * beside it, so focus moves there before the branch swaps.
+   */
+  function retryEarlier(): void {
+    if (olderButton !== null) olderButton.focus({ preventScroll: true });
+    dispatch?.earlier(call.id);
+  }
+
   /** Whether this dispatch owns its RESULT text on the row: only a foreground
    * one does. A backgrounded instance's result is the launch ack, so neither
    * that block nor the transcript path draws for it - its task facts do. */
@@ -780,9 +793,7 @@
             <span class="sg-pr" role="status">Loading earlier...</span>
           {:else if view.earlierError !== null}
             <span class="sg-older-err" role="alert">{view.earlierError}</span>
-            <button class="sg-retry" type="button" onclick={() => dispatch?.earlier(call.id)}>
-              Retry
-            </button>
+            <button class="sg-retry" type="button" onclick={retryEarlier}> Retry </button>
           {/if}
         </div>
       {/if}
