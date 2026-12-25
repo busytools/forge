@@ -200,9 +200,10 @@ describe("the models page's snapshot, narrowed once where it enters", () => {
 
   /**
    * Where a role's model came from narrows to config, pin or unknown. A
-   * source this client is older than keeps the row - the model is still in
+   * source outside the shipped set keeps the row - the model is still in
    * use - and says only that this client cannot place it. `installed` left
-   * the server with the runtime pick, so a stray one narrows to `unknown`.
+   * the server with the runtime pick, so a v1.2.40 server's pick narrows to
+   * `unknown`.
    */
   it('narrows an active-model source outside the shipped set, keeping its own', () => {
     const sourced = (from: unknown) =>
