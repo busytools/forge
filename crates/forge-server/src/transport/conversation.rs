@@ -7599,6 +7599,35 @@ mod tests {
         );
     }
 
+    /// **A repeated call frame replaces the held witness without growing the
+    /// own list or the charge**: the entry still holds one witness at the
+    /// same charge.
+    #[test]
+    fn a_repeated_witness_call_frame_replaces_the_held_one_without_growing_the_charge() {
+        let held = Conversations::new();
+        let seat = a_seat();
+        held.insert(&seat, Conversation::new(vec![a_frame("asked")], 0, 0));
+        let start = a_dispatch_start("dispatch-a", "call-a");
+        let charge = dispatch_frame_charge(&start);
+        apply_main(&held, &seat, start.clone(), 2);
+        let one = held.dispatch_snapshot(&seat, "dispatch-a").expect("stored");
+        assert_eq!(one.own.len(), 1, "the witness is held");
+        assert_eq!(msg_uuid(&one.own[0]).as_deref(), Some("call-a"));
+        let copy_bytes = held.get(&seat).expect("held").lock().bytes();
+        assert_eq!(held.total_bytes() - copy_bytes, charge, "the witness is charged once");
+
+        apply_main(&held, &seat, start, 3);
+        let two = held.dispatch_snapshot(&seat, "dispatch-a").expect("stored");
+        assert_eq!(two.own.len(), 1, "a repeated witness replaces the held one");
+        assert_eq!(msg_uuid(&two.own[0]).as_deref(), Some("call-a"));
+        let copy_bytes = held.get(&seat).expect("held").lock().bytes();
+        assert_eq!(
+            held.total_bytes() - copy_bytes,
+            charge,
+            "the replacement leaves the charge unchanged",
+        );
+    }
+
     /// **A dispatch's own call frame witnesses its start**, so a store that
     /// saw it is covered; a store born mid-dispatch never witnessed one.
     #[test]
