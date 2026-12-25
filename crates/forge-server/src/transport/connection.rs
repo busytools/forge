@@ -3890,11 +3890,14 @@ where
                 // **A watched dispatch's new frame reaches the watching
                 // connection alone.** Checked on the incoming update before
                 // any client forwarding: the seat stream carries the numbered
-                // `dispatch_elided` placeholder, while the watcher gets the
-                // real frame as a `dispatch_frame` for its open agent row.
+                // `dispatch_elided` placeholder for a parented frame and the
+                // main chat row for the dispatch's own task lifecycle frames,
+                // while the watcher gets the real frame as a `dispatch_frame`
+                // for its open agent row too.
                 if !watching.dispatch_watches.is_empty()
                     && let SessionUpdate::ChatAppended { key, msg, .. } = &*update
                     && let Some(dispatch) = forge_primitives::messages::dispatch_parent(msg)
+                        .or_else(|| crate::transport::conversation::own_task_call(msg))
                     && watching.watches_dispatch(key, dispatch)
                 {
                     let mut framed = msg.clone();
@@ -36339,6 +36342,100 @@ mod tests {
         let _ = other_driven.await;
     }
 
+    /// **A watched dispatch's own task lifecycle frames reach the watcher as
+    /// `dispatch_frame` too.** They are unparented frames naming the dispatch
+    /// as their call, so the open row updates its task facts and output file
+    /// live while the seat stream still carries them as main chat rows.
+    #[tokio::test]
+    async fn a_dispatch_watch_delivers_the_dispatches_own_task_frames_too() {
+        let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("a fleet");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        let (watcher_to, watcher_written, watcher_driven) =
+            subscribe_session_seat(&state, &seat).await;
+        let (other_to, other_written, other_driven) = subscribe_session_seat(&state, &seat).await;
+        send_client(
+            &watcher_to,
+            &ClientMessage::WatchDispatch {
+                conversation: seat.clone(),
+                dispatch: "toolu_dispatch".to_owned(),
+                watch: true,
+            },
+        );
+        fence(&watcher_to, &watcher_written).await;
+
+        fleet.emit(a_chat_update(&seat, a_task_started("toolu_dispatch", "t1", "ts-1")));
+        fleet.emit(a_chat_update(&seat, a_task_notification("toolu_dispatch", "t1", "tn-1")));
+        until(
+            || {
+                watcher_written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::DispatchFrame { dispatch, msg, .. }
+                            if dispatch == "toolu_dispatch"
+                                && serde_json::to_value(&**msg)
+                                    .is_ok_and(|value| value["uuid"] == "tn-1")
+                    )
+                })
+            },
+            "the watcher received the dispatch's own task frames",
+        )
+        .await;
+        until(
+            || {
+                chat_update_at(&other_written.lock().expect("the frame log"), &seat, "ts-1")
+                    .is_some()
+            },
+            "the other connection heard the own task frame as a main row",
+        )
+        .await;
+        let frames = watcher_written.lock().expect("the frame log");
+        let own_uuids: Vec<String> = frames
+            .iter()
+            .filter_map(|frame| match frame {
+                ServerMessage::DispatchFrame { dispatch, msg, .. }
+                    if dispatch == "toolu_dispatch" =>
+                {
+                    serde_json::to_value(&**msg)
+                        .ok()
+                        .and_then(|value| value["uuid"].as_str().map(str::to_owned))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            own_uuids,
+            vec!["ts-1".to_owned(), "tn-1".to_owned()],
+            "both own task frames ride the watch as dispatch_frame",
+        );
+        let notification = frames.iter().find_map(|frame| match frame {
+            ServerMessage::DispatchFrame { msg, .. }
+                if serde_json::to_value(&**msg).is_ok_and(|value| value["uuid"] == "tn-1") =>
+            {
+                Some(serde_json::to_value(&**msg).expect("the frame encodes"))
+            }
+            _ => None,
+        });
+        assert!(
+            notification.is_some_and(|value| value["output_file"] == "/tmp/t1.out"),
+            "the live task_notification carries the output file the row draws",
+        );
+        drop(frames);
+        let other_frames = other_written.lock().expect("the frame log");
+        assert!(
+            !other_frames.iter().any(|frame| matches!(frame, ServerMessage::DispatchFrame { .. })),
+            "the non-watcher connection receives no dispatch_frame",
+        );
+        drop(other_frames);
+        drop(watcher_to);
+        drop(other_to);
+        let _ = watcher_driven.await;
+        let _ = other_driven.await;
+    }
+
     /// **`watch: false` stops the dispatch frames.**
     #[tokio::test]
     async fn watching_off_stops_dispatch_frames() {
@@ -36915,6 +37012,23 @@ mod tests {
             "task_type": "Explore",
         }))
         .expect("a task_started frame")
+    }
+
+    /// The main-thread `task_notification` frame naming `dispatch` as its
+    /// call and carrying the task's output file.
+    fn a_task_notification(dispatch: &str, task_id: &str, uuid: &str) -> forge_primitives::Message {
+        serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_notification",
+            "task_id": task_id,
+            "status": "completed",
+            "output_file": format!("/tmp/{task_id}.out"),
+            "summary": "done",
+            "uuid": uuid,
+            "session_id": "s1",
+            "tool_use_id": dispatch,
+        }))
+        .expect("a task_notification frame")
     }
 
     /// **A dispatch page carries the dispatch's own frames ahead of its

@@ -1242,7 +1242,7 @@ fn dispatch_calls(message: &Message) -> impl Iterator<Item = &str> {
 /// when it names one. A backgrounded command's task names its Bash call and
 /// no dispatch, so only an entry already opened by a Task/Agent call takes
 /// these frames.
-fn own_task_call(message: &Message) -> Option<&str> {
+pub(crate) fn own_task_call(message: &Message) -> Option<&str> {
     if forge_primitives::messages::dispatch_parent(message).is_some() {
         return None;
     }
