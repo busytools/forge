@@ -38401,6 +38401,67 @@ mod tests {
         );
     }
 
+    /// **A page whose own frame and parented floor exceed the budget drops
+    /// the non-witness own frame**, keeping the witness first, the parented
+    /// floor and the total within `more_page_cap_kb`.
+    #[tokio::test]
+    async fn a_dispatch_page_drops_a_non_witness_own_frame_to_fit_the_budget() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet = crate::testing::Fleet::in_dir_with_server(
+            dir.path(),
+            &[("TestOrg", &["proj"])],
+            "[server]\nmore_page_cap_kb = 1\n",
+        )
+        .expect("a fleet");
+        let state = Arc::new(a_transport(&fleet.workspace()));
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        state
+            .conversations
+            .apply(&a_chat_update(&seat, a_dispatch_start("toolu_dispatch", "start")), Some(1));
+        let progress: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_progress",
+            "task_id": "t1",
+            "description": "x".repeat(600),
+            "usage": {"total_tokens": 10, "tool_uses": 1, "duration_ms": 5},
+            "uuid": "progress-big",
+            "session_id": "s1",
+            "tool_use_id": "toolu_dispatch",
+        }))
+        .expect("a task_progress frame");
+        state.conversations.apply(&a_chat_update(&seat, progress), Some(2));
+        state.conversations.apply(
+            &a_chat_update(&seat, a_parented_frame("toolu_dispatch", "d-floor", "floor")),
+            Some(3),
+        );
+        let snapshot =
+            state.conversations.dispatch_snapshot(&seat, "toolu_dispatch").expect("stored");
+        assert_eq!(snapshot.own.len(), 2, "precondition: the witness and the progress are kept");
+
+        let answer =
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1, 0).await;
+        let ServerMessage::DispatchPage { messages, state: state_word, .. } = answer else {
+            panic!("a dispatch read answers a dispatch_page: {answer:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Frames);
+        let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(
+            uuids,
+            vec!["start", "d-floor"],
+            "the non-witness own frame was dropped while the witness and the floor stayed",
+        );
+        assert_eq!(
+            messages[0]["message"]["content"][0]["id"], "toolu_dispatch",
+            "the witness still leads the page",
+        );
+        let bytes: usize =
+            messages.iter().map(|frame| serde_json::to_vec(frame).expect("encodes").len()).sum();
+        assert!(bytes <= 1024, "the fitted page stays within the configured budget: {bytes}");
+    }
+
     /// **A nested dispatch's page carries its parented Agent call as its own
     /// first frame**, while that same frame stays a parented row of the
     /// outer dispatch's store.
