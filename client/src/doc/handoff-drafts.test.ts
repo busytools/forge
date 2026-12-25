@@ -178,13 +178,18 @@ function mountDock(id: string, askPath: string): void {
   flushSync();
 }
 
-/** Mount the viewer against a fake read and keep the app handle for cleanup. */
-function mountViewer(page: ReturnType<typeof fakeDoc>, path: string, handoff: string | null): void {
-  docApp = mount(Document, {
+/** Mount the viewer against a fake read and return the app handle. */
+function mountViewer(
+  page: ReturnType<typeof fakeDoc>,
+  path: string,
+  handoff: string | null,
+): Record<string, unknown> {
+  const app = mount(Document, {
     target: document.body,
     props: { slot: SLOT, path, reviewable: true, handoff, connection: page.connection },
   });
   flushSync();
+  return app;
 }
 
 /**
@@ -200,7 +205,7 @@ async function openAndDraft(
 ): Promise<string> {
   if (askId === null) throw new Error('the dock ask needs an id');
   const page = fakeDoc(markdownDoc());
-  mountViewer(page, routePath, handoff);
+  docApp = mountViewer(page, routePath, handoff);
   if (handoff !== null) {
     pushAsk(handoff, routePath);
     flushSync();
@@ -790,7 +795,7 @@ describe('the dock approve files the viewer drafts', () => {
 
   it('names the review a viewer filed after a refused answer when the dock approves with no drafts', async () => {
     const page = fakeDoc(markdownDoc());
-    mountViewer(page, ROUTE_PATH, 'h-viewer');
+    docApp = mountViewer(page, ROUTE_PATH, 'h-viewer');
     pushAsk('h-viewer', ROUTE_PATH);
     flushSync();
 
