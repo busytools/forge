@@ -573,8 +573,11 @@ export function axesFrom(value: unknown): DictateAxes {
   };
 }
 
-const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
-const MODES: PermissionMode[] = [
+/** Every `Effort` the core sends, in its order. */
+export const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+
+/** Every `PermissionMode` the core sends, in its order. */
+export const MODES: PermissionMode[] = [
   'default',
   'acceptEdits',
   'plan',
@@ -598,11 +601,11 @@ const FALLBACK_MONITOR: MonitorStatus = 'running';
  * every reader of a lifecycle, a monitor state or a connection status would
  * need a cast of its own and no union downstream would stay closed.
  */
-function narrow<T extends string>(value: unknown, known: T[], fallback: T): T {
+export function narrow<T extends string>(value: unknown, known: T[], fallback: T): T {
   return typeof value === 'string' && (known as string[]).includes(value) ? (value as T) : fallback;
 }
 
-function record(value: unknown): Record<string, unknown> {
+export function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 }
 
@@ -627,15 +630,15 @@ function conversationFrom(held: Record<string, unknown>): Conversation {
   };
 }
 
-function list(value: unknown): unknown[] {
+export function list(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
-function text(value: unknown): string | null {
+export function text(value: unknown): string | null {
   return typeof value === 'string' ? value : null;
 }
 
-function number(value: unknown): number | null {
+export function number(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
@@ -979,9 +982,14 @@ export function reviewsFrom(value: unknown): ReviewsRecord {
   };
 }
 
+/** The read's MCP section, or `null` when the read carried none at all. */
 function mcpFrom(value: unknown): McpServers | null {
   if (value === null || value === undefined) return null;
-  const held = record(value);
+  return mcpServersFrom(record(value));
+}
+
+/** One MCP server list, narrowed once for the read and a pushed snapshot alike. */
+export function mcpServersFrom(held: Record<string, unknown>): McpServers {
   return {
     servers: list(held['servers']).map((entry) => {
       const server = record(entry);
