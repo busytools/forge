@@ -2744,19 +2744,19 @@ pub fn dispatch_sidecar_rows(
             continue;
         }
         let mut start = candidate_len.saturating_sub(rows_wanted);
-        // **Never claim completion while older rows exist.** A page whose
-        // served rows carry no cursor-grammar uuid cannot name the page below,
-        // so extend it backward over older rows until one carries a valid uuid
-        // or the sidecar's start is reached; when older rows still exist past
-        // the loaded windows, grow the read to include them.
+        // **Never claim completion while older rows exist.** The cursor and
+        // the completion decision are made on the folded rows this page
+        // serves, never on the raw row uuids: a row conversion drops cannot
+        // mint a cursor, so a page whose served rows carry no cursor-grammar
+        // identity extends backward over older rows until one does or the
+        // sidecar's start is reached; when older rows still exist past the
+        // loaded windows, grow the read to include them.
         loop {
             let older_remain = start > 0 || !all_reached_start;
-            let has_cursor =
-                composed[start..candidate_len].iter().any(|row| cursor_uuid_grammar(&row.uuid));
-            if !older_remain || has_cursor {
-                let page_rows: Vec<SessionMessage> =
-                    composed[start..candidate_len].iter().map(|row| (*row).clone()).collect();
-                let mut rows = fold_dispatch_rows(page_rows, older_remain, session_id, dispatch);
+            let page_rows: Vec<SessionMessage> =
+                composed[start..candidate_len].iter().map(|row| (*row).clone()).collect();
+            let mut rows = fold_dispatch_rows(page_rows, older_remain, session_id, dispatch);
+            if !older_remain || rows.cursor.is_some() {
                 // **Own frames are prepended to every page that carries any**;
                 // an earlier-page ask that reached the sidecar's start stays
                 // empty (C5), so it carries none.
@@ -6419,6 +6419,55 @@ mod tests {
             "the page grows back over the invalid served rows to the sidecar's start",
         );
         assert_eq!(page.cursor, None, "and then the start really is the end");
+    }
+
+    /// **A cursor is minted only from a folded row the page serves**: an
+    /// undecodable row carrying the only grammar-valid uuid cannot stand in
+    /// for a cursor, so the page grows back to older convertible rows rather
+    /// than answering cursor `None` with older rows remaining.
+    #[test]
+    fn a_dispatch_sidecar_cursor_ignores_an_undecodable_row_with_a_valid_uuid() {
+        use std::fmt::Write as _;
+        let session_id = "550e8400-e29b-41d4-a716-446655440022";
+        let directory = "/Users/me/Projects/playground";
+        let (config_dir, sidecars) = dispatch_sidecar_fixture(session_id, directory);
+        fs::write(
+            sidecars.join("agent-abc.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_dispatch\"}",
+        )
+        .unwrap();
+        let mut body = String::new();
+        let _ = writeln!(
+            body,
+            "{{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{{\"id\":\"msg_a0\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{{\"type\":\"text\",\"text\":\"zero\"}}]}},\"uuid\":\"a0\"}}"
+        );
+        let _ = writeln!(
+            body,
+            "{{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{{\"id\":\"msg_a1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{{\"type\":\"text\",\"text\":\"one\"}}]}},\"uuid\":\"queue-remove-1:2\"}}"
+        );
+        let _ = writeln!(body, "{{\"type\":\"assistant\",\"uuid\":\"only-valid\"}}");
+        let _ = writeln!(
+            body,
+            "{{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{{\"id\":\"msg_a3\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{{\"type\":\"text\",\"text\":\"three\"}}]}},\"uuid\":\"queue-remove-2:3\"}}"
+        );
+        fs::write(sidecars.join("agent-abc.jsonl"), body).unwrap();
+
+        let page = dispatch_sidecar_rows(
+            config_dir.path(),
+            session_id,
+            Some(directory),
+            "toolu_dispatch",
+            None,
+            2,
+        )
+        .expect("the page grows back over the undecodable row");
+        let uuids: Vec<_> = page.messages.iter().filter_map(served_uuid).collect();
+        assert_eq!(
+            uuids,
+            vec!["a0", "queue-remove-1:2", "queue-remove-2:3"],
+            "the page grew back to the sidecar's start instead of stopping on an unconvertible row",
+        );
+        assert_eq!(page.cursor, None, "and only then is the sidecar's start the end");
     }
 
     /// **A uuid-less served page grows back until it serves a row that can
