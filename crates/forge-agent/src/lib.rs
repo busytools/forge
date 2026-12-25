@@ -68,9 +68,11 @@ pub fn session_history(
 
 /// [`session_history`] over the session's own rows only: sub-agent sidecars
 /// are not opened or folded. The handoff brief takes this one, so it pays for
-/// neither the frames nor the parse; both page reads (the cold-seat seed and
-/// the resume history) take it too, and an expanded dispatch row reads its
-/// own sidecar through [`dispatch_sidecar_rows`].
+/// neither the frames nor the parse, and the cold page read (the cold-seat
+/// seed) takes it too. A resume does not: it reads the folded history so the
+/// agent cards seed, and the workspace strips the parented frames from the
+/// history it hands the chat copy. An expanded dispatch row reads its own
+/// sidecar through [`dispatch_sidecar_rows`].
 pub fn session_history_main_thread(
     config_dir: &std::path::Path,
     session_id: &str,

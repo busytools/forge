@@ -665,9 +665,12 @@ pub mod wire;
 /// sidecar on a cold seat. `watch_dispatch {conversation, dispatch, watch}`
 /// starts or stops a connection's live watch (set semantics, at most 32),
 /// and a watched dispatch's new frames arrive as
-/// `dispatch_frame {conversation, dispatch, msg}`. Both chat seeds stop
-/// folding sidecars in: a resume and a transcript read carry the session's
-/// own rows only. `baselines/socket/65/` is the record a v65 server emits.
+/// `dispatch_frame {conversation, dispatch, msg}`. A cold chat read (the
+/// cold-seat seed) carries the session's own rows only. A resume folds the
+/// sidecars so the agent cards seed, and the workspace strips the parented
+/// frames from the history it hands on, so the `Connected` history and the
+/// chat copy stay main-only. `baselines/socket/65/` is the record a v65
+/// server emits.
 ///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
