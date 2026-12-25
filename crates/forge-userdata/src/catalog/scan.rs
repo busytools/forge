@@ -2323,6 +2323,16 @@ fn stamp_dispatch_parent(message: &mut forge_primitives::Message, dispatch: &str
     }
 }
 
+/// Whether a row's uuid may name a dispatch cursor: 1 to 64 ASCII
+/// alphanumerics or hyphens, the grammar the server's `u:` cursor parser
+/// keeps. A row outside it (a `queue-remove-...` with `:` or `.`, or one over
+/// 64 chars) is skipped when the page names its oldest cursor-bearing row.
+fn cursor_uuid_grammar(uuid: &str) -> bool {
+    !uuid.is_empty()
+        && uuid.len() <= 64
+        && uuid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
 /// Convert one page of rows oldest first, stamp the dispatch on each frame,
 /// and name the cursor for the page below when older rows remain.
 fn fold_dispatch_rows(
@@ -2339,7 +2349,7 @@ fn fold_dispatch_rows(
         if converted.is_empty() {
             continue;
         }
-        if oldest_uuid.is_none() && !row_uuid.is_empty() {
+        if oldest_uuid.is_none() && cursor_uuid_grammar(&row_uuid) {
             oldest_uuid = Some(row_uuid);
         }
         for message in &mut converted {
@@ -2418,8 +2428,10 @@ fn dispatch_call_row(
 /// dispatch. `cursor` names the oldest emitted uuid-bearing row in `u:<uuid>`
 /// form when older rows remain in the files.
 ///
-/// `None` when no meta names `dispatch`, a selected file is unreadable, or
-/// `before` names no row the sidecars carry within the read cap.
+/// `None` when no meta names `dispatch` or a selected file is unreadable. A
+/// `before` the sidecars cannot resolve serves the newest sidecar rows rather
+/// than failing: a wire-only store frame or an unknown uuid falls back to the
+/// newest page, and the client's identity join deduplicates the overlap.
 pub fn dispatch_sidecar_rows(
     config_dir: &Path,
     session_id: &str,
@@ -2494,7 +2506,12 @@ pub fn dispatch_sidecar_rows(
                     grow_dispatch_sources(&mut sources, session_id)?;
                     continue;
                 }
-                None => return None,
+                // **A cursor the sidecar cannot resolve serves the newest
+                // sidecar rows.** A wire-only store frame (one the sidecar
+                // never wrote) or an unknown uuid falls back to the newest
+                // page rather than answering unavailable; the client joins
+                // by frame identity and deduplicates the overlap.
+                None => composed.len(),
             },
         };
         let all_reached_start = sources.iter().all(|source| source.reader.reached_start);
@@ -5918,6 +5935,96 @@ mod tests {
             "an earlier-page ask at the sidecar's start carries no frames",
         );
         assert_eq!(exhausted.cursor, None);
+    }
+
+    /// **A cursor is minted only from a grammar-valid uuid**, so a
+    /// `queue-remove-...` identity carrying `:` or `.` is skipped and the
+    /// oldest valid served row names the page below.
+    #[test]
+    fn a_dispatch_sidecar_cursor_skips_an_ungrammatical_uuid() {
+        use std::fmt::Write as _;
+        let session_id = "550e8400-e29b-41d4-a716-446655440016";
+        let directory = "/Users/me/Projects/playground";
+        let (config_dir, sidecars) = dispatch_sidecar_fixture(session_id, directory);
+        fs::write(
+            sidecars.join("agent-abc.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_dispatch\"}",
+        )
+        .unwrap();
+        let mut body = String::new();
+        for uuid in ["x0", "queue-remove-1:2", "u2", "u3", "u4"] {
+            let _ = writeln!(
+                body,
+                "{{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{{\"id\":\"msg_{uuid}\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{{\"type\":\"text\",\"text\":\"row {uuid}\"}}]}},\"uuid\":\"{uuid}\"}}"
+            );
+        }
+        fs::write(sidecars.join("agent-abc.jsonl"), body).unwrap();
+
+        let page = dispatch_sidecar_rows(
+            config_dir.path(),
+            session_id,
+            Some(directory),
+            "toolu_dispatch",
+            None,
+            4,
+        )
+        .expect("the newest page");
+        let uuids: Vec<_> = page.messages.iter().filter_map(served_uuid).collect();
+        assert_eq!(uuids, vec!["queue-remove-1:2", "u2", "u3", "u4"]);
+        assert_eq!(
+            page.cursor.as_deref(),
+            Some("u:u2"),
+            "the ungrammatical identity is skipped for the next valid served row",
+        );
+    }
+
+    /// **A cursor the sidecar cannot resolve serves the newest sidecar rows**
+    /// instead of answering unavailable: a wire-only store frame or an
+    /// unknown uuid falls back to the newest page.
+    #[test]
+    fn an_unresolvable_sidecar_cursor_serves_the_newest_rows() {
+        use std::fmt::Write as _;
+        let session_id = "550e8400-e29b-41d4-a716-446655440017";
+        let directory = "/Users/me/Projects/playground";
+        let (config_dir, sidecars) = dispatch_sidecar_fixture(session_id, directory);
+        fs::write(
+            sidecars.join("agent-abc.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_dispatch\"}",
+        )
+        .unwrap();
+        let mut body = String::new();
+        for at in 1..=6 {
+            let _ = writeln!(
+                body,
+                "{{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{{\"id\":\"msg_u{at}\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{{\"type\":\"text\",\"text\":\"row {at}\"}}]}},\"uuid\":\"u{at}\"}}"
+            );
+        }
+        fs::write(sidecars.join("agent-abc.jsonl"), body).unwrap();
+
+        let newest = dispatch_sidecar_rows(
+            config_dir.path(),
+            session_id,
+            Some(directory),
+            "toolu_dispatch",
+            None,
+            2,
+        )
+        .expect("the newest page");
+        let fallback = dispatch_sidecar_rows(
+            config_dir.path(),
+            session_id,
+            Some(directory),
+            "toolu_dispatch",
+            Some("wire-only-store-frame"),
+            2,
+        )
+        .expect("an unresolvable cursor serves the newest rows rather than none");
+        assert_eq!(
+            fallback.messages.iter().filter_map(served_uuid).collect::<Vec<_>>(),
+            newest.messages.iter().filter_map(served_uuid).collect::<Vec<_>>(),
+            "the fallback page is the newest page",
+        );
+        assert_eq!(fallback.cursor, newest.cursor, "and its cursor matches");
     }
 
     /// A resumed git thread anchors its history read at the worktree run

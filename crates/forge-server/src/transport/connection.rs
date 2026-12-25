@@ -11154,10 +11154,27 @@ fn valid_dispatch_id(dispatch: &str) -> bool {
 /// minted: `u:` followed by 1 to 64 ASCII alphanumerics or hyphens.
 fn dispatch_cursor_uuid(cursor: &str) -> Option<&str> {
     let uuid = cursor.strip_prefix("u:")?;
-    (!uuid.is_empty()
+    dispatch_cursor_grammar(uuid).then_some(uuid)
+}
+
+/// Whether `uuid` may name a dispatch cursor: 1 to 64 ASCII alphanumerics or
+/// hyphens. **A cursor the server itself would refuse is never minted**, so a
+/// frame whose uuid falls outside - a `queue-remove-...` carrying `:` or `.`,
+/// or one over 64 chars - is skipped when a page names its oldest row.
+fn dispatch_cursor_grammar(uuid: &str) -> bool {
+    !uuid.is_empty()
         && uuid.len() <= 64
-        && uuid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
-    .then_some(uuid)
+        && uuid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// The `u:<uuid>` cursor naming the oldest served frame with a cursor-grammar
+/// identity, or `None` when the served page carries none.
+fn dispatch_cursor_for(frames: &[serde_json::Value]) -> Option<String> {
+    frames.iter().find_map(|frame| {
+        served_frame_uuid(frame)
+            .filter(|uuid| dispatch_cursor_grammar(uuid))
+            .map(|uuid| format!("u:{uuid}"))
+    })
 }
 
 /// The top-level `uuid` a served dispatch frame carries, when it carries a
@@ -11361,11 +11378,7 @@ fn dispatch_store_page(
         return if covered { DispatchStoreRead::Empty } else { DispatchStoreRead::FallThrough };
     }
     let older_exists = cut.start > 0 || !covered;
-    let cursor = if older_exists {
-        cut.messages.iter().find_map(served_frame_uuid).map(|uuid| format!("u:{uuid}"))
-    } else {
-        None
-    };
+    let cursor = if older_exists { dispatch_cursor_for(&cut.messages) } else { None };
     if older_exists && cursor.is_none() {
         return DispatchStoreRead::FallThrough;
     }
@@ -11597,11 +11610,7 @@ async fn dispatch_page(
         };
     }
     let cut = page_dispatch_frames(&messages, messages.len(), budget, cap, &conversation);
-    let cursor = if cut.start > 0 {
-        cut.messages.iter().find_map(served_frame_uuid).map(|uuid| format!("u:{uuid}"))
-    } else {
-        rows.cursor
-    };
+    let cursor = if cut.start > 0 { dispatch_cursor_for(&cut.messages) } else { rows.cursor };
     let mut served = own;
     served.extend(cut.messages);
     ServerMessage::DispatchPage {
@@ -36976,5 +36985,90 @@ mod tests {
         let walked: Vec<String> = pages.iter().rev().flat_map(|(uuids, _)| uuids.clone()).collect();
         let expected: Vec<String> = (0..12).map(|at| format!("s{at}")).collect();
         assert_eq!(walked, expected, "the sidecar rows are covered once, own frames excluded");
+    }
+
+    /// **A store page cursor names the oldest served frame with a
+    /// cursor-grammar identity**, skipping a `queue-remove-...` uuid the
+    /// server would itself refuse to parse.
+    #[tokio::test]
+    async fn a_dispatch_store_cursor_skips_an_ungrammatical_uuid() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet = crate::testing::Fleet::in_dir_with_server(
+            dir.path(),
+            &[("TestOrg", &["proj"])],
+            "[server]\nmore_page_cap_kb = 1\n",
+        )
+        .expect("a fleet");
+        let state = Arc::new(a_transport(&fleet.workspace()));
+        let seat = orchestrator();
+        state.conversations.dispatch_witness_start(&seat, "toolu_dispatch");
+        state.conversations.dispatch_append(
+            &seat,
+            "toolu_dispatch",
+            &a_parented_tool_record_row("toolu_dispatch", "u0", 2000),
+        );
+        state.conversations.dispatch_append(
+            &seat,
+            "toolu_dispatch",
+            &a_parented_frame("toolu_dispatch", "queue-remove-1:2", "small"),
+        );
+        state.conversations.dispatch_append(
+            &seat,
+            "toolu_dispatch",
+            &a_parented_frame("toolu_dispatch", "u1", "small"),
+        );
+
+        let answer =
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1, 0).await;
+        let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = answer else {
+            panic!("a dispatch read answers a dispatch_page: {answer:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Frames);
+        let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(
+            uuids,
+            vec!["queue-remove-1:2", "u1"],
+            "the queued-removal row is still served in its slot",
+        );
+        assert_eq!(
+            cursor.as_deref(),
+            Some("u:u1"),
+            "the cursor skips the ungrammatical identity for the next valid served row",
+        );
+        assert_eq!(dispatch_cursor_uuid(cursor.as_deref().expect("a cursor")), Some("u1"));
+    }
+
+    /// **A store cursor the sidecar cannot resolve falls back to the newest
+    /// sidecar rows** rather than answering unavailable.
+    #[tokio::test]
+    async fn an_unresolvable_store_cursor_falls_to_the_newest_sidecar_rows() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let sidecar = vec![
+            a_sidecar_row("s0", "child 0"),
+            a_sidecar_row("s1", "child 1"),
+            a_sidecar_row("s2", "child 2"),
+        ];
+        let (_fleet, state) = a_cold_dispatch_fleet(dir.path(), "", "toolu_dispatch", &sidecar);
+        let seat = orchestrator();
+        let answer = dispatch_page(
+            &state,
+            seat.clone(),
+            "toolu_dispatch".to_owned(),
+            Some("u:wire-only-store-frame".to_owned()),
+            1,
+            0,
+        )
+        .await;
+        let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = answer else {
+            panic!("a dispatch read answers a dispatch_page: {answer:?}");
+        };
+        assert_eq!(
+            state_word,
+            DispatchPageState::Frames,
+            "an unresolvable cursor serves the newest sidecar rows instead of unavailable",
+        );
+        let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(uuids, vec!["s0", "s1", "s2"], "the newest sidecar rows answer");
+        assert_eq!(cursor, None, "the whole sidecar fits one page");
     }
 }
