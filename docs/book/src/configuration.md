@@ -831,15 +831,22 @@ server still starts on the same
 store - it reads a missing table as empty - so a rollback works, with the
 roles falling back to their config key or the compiled default and the
 bench results gone. The installed model records and files, and every other
-table, are kept. The desktop updater is forward-only, so rolling back is
-manual: in a forge checkout run `git checkout v1.2.40` and
-`./scripts/install.sh` to build and install that server (`just install`
-runs `scripts/require-main.sh`, which refuses a detached tag or any branch
-other than `main`), then restart forge; quit the app and replace
-`/Applications/forge.app` with the `forge.app` unpacked from the v1.2.40
-GitHub release's `forge.app.tar.gz`; where the web or Android client is
-used, replace it with that release's `forge-web-1.2.40.tar.gz` archive or
-`forge-1.2.40-arm64.apk` APK.
+table, are kept.
+
+**Rolling back from v1.2.41 is manual.** The desktop app's launch update
+check and the phone's update link offer only a newer release, and the web
+image's poller follows the latest release's manifest, so none of the three
+rolls back by itself. A v1.2.41 client left against a v1.2.40 server warns
+about the skew and keeps working; replace it by hand only where it must
+match the server. To roll back: in a forge checkout run `git checkout
+v1.2.40` and `./scripts/install.sh` to build and install that server (`just
+install` runs `scripts/require-main.sh`, which refuses a detached tag or
+any branch other than `main`), then restart forge. For the desktop app,
+quit it, replace `/Applications/forge.app` with the `forge.app` unpacked
+from the v1.2.40 GitHub release's `forge.app.tar.gz`, and decline the
+newer-release update offer the app shows again at its next launch. Where
+the web or Android client is used, replace it with that release's
+`forge-web-1.2.40.tar.gz` archive or `forge-1.2.40-arm64.apk` APK.
 
 **The feeds.** The transcribe feed is the transcribe.cpp catalogue - the ASR
 variants with their sizes, licences, and measured speed and error; the
