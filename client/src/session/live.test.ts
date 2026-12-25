@@ -40,7 +40,13 @@ import { homeWire } from '../dev/fixture.data';
 import { filedReviewFor, forgetFiledReview, noteFiledReview } from '../doc/filed-reviews';
 import sessionFixture from '../dev/fixtures/session.json';
 import type { AskEvent, ServerMessage, SessionUpdate, SnapshotPush, Subject } from '../protocol';
-import { PROTOCOL_VERSION, SUBSCRIBE_TURNS, seatOfSubject, subjectKey } from '../protocol';
+import {
+  PROTOCOL_VERSION,
+  SUBSCRIBE_TURNS,
+  sameSlot,
+  seatOfSubject,
+  subjectKey,
+} from '../protocol';
 import type { Route } from '../routes';
 import Router from '../shell/Router.svelte';
 import { connect, MAX_RETRY_MS, type Connection, type ConnectionStatus } from '../socket';
@@ -448,8 +454,6 @@ function dial(url: string): ReturnType<typeof connect> {
   const askListeners = new Set<(event: AskEvent) => void>();
   const pending: { ask: number; seat: SessionSlot; kind: 'subscribe' | 'range' }[] = [];
   let nextAsk = 1;
-  const same = (a: SessionSlot, b: SessionSlot): boolean =>
-    a.org === b.org && a.project === b.project && a.label === b.label;
   const emit = (event: AskEvent): void => {
     for (const fn of askListeners) fn(event);
   };
@@ -502,7 +506,8 @@ function dial(url: string): ReturnType<typeof connect> {
               typeof message.ask === 'number' && message.ask > 0 ? message.ask : undefined;
             if (ask === undefined) {
               const at = pending.findIndex(
-                (entry) => entry.kind === 'subscribe' && seat !== null && same(entry.seat, seat),
+                (entry) =>
+                  entry.kind === 'subscribe' && seat !== null && sameSlot(entry.seat, seat),
               );
               if (at >= 0) {
                 const [entry] = pending.splice(at, 1);
@@ -520,7 +525,8 @@ function dial(url: string): ReturnType<typeof connect> {
             message.ask === undefined
           ) {
             const at = pending.findIndex(
-              (entry) => entry.kind === 'range' && same(entry.seat, message.seat as SessionSlot),
+              (entry) =>
+                entry.kind === 'range' && sameSlot(entry.seat, message.seat as SessionSlot),
             );
             if (at >= 0) {
               const [entry] = pending.splice(at, 1);
@@ -2226,9 +2232,6 @@ function drivable(refusedAtFirst = false, rangeAskFails = false): Driveable {
   const pending: { ask: number; seat: SessionSlot; kind: 'subscribe' | 'range' }[] = [];
   let nextAsk = 1;
 
-  const sameSlot = (a: SessionSlot, b: SessionSlot): boolean =>
-    a.org === b.org && a.project === b.project && a.label === b.label;
-
   const emitAsk = (event: AskEvent): void => {
     for (const fn of askListeners) fn(event);
   };
@@ -2419,6 +2422,8 @@ function drivable(refusedAtFirst = false, rangeAskFails = false): Driveable {
       throw new Error('this page dispatched a command the case did not expect');
     },
     more: () => false,
+    dispatchPage: () => false,
+    watchDispatch: () => false,
     commitDiff: () => false,
     fileContent: () => false,
     readDocument: () => false,
@@ -6087,6 +6092,37 @@ describe('the seat sequence', () => {
     paint();
 
     expect(connection.ranges, 'nothing is asked for a frame already in hand').toHaveLength(0);
+    page.stop();
+  });
+
+  /**
+   * **A parented frame reaches a seat as a numbered placeholder.** The
+   * `dispatch_elided` frame carries its seq and span and no subagent content;
+   * the seat record has no field for it, so it changes nothing and draws
+   * nothing - and because the number is still counted, the frame after it
+   * lands as its successor rather than opening a hole and a repair ask.
+   */
+  it('advances over a numbered dispatch_elided placeholder with no change and no repair ask', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, {}, { seq: 1 }));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one') } }, 1));
+    paint();
+    expect(spoken(page), 'precondition: the first row landed').toEqual(['one']);
+
+    const published = page.publishes();
+    page.land(frameOf({ dispatch_elided: { key: ORCHESTRATOR } }, 2));
+    paint();
+    expect(page.publishes(), 'the placeholder changes no record').toBe(published);
+    expect(connection.ranges, 'and asks for no repair').toHaveLength(0);
+
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('two', 'u2') } }, 3));
+    paint();
+    expect(spoken(page), 'the next frame applies as the placeholder successor').toEqual([
+      'one',
+      'two',
+    ]);
+    expect(connection.ranges, 'with nothing asked for').toHaveLength(0);
     page.stop();
   });
 

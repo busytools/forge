@@ -480,6 +480,12 @@ export const IGNORED: readonly string[] = [
   // replaced; this client holds its axes itself, so the echo reaches nothing
   // here.
   'dictate_overrides',
+  // The numbered placeholder a seat subscriber receives in place of a
+  // parented frame: the frame's seq and span with no subagent content, so
+  // the seat's numbering stays contiguous while the real frame feeds the
+  // dispatch store. The seat record has no field for it and Chat draws
+  // nothing from it; `session/live` still advances its count over the frame.
+  'dispatch_elided',
   'forge_account_identity',
   'gotify_notification_appended',
   // The swap signal: the successor's own `session_replaced` is what a view

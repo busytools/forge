@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
-import { readFileSync } from 'node:fs';
-
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { fakeConnection, MODELS, modelsWire } from '../models/testing';
 import { DEFAULT_AXES } from '../session/wire';
+import { sheetRule } from '../testing/sheet';
 import DictationPanel from './DictationPanel.svelte';
 
 /**
@@ -27,20 +26,6 @@ vi.mock('./mic', async (importOriginal) => {
       ]),
   };
 });
-
-// A path rather than a URL: this file runs under jsdom, where `import.meta.url`
-// is the dev server's and not a file the disk can be read at.
-const sheet = readFileSync('src/assets/web.css', 'utf8');
-
-/** The last rule body the sheet writes for this exact selector. */
-function sheetRule(selector: string): string {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const found = [...sheet.matchAll(new RegExp(`^\\s*${escaped}\\s*\\{([^}]*)\\}`, 'gm'))];
-  const body = found.at(-1)?.[1];
-  // A miss must not read as an empty rule: a not.toContain leg would pass on it.
-  if (body === undefined) throw new Error(`the sheet writes no rule for ${selector}`);
-  return body;
-}
 
 let app: Record<string, unknown> | null = null;
 

@@ -102,26 +102,6 @@ function currentBoot(): string {
 }
 
 /**
- * The run the boot key named when this module loaded.
- *
- * **The bare-value migration below is safe only for the run the value was
- * written under.** The build that wrote bare generations wiped them on every
- * run change, so a bare value still present at load belongs to the run the
- * boot key named then; a boot key naming another run by the time this page
- * hears one means the server restarted while the page was closed, and the
- * value is that other run's.
- */
-const RUN_AT_LOAD: string | null = bootAtLoad();
-
-function bootAtLoad(): string | null {
-  try {
-    return globalThis.localStorage?.getItem(BOOT_KEY) ?? null;
-  } catch {
-    return null;
-  }
-}
-
-/**
  * The generation under `key`, or null when nothing this run wrote is stored.
  *
  * A take is stored as `<boot id>:<generation>`; a value written under another
@@ -134,19 +114,7 @@ function storedTake(key: string): number | null {
     const raw = globalThis.localStorage?.getItem(key);
     if (raw === null || raw === undefined) return null;
     const at = raw.lastIndexOf(':');
-    if (at < 0) {
-      // **A value the previous build wrote**, adopted for one release. That
-      // build stored a bare generation and wiped the seat's takes whenever
-      // the run changed, so a bare value still present when this page loaded
-      // belongs to the run the boot key named then - and a boot key naming
-      // another run by the time one is heard means the server restarted
-      // while the page was closed, so the value is that other run's. Until
-      // a boot id is known there is no run to attribute it to at all.
-      if (currentBoot() === '') return null;
-      if (RUN_AT_LOAD !== null && RUN_AT_LOAD !== currentBoot()) return null;
-      const previous = Number(raw);
-      return Number.isFinite(previous) ? previous : null;
-    }
+    if (at < 0) return null;
     if (raw.slice(0, at) !== currentBoot()) return null;
     const value = Number(raw.slice(at + 1));
     return Number.isFinite(value) ? value : null;

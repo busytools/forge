@@ -125,6 +125,7 @@ beforeEach(() => {
 afterEach(() => {
   Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
   setPlatform(null);
+  vi.unstubAllGlobals();
 });
 
 describe('platform selection', () => {
@@ -345,5 +346,82 @@ describe('the pdf.js gate', () => {
     expect(needsPdfJs(), 'the gate follows a true platform answer').toBe(true);
     setPlatform(fakePlatform({ needsPdfJs: () => false }));
     expect(needsPdfJs(), 'the gate follows a false platform answer').toBe(false);
+  });
+});
+
+describe('the updater', () => {
+  it('asks the shell for the version an update would install', async () => {
+    tauri.invoke.mockResolvedValue('1.0.116');
+
+    await expect(tauriPlatform.checkUpdate()).resolves.toBe('1.0.116');
+    expect(tauri.invoke).toHaveBeenCalledWith('check_update');
+  });
+
+  it('answers null when the build is current', async () => {
+    tauri.invoke.mockResolvedValue(null);
+
+    await expect(tauriPlatform.checkUpdate()).resolves.toBeNull();
+  });
+
+  it('answers null outside the shell without asking anything', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.reject(new Error('no manifest'))),
+    );
+
+    await expect(webPlatform.checkUpdate()).resolves.toBeNull();
+    expect(tauri.invoke).not.toHaveBeenCalled();
+  });
+
+  /**
+   * A check that failed is not a current build, and the header owns the two
+   * sentences: swallowing the shell's words here is what makes them draw the
+   * same, so the reason is raised rather than turned into `null`.
+   */
+  it("raises the shell's words when the check itself fails", async () => {
+    tauri.invoke.mockRejectedValue('No command check found for plugin FileNamePlugin');
+
+    await expect(tauriPlatform.checkUpdate()).rejects.toBe(
+      'No command check found for plugin FileNamePlugin',
+    );
+  });
+
+  it('asks the shell to install the found update, and answers the stage that finishes it', async () => {
+    tauri.invoke.mockResolvedValue('restart');
+
+    await expect(tauriPlatform.installUpdate()).resolves.toBe('restart');
+    expect(tauri.invoke).toHaveBeenCalledWith('install_update');
+  });
+
+  it('carries the phone browser stage through', async () => {
+    tauri.invoke.mockResolvedValue('browser');
+
+    await expect(tauriPlatform.installUpdate()).resolves.toBe('browser');
+  });
+
+  /**
+   * The one place the stage is narrowed, and it is loud: a value with no
+   * words would otherwise become a restart control the platform answers with
+   * nothing.
+   */
+  it('refuses a stage it has no words for', async () => {
+    tauri.invoke.mockResolvedValue('something-else');
+
+    await expect(tauriPlatform.installUpdate()).rejects.toThrow(
+      'the shell answered an unknown update stage: something-else',
+    );
+  });
+
+  it('propagates a failed install for the surface to draw', async () => {
+    tauri.invoke.mockRejectedValue(new Error('the download failed'));
+
+    await expect(tauriPlatform.installUpdate()).rejects.toThrow('the download failed');
+  });
+
+  it('asks the shell to restart into the installed update', async () => {
+    tauri.invoke.mockResolvedValue(undefined);
+
+    await tauriPlatform.restartApp();
+    expect(tauri.invoke).toHaveBeenCalledWith('restart_app');
   });
 });

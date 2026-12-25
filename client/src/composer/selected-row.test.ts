@@ -21,44 +21,16 @@
  * against and the three are edited apart.
  */
 
-import { readFileSync } from 'node:fs';
-
 import { describe, expect, it } from 'vitest';
 
-import { repoPath } from '../repo';
+import { cssRules } from '../testing/css';
+import { AT_RULE_BLOCK, SHEET, drawingSheet } from '../testing/sheet';
 
 /** The ground every copy of the marked row has to name. */
 const GROUND = '--sel';
 
-/**
- * Every `selector { declarations }` block in a sheet.
- *
- * Neither side of the pattern can cross a brace, so a rule nested inside an
- * at-rule is read and the at-rule's own header is not - which is the half the
- * census below counts.
- */
-const RULE = /([^{}]+)\{([^{}]*)\}/g;
-
-/** The at-rules whose body holds other blocks, so their `{` opens no rule. */
-const AT_RULE_BLOCK = /@(media|keyframes|supports|container|layer|scope)\b[^{;]*\{/g;
-
 function rules(sheet: string): { selector: string; body: string }[] {
-  return [...sheet.matchAll(RULE)].map(([, selector = '', body = '']) => ({
-    selector: selector.trim().replace(/\s+/g, ' '),
-    body,
-  }));
-}
-
-/** A sheet as these checks read it: comments stripped, so a brace in one is no block. */
-function sheetText(raw: string): string {
-  return raw.replace(/\/\*[\s\S]*?\*\//g, '');
-}
-
-/** Every `<style>` block in a drawing, joined rather than the first taken. */
-function sheetOf(page: string): string {
-  return sheetText(
-    [...page.matchAll(/<style>([\s\S]*?)<\/style>/g)].map(([, css = '']) => css).join('\n'),
-  );
+  return cssRules(sheet).map((rule) => ({ selector: rule.selector, body: rule.body }));
 }
 
 /**
@@ -73,11 +45,8 @@ function groundIn(sheet: string, selector: string): string {
   return declared ?? 'the rule declares no background';
 }
 
-const SHEET = sheetText(readFileSync(new URL('../assets/web.css', import.meta.url), 'utf8'));
-const DRAWING = sheetOf(
-  readFileSync(repoPath('docs/book/src/ui/client/web-composer.html'), 'utf8'),
-);
-const SESSION = sheetOf(readFileSync(repoPath('docs/book/src/ui/client/web-session.html'), 'utf8'));
+const DRAWING = drawingSheet('web-composer.html');
+const SESSION = drawingSheet('web-session.html');
 
 /**
  * Every copy of the marked row: the sheet or drawing it is drawn in, and the

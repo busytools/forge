@@ -68,8 +68,11 @@ pub fn session_history(
 
 /// [`session_history`] over the session's own rows only: sub-agent sidecars
 /// are not opened or folded. The handoff brief takes this one, so it pays for
-/// neither the frames nor the parse. A page read does not: a dispatch row
-/// draws its sidecar frames (#1763).
+/// neither the frames nor the parse, and the cold page read (the cold-seat
+/// seed) takes it too. A resume does not: it reads the folded history so the
+/// agent cards seed, and the workspace strips the parented frames from the
+/// history it hands the chat copy. An expanded dispatch row reads its own
+/// sidecar through [`dispatch_sidecar_rows`].
 pub fn session_history_main_thread(
     config_dir: &std::path::Path,
     session_id: &str,
@@ -81,6 +84,9 @@ pub fn session_history_main_thread(
 /// Whether a transcript row carries a frame, which is what tells a copy's
 /// numbering from the file's when the frames the CLI never wrote are in it.
 pub use forge_userdata::catalog::scan::has_a_transcript_row;
+
+/// Read one dispatch's sidecar rows on demand for a cold seat.
+pub use forge_userdata::catalog::scan::{DispatchSidecarRows, dispatch_sidecar_rows};
 
 /// The rows of a session's transcript that sit strictly before `below`, for a
 /// paging read that has walked below the window a conversation is kept in.

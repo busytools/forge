@@ -7,6 +7,8 @@ import { hideBrowser, showBrowser } from '../browser/link';
 import { openSurface, selectTab, surface } from '../browser/surface.svelte';
 import { repoPath } from '../repo';
 import { handOff, surface as terminalSurface } from '../terminal/surface.svelte';
+import { selectorMembers } from '../testing/css';
+import { baseRule, RAW_SHEET, sheetRule } from '../testing/sheet';
 // One frame shared with forge-server's decode test, so the dock's literal and
 // the Rust decoder cannot drift into different nesting.
 import vaultAnswerFrames from './vault-answer-frames.json';
@@ -1423,6 +1425,155 @@ describe('the box', () => {
     }
   });
 
+  /**
+   * A conversation leaf with the load-earlier control under its summary, the
+   * shape an expanded agent row draws: a disclosure the keyboard reaches, and
+   * a native button inside it that the next Tab must land on.
+   */
+  const leafLoadEarlier = (): {
+    summary: HTMLElement;
+    older: HTMLButtonElement;
+    outside: HTMLButtonElement;
+  } => {
+    const shell = document.createElement('div');
+    shell.className = 'session-page';
+    const column = document.createElement('div');
+    column.className = 'chat';
+    const conv = document.createElement('div');
+    conv.className = 'conv';
+    const details = document.createElement('details');
+    details.className = 'leaf';
+    details.open = true;
+    const summary = document.createElement('summary');
+    const title = document.createElement('span');
+    title.className = 'tn';
+    title.textContent = 'review the fold';
+    summary.append(title);
+    const body = document.createElement('div');
+    body.className = 'body';
+    const row = document.createElement('div');
+    row.className = 'sg-older-row';
+    const older = document.createElement('button');
+    older.className = 'sg-older';
+    older.type = 'button';
+    older.textContent = 'Load earlier';
+    row.append(older);
+    body.append(row);
+    details.append(summary, body);
+    conv.append(details);
+    column.append(conv);
+    const outside = document.createElement('button');
+    outside.type = 'button';
+    outside.textContent = 'outside the leaf';
+    column.append(outside);
+    shell.append(column);
+    const bar = document.createElement('div');
+    bar.className = 'composer';
+    const target = document.createElement('div');
+    bar.append(target);
+    column.append(bar);
+    document.body.append(shell);
+
+    app = mount(Harness, { target, props: { wire: wire(), initial: {}, dictation: false } });
+    flushSync();
+    return { summary, older, outside };
+  };
+
+  it('leaves Tab to the conversation leaf disclosures and their controls', () => {
+    const { summary, older, outside } = leafLoadEarlier();
+    withLayout(() => {
+      field().focus();
+      const inBox = pressWith('Tab', {});
+      expect(
+        inBox.defaultPrevented,
+        'precondition: the box trap still takes Tab from the field',
+      ).toBe(true);
+
+      outside.focus();
+      const fromOutside = pressWith('Tab', {});
+      expect(
+        fromOutside.defaultPrevented,
+        'a control outside the leaf still hands Tab to the box',
+      ).toBe(true);
+      expect(document.activeElement, 'the box took the key from outside the leaf').toBe(field());
+
+      summary.focus();
+      expect(document.activeElement, 'precondition: the summary holds the keyboard').toBe(summary);
+      const fromSummary = pressWith('Tab', {});
+      expect(
+        fromSummary.defaultPrevented,
+        'Tab from the leaf summary is not taken by the box, so it reaches the load-earlier button',
+      ).toBe(false);
+      expect(document.activeElement, 'Tab from the summary did not jump into the box').toBe(
+        summary,
+      );
+
+      older.focus();
+      const fromButton = pressWith('Tab', {});
+      expect(
+        fromButton.defaultPrevented,
+        'Tab from the button inside the leaf is left to the browser',
+      ).toBe(false);
+      expect(document.activeElement, 'focus stayed on the button outside the box trap').toBe(older);
+    });
+    resetCase();
+  });
+
+  it('leaves Space to a focused button inside a conversation leaf', () => {
+    const { older } = leafLoadEarlier();
+    older.focus();
+    let reached = 0;
+    older.addEventListener('keydown', () => {
+      reached += 1;
+    });
+    const space = pressWith(' ', { code: 'Space' });
+    expect(space.defaultPrevented, 'Space is left to the focused load-earlier button').toBe(false);
+    expect(reached, 'the keydown reached the load-earlier button').toBe(1);
+    expect(document.activeElement, 'focus stayed on the load-earlier button').toBe(older);
+    expect(field().value, 'no space was typed into the box').toBe('');
+
+    const letter = pressWith('a', {});
+    expect(letter.defaultPrevented, 'a printable key is still taken for the box').toBe(true);
+    expect(field().value, 'the letter landed in the box').toBe('a');
+    resetCase();
+  });
+
+  it('leaves Space to a focused summary inside a conversation leaf', () => {
+    const { summary } = leafLoadEarlier();
+    summary.focus();
+    let reached = 0;
+    summary.addEventListener('keydown', () => {
+      reached += 1;
+    });
+    const space = pressWith(' ', { code: 'Space' });
+    expect(space.defaultPrevented, 'Space is left to the focused leaf summary').toBe(false);
+    expect(reached, 'the keydown reached the summary').toBe(1);
+    expect(document.activeElement, 'focus stayed on the summary').toBe(summary);
+    expect(field().value, 'no space was typed into the box').toBe('');
+
+    const letter = pressWith('a', {});
+    expect(letter.defaultPrevented, 'a printable key is still taken for the box').toBe(true);
+    expect(field().value, 'the letter landed in the box').toBe('a');
+    resetCase();
+  });
+
+  it('routes Space to the box from a summary outside a conversation leaf', () => {
+    leafLoadEarlier();
+    const details = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = 'outside the leaf';
+    details.append(summary);
+    document.body.append(details);
+    summary.focus();
+    expect(document.activeElement, 'precondition: the summary holds the keyboard').toBe(summary);
+
+    const space = pressWith(' ', { code: 'Space' });
+    expect(space.defaultPrevented, 'Space from outside details.leaf belongs to the box').toBe(true);
+    expect(document.activeElement, 'the box took the keyboard').toBe(field());
+    expect(field().value, 'and the space landed in the box').toBe(' ');
+    resetCase();
+  });
+
   it('leaves ArrowUp to the box when the refused retry chip is disabled and no pile is drawn', () => {
     const chip = refusedRetryStop(true);
     field().focus();
@@ -2481,6 +2632,25 @@ describe('the box', () => {
       words: 'run the gate again',
       reason: 'the session is not running',
     });
+  });
+
+  it('ignores a seat-named dispatch transcript error', async () => {
+    const harness = open({ record: record({ header: { turn_in_flight: true } }) });
+    type('run the gate again');
+    sendBox();
+    await crossed();
+    expect(echoAt(SLOT)?.state, 'the send is on its way').toBe('sending');
+
+    harness.say({
+      kind: 'error',
+      what: 'dispatch',
+      why: 'forge holds no session for Busytools/forge/orchestrator',
+      seat: SLOT,
+    });
+    flushSync();
+
+    expect(echoAt(SLOT)?.state, 'the transcript refusal left the send alone').toBe('sending');
+    expect(drawn(), 'and no refusal was drawn on the box').not.toContain('holds no session');
   });
 
   /**
@@ -5894,37 +6064,7 @@ describe('the seat the box belongs to', () => {
   });
 });
 
-// A path rather than a URL: this file runs under jsdom, where `import.meta.url`
-// is the dev server's and not a file the disk can be read at. It resolves
-// against the client directory, which is where every recipe runs this from.
-const sheet = readFileSync('src/assets/web.css', 'utf8');
-
-/** The last rule body the sheet writes for this exact selector. */
-function sheetRule(selector: string): string {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const found = [...sheet.matchAll(new RegExp(`^\\s*${escaped}\\s*\\{([^}]*)\\}`, 'gm'))];
-  const body = found.at(-1)?.[1];
-  // A miss must not read as an empty rule: a not.toContain leg would pass on it.
-  if (body === undefined) throw new Error(`the sheet writes no rule for ${selector}`);
-  return body;
-}
-
-/**
- * The FIRST rule body the sheet writes for this exact selector: the base rule,
- * which a media block may override later.
- *
- * **The two helpers are not interchangeable, and reaching for the wrong one
- * makes a test that cannot fail.** `.dict` is re-written inside the narrow
- * media block for its wrap, so resolving the LAST match reads that rule and an
- * inset put back on the base one passes the suite while the browser paints it.
- */
-function baseRule(selector: string): string {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const found = [...sheet.matchAll(new RegExp(`^\\s*${escaped}\\s*\\{([^}]*)\\}`, 'gm'))];
-  const body = found[0]?.[1];
-  if (body === undefined) throw new Error(`the sheet writes no rule for ${selector}`);
-  return body;
-}
+const sheet = RAW_SHEET;
 
 /**
  * A rule's left padding, from its `padding` shorthand or its own property.
@@ -6047,24 +6187,6 @@ function painted(body: string): string | null {
 /** A selector naming the frame itself: the class is bounded after its letters. */
 const BOX = /^\.surf(?![a-z0-9-])/;
 
-/** The parts of a selector list, split outside any parentheses - a `:not(...)` carries its own commas. */
-function listed(selector: string): string[] {
-  const parts: string[] = [];
-  let depth = 0;
-  let at = 0;
-  for (let i = 0; i < selector.length; i += 1) {
-    const ch = selector[i];
-    if (ch === '(') depth += 1;
-    else if (ch === ')') depth -= 1;
-    else if (ch === ',' && depth === 0) {
-      parts.push(selector.slice(at, i));
-      at = i + 1;
-    }
-  }
-  parts.push(selector.slice(at));
-  return parts.map((part) => part.trim()).filter((part) => part !== '');
-}
-
 /**
  * Every rule the sheet writes that names the box itself, in source order.
  *
@@ -6083,7 +6205,7 @@ function boxRules(text: string): BoxRule[] {
   const rules = [...sheet.matchAll(/^[ \t]*([^@{}][^{}]*?)\s*\{([^{}]*)\}/gm)];
   for (const rule of rules) {
     const body = rule[2] ?? '';
-    for (const selector of listed(rule[1] ?? '')) {
+    for (const selector of selectorMembers(rule[1] ?? '')) {
       if (!BOX.test(selector)) continue;
       const ask = need(selector);
       if (ask === null) continue;

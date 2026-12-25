@@ -148,6 +148,80 @@
         },
         {
           "task": {
+            "id": "decision-snoozed",
+            "project_name": "proj",
+            "subject": "a snoozed ask waiting on you",
+            "active_form": null,
+            "detail": null,
+            "status": "waiting",
+            "kind": "finite",
+            "owner": {
+              "org": "TestOrg",
+              "project": "proj",
+              "label": "orchestrator"
+            },
+            "parent": null,
+            "waiting_on": {
+              "kind": "user",
+              "detail": null,
+              "on": [],
+              "verification": false,
+              "since": {
+                "secs_since_epoch": 0,
+                "nanos_since_epoch": 0
+              },
+              "snoozed": {
+                "until": "activity",
+                "since": {
+                  "secs_since_epoch": 0,
+                  "nanos_since_epoch": 0
+                }
+              }
+            },
+            "request": {
+              "kind": "decision",
+              "question": "Should the snooze sheet open on its first row after a reload?",
+              "options": [
+                "open on the first row",
+                "remember the chosen deferral"
+              ],
+              "class": null
+            },
+            "estimate": null,
+            "cadence": null,
+            "rank": null,
+            "verify": null,
+            "links": [],
+            "evidence": null,
+            "version": 0,
+            "archived_at": null,
+            "created_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            },
+            "updated_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            }
+          },
+          "worked_secs": 0,
+          "updated_secs_ago": 10800,
+          "owner_live": true,
+          "wait_secs": 10800,
+          "marks": {
+            "ready": false,
+            "in_review": false,
+            "overdue": false,
+            "stale": false,
+            "to_close": false
+          },
+          "rollup": null,
+          "parent_subject": null,
+          "history": [],
+          "history_total": 0
+        },
+        {
+          "task": {
             "id": "clarify-1",
             "project_name": "proj",
             "subject": "seed the look's data",

@@ -16,6 +16,7 @@
  */
 
 import { displayAddress } from '../connect/attempt';
+import { sameSlot } from '../protocol';
 import { hrefFor, hrefForSlot } from '../routes';
 import type { BoardWire } from '../wire/board';
 import type { ServiceReport } from '../wire/fleet';
@@ -465,11 +466,6 @@ export function stateOf(row: AgentRow, unseen: SessionSlot[]): RowState {
     return { kind: 'unseen' };
   }
   return { kind: 'lifecycle', lifecycle: row.lifecycle };
-}
-
-/** Two slots are the same seat; the session id is the occupant, not the address. */
-function sameSlot(a: SessionSlot, b: SessionSlot): boolean {
-  return a.org === b.org && a.project === b.project && a.label === b.label;
 }
 
 /**

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { brandPath } from '../brand';
 import { PROTOCOL_VERSION } from '../protocol';
 import { MAX_RETRY_MS, type Connection } from '../socket';
-import { DEFAULT_MARK, DEFAULT_SERVER_PORT, MARK_NAMES } from '../wire/types';
+import { DEFAULT_SERVER_PORT } from '../wire/types';
 import {
   DEFAULT_ADDRESS,
   attempt,
@@ -313,6 +313,24 @@ describe('one submit, as the screen sees it', { timeout: SOCKET_SUITE_MS }, () =
     }
   });
 });
+
+/** Mirrors forge_primitives::client::MARK_NAMES and DEFAULT_MARK; test-only parity values. */
+const MARK_NAMES = [
+  'panes',
+  'klin',
+  'lanes',
+  'f_slab',
+  'split',
+  'spine',
+  'grid',
+  'clamp',
+  'strike',
+  'nest',
+  'chamfer',
+  'tally',
+  'stencil_f',
+] as const;
+const DEFAULT_MARK = 'panes';
 
 describe('the brand marks', () => {
   it('draws every name forge.toml accepts as its own drawing', () => {

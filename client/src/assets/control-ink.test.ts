@@ -46,33 +46,14 @@ import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
-/**
- * Every `selector { declarations }` whose selector is `selector`, at any
- * depth, with comments stripped: a rule nested in an at-rule is a control's
- * own rule as much as a top-level one.
- */
+import { cssRules } from '../testing/css';
+import { SHEET } from '../testing/sheet';
+
+/** Every rule body the sheet writes for `selector`, at any depth, comments stripped. */
 function rulesIn(source: string, selector: string): string[] {
-  const code = source.replace(/\/\*[\s\S]*?\*\//g, '');
-  const found: string[] = [];
-  let start = 0;
-  for (let at = 0; at < code.length; at += 1) {
-    const ch = code[at];
-    if (ch === '{') {
-      const head = code.slice(start, at).trim().replace(/\s+/g, ' ');
-      if (head.startsWith('@')) {
-        start = at + 1;
-        continue;
-      }
-      const close = code.indexOf('}', at);
-      if (close === -1) break;
-      if (head === selector) found.push(code.slice(at + 1, close));
-      at = close;
-      start = close + 1;
-    } else if (ch === '}') {
-      start = at + 1;
-    }
-  }
-  return found;
+  return cssRules(source)
+    .filter((rule) => rule.selector === selector)
+    .map((rule) => rule.body);
 }
 
 /** The value one rule body draws its boundary with, or null for a body that names none. */
@@ -98,7 +79,6 @@ function boundaryOf(selector: string, source: string): string {
   return 'a boundary naming no token';
 }
 
-const SHEET = readFileSync(new URL('./web.css', import.meta.url), 'utf8');
 // The component's own style block: its markup's braces are not CSS, and the
 // scanner would read them as blocks.
 const REVIEW =
