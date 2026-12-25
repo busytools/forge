@@ -759,11 +759,11 @@ the material a platform authenticator released; it answers through its
 reply with `VaultUnlockOutcome` (`unlocked`, or `refused` with a reason) and
 zeroizes the secrets. The home read carries `biometric` (the enrolment list:
 each device's id, name, creation time and each purpose with its creation
-and last-use stamps - never a wrapped blob) and `vault` (the session's
-`locked` state and `idle_minutes` bound, or `null` when no vault is
-configured), and the two updates `biometric_enrolments_changed` and
-`vault_lock_changed` move those home fields and dirty the home subject. When
-the session's refresh token rotates - its own refresh, or a release that
+stamp and its last-use stamp when it has one - never a wrapped blob) and
+`vault` (the session's `locked` state and `idle_minutes` bound, or `null`
+when no vault is configured), and the two updates `biometric_enrolments_changed`
+and `vault_lock_changed` move those home fields and dirty the home subject.
+When the session's refresh token rotates - its own refresh, or a release that
 redeems it - the core pushes the slot-less `vault_rotated` with the new
 token to **claimed connections only**: a client that holds an enrolment
 sends `vault_enrolment_claim` with the device id and purpose it sealed, the
@@ -2057,7 +2057,7 @@ facts a row is drawn from.
 | `forge_version`, `forge_version_short` | Which forge build is serving the socket. A client draws it as the `server` build beside its own `client` build.                                                                                                                                                                                                                                                                                              |
 | `boot_id`                              | The server run's own identity, minted once per process. **An ask's sequence restarts with the run**, so a client scopes the asks it has announced by this - a mark from a dead run can never match a live one.                                                                                                                                                                                              |
 | `service_status`                       | The statuspage's last answer, `null` for healthy or unreachable.                                                                                                                                                                                                                                                                                                                                             |
-| `biometric`                            | The enrolment list: `outcome` and `value`, each device's id, name, creation time and each purpose with its creation and last-use stamps - never a wrapped blob. The read may be failed, with the reason in `value`; moved by `biometric_enrolments_changed`. |
+| `biometric`                            | The enrolment list: `outcome` and `value`, each device's id, name, creation time and each purpose with its creation stamp and its last-use stamp when it has one - never a wrapped blob. The read may be failed, with the reason in `value`; moved by `biometric_enrolments_changed`. |
 | `vault`                                | The shared session's `locked` state and `idle_minutes` bound, or `null` when no `[vault]` is configured; moved by `vault_lock_changed`. |
 
 **`board {org, name}`** is ONE project's board: the rows, schedules and
