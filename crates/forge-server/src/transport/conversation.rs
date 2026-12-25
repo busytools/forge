@@ -1913,21 +1913,38 @@ impl Conversations {
         let mut delta = size.cast_signed();
         {
             let mut dispatches = self.dispatches.lock().unwrap_or_else(PoisonError::into_inner);
-            let store = dispatches.entry(slot.clone()).or_default();
-            let entry =
-                store.by_dispatch.entry(dispatch.to_owned()).or_insert_with(|| DispatchEntry {
-                    messages: VecDeque::new(),
-                    own: Vec::new(),
-                    charged: 0,
-                    trimmed_older: false,
-                    witnessed_start: false,
-                });
-            entry.messages.push_back((Arc::new(message.clone()), size));
-            entry.charged = entry.charged.saturating_add(size);
-            store.charged = store.charged.saturating_add(size);
-            let dropped =
-                trim_dispatch_store(store, dispatch, cap_count, dispatch_cap_bytes, seat_cap_bytes);
-            delta -= dropped.cast_signed();
+            // **Borrow the keys on the hot path**: the slot and dispatch id
+            // are cloned only when their map entry is absent, never per frame.
+            if !dispatches.contains_key(slot) {
+                dispatches.insert(slot.clone(), DispatchStore::default());
+            }
+            if let Some(store) = dispatches.get_mut(slot) {
+                if !store.by_dispatch.contains_key(dispatch) {
+                    store.by_dispatch.insert(
+                        dispatch.to_owned(),
+                        DispatchEntry {
+                            messages: VecDeque::new(),
+                            own: Vec::new(),
+                            charged: 0,
+                            trimmed_older: false,
+                            witnessed_start: false,
+                        },
+                    );
+                }
+                if let Some(entry) = store.by_dispatch.get_mut(dispatch) {
+                    entry.messages.push_back((Arc::new(message.clone()), size));
+                    entry.charged = entry.charged.saturating_add(size);
+                }
+                store.charged = store.charged.saturating_add(size);
+                let dropped = trim_dispatch_store(
+                    store,
+                    dispatch,
+                    cap_count,
+                    dispatch_cap_bytes,
+                    seat_cap_bytes,
+                );
+                delta -= dropped.cast_signed();
+            }
         }
         self.adjust_total(delta);
     }
