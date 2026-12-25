@@ -2263,8 +2263,11 @@ fn dispatch_sidecar_files(
 /// grant. Once every nested block is placed and every body with unread bytes
 /// holds a loaded row, a spent budget is the read's cut floor: loaded rows
 /// still page with cursors, and the read refuses at the first unread frontier
-/// it cannot grow across rather than claiming the start; before those hold, a
-/// spent budget refuses the read outright.
+/// it cannot grow across rather than claiming the start. While a nested block
+/// is unplaced and another source still holds unread bytes, or a body with
+/// unread bytes holds no loaded row, a spent budget refuses the read outright;
+/// a nested block no loaded row names once every body has reached its start is
+/// emitted after the roots.
 struct DispatchSidecarBudget {
     remaining: u64,
 }
