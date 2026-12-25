@@ -1176,6 +1176,11 @@ pub(crate) struct DispatchStore {
     by_dispatch: HashMap<String, DispatchEntry>,
     /// Charged bytes across every dispatch of this seat.
     charged: usize,
+    /// **A fill's rebuild is in flight for this seat.** The store is cleared
+    /// and refilled frame by frame under the fill lock; until the rebuilt
+    /// copy replaces it, `dispatch_snapshot` answers `None` so no reader can
+    /// observe the half-rebuilt store and answer from it.
+    rebuilding: bool,
 }
 
 /// One retained parented frame and the bytes it was charged when it entered,
@@ -1450,6 +1455,11 @@ pub struct Conversations {
     /// through it.
     #[cfg(any(test, feature = "testing"))]
     page_hold: Mutex<Option<(SessionSlot, Arc<PageHold>)>>,
+    /// A test's hold after one rebuilt frame of a fill's dispatch replay, so a
+    /// snapshot can be taken against a half-rebuilt store. One-shot, keyed by
+    /// the seat.
+    #[cfg(any(test, feature = "testing"))]
+    rebuild_hold: Mutex<Option<(SessionSlot, RebuildHold)>>,
     /// A test's hold on the next id-less read's work, so a driven connection
     /// can be caught with one read in flight and its loop proved still
     /// answering. One-shot: the read that finds it takes it.
@@ -1560,6 +1570,17 @@ impl Default for PageHold {
     fn default() -> Self {
         Self { entered: tokio::sync::Notify::new(), release: tokio::sync::Semaphore::new(0) }
     }
+}
+
+/// A test's hold partway through a fill's dispatch-store rebuild: the fill's
+/// blocking thread announces it replayed a frame and parks until the test
+/// releases it, so a snapshot can race the half-rebuilt store.
+#[cfg(any(test, feature = "testing"))]
+pub struct RebuildHold {
+    /// Signalled once the rebuild has replayed one frame.
+    pub entered: Arc<tokio::sync::Notify>,
+    /// Sends the release that lets the rebuild continue.
+    pub release: std::sync::mpsc::Receiver<()>,
 }
 
 /// One read's hold on a seat's copy, released when the read finishes.
@@ -1980,16 +2001,20 @@ impl Conversations {
 
     /// One dispatch's retained frames, copied out from under the store's lock
     /// for a read's page cut. `None` when the seat holds no store, the
-    /// dispatch has no entry, or the entry was trimmed to nothing without ever
-    /// witnessing its start - the cases a read treats as absent and answers
-    /// from the sidecar instead.
+    /// dispatch has no entry, the fill is rebuilding the store, or the entry
+    /// was trimmed to nothing without ever witnessing its start - the cases a
+    /// read treats as absent and answers from the sidecar instead.
     pub(crate) fn dispatch_snapshot(
         &self,
         slot: &SessionSlot,
         dispatch: &str,
     ) -> Option<DispatchSnapshot> {
         let dispatches = self.dispatches.lock().unwrap_or_else(PoisonError::into_inner);
-        let entry = dispatches.get(slot)?.by_dispatch.get(dispatch)?;
+        let store = dispatches.get(slot)?;
+        if store.rebuilding {
+            return None;
+        }
+        let entry = store.by_dispatch.get(dispatch)?;
         if entry.messages.is_empty() && !entry.witnessed_start {
             return None;
         }
@@ -1999,6 +2024,24 @@ impl Conversations {
             trimmed_older: entry.trimmed_older,
             witnessed_start: entry.witnessed_start,
         })
+    }
+
+    /// Mark that `slot`'s dispatch store is being rebuilt by a fill: readers
+    /// answer `None` (and fall through to the sidecar) until
+    /// [`Self::finish_dispatch_rebuild`]. The caller holds the seat's fill
+    /// lock.
+    pub(crate) fn begin_dispatch_rebuild(&self, slot: &SessionSlot) {
+        let mut dispatches = self.dispatches.lock().unwrap_or_else(PoisonError::into_inner);
+        dispatches.entry(slot.clone()).or_default().rebuilding = true;
+    }
+
+    /// Mark `slot`'s dispatch rebuild finished, once its rebuilt copy has
+    /// replaced the seat's. The caller holds the seat's fill lock.
+    pub(crate) fn finish_dispatch_rebuild(&self, slot: &SessionSlot) {
+        let mut dispatches = self.dispatches.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(store) = dispatches.get_mut(slot) {
+            store.rebuilding = false;
+        }
     }
 
     /// Move the running total by `delta`, saturating at zero.
@@ -2314,6 +2357,32 @@ impl Conversations {
         if let Some(hold) = hold {
             hold.entered.notify_one();
             let _release = hold.release.acquire().await;
+        }
+    }
+
+    /// Hold the next fill rebuild of `slot` after its first replayed frame,
+    /// so a snapshot can be taken against the half-rebuilt store. Test-only.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn hold_the_rebuild(&self, slot: &SessionSlot, hold: RebuildHold) {
+        *self.rebuild_hold.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((slot.clone(), hold));
+    }
+
+    /// Park at a test's rebuild hold when it was armed for `slot`: announce
+    /// the first replayed frame, then wait for release. One-shot and
+    /// synchronous, because the fill replay runs on a blocking thread.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn pass_the_rebuild_hold(&self, slot: &SessionSlot) {
+        let hold = {
+            let mut held = self.rebuild_hold.lock().unwrap_or_else(PoisonError::into_inner);
+            match held.as_ref() {
+                Some((armed, _)) if armed == slot => held.take().map(|(_, hold)| hold),
+                _ => None,
+            }
+        };
+        if let Some(hold) = hold {
+            hold.entered.notify_one();
+            let _ = hold.release.recv();
         }
     }
 

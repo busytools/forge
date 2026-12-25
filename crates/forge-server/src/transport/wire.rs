@@ -4260,6 +4260,7 @@ fn fill_seat(
         // stays unwitnessed - unknown coverage - so a read past its oldest
         // frame falls through to the sidecar.
         conversations.dispatch_clear(slot);
+        conversations.begin_dispatch_rebuild(slot);
         // **A front past the seat's first frame is claimed as a cut.** The
         // ring starts above it, so the rebuilt copy is a tail whose pages must
         // carry a cursor that crosses into the transcript rather than the
@@ -4287,6 +4288,8 @@ fn fill_seat(
                 // yet: the cache epoch moves with it under `replace`.
                 conversations.note_frame_epoch(slot, frame.epoch);
                 conversations.fold_rebuilt_frame(slot, &mut conversation, frame);
+                #[cfg(any(test, feature = "testing"))]
+                conversations.pass_the_rebuild_hold(slot);
             }
         }));
         if let Err(payload) = replayed {
@@ -4307,6 +4310,7 @@ fn fill_seat(
             );
         }
         conversations.replace(slot, conversation);
+        conversations.finish_dispatch_rebuild(slot);
         conversations.consumed(slot, want);
         return Ok(());
     }
@@ -13587,6 +13591,106 @@ mode = \"toggle\"
         );
         assert_eq!(stored.messages.len(), 1, "the replayed parented row is in the new store");
         assert_eq!(serde_json::to_value(&*stored.messages[0]).expect("encodes")["uuid"], "new-1",);
+    }
+
+    /// **A snapshot racing a fill rebuild sees no half-rebuilt store.** The
+    /// rebuild clears and replays the dispatch store frame by frame; while it
+    /// runs, `dispatch_snapshot` answers `None` so the read falls through to
+    /// the sidecar instead of serving whichever frames happened to land.
+    #[tokio::test]
+    async fn a_dispatch_snapshot_during_a_fill_rebuild_answers_none() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let other = SessionSlot::orchestrator("TestOrg", "other");
+        let weight = Conversation::new(vec![opens_turn_at(1)], 0, 0).bytes();
+        assert!(weight > 0, "precondition: the copy weighs something");
+        let call: Message = serde_json::from_value(serde_json::json!({
+            "type": "assistant",
+            "session_id": "s1",
+            "uuid": "rebuild-call",
+            "message": {
+                "id": "m-rebuild-call",
+                "role": "assistant",
+                "model": "claude-opus-5",
+                "content": [{
+                    "type": "tool_use",
+                    "id": "toolu_rebuild",
+                    "name": "Agent",
+                    "input": {"prompt": "rebuild"},
+                }],
+            },
+        }))
+        .expect("the call frame");
+        fleet.emit(a_chat(&seat, call));
+        fleet.emit(a_chat(&seat, a_parented_frame("toolu_rebuild", "d-1")));
+        assert_eq!(state_seq(&fleet, &seat), 3, "precondition: two frames were minted");
+
+        let state = {
+            use crate::transport::{Heartbeat, TransportState, WorkCache};
+            Arc::new(TransportState {
+                surface: fleet.surface(),
+                work: Arc::new(WorkCache::new()),
+                conversations: Arc::new(
+                    crate::transport::conversation::Conversations::with_budget(weight, None),
+                ),
+                live: std::sync::Mutex::new(crate::live::Live::new()),
+                conversation_reads: TransportState::reads_for(fleet.workspace()),
+                uploads: TransportState::no_uploads(),
+                settings: crate::transport::settings_channel(),
+                browser_host: None,
+                branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
+                heartbeat: Heartbeat::default(),
+            })
+        };
+        state.conversations.insert(&seat, Conversation::new(vec![opens_turn_at(1)], 0, 0));
+        state.conversations.insert(&other, Conversation::new(vec![opens_turn_at(2)], 0, 0));
+        assert!(state.conversations.get(&seat).is_none(), "precondition: the seat was evicted");
+        state.conversations.dispatch_append(
+            &seat,
+            "toolu_old",
+            &a_parented_frame("toolu_old", "old-1"),
+        );
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let (release, release_rx) = std::sync::mpsc::channel();
+        state.conversations.hold_the_rebuild(
+            &seat,
+            crate::transport::conversation::RebuildHold {
+                entered: Arc::clone(&entered),
+                release: release_rx,
+            },
+        );
+        let fill_state = Arc::clone(&state);
+        let fill_seat = seat.clone();
+        let mut fill =
+            tokio::spawn(async move { super::catch_up(&fill_state, &fill_seat, 2, None).await });
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::select! {
+                () = entered.notified() => {}
+                result = &mut fill => panic!("the fill ended before the rebuild hold: {result:?}"),
+            }
+        })
+        .await
+        .expect("the rebuild replayed its first frame");
+        assert!(
+            state.conversations.dispatch_snapshot(&seat, "toolu_rebuild").is_none(),
+            "a snapshot mid-rebuild falls through rather than serving the half-rebuilt store",
+        );
+        release.send(()).expect("release the rebuild");
+        fill.await.expect("the fill task joins").expect("the fill completes");
+
+        let stored = state
+            .conversations
+            .dispatch_snapshot(&seat, "toolu_rebuild")
+            .expect("the finished rebuild's store is visible again");
+        assert!(stored.witnessed_start, "the replayed call frame witnessed the start");
+        assert_eq!(stored.own.len(), 1, "and is the dispatch's own call frame");
+        assert_eq!(stored.messages.len(), 1, "the replayed parented frame landed after it");
+        assert!(
+            state.conversations.dispatch_snapshot(&seat, "toolu_old").is_none(),
+            "the pre-rebuild store was cleared",
+        );
     }
 
     /// **A stale consumed watermark with no held copy does not pass the
