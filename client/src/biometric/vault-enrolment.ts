@@ -128,7 +128,11 @@ export async function unlockVault(
             ...(credential.two_factor === '' ? {} : { two_factor: credential.two_factor }),
           },
         };
-  return unlockAnswer(await connection.dispatch(command));
+  try {
+    return unlockAnswer(await connection.dispatch(command));
+  } catch (why) {
+    return { outcome: 'refused', reason: reasonOf(why) };
+  }
 }
 
 function unlockAnswer(answer: unknown): VaultUnlock {

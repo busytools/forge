@@ -956,6 +956,17 @@ describe('unlocking directly', () => {
 
     expect(answer.outcome).toBe('refused');
   });
+
+  /// **A rejected dispatch is a refusal, never a throw.** A closed socket or
+  /// an expired reply bound rejects the promise; the caller still gets the
+  /// ending to draw.
+  it('returns the refusal when the dispatch rejects', async () => {
+    const connection = aConnection(() => Promise.reject(new Error('the reply bound expired')));
+
+    const answer = await unlockVault(connection, { password: 'open sesame', two_factor: '' });
+
+    expect(answer).toEqual({ outcome: 'refused', reason: 'the reply bound expired' });
+  });
 });
 
 describe("enrolment is the person's own action", () => {
