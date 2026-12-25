@@ -395,8 +395,8 @@ export type ClientMessage =
        * subscriber and a permission, question or tool ask parks for the
        * person whoever is attached, so declaring nothing only means this
        * client is not handed the browser or terminal hand-offs that need a
-       * view to draw them. It is declared on the FIRST subscribe and stands
-       * for the connection.
+       * view to draw them. It rides every subscribe; the server raises the
+       * connection's answering role once any subscribe declares it.
        */
       answering: boolean;
       /**

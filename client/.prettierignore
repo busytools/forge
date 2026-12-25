@@ -1,6 +1,6 @@
 # Hand-authored, not Prettier's output; reformatting it rewrites the whole sheet.
 src/assets/web.css
-# Pinned by hash in src/wire/README.md against the server's fixtures.
+# Pinned byte for byte against the server's fixtures by src/salvage.test.ts.
 src/dev/fixtures/*.json
 # Build output.
 dist/

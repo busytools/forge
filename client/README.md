@@ -20,9 +20,11 @@ npm run typecheck
 `1420` is fixed rather than defaulted, because the Tauri shell points its
 `devUrl` at it.
 
-A `node_modules` from before the client's own update existed fails seven test
-files at import until `npm install` refreshes it: the update calls are what
-brought `@tauri-apps/api` in.
+A `node_modules` from before the client's own update existed fails the tests
+that touch `@tauri-apps/api` at import until `npm install` refreshes it: 15
+test files reference or mock it - 14 mock it, 2 of those and 2 production
+files import it, and one more test only scans for the name - and the update
+calls are what brought it in.
 
 `just client-dev` runs the app itself in development: the window over that
 dev server, reloading on a frontend edit, with nothing installed and no
@@ -80,9 +82,10 @@ server instead and needs none.
 The recipes differ by what they cover. `just client-tauri-clippy` and
 `just client-tauri-test` are the crate's lints and its tests alone.
 `just client-tauri-check` is the routine gate before handing a change here
-over: it runs those tests, then compiles the shipping configuration, which
-resolves `dist/` and validates the identifier, without producing a bundle,
-so it is quiet. `just client-tauri-bundle` adds `forge.app` and the dmg,
+over: it compiles the shipping configuration first, with `--locked` (which
+catches a manifest edit rewriting the tracked `Cargo.lock`), then runs those
+tests; the build resolves `dist/` and validates the identifier, without
+producing a bundle, so it is quiet. `just client-tauri-bundle` adds `forge.app` and the dmg,
 and is the only one that produces the dmg. It is also the only one that
 opens a Finder window, because the dmg step mounts the image and lays the
 mounted volume out with AppleScript. `just client-release` builds the app bundle alone
@@ -621,13 +624,17 @@ carries a name for each, not a value.
 
 ## Every cell the server's home draws
 
-The four reads this file used to list as missing now cross on a project
-row, and the home draws all four: `work` fills `.row .where`, `tasks`
-fills `.row .what` with its status chip and its artifact link, `would_bind`
-decides the refusal's second arm, and `forge_version_short` carries the
-header's version. The fixture's `projects[]` entries are
-`{project, work, tasks, crons, would_bind, chip}`; the retired web-view
-crate's `home.rs` was the port's source for the markup.
+Three of the four reads this file used to list as missing now cross on the
+home's snapshot and the home draws them: `work` fills the fleet row's tree
+cell, `would_bind` decides the second of the two start refusals (no model
+declared comes first, then no usable accounts), and
+`forge_version_short` carries the header's version. `tasks` moved to the
+`board` subject, where the board draws them, and the home's fleet read
+carries each project's task count. The fixture's `projects[]` entries are
+`{project, work, would_bind, chip}` - four fields; the board's fixture
+carries the rows and crons. `chip` still rides `ProjectWire` though the
+home does not draw it; `crons` does not ride the home at all. The retired
+web-view crate's `home.rs` was the port's source for the markup.
 
 **The unseen marks cross too**, as `unseen` - a list of slots. The server's
 `Live` owns that fact and a client cannot reconstruct it from the records,
@@ -645,11 +652,12 @@ failed at startup
 draws nothing anywhere - no client ever reached its socket, and the
 connect screen is all there is.
 
-Two more ride the home row and this page does not draw them: `crons` and
-`chip`. Each is drawn elsewhere: the schedules row on the session page's
-strip keeps the seat's own set (a cron names the seat that created it),
-and the account a row chips shows on the session page's rail footer,
-beside what it is costing. Neither is a gap in this page.
+Two things the home does not draw are the schedules a project holds and
+the account that a project row's chip names. Each is drawn elsewhere: the
+schedules row on the session page's strip keeps the seat's own set, read
+from the `board` subject since #2517; the account sits on the session
+page's rail footer, beside what it is costing. Neither is a gap in this
+page.
 
 ## Where a cold load lands
 

@@ -354,7 +354,7 @@ export interface TerminalHandOff {
 export type Ask =
   | { kind: 'permission'; request: PermissionRequest }
   | { kind: 'question'; request: QuestionRequest }
-  /** A held Slack post, which this composer draws no dock for. */
+  /** A held Slack post, drawn on the composer's dock. */
   | { kind: 'slack_draft'; request: SlackDraft }
   | { kind: 'browser_hand_off'; request: BrowserHandOff }
   | { kind: 'terminal_hand_off'; request: TerminalHandOff }
@@ -547,7 +547,7 @@ function taggedFrom(value: unknown): SlackPerson[] {
   });
 }
 
-/** A held post, which the dock names even though this composer holds no dock for it. */
+/** A held post, which the dock names and draws. */
 function slackFrom(value: unknown): Ask {
   const held = record(value);
   return {
