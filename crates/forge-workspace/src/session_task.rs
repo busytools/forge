@@ -4501,9 +4501,13 @@ pub(crate) fn execute_command_via_handle(
         | Command::TaskDetail { .. }
         | Command::RespondSettingsWrite { .. }
         | Command::VoiceMode { .. }
+        | Command::BiometricEnrol { .. }
         | Command::BiometricRewrite { .. }
         | Command::BiometricRelease { .. }
-        | Command::VaultLock) => {
+        | Command::BiometricRevoke { .. }
+        | Command::VaultLock
+        | Command::VaultEnrolmentMaterial { .. }
+        | Command::VaultUnlock { .. }) => {
             tracing::warn!(
                 target: "forge_workspace::session_task",
                 slot = %key.display(),

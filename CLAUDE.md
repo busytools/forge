@@ -269,7 +269,7 @@ the same transport, and the Tauri shell owns no connection of its own. The
 shared core is TypeScript; the only client-specific capabilities cross a
 no-defaults `Platform` seam (`client/src/platform/index.ts`:
 `client/src/platform/web.ts` for a browser, `client/src/platform/tauri.ts`
-for the Tauri shell). **The seam's 30 members - including `shellBrowserChords()`
+for the Tauri shell). **The seam's 32 members - including `shellBrowserChords()`
 and a `setBrowserKeyboard()` returning a Promise - are all required and both
 clients implement each explicitly; there is no base implementation and no
 default method**, and a source sweep (`client/src/platform-boundary.test.ts`)

@@ -29,7 +29,7 @@
 
 import { writable, type Readable, type Writable } from 'svelte/store';
 
-import { subjectKey } from '../protocol';
+import { sameSlot, subjectKey } from '../protocol';
 import type { Connection, ConnectionStatus } from '../socket';
 import type { Store } from '../stores';
 import { coversHome, serviceReport, type ServiceReport } from '../wire/fleet';
@@ -38,15 +38,19 @@ import { patchCount, sameValue } from '../wire/equal';
 import {
   accountsPayload,
   applyBackgroundWork,
+  applyBiometric,
   applyFleetCounts,
   applyLifecycle,
   applyServiceStatus,
+  applyVaultLock,
   backgroundWorkFrame,
+  biometricFrame,
   homeFrom,
   promptLifecycleFrame,
   rebindHome,
   tasksChanged,
   timeAt,
+  vaultLockFrame,
   type HomeWire,
   type WireTime,
 } from '../wire/home';
@@ -196,11 +200,6 @@ export function watchHome(connection: Connection): Readable<HomeRead> {
   let stopMessages: (() => void) | null = null;
   let stopStatus: (() => void) | null = null;
 
-  /** Two slots are the same seat; the session id is the occupant, not the address. */
-  function sameSeat(a: SessionSlot, b: SessionSlot): boolean {
-    return a.org === b.org && a.project === b.project && a.label === b.label;
-  }
-
   /** The value last published, so a draw that says nothing new notifies no
    *  reader and invalidates no derived state. */
   let published: HomeRead | null = null;
@@ -266,7 +265,7 @@ export function watchHome(connection: Connection): Readable<HomeRead> {
    */
   function foldLifecycle(slot: SessionSlot, uuid: string, state: PromptState): boolean {
     if (drawn === null) return false;
-    const at = drawn.agents.findIndex((agent) => sameSeat(agent.slot, slot));
+    const at = drawn.agents.findIndex((agent) => sameSlot(agent.slot, slot));
     if (at === -1) return false;
     const agent = drawn.agents[at];
     if (agent === undefined) return false;
@@ -458,6 +457,22 @@ export function watchHome(connection: Connection): Readable<HomeRead> {
       if (said !== null) {
         report = said;
         const applied = applyServiceStatus(drawn, said);
+        if (applied !== null) {
+          publishFold(applied);
+          return;
+        }
+      }
+      const locked = vaultLockFrame(message.update);
+      if (locked !== null) {
+        const applied = applyVaultLock(drawn, locked);
+        if (applied !== null) {
+          publishFold(applied);
+          return;
+        }
+      }
+      const enrolments = biometricFrame(message.update);
+      if (enrolments !== null) {
+        const applied = applyBiometric(drawn, enrolments);
         if (applied !== null) {
           publishFold(applied);
           return;

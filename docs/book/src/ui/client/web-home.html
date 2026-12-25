@@ -121,8 +121,8 @@
 
   /* ---------- system band ---------- */
 
-  /* Four cards across on a wide window, wrapping below - on a phone the
-     fixed override wraps 2+2. The sheet's own rule, mirrored. */
+  /* Five cards across on a wide window, wrapping below - on a phone the
+     fixed override wraps 2+2+1. The sheet's own rule, mirrored. */
   .band { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 22px; }
   .svc {
     background: linear-gradient(180deg, rgba(20,25,38,.75), rgba(13,17,26,.75));
@@ -142,8 +142,8 @@
   .svc.bad .v { color: var(--bad); }
   .svc.off { opacity: .72; }
   /* The cards that are ways in: the server opens the connect screen,
-     dictation the models page. The chevron is drawn at rest, not
-     uncovered by the pointer. */
+     dictation the models page, the vault the vault page. The chevron is
+     drawn at rest, not uncovered by the pointer. */
   .band a.svc { display: block; text-decoration: none; color: inherit; }
   .band a.svc .ic { display: block; width: 15px; height: 15px; flex: 0 0 15px; }
   .band a.svc .arw { margin-left: auto; color: var(--dim); }
@@ -498,6 +498,15 @@
       <div class="v">6 ready</div>
       <div class="sub">probed 08:16</div>
     </div>
+    <!-- The vault card is the fifth band card and the whole card is the door
+         to /vault: the shared session's state, the clients count and whether
+         this client is enrolled. -->
+    <a class="svc" href="/vault">
+      <div class="k"><span class="dot ok"></span> vault
+        <svg class="ic arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></div>
+      <div class="v">unlocked &middot; 2 clients</div>
+      <div class="sub">this client enrolled</div>
+    </a>
   </section>
 
   <style>
@@ -972,7 +981,7 @@
     </div>
 
     <div class="cat">
-      <h4>the system band <span class="why">one card per service, quiet until it is not</span></h4>
+      <h4>the system band <span class="why">one card per service, quiet until it is not; the vault card is the fifth and its states are unlocked &middot; N clients (ready), locked &middot; N clients or unreadable (warn) and no vault (off)</span></h4>
       <section class="band">
         <div class="svc">
           <div class="k"><span class="dot ok"></span> gateway</div>
@@ -994,6 +1003,12 @@
           <div class="v">6 ready</div>
           <div class="sub">probed 3m ago</div>
         </div>
+        <a class="svc warn" href="/vault">
+          <div class="k"><span class="dot warn"></span> vault
+            <svg class="ic arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></div>
+          <div class="v">locked &middot; 2 clients</div>
+          <div class="sub">this client not enrolled</div>
+        </a>
       </section>
       <section class="band">
         <div class="svc warn">
@@ -1016,6 +1031,12 @@
           <div class="v">5 ready &middot; 1 at cap</div>
           <div class="sub">Zai resets in 41m</div>
         </div>
+        <a class="svc off" href="/vault">
+          <div class="k"><span class="dot off"></span> vault
+            <svg class="ic arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></div>
+          <div class="v">no vault</div>
+          <div class="sub">no [vault] configured</div>
+        </a>
       </section>
       <section class="band">
         <div class="svc bad">
@@ -1038,6 +1059,12 @@
           <div class="v">127.0.0.1:8790</div>
           <div class="sub">1 tab attached</div>
         </div>
+        <a class="svc warn" href="/vault">
+          <div class="k"><span class="dot warn"></span> vault
+            <svg class="ic arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></div>
+          <div class="v">unreadable</div>
+          <div class="sub">the enrolment list could not be read</div>
+        </a>
       </section>
     </div>
 

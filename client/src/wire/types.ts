@@ -53,34 +53,6 @@ export function settingsFrom(value: unknown): ClientSettings {
   };
 }
 
-/** The marks `[client] mark` accepts, from `forge_primitives::client::MARK_NAMES`. */
-export const MARK_NAMES = [
-  'panes',
-  'klin',
-  'lanes',
-  'f_slab',
-  'split',
-  'spine',
-  'grid',
-  'clamp',
-  'strike',
-  'nest',
-  'chamfer',
-  'tally',
-  'stencil_f',
-] as const;
-
-type MarkName = (typeof MARK_NAMES)[number];
-
-/** The mark drawn when no name is set. */
-export const DEFAULT_MARK: MarkName = 'panes';
-
-/** The palettes `[client] theme` accepts, from `forge_primitives::client::THEME_NAMES`. */
-export const THEME_NAMES = ['dark'] as const;
-
-/** The typeface sets `[client] font` accepts, from `forge_primitives::client::FONT_NAMES`. */
-export const FONT_NAMES = ['system'] as const;
-
 /** The port the server binds when `[server] port` is absent. */
 export const DEFAULT_SERVER_PORT = 8790;
 

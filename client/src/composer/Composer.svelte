@@ -11,7 +11,7 @@
   import { REFUSED_ANSWER } from '../handoff/ask';
   import Icon from '../components/Icon.svelte';
   import { ASK_MARKS } from './ask-mark';
-  import { slotOf, subjectKey } from '../protocol';
+  import { slotOf } from '../protocol';
   import { CONNECTION_DOWN } from '../refusals';
   import { variantOf } from '../session/apply';
   import { report } from '../socket';
@@ -33,13 +33,14 @@
   import LiveRow from './LiveRow.svelte';
   import TakeoverBar from './TakeoverBar.svelte';
   import { LIST_ID, offer, rowId, type Sources } from './autocomplete';
-  import { axesFor, deviceFor, rememberAxes, rememberDevice } from './dictation';
+  import { deviceFor } from './dictation';
   import { activeEditor, focusOf, type Where } from './editors';
   import {
     bindPushToTalk,
     Dictation,
-    OPEN_DRAWN_MS,
     openCapture,
+    openingTimer,
+    seatDictation,
     takeCounts,
     takePhase,
     takeSilenceLine,
@@ -65,7 +66,6 @@
     machineInForce,
     resumeSessionsFrom,
   } from './wire';
-  import { DEFAULT_AXES, type DictateAxes } from '../session/wire';
 
   /** How long a landed take's border holds its green beat, which the book states. */
   const BEAT_MS = 450;
@@ -235,25 +235,14 @@
   );
 
   /**
-   * The axes and input this seat dictates with, which this client holds.
-   *
-   * The greeting carries what `forge.toml` set; a seat's own edits live on its
-   * box, remembered on this machine, so a reload or a reconnect returns what
-   * the reader chose rather than the config's value.
+   * The axes and input this seat dictates with: the box's own edits, over what
+   * this machine stored. The greeting's values stand while the seat has none.
    */
-  const defaults = $derived(connection.settings()?.dictate ?? DEFAULT_AXES);
-  const seatAxes = $derived(box.axes ?? axesFor(boxKey(slot), defaults));
-  const seatDevice = $derived(box.device ?? deviceFor(boxKey(slot)));
-
-  function setAxes(next: DictateAxes): void {
-    box.axes = next;
-    rememberAxes(boxKey(slot), next);
-  }
-
-  function setDevice(next: string | null): void {
-    box.device = next;
-    rememberDevice(boxKey(slot), next);
-  }
+  const dictationSettings = seatDictation({
+    seat: () => boxKey(slot),
+    configured: () => connection.settings()?.dictate,
+    held: () => box,
+  });
 
   /**
    * The box the last take was attempted on, which is where a line about one
@@ -275,7 +264,7 @@
     seat: () => untrack(() => slot),
     surface: COMPOSER_SURFACE,
     shown: () => composer.take !== null,
-    options: () => untrack(() => seatAxes),
+    options: () => untrack(() => dictationSettings.axes),
     device: () => deviceFor(boxKey(untrack(() => slot))),
     capture: openCapture,
     onStart: () => {
@@ -335,8 +324,6 @@
   });
 
   const composer = $derived(composerState(record));
-  /** This seat's own key, which is what the pinned-row store is read under. */
-  const seatKey = $derived(subjectKey({ session: slot }));
   // A prompt only the shown seat's record may put up: answering the seat being
   // left's prompt through this composer would dispatch it as the seat moved to.
   const ask = $derived(owns ? pendingAsk(record) : null);
@@ -384,27 +371,14 @@
     // says "working" without claiming to hear anything, and without writing a
     // line into the composer - a line that came with the press moved the
     // composer under the reader's hands (the maintainer, in the #2159 look).
-    if (openingShown) return 'load';
+    if (opening.shown) return 'load';
     if (dictate.take !== null) return 'rec';
     if (composer.take !== null) return composer.take.phase === 'recording' ? 'rec' : 'tr';
     return beat ? 'done' : null;
   });
 
-  /** Whether the open has lasted long enough to draw on the band; the wait
-   *  itself is {@link OPEN_DRAWN_MS}, shared with the takeover bar's line. */
-  let openingShown = $state(false);
-  $effect(() => {
-    if (!dictate.opening) {
-      openingShown = false;
-      return;
-    }
-    const at = setTimeout(() => {
-      openingShown = true;
-    }, OPEN_DRAWN_MS);
-    return () => {
-      clearTimeout(at);
-    };
-  });
+  /** Whether the open has lasted long enough to draw on the band. */
+  const opening = openingTimer(() => dictate.opening);
 
   // The row's phase, read the way every box that draws a take row reads it.
   const rowPhase = $derived(takePhase(dictate, composer.take, slot));
@@ -639,6 +613,37 @@
   let terminalPromptSent: { id: string; text: string } | null = null;
 
   /**
+   * Send a prompt from this client's hand: a fresh prompt id, remembered
+   * beside its pending row so a parked reader's send carries the column to the
+   * foot and a send from the phone only counts in the badge, and the crossing
+   * the transport answers. `attachments` are the images pasted for the prompt,
+   * in the wire's own shape. The draft's press mints its own id (it keeps it
+   * for the echo row) and passes the dispatch id a refusal echoes back.
+   */
+  function promptUnder(
+    at: SessionSlot,
+    text: string,
+    attachments: { data: string; mime_type: string }[] = [],
+    uuid: string = mintPromptId(),
+    dispatchId?: number,
+  ): Promise<unknown> {
+    echoes.remember(boxKey(at), uuid);
+    return connection.dispatch(
+      {
+        prompt_under: {
+          key: at,
+          text,
+          attachments,
+          uuid,
+          source: 'you',
+          ...(dispatchId === undefined ? {} : { dispatch_id: dispatchId }),
+        },
+      },
+      at,
+    );
+  }
+
+  /**
    * Answer one terminal hand-off: the note goes as a prompt before the
    * ending, so the session reads it beside the answer. A failed dispatch
    * leaves the surface and ask up, the line above the note row, and the
@@ -662,12 +667,7 @@
         terminalPromptSent.id === id &&
         terminalPromptSent.text === trimmed;
       if (trimmed !== '' && !promptSent) {
-        const uuid = mintPromptId();
-        echoes.remember(boxKey(slot), uuid);
-        await connection.dispatch(
-          { prompt_under: { key: slot, text: trimmed, attachments: [], uuid, source: 'you' } },
-          slot,
-        );
+        await promptUnder(slot, trimmed);
         terminalPromptSent = { id, text: trimmed };
       }
       await connection.dispatch(
@@ -783,60 +783,77 @@
   });
 
   /**
-   * A held write leaving the core, read on the draft's own terms: the ending
-   * rides the update alone, and it is what tells a reader who did not answer
-   * it what happened.
+   * A held ask leaving the core, read on the box that drew it: `shown` names
+   * the field holding the id the box drew last, so a stand-down for one ask is
+   * never read as the next's. The ending rides the update alone - the record
+   * has already dropped the ask from `pending_asks` on the same frame - so
+   * nothing else draws it, and a seat nothing has drawn has no box whose loss
+   * needs saying.
    */
-  $effect(() => {
+  function onResolved(
+    update: string,
+    shown: (held: Box) => string | null,
+    handle: (held: Box, id: string, payload: Record<string, unknown>, at: SessionSlot) => void,
+  ): () => void {
     return connection.onMessage((message) => {
       if (message.kind !== 'update') return;
       const [name, payload] = variantOf(message.update);
-      if (name !== 'settings_write_resolved') return;
+      if (name !== update) return;
       const at = slotOf(message.update);
       if (at === null) return;
       const held = boxes.held(boxKey(at));
       if (held === undefined) return;
       const id = typeof payload['id'] === 'string' ? payload['id'] : null;
-      if (id === null || id !== held.shownWrite) return;
-      if (held.answered === id) return;
-      held.ended = settingsWriteEndingLine(payload['ending']);
+      if (id === null || id !== shown(held)) return;
+      handle(held, id, payload, at);
     });
-  });
+  }
+
+  /**
+   * A held write leaving the core, read on the draft's own terms: the ending
+   * rides the update alone, and it is what tells a reader who did not answer
+   * it what happened.
+   */
+  $effect(() =>
+    onResolved(
+      'settings_write_resolved',
+      (held) => held.shownWrite,
+      (held, id, payload) => {
+        if (held.answered === id) return;
+        held.ended = settingsWriteEndingLine(payload['ending']);
+      },
+    ),
+  );
 
   /**
    * A held vault call leaving the core, read on the same terms: the ending
    * rides the update alone, so a reader who did not answer it is told what
    * became of the card they were looking at.
    */
-  $effect(() => {
-    return connection.onMessage((message) => {
-      if (message.kind !== 'update') return;
-      const [name, payload] = variantOf(message.update);
-      if (name !== 'vault_ask_resolved') return;
-      const at = slotOf(message.update);
-      if (at === null) return;
-      const held = boxes.held(boxKey(at));
-      if (held === undefined) return;
-      const id = typeof payload['id'] === 'string' ? payload['id'] : null;
-      if (id === null || id !== held.shownVault) return;
-      // The reader's own answer: the sending line goes with the settled call,
-      // and the ending would only repeat the click - **except `abandoned`,
-      // which is not a repeat.** An abandoned ending says the answer did not
-      // land and nothing ran, which is exactly what the reader who pressed
-      // it needs told; every other ending only names what they chose.
-      // **An answer this box sent counts as the reader's even when its
-      // crossing was never confirmed**: a timed-out answer that lands later
-      // is not another view's.
-      const ending = payload['ending'];
-      const own = held.answered === id || held.attemptedVault === id;
-      if (held.attemptedVault === id) held.attemptedVault = null;
-      if (own && ending !== 'abandoned') {
-        held.ended = null;
-        return;
-      }
-      held.ended = vaultAskEndingLine(ending);
-    });
-  });
+  $effect(() =>
+    onResolved(
+      'vault_ask_resolved',
+      (held) => held.shownVault,
+      (held, id, payload) => {
+        // The reader's own answer: the sending line goes with the settled call,
+        // and the ending would only repeat the click - **except `abandoned`,
+        // which is not a repeat.** An abandoned ending says the answer did not
+        // land and nothing ran, which is exactly what the reader who pressed
+        // it needs told; every other ending only names what they chose.
+        // **An answer this box sent counts as the reader's even when its
+        // crossing was never confirmed**: a timed-out answer that lands later
+        // is not another view's.
+        const ending = payload['ending'];
+        const own = held.answered === id || held.attemptedVault === id;
+        if (held.attemptedVault === id) held.attemptedVault = null;
+        if (own && ending !== 'abandoned') {
+          held.ended = null;
+          return;
+        }
+        held.ended = vaultAskEndingLine(ending);
+      },
+    ),
+  );
 
   /**
    * **A connection that leaves `open` unmarks every vault answer.** The
@@ -869,28 +886,23 @@
    * on screen: a reader looking elsewhere still meets the line when they come
    * back, and a seat nothing has drawn has no dock whose loss needs saying.
    */
-  $effect(() => {
-    return connection.onMessage((message) => {
-      if (message.kind !== 'update') return;
-      const [name, payload] = variantOf(message.update);
-      if (name !== 'slack_draft_resolved') return;
-      const at = slotOf(message.update);
-      if (at === null) return;
-      const held = boxes.held(boxKey(at));
-      if (held === undefined) return;
-      const id = typeof payload['id'] === 'string' ? payload['id'] : null;
-      if (id === null || id !== held.shownDraft) return;
-      // The reader's own answer, taken or not: the refusal that follows says
-      // so when it is not, and the ending would only repeat the click. A
-      // send-back's sending line is not an ending, so it goes with the draft
-      // it was drawn for.
-      if (held.answered === id) {
-        held.ended = null;
-        return;
-      }
-      held.ended = draftEndingLine(payload['ending']);
-    });
-  });
+  $effect(() =>
+    onResolved(
+      'slack_draft_resolved',
+      (held) => held.shownDraft,
+      (held, id, payload) => {
+        // The reader's own answer, taken or not: the refusal that follows says
+        // so when it is not, and the ending would only repeat the click. A
+        // send-back's sending line is not an ending, so it goes with the draft
+        // it was drawn for.
+        if (held.answered === id) {
+          held.ended = null;
+          return;
+        }
+        held.ended = draftEndingLine(payload['ending']);
+      },
+    ),
+  );
 
   /** Whether the takeover was closed at the last run; the blur is on OPEN. */
   let surfaceWasClosed = true;
@@ -935,27 +947,22 @@
    * with the update that drops it, and the ENDING is what tells this reader
    * what became of a hand-off they did not answer.
    */
-  $effect(() => {
-    return connection.onMessage((message) => {
-      if (message.kind !== 'update') return;
-      const [name, payload] = variantOf(message.update);
-      if (name !== 'browser_hand_off_resolved') return;
-      const at = slotOf(message.update);
-      if (at === null) return;
-      const held = boxes.held(boxKey(at));
-      if (held === undefined) return;
-      const id = typeof payload['id'] === 'string' ? payload['id'] : null;
-      if (id === null || id !== held.shownHandOff) return;
-      // The reader's own answer: the ending would only repeat the click.
-      if (held.answered === id) return;
-      held.ended = handOffEndingLine(payload['answer']);
-      // **A takeover another view's answer leaves raised comes down here.**
-      // The local Done lowers its own; an answer from another view never
-      // touches this page. Through the store, so the page's phase follows
-      // the close instead of staying live over a closed surface.
-      void closeSurface(null, at);
-    });
-  });
+  $effect(() =>
+    onResolved(
+      'browser_hand_off_resolved',
+      (held) => held.shownHandOff,
+      (held, id, payload, at) => {
+        // The reader's own answer: the ending would only repeat the click.
+        if (held.answered === id) return;
+        held.ended = handOffEndingLine(payload['answer']);
+        // **A takeover another view's answer leaves raised comes down here.**
+        // The local Done lowers its own; an answer from another view never
+        // touches this page. Through the store, so the page's phase follows
+        // the close instead of staying live over a closed surface.
+        void closeSurface(null, at);
+      },
+    ),
+  );
 
   /**
    * The lists a draft is matched against, pulled when a list is opened rather
@@ -1622,10 +1629,6 @@
     // the queued row the core echoes back carries the same id - so this send,
     // its row and its frames are one thing by id, never by order or text.
     const uuid = mintPromptId();
-    // **Every surface that sends is this client's hand.** The id is remembered
-    // beside the pending row: a parked reader's own send carries the column to
-    // the foot, and a send from the phone must only count in the badge.
-    echoes.remember(atKey, uuid);
     // **The press's own number, which a refusal echoes back** (#1583): it is
     // what tells this send from another seat's when the reason arrives.
     const dispatch = echoes.mint();
@@ -1662,21 +1665,7 @@
     try {
       // A prompt is fire-and-forget: its outcome rides the subscription rather
       // than a reply.
-      crossing = connection.dispatch(
-        {
-          prompt_under: {
-            key: atSlot,
-            text,
-            // The images the draft carries ride the prompt they were pasted
-            // for, in the wire's own shape (`ImageAttachment`).
-            attachments: riding,
-            uuid,
-            source: 'you',
-            dispatch_id: dispatch,
-          },
-        },
-        atSlot,
-      );
+      crossing = promptUnder(atSlot, text, riding, uuid, dispatch);
     } catch {
       // A closed socket throws rather than answering: the pending row says so,
       // with the retry the reader came back for.
@@ -2110,11 +2099,6 @@
     dictate.act('cancel');
   }
 
-  /** Abandon a take without submitting it, which the dock's Escape does. */
-  function abandon(): void {
-    dropTake();
-  }
-
   /**
    * Remember which prompt this reader answered, while the core still lists it.
    *
@@ -2326,10 +2310,6 @@
     answeredFor = answered;
     barRefused = null;
     if (trimmed !== '') {
-      const uuid = mintPromptId();
-      // The takeover answer is a send this client made, so it carries the
-      // column to the foot like the composer's own press.
-      echoes.remember(atKey, uuid);
       // **The send owns the line until its crossing answers** (row
       // d182ae95): an ask that leaves meanwhile must not carry in-flight
       // words into the chat's draft. The ask's own id, so another send's
@@ -2342,10 +2322,7 @@
         // **No images here**: the bar's own field captures no paste and draws
         // no chips, so carrying the chat composer's would send images the
         // reader cannot see on the surface that sends them.
-        await connection.dispatch(
-          { prompt_under: { key: slot, text: trimmed, attachments: [], uuid, source: 'you' } },
-          slot,
-        );
+        await promptUnder(slot, trimmed);
       } catch (error) {
         // **Nothing left, so there is nothing to read.** Answering here would
         // tell the session to read a message that never went, and the park
@@ -2407,16 +2384,6 @@
     if (answeredFor === answered && (!sent || box.answered !== answered)) {
       answeredFor = null;
     }
-  }
-
-  /** Back to chat answers nothing: the hand-off stays parked for the next Open. */
-  function takeoverBack(): void {
-    void closeSurface();
-  }
-
-  /** The bar's arrows: the link moves the page through its own history. */
-  function takeoverNav(direction: 'back' | 'forward'): void {
-    void navigateBrowser(direction);
   }
 
   /**
@@ -2516,7 +2483,7 @@
       {wire}
       silent={silentLine}
       nav={surface.nav}
-      onabandon={abandon}
+      onabandon={dropTake}
       {dictate}
       onpress={() => {
         // **The bar's own mic is the composer's destination too.** A press
@@ -2526,7 +2493,7 @@
       {dictation}
       takeline={barRefused !== null ? { tone: 'bad', text: barRefused } : takeoverLine}
       sending={takeoverSending}
-      opening={openingShown}
+      opening={opening.shown}
       field={keepBarField}
       ondismiss={() => {
         // **Only a line that is there is dismissed.** Typing with no take
@@ -2537,8 +2504,8 @@
       }}
       ondone={answering ? (text: string) => void takeoverAnswerWithText('done', text) : null}
       onnotnow={answering ? (text: string) => void takeoverAnswerWithText('not_now', text) : null}
-      onback={takeoverBack}
-      onnav={takeoverNav}
+      onback={() => void closeSurface()}
+      onnav={(direction: 'back' | 'forward') => void navigateBrowser(direction)}
       onfeedback={barLineHolds
         ? (text: string) => void takeoverAnswerWithText('feedback', text)
         : null}
@@ -2691,7 +2658,7 @@
          take or a blocked line holds the slot below, so the context is never
          something the reader has to press for. -->
     <LiveRow
-      info={pinnedRow.of(seatKey)}
+      info={pinnedRow.of(boxKey(slot))}
       {slot}
       sessionless={refused !== null}
       ask={askChip}
@@ -2745,7 +2712,7 @@
               onanswer={remember}
               onanswerfailed={answerFailed}
               onattempt={attempting}
-              onabandon={abandon}
+              onabandon={dropTake}
               onsending={sendingBack}
               onmic={(from: 'dock' | 'feedback') => {
                 pressedFrom = from;
@@ -2793,14 +2760,14 @@
   {#if dictate.panel}
     <DictationPanel
       {connection}
-      axes={seatAxes}
-      {defaults}
+      axes={dictationSettings.axes}
+      defaults={dictationSettings.defaults}
       bind={composer.bind}
       mode={composer.mode}
-      device={seatDevice}
+      device={dictationSettings.device}
       anchor={inputBox}
-      onaxes={setAxes}
-      ondevice={setDevice}
+      onaxes={dictationSettings.setAxes}
+      ondevice={dictationSettings.setDevice}
       onclose={() => {
         dictate.panel = false;
         // The keyboard goes back where Escape puts it, so closing by the

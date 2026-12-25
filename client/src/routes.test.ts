@@ -60,6 +60,13 @@ describe('the URLs the server serves', () => {
     expect(parseRoute(hrefFor({ name: 'models' }))).toEqual({ name: 'models' });
   });
 
+  it('resolves the vault page, round-trips it and names its title', () => {
+    expect(parseRoute('/vault')).toEqual({ name: 'vault' });
+    expect(hrefFor({ name: 'vault' })).toBe('/vault');
+    expect(parseRoute(hrefFor({ name: 'vault' }))).toEqual({ name: 'vault' });
+    expect(titleFor({ name: 'vault' })).toBe('forge \u{b7} vault');
+  });
+
   it('resolves the share sheet and round-trips it', () => {
     expect(parseRoute('/share')).toEqual({ name: 'share' });
     expect(parseRoute(hrefFor({ name: 'share' }))).toEqual({ name: 'share' });
@@ -163,6 +170,9 @@ describe("the tab's title", () => {
     expect(titleFor({ name: 'connect' })).toBe('forge');
     expect(titleFor({ name: 'models' }), 'the models page names what it is').toBe(
       'forge \u{b7} models',
+    );
+    expect(titleFor({ name: 'vault' }), 'the vault page names what it is').toBe(
+      'forge \u{b7} vault',
     );
     expect(
       titleFor({
@@ -369,5 +379,6 @@ describe('the seat a route has on screen', () => {
     expect(shownSeat({ name: 'home' })).toBeNull();
     expect(shownSeat({ name: 'board', org: 'o', project: 'p' })).toBeNull();
     expect(shownSeat({ name: 'models' })).toBeNull();
+    expect(shownSeat({ name: 'vault' })).toBeNull();
   });
 });

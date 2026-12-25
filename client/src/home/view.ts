@@ -16,6 +16,9 @@
  */
 
 import { displayAddress } from '../connect/attempt';
+import { enrolmentIdIfMinted } from '../biometric/vault-enrolment';
+import { VAULT_PURPOSE } from '../biometric/vault';
+import { sameSlot } from '../protocol';
 import { hrefFor, hrefForSlot } from '../routes';
 import type { BoardWire } from '../wire/board';
 import type { ServiceReport } from '../wire/fleet';
@@ -428,17 +431,13 @@ export function orgOf(wire: HomeWire, project: string): string {
  * rides its own mark until the seat is shown, and an ASK is the state's own
  * name whether or not the CLI's lifecycle has caught up - the view this
  * client replaced drew its triangle from the prompt queue rather than from a
- * lifecycle it had to trust. None is computed here - `has_background_work`,
- * `unseen`, `failed_turn`, `died` and `pending` all cross on the snapshot.
+ * lifecycle it had to trust. The facts cross on the snapshot -
+ * `has_background_work`, `unseen`, `failed_turn`, `died` and `pending` - and
+ * this function ranks the promotions over the lifecycle, except a heal in
+ * progress (`Restarting`), which outranks them; `has_background_work` and
+ * `unseen` promote only on `Idle`.
  */
 export function stateOf(row: AgentRow, unseen: SessionSlot[]): RowState {
-  // **A heal in progress outranks the death it is healing.** The death stays
-  // on the row until the seat is shown, but a seat forge is actively bringing
-  // back draws as working: the mark says it is coming back and the line says
-  // which attempt, where a death's mark would send the reader to a failure
-  // nothing is waiting on them for. The trade is that the death's reason is
-  // not the row's line while an attempt is scheduled; it returns with the
-  // seat's failure if the heal gives up.
   // **A heal in progress outranks the death it is healing.** The death stays
   // on the row until the seat is shown, but a seat forge is actively bringing
   // back draws as working: the mark says it is coming back and the line says
@@ -465,11 +464,6 @@ export function stateOf(row: AgentRow, unseen: SessionSlot[]): RowState {
     return { kind: 'unseen' };
   }
   return { kind: 'lifecycle', lifecycle: row.lifecycle };
-}
-
-/** Two slots are the same seat; the session id is the occupant, not the address. */
-function sameSlot(a: SessionSlot, b: SessionSlot): boolean {
-  return a.org === b.org && a.project === b.project && a.label === b.label;
 }
 
 /**
@@ -814,6 +808,47 @@ function band(wire: HomeWire, address: string): BandCard[] {
             href: null,
           };
 
+  // The vault card: the state of the shared session, the clients the core
+  // holds and whether this client is one of them. The whole card opens the
+  // vault page, where the session, the enrolment and the revoke controls
+  // live; a list the home could not read says so rather than reading as none.
+  const vaultHref = hrefFor({ name: 'vault' });
+  const vault: BandCard = (() => {
+    if (wire.vault === null) {
+      return {
+        title: 'vault',
+        tone: 'off',
+        value: 'no vault',
+        detail: 'no [vault] configured',
+        href: vaultHref,
+      };
+    }
+    if (wire.biometric.outcome === 'failed') {
+      return {
+        title: 'vault',
+        tone: 'warn',
+        value: 'unreadable',
+        detail: 'the enrolment list could not be read',
+        href: vaultHref,
+      };
+    }
+    const count = wire.biometric.value.length;
+    const clients = count === 0 ? 'no clients' : `${count} client${count === 1 ? '' : 's'}`;
+    const state = wire.vault.locked ? 'locked' : 'unlocked';
+    const mine = wire.biometric.value.some(
+      (row) =>
+        row.id === enrolmentIdIfMinted() &&
+        row.purposes.some((purpose) => purpose.purpose === VAULT_PURPOSE),
+    );
+    return {
+      title: 'vault',
+      tone: wire.vault.locked ? 'warn' : 'ready',
+      value: `${state} \u{b7} ${clients}`,
+      detail: mine ? 'this client enrolled' : 'this client not enrolled',
+      href: vaultHref,
+    };
+  })();
+
   // The address is the client's own: it connected to this forge, so it is
   // the read of where this page is served from. Drawn as `host:port` rather
   // than the socket URL it is held as, which is what a reader recognises.
@@ -833,6 +868,7 @@ function band(wire: HomeWire, address: string): BandCard[] {
     },
     dictation,
     accounts,
+    vault,
   ];
 }
 

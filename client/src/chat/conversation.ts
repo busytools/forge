@@ -25,11 +25,18 @@ import { writable, type Readable } from 'svelte/store';
 
 import { abandonAsks, dropAsks, forgetAsks, forgetAsk, noteAsk, retireFor } from '../ask-ledger';
 import { JOURNAL_CAP, pushCapped, takeJournal, type EvictedCarry } from '../eviction-journal';
-import { MORE_TURNS, RELEASED_BEFORE_ANSWER, seatOfSubject, slotOf, subjectKey } from '../protocol';
+import {
+  MORE_TURNS,
+  RELEASED_BEFORE_ANSWER,
+  sameSlot,
+  seatOfSubject,
+  slotOf,
+  subjectKey,
+} from '../protocol';
 import type { ServerMessage, SessionUpdate } from '../protocol';
 import { cannotPaint } from '../paint';
 import { report } from '../report';
-import { inFlightOf, RECORD_BACKED } from '../session/apply';
+import { inFlightOf, isSystem, opensATurn, RECORD_BACKED, variantOf } from '../session/apply';
 import type { Connection } from '../socket';
 import type { SessionSlot } from '../wire/types';
 import { places } from './conversations';
@@ -1360,28 +1367,6 @@ function liveHookId(message: unknown): string | null {
 }
 
 /**
- * Whether a frame opens a turn of its own rather than joining the live one:
- * what a person said.
- *
- * **A user row is the ordinary opener**, matching the transcript fold
- * (`TurnScan::opens` answers false for every Assistant frame): an assistant
- * frame above a settled turn joins it, and a user frame above a running one
- * joins it too. `last === undefined` is the one arm beside it - a seat with no
- * turn at all opens one at the first frame that draws, pre-existing and
- * pinned by its own test. **And a frame the fold draws nothing out of is not
- * a row at all**, whichever branch it takes - a call's own result arrives in
- * a user frame and draws nothing on its own, which is what holds a call and
- * the frames that update it in one turn.
- *
- * The exception is {@link completesTask}: a background completion is a turn
- * the CLI ran, and its live carrier is a system frame rather than a user row.
- */
-function opensATurn(message: unknown): boolean {
-  const type = (message as { type?: unknown } | null)?.type;
-  return type === 'user';
-}
-
-/**
  * Whether a frame is the live carrier of a background completion.
  *
  * **One event, two carriers.** The CLI persists a completion as a user row
@@ -1460,11 +1445,6 @@ function isInterruptMarker(message: unknown): boolean {
     const held = block as { type?: unknown; text?: unknown } | null;
     return held?.type === 'text' && typeof held.text === 'string' && isInterruptText(held.text);
   });
-}
-
-/** Whether a frame is a `system` frame, which is a report about a turn rather than part of one. */
-function isSystem(message: unknown): boolean {
-  return (message as { type?: unknown } | null)?.type === 'system';
 }
 
 /** Every content block of a frame, when it carries any. */
@@ -1667,13 +1647,6 @@ function carriable(message: unknown): boolean {
   return !isForgeNotice(message) && !isForgeMinted(message);
 }
 
-/** The update's variant name, for the ones the chat acts on. */
-function variantOf(update: SessionUpdate): string | null {
-  if (typeof update === 'string') return update;
-  const [name] = Object.keys(update);
-  return name ?? null;
-}
-
 /**
  * Record-backed variants Chat still folds below the answered record's coverage.
  *
@@ -1817,9 +1790,11 @@ export class Chat {
   private readonly connection: Connection;
   private readonly slot: SessionSlot;
   /**
-   * Whether this conversation starts on a seat the held set evicted, so it
-   * owes exactly one newest-page read after seeding to catch up what arrived
-   * while nothing folded the seat's frames.
+   * Whether this conversation owes exactly one newest-page read after seeding
+   * to catch up what arrived while nothing folded the seat's frames: it starts
+   * on a seat the held set evicted, or it seeds from a seat store whose
+   * compacted tail is not replayed (a seat first opened after a non-Chat page
+   * compacted its store).
    *
    * Cleared once that read commits, or when a path hands the debt on to
    * `deferredAsk` or `missed`, so no later landing asks a second time.
@@ -2758,16 +2733,35 @@ export class Chat {
       this.askedBySeed();
       return;
     }
+    // **A compacted tail is complete for its two readers and is not a frame
+    // sequence for the chat.** `compact()` keeps only the newest chat edge
+    // that moves the in-flight state and the newest voice state, and resets
+    // `dropped` to 0 because `runningAt` and the voice control fold those two
+    // frames - but replaying the one chat frame left attaches a later turn's
+    // result to the seed's last turn (the handoff brief): a full tail carries
+    // the frames that open its later turns, so its result frame closes its own
+    // turn, while the compacted edge has no opening frame and can only attach
+    // to the brief. `takePage` then matches the brief to the page row carrying
+    // that frame and draws it last, merged. So a compacted tail is not
+    // replayed, and this seed owes the newest-page read instead - setting
+    // `evictedReturn` is what makes `takePage`'s closing `evictedReturnRead`
+    // send that read, and a hidden seed defers it to `showing()`. The read is
+    // owed on every fresh Chat seeded from a compacted store, not only an
+    // evicted return: a non-Chat page (Board, Review, Files, Document, Share,
+    // Terminal) can open a seat's store and compact it on leaving before the
+    // seat's first Chat mounts.
+    const compacted = store.compacted();
+    if (compacted) this.evictedReturn = true;
     // The store's record is the seat's own answer, so its page may steer the
     // walk even with no ask in flight (see takePage's `asked`).
     this.takePage(rows, cursor, 'newest', true, 'seed', named);
-    // **A tail the store dropped the head of is not replayed**, the rule
-    // `runningAt` reads too: the frames left are not the whole story, and only
-    // a page is. The frames the page already carries are dropped by the same
-    // identity every other replay is.
-    if (store.dropped() === 0) {
+    // **A full tail replays; a tail the store dropped the head of does not**,
+    // the rule `runningAt` reads too: the frames left are not the whole story,
+    // and only a page is. The frames the page already carries are dropped by
+    // the same identity every other replay is.
+    if (store.dropped() === 0 && !compacted) {
       for (const update of store.updates()) {
-        if (variantOf(update) !== 'chat_appended') continue;
+        if (variantOf(update)[0] !== 'chat_appended') continue;
         // **Not the reader's own send**: these were written before this column
         // existed, so they must not carry the reader to the foot.
         this.takeUpdate(update, true);
@@ -4285,7 +4279,7 @@ export class Chat {
         const seq = ours && typeof message.seq === 'number' ? message.seq : null;
         const span = typeof message.span === 'number' && message.span > 0 ? message.span : 1;
         if (seq !== null) {
-          const variant = variantOf(message.update);
+          const [variant] = variantOf(message.update);
           if (variant === 'connected' || variant === 'session_replaced') {
             // **A numbered seal restarts the seat's count at 1.** Its own
             // number closes the old run and is not folded into the new one.
@@ -4353,7 +4347,7 @@ export class Chat {
           // for the seat store, but Chat draws it into client-only state no
           // snapshot page restores.
           if (frameSeq !== null && this.recordSeq !== null && frameSeq <= this.recordSeq) {
-            const variant = variantOf(frame.update);
+            const [variant] = variantOf(frame.update);
             if (variant === null || (RECORD_BACKED.has(variant) && !CHAT_FROM_FRAME.has(variant))) {
               this.noteFoldedFrame(frameSeq, frameSeq + frameSpan - 1);
               continue;
@@ -6153,14 +6147,6 @@ export class Chat {
     // the column's count: it bumps `dropped` to reset the whole debt and
     // advances `settledAsks` once when a column ask was still held.
     if (held) this.forgot();
-    // **And the empty-page beat goes with it.** The backoff belonged to the
-    // walk over the occupant that left, and the new one decides its own pacing
-    // from its own first page. Defensive rather than load-bearing today: every
-    // landing re-stamps `emptyAt`, and `older()` cannot run before one,
-    // because the swap leaves `loaded` false - so no test can tell this line
-    // from its absence, and it stays for the path that would.
-    this.emptyAt = 0;
-    this.emptyBeats = 0;
     // **A swap asks no page of its own.** A numbered `session_replaced`
     // arrives on the subscription the client already holds and the server
     // pushes the new occupant's full record on it; that record's conversation
@@ -6207,7 +6193,7 @@ export class Chat {
     // it draws here.
     const at = slotOf(update);
     if (at !== null && !sameSlot(at, this.slot)) return;
-    const variant = variantOf(update);
+    const [variant] = variantOf(update);
     if (variant === 'prompt_queued') {
       const uuid = textIn(update, 'prompt_queued', 'uuid');
       const words = textIn(update, 'prompt_queued', 'text');
@@ -7295,10 +7281,4 @@ function pageTurns(rows: unknown): PageTurn[] {
     out.push({ key: typeof key === 'string' ? key : null, messages });
   }
   return out;
-}
-
-/** Whether an update or a page belongs to one seat. */
-function sameSlot(one: SessionSlot | null, other: SessionSlot): boolean {
-  if (one === null) return false;
-  return one.org === other.org && one.project === other.project && one.label === other.label;
 }

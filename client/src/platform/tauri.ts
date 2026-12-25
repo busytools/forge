@@ -11,27 +11,26 @@ import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { writeText as writeClipboard } from '@tauri-apps/plugin-clipboard-manager';
 
 import { reasonOf } from '../biometric/reason';
+import { deviceName } from '../biometric/name';
 import { browserChordEventOf } from '../browser/chords';
 import { routeFrom } from '../notify/format';
 import { report } from '../report';
 import { seqOf, shareOf } from '../share/wire';
 import {
-  holdShellMic,
-  micDevices as shellMicDevices,
-  micSilence as shellMicSilence,
-  onShellMicAwake,
-  openShellMic,
-  setShellMicHidden,
+  holdShellMic as holdMic,
+  micDevices,
+  micSilence,
+  onShellMicAwake as onMicAwake,
+  openShellMic as openMic,
+  setShellMicHidden as hiddenMic,
 } from './mic-tauri';
+import { listenUntilClosed } from './listen';
 import type { Availability, Release } from '../biometric/index';
-import type { MicDevice, MicSilence } from '../composer/mic';
-import type { MicSource } from '../composer/take';
 import type { AskNotice, WaitNotice } from '../notify';
 import type { PerfRecord } from '../perf';
 import type { BrowserDownloadWire, BrowserFileWire } from '../protocol';
 import type { Route } from '../routes';
 import type { Shared } from '../share/pending';
-import type { SessionSlot } from '../wire/types';
 import type { Platform } from './index';
 
 /** How long the readiness announcement waits for the intake, at most. */
@@ -211,23 +210,16 @@ export const tauriPlatform: Platform = {
   },
 
   onBrowserChord(cb): () => void {
-    let closed = false;
-    let stop: UnlistenFn | null = null;
-    void listen<unknown>('client://browser-chord', (event) => {
-      const chord = browserChordEventOf(event.payload);
-      if (chord !== null) cb(chord);
-    })
-      .then((off) => {
-        if (closed) off();
-        else stop = off;
-      })
-      .catch((why: unknown) => {
+    return listenUntilClosed(
+      'client://browser-chord',
+      (event) => {
+        const chord = browserChordEventOf(event.payload);
+        if (chord !== null) cb(chord);
+      },
+      (why: unknown) => {
         report('the browser chord listener could not be installed', why);
-      });
-    return () => {
-      closed = true;
-      stop?.();
-    };
+      },
+    );
   },
 
   setBrowserKeyboard(active: boolean): Promise<void> {
@@ -251,29 +243,12 @@ export const tauriPlatform: Platform = {
     return browserChordsInstalled;
   },
 
-  micDevices(): Promise<MicDevice[]> {
-    return shellMicDevices();
-  },
-
-  micSilence(): Promise<MicSilence | null> {
-    return shellMicSilence();
-  },
-
-  openMic(device: string | null, seat: SessionSlot): Promise<MicSource> {
-    return openShellMic(device, seat);
-  },
-
-  holdMic(device: string | null, hidden: boolean): Promise<MicDevice | null> {
-    return holdShellMic(device, hidden);
-  },
-
-  hiddenMic(hidden: boolean): void {
-    setShellMicHidden(hidden);
-  },
-
-  onMicAwake(cb: () => void): () => void {
-    return onShellMicAwake(cb);
-  },
+  micDevices,
+  micSilence,
+  openMic,
+  holdMic,
+  hiddenMic,
+  onMicAwake,
 
   async copyText(text: string): Promise<void> {
     try {
@@ -284,22 +259,13 @@ export const tauriPlatform: Platform = {
   },
 
   onForeground(cb: () => void): () => void {
-    let closed = false;
-    let stop: UnlistenFn | null = null;
-    void listen('client://foreground', () => {
-      cb();
-    })
-      .then((off) => {
-        if (closed) off();
-        else stop = off;
-      })
-      .catch((why: unknown) => {
+    return listenUntilClosed(
+      'client://foreground',
+      () => cb(),
+      (why: unknown) => {
         report('the foreground listener could not be installed', why);
-      });
-    return () => {
-      closed = true;
-      stop?.();
-    };
+      },
+    );
   },
 
   async biometricAvailability(): Promise<Availability> {
@@ -322,6 +288,14 @@ export const tauriPlatform: Platform = {
 
   async biometricRemove(purpose: string): Promise<void> {
     await invoke<void>('biometric_remove', { purpose });
+  },
+
+  async biometricStore(purpose: string, blob: string): Promise<void> {
+    await invoke<void>('biometric_store', { purpose, blob });
+  },
+
+  biometricDeviceName(enrolment: string): string {
+    return deviceName(enrolment, true);
   },
 
   async shareTake(): Promise<Shared | null> {
@@ -357,28 +331,24 @@ export const tauriPlatform: Platform = {
 
   async shareReady(): Promise<void> {
     if (shareListening !== null && !(await shareListening)) return;
-    try {
-      const announced = invoke('client_share_ready').catch((why: unknown) => {
-        console.warn('the share intake was not told the page is listening', why);
-      });
-      // **A hung intake must not hold the launch.** The announcement is a
-      // two-line plugin command; if it has not answered in two seconds the
-      // page launches anyway and every warm share waits in the intake's
-      // buffer for the next ask, which is the safe side of a missing
-      // announcement. **A late failure is still said**: the race below has
-      // already settled by then, so the warning rides the promise rather
-      // than the await.
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const capped = new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, READY_CAP_MS);
-      });
-      try {
-        await Promise.race([announced, capped]);
-      } finally {
-        if (timer !== undefined) clearTimeout(timer);
-      }
-    } catch (why) {
+    const announced = invoke('client_share_ready').catch((why: unknown) => {
       console.warn('the share intake was not told the page is listening', why);
+    });
+    // **A hung intake must not hold the launch.** The announcement is a
+    // two-line plugin command; if it has not answered in two seconds the
+    // page launches anyway and every warm share waits in the intake's
+    // buffer for the next ask, which is the safe side of a missing
+    // announcement. **A late failure is still said**: the race below has
+    // already settled by then, so the warning rides the promise rather
+    // than the await.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const capped = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, READY_CAP_MS);
+    });
+    try {
+      await Promise.race([announced, capped]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
   },
 
@@ -387,12 +357,11 @@ export const tauriPlatform: Platform = {
     offset: number,
     length: number,
   ): Promise<{ data: string; size: number }> {
-    const body = await invoke<{ data: string; size: number }>('client_share_read', {
+    return await invoke<{ data: string; size: number }>('client_share_read', {
       path,
       offset,
       length,
     });
-    return { data: body.data, size: body.size };
   },
 
   async checkUpdate(): Promise<string | null> {

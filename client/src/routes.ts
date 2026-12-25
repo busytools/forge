@@ -4,7 +4,7 @@
  * stays addressable and a deep link works in a browser and a shell alike.
  *
  * The app adds more than the connect screen: `/connect` (point it at any
- * forge), `/models`, `/board/{org}/{project}`, a seat's
+ * forge), `/models`, `/vault`, `/board/{org}/{project}`, a seat's
  * `review/` and `files/` sub-paths, and one document's own path.
  */
 
@@ -35,6 +35,8 @@ export type Route =
     }
   /** The models page: the three models forge runs and their live state. */
   | { name: 'models' }
+  /** The vault page: this client and the enrolled devices. */
+  | { name: 'vault' }
   /**
    * One project's board: its rows, the waiting-on-you pair, and the
    * takeover the tasks row above the composer opens. One project only -
@@ -95,6 +97,7 @@ export function parseRoute(path: string): Route {
   if (segments.length === 0) return { name: 'home' };
   if (segments.length === 1 && segments[0] === 'connect') return { name: 'connect' };
   if (segments.length === 1 && segments[0] === 'models') return { name: 'models' };
+  if (segments.length === 1 && segments[0] === 'vault') return { name: 'vault' };
   if (segments.length === 1 && segments[0] === 'share') return { name: 'share' };
   if (segments.length === 1 && segments[0] === 'fixture') return { name: 'fixture' };
   if (segments.length === 3 && segments[0] === 'board') {
@@ -146,6 +149,8 @@ export function hrefFor(route: Route): string {
       return '/connect';
     case 'models':
       return '/models';
+    case 'vault':
+      return '/vault';
     case 'share':
       return '/share';
     case 'fixture':
@@ -189,6 +194,7 @@ export function hrefForSlot(slot: SessionSlot): string {
  */
 export function titleFor(route: Route): string {
   if (route.name === 'models') return 'forge \u{b7} models';
+  if (route.name === 'vault') return 'forge \u{b7} vault';
   if (route.name === 'share') return 'forge \u{b7} share';
   if (route.name === 'board') return `forge \u{b7} ${route.project}`;
   if (route.name === 'review') {

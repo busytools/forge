@@ -864,9 +864,12 @@ fn start_subsystems(workspace: &Arc<Workspace>) {
     // the deadline; `expire` cancels the row) but is
     // never treated as past-period; a snoozed look is not named in the drive's
     // nudge and no thread is nudged for it while its snooze holds,
-    // and a live thread holding an unparked, unsnoozed look or an
-    // unparked orchestrator answer wait is nudged to message its orchestrator
-    // once that orchestrator's session is running. A
+    // and a live thread holding an unparked, unsnoozed look is nudged to show
+    // the proof in the chat as screenshots or measured evidence (not a hand-off)
+    // and put the look to the user directly once that orchestrator's session is
+    // running, while a
+    // live thread holding an unparked orchestrator answer wait is nudged to
+    // message its orchestrator once that orchestrator's session is running. A
     // live thread holding a user ask whose
     // direct ask is initiated, or whose acknowledgement the drive names as
     // forgotten, is nudged to ask the user directly and record the answer

@@ -464,15 +464,17 @@ describe('the home page as it draws', () => {
   });
 
   /**
-   * **The band has four cards and no settings door.** The settings page is
+   * **The band has five cards and no settings door.** The settings page is
    * gone; a card left behind would draw a dead link, and the count is what
    * catches one added or dropped without the page behind it. The extensions
-   * card went with its page, so neither its href nor its title draws.
+   * card went with its page, so neither its href nor its title draws. The
+   * vault card is the fifth, and its whole card opens the vault page.
    */
-  it('draws four band cards and no settings door', () => {
+  it('draws five band cards and no settings door', () => {
     const body = draw();
 
-    expect(body.match(/class="svc/g), 'the band cards').toHaveLength(4);
+    expect(body.match(/class="svc/g), 'the band cards').toHaveLength(5);
+    expect(body, 'the vault card opens the vault page').toContain('href="/vault"');
     expect(body, 'no settings card').not.toContain('href="/settings"');
     expect(body, 'no extensions card door').not.toContain('href="/extensions"');
     expect(body, 'no extensions card title').not.toMatch(/>extensions\b/);

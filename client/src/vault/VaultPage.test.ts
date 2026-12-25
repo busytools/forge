@@ -1,0 +1,1234 @@
+// @vitest-environment jsdom
+/**
+ * The vault page as it draws and acts: the loading and no-vault states, the
+ * session and this-client rows in every gate state, the clients card and the
+ * forms, driven over a fake Platform and a connection a test answers.
+ */
+import { webcrypto } from 'node:crypto';
+
+import { flushSync, mount, tick, unmount } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { sealVaultMaterial, type VaultMaterial } from '../biometric/vault';
+import { homeWire } from '../dev/fixture.data';
+import { setPlatform, type Platform } from '../platform';
+import { fakePlatform, type FakePlatform } from '../platform/testing';
+import type { Connection } from '../socket';
+import type { BiometricEnrolment, HomeWire } from '../wire/home';
+import VaultLive from './testing/VaultLive.svelte';
+import VaultPage from './VaultPage.svelte';
+
+const forget = vi.hoisted(() => ({ material: vi.fn(), rotation: vi.fn() }));
+vi.mock('../biometric/vault-enrolment', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../biometric/vault-enrolment')>();
+  return {
+    ...actual,
+    forgetVaultMaterial: () => {
+      forget.material();
+      actual.forgetVaultMaterial();
+    },
+    forgetVaultRotation: () => {
+      forget.rotation();
+      actual.forgetVaultRotation();
+    },
+  };
+});
+
+const LOCAL_ID = '11111111-2222-4333-8444-555555555555';
+const ENROLMENT_KEY = 'forge.biometric.device';
+const MATERIAL: VaultMaterial = { refresh_token: 'refresh-1', user_key: 'user-key-1' };
+
+let app: Record<string, unknown> | null = null;
+let host: HTMLElement | null = null;
+
+beforeEach(() => {
+  vi.stubGlobal('crypto', webcrypto);
+  globalThis.localStorage.clear();
+  forget.material.mockReset();
+  forget.rotation.mockReset();
+});
+
+afterEach(() => {
+  if (app !== null) void unmount(app);
+  app = null;
+  host?.remove();
+  host = null;
+  document.body.innerHTML = '';
+  setPlatform(null);
+  globalThis.localStorage.clear();
+  vi.unstubAllGlobals();
+});
+
+function stamp(secondsAgo: number): { secs_since_epoch: number; nanos_since_epoch: number } {
+  return { secs_since_epoch: Math.floor(Date.now() / 1000) - secondsAgo, nanos_since_epoch: 0 };
+}
+
+function enrolment(
+  id: string,
+  device: string,
+  purposes: { purpose: string; usedSecs?: number | null }[],
+): BiometricEnrolment {
+  return {
+    id,
+    device,
+    created_at: stamp(7_200),
+    purposes: purposes.map((entry) => ({
+      purpose: entry.purpose,
+      created_at: stamp(7_200),
+      last_used_at:
+        entry.usedSecs === undefined || entry.usedSecs === null ? null : stamp(entry.usedSecs),
+    })),
+  };
+}
+
+function wireWith(
+  vault: { locked: boolean; idle_minutes: number | null } | null,
+  enrolments: BiometricEnrolment[] = [],
+): HomeWire {
+  return { ...homeWire, vault, biometric: { outcome: 'read', value: enrolments } };
+}
+
+const LOCKED = { locked: true, idle_minutes: 15 };
+const UNLOCKED = { locked: false, idle_minutes: 15 };
+
+interface OpenOptions {
+  wire?: HomeWire | null;
+  answers?: (command: unknown) => unknown;
+  dispatch?: (command: unknown) => Promise<unknown>;
+  platform?: Partial<Platform>;
+}
+
+interface Opened {
+  host: HTMLElement;
+  dispatched: unknown[];
+  platform: FakePlatform;
+  connection: Connection;
+}
+
+interface LiveOpened extends Opened {
+  setWire: (wire: HomeWire) => void;
+}
+
+function platformWith(overrides: Partial<Platform> = {}): FakePlatform {
+  const fake = fakePlatform({
+    biometricAvailability: () => Promise.resolve({ available: true, biometric: true }),
+    biometricStore: () => Promise.resolve(),
+    biometricRelease: () => Promise.resolve({ outcome: 'not_enrolled' }),
+    biometricRemove: () => Promise.resolve(),
+    biometricDeviceName: (id: string) => `Chrome on macOS (${id.slice(0, 8)})`,
+    ...overrides,
+  });
+  setPlatform(fake);
+  return fake;
+}
+
+function open(options: OpenOptions = {}): Opened {
+  const dispatched: unknown[] = [];
+  const fake = platformWith(options.platform);
+  const connection = {
+    dispatch: (command: unknown) => {
+      dispatched.push(command);
+      if (options.dispatch !== undefined) return options.dispatch(command);
+      return Promise.resolve(options.answers?.(command) ?? null);
+    },
+    claimVaultEnrolment: () => {},
+  } as unknown as Connection;
+  host = document.createElement('div');
+  document.body.append(host);
+  const wire = options.wire === undefined ? wireWith(UNLOCKED) : options.wire;
+  app = mount(VaultPage, { target: host, props: { connection, wire, mark: null } });
+  flushSync();
+  return { host, dispatched, platform: fake, connection };
+}
+
+/** Open the vault page through the harness whose home wire the test can move. */
+function openLive(initial: HomeWire, options: Omit<OpenOptions, 'wire'> = {}): LiveOpened {
+  const dispatched: unknown[] = [];
+  const fake = platformWith(options.platform);
+  const connection = {
+    dispatch: (command: unknown) => {
+      dispatched.push(command);
+      if (options.dispatch !== undefined) return options.dispatch(command);
+      return Promise.resolve(options.answers?.(command) ?? null);
+    },
+    claimVaultEnrolment: () => {},
+  } as unknown as Connection;
+  host = document.createElement('div');
+  document.body.append(host);
+  app = mount(VaultLive, { target: host, props: { connection, initial, mark: null } });
+  flushSync();
+  const live = app as unknown as { setWire: (next: HomeWire) => void };
+  return {
+    host,
+    dispatched,
+    platform: fake,
+    connection,
+    setWire: (next) => live.setWire(next),
+  };
+}
+
+function text(scope: HTMLElement): string {
+  return (scope.textContent ?? '').replace(/\s+/g, ' ').trim();
+}
+
+function button(scope: HTMLElement, label: string): HTMLButtonElement | null {
+  return (
+    [...scope.querySelectorAll<HTMLButtonElement>('button')].find(
+      (candidate) => (candidate.textContent ?? '').replace(/\s+/g, ' ').trim() === label,
+    ) ?? null
+  );
+}
+
+function field(scope: HTMLElement, id: string): HTMLInputElement {
+  const found = scope.querySelector<HTMLInputElement>(`#${id}`);
+  if (found === null) throw new Error(`the page drew no field #${id}`);
+  return found;
+}
+
+function typeInto(input: HTMLInputElement, value: string): void {
+  input.value = value;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  flushSync();
+}
+
+async function settled(): Promise<void> {
+  for (let turn = 0; turn < 8; turn += 1) await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  for (let turn = 0; turn < 8; turn += 1) await Promise.resolve();
+  flushSync();
+}
+
+async function until(what: () => boolean, why: string): Promise<void> {
+  const deadline = Date.now() + 4_000;
+  for (;;) {
+    if (what()) return;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${why}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+function commandName(command: unknown): string | null {
+  if (typeof command === 'string') return command;
+  if (command === null || typeof command !== 'object') return null;
+  return Object.keys(command)[0] ?? null;
+}
+
+function errorNamed(name: string, message: string): Error {
+  const error = new Error(message);
+  error.name = name;
+  return error;
+}
+
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((yes) => {
+    resolve = yes;
+  });
+  return { promise, resolve };
+}
+
+describe('the page shell', () => {
+  it('draws the header, the session row and this client row, and the back link home', async () => {
+    const { host } = open();
+    await settled();
+
+    expect(host.querySelector('main.wrap.vault-page')).not.toBeNull();
+    expect(host.querySelector('h1')?.textContent).toBe('vault');
+    const header = text(host.querySelector('header.top.pagetop') ?? host);
+    expect(header).toContain('the shared session and the clients enrolled against it');
+    expect(header).toContain('this client \u{b7} clients');
+    const back = host.querySelector<HTMLAnchorElement>('a.back');
+    expect(back?.getAttribute('href')).toBe('/');
+    expect(back?.textContent).toContain('home');
+
+    const session = host.querySelector<HTMLElement>('.rowcard');
+    expect(text(session ?? host)).toContain('session');
+    expect(text(session ?? host)).toContain('unlocked');
+    expect(text(session ?? host)).toContain('locks after 15 minutes without use');
+    expect(button(host, 'lock')).not.toBeNull();
+    expect(text(host)).toContain('this client');
+    expect(text(host)).toContain('not enrolled');
+    expect(text(host)).toContain('no key for the vault is held on this device yet');
+  });
+
+  it('draws the loading line while the home wire has not arrived', () => {
+    const { host } = open({ wire: null });
+    expect(text(host)).toContain('Reading the vault...');
+    expect(host.querySelector('header.top.pagetop')).toBeNull();
+    expect(host.querySelector('.block')).toBeNull();
+    expect(host.querySelector('main.vault-page')).not.toBeNull();
+  });
+
+  it('draws the no-vault sentence in place of the blocks', () => {
+    const { host } = open({ wire: wireWith(null) });
+    expect(text(host)).toContain(
+      'No [vault] is configured, so there is no session to enrol against.',
+    );
+    expect(host.querySelector('header.top.pagetop')).not.toBeNull();
+    expect(host.querySelector('.block')).toBeNull();
+    expect(host.querySelector('.clients-card')).toBeNull();
+  });
+});
+
+describe('the session row and lock action', () => {
+  it('draws the locked session with the gesture-or-password line and no lock action', async () => {
+    const { host } = open({ wire: wireWith(LOCKED) });
+    await settled();
+
+    const session = host.querySelector<HTMLElement>('.rowcard');
+    expect(text(session ?? host)).toContain('locked');
+    expect(text(session ?? host)).toContain(
+      'the next vault call asks for a device gesture or the Vaultwarden password',
+    );
+    expect(button(host, 'lock')).toBeNull();
+  });
+
+  it('sends vault_lock when the session lock is pressed', async () => {
+    const { host, dispatched } = open({ wire: wireWith(UNLOCKED) });
+    await settled();
+
+    button(host, 'lock')?.click();
+    await settled();
+
+    expect(dispatched).toEqual(['vault_lock']);
+  });
+});
+
+describe("this client's row", () => {
+  it('starts checking this client before the gate read resolves', async () => {
+    const pending = deferred<{ available: boolean; biometric: boolean }>();
+    const { host } = open({
+      platform: { biometricAvailability: () => pending.promise },
+    });
+
+    expect(text(host)).toContain('checking this client');
+
+    pending.resolve({ available: true, biometric: true });
+    await settled();
+    expect(text(host)).toContain('not enrolled');
+    expect(text(host)).not.toContain('checking this client');
+  });
+
+  it('draws an enrolled client with the gesture line and its device name', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const { host, platform } = open({
+      wire: wireWith(UNLOCKED, [
+        enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
+      ]),
+    });
+    await settled();
+
+    const row = [...host.querySelectorAll<HTMLElement>('.rowcard')][1];
+    expect(text(row ?? host)).toContain('enrolled');
+    expect(text(row ?? host)).toContain('the gesture unlocks the vault here');
+    expect(text(row ?? host)).toContain('Chrome on macOS (3f2a9c1b)');
+    expect(button(host, 'unlock'), 'an open vault has no unlock press').toBeNull();
+    expect(button(host, 'enrol this client')).toBeNull();
+    expect(
+      platform.calls.some((call) => call.method === 'biometricAvailability'),
+      'the gate was read on mount',
+    ).toBe(true);
+  });
+
+  it('offers unlock only while an enrolled client faces a locked vault', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const { host } = open({
+      wire: wireWith(LOCKED, [enrolment(LOCAL_ID, 'macOS app (7d1e4f20)', [{ purpose: 'vault' }])]),
+    });
+    await settled();
+
+    expect(button(host, 'unlock')).not.toBeNull();
+    expect(text(host)).toContain('macOS app (7d1e4f20)');
+  });
+
+  it('names the fallback device name and never claims a missing row when the list read failed', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const { host } = open({
+      wire: {
+        ...wireWith(UNLOCKED),
+        biometric: { outcome: 'failed', value: 'the table is down' },
+      },
+      platform: { biometricDeviceName: () => 'this device (11111111)' },
+    });
+    await settled();
+
+    expect(text(host)).toContain('enrolled');
+    expect(text(host)).toContain('this device (11111111)');
+    expect(text(host), 'a failed read never claims the server row is gone').not.toContain(
+      'the server has no row',
+    );
+  });
+
+  it('reads an enrolled client whose server row is gone, and offers enrol again', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const { host } = open({ wire: wireWith(LOCKED, []) });
+    await settled();
+
+    expect(text(host)).toContain('enrolled here');
+    expect(text(host)).toContain('the server has no row - enrol again');
+    const again = button(host, 'enrol again');
+    expect(again).not.toBeNull();
+    again?.click();
+    flushSync();
+    expect(text(host)).toContain('unlock to enrol this client');
+  });
+
+  it('draws the unavailable state and keeps the password unlock while locked', async () => {
+    const { host } = open({
+      wire: wireWith(LOCKED),
+      platform: {
+        biometricAvailability: () =>
+          Promise.resolve({
+            available: false,
+            biometric: false,
+            reason: 'no biometric is enrolled on this device',
+          }),
+      },
+    });
+    await settled();
+
+    expect(text(host)).toContain('unavailable');
+    expect(text(host)).toContain(
+      "cannot use this device's gesture: no biometric is enrolled on this device",
+    );
+    expect(button(host, 'enrol this client')).toBeNull();
+    expect(button(host, 'unlock')).not.toBeNull();
+  });
+
+  it('draws the enrolling state with its action disabled while the press runs', async () => {
+    const pending = deferred<void>();
+    const { host } = open({
+      platform: { biometricStore: () => pending.promise },
+    });
+    await settled();
+
+    button(host, 'enrol this client')?.click();
+    flushSync();
+
+    expect(text(host)).toContain('enrolling');
+    expect(text(host)).toContain('enrolling this client');
+    const action = button(host, 'enrol this client');
+    expect(action?.disabled, 'the enrol action is disabled in flight').toBe(true);
+
+    pending.resolve();
+    await settled();
+  });
+
+  it('draws a failed enrolment in the bad tone with the retry press', async () => {
+    const { host } = open({
+      platform: {
+        biometricStore: () => Promise.reject(new Error('the keychain refused the item')),
+      },
+    });
+    await settled();
+
+    button(host, 'enrol this client')?.click();
+    await until(() => text(host).includes('the enrolment did not land'), 'the failed state');
+
+    expect(text(host)).toContain('not enrolled');
+    expect(text(host)).toContain('the enrolment did not land: the keychain refused the item');
+    expect(host.querySelector('.rmeta.bad')).not.toBeNull();
+    expect(button(host, 'enrol again')).not.toBeNull();
+  });
+});
+
+describe('the clients block', () => {
+  it('draws the empty list as the dashed box and keeps the count at zero', async () => {
+    const { host } = open({ wire: wireWith(UNLOCKED, []) });
+    await settled();
+
+    expect(host.querySelector('.hd4 .ct')?.textContent).toBe('0');
+    const empty = host.querySelector<HTMLElement>('.empty');
+    expect(empty).not.toBeNull();
+    expect(empty?.querySelector('.emark svg')).not.toBeNull();
+    expect(text(empty ?? host)).toContain('No client has enrolled');
+    expect(text(empty ?? host)).toContain(
+      "Enrol this client while the vault is unlocked; later starts can unlock the vault with this device's gesture instead of the password.",
+    );
+    expect(host.querySelector('.clients-card')).toBeNull();
+  });
+
+  it('draws an unreadable list in the bad tone, hides the count and drops the row-gone claim', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const { host } = open({
+      wire: {
+        ...wireWith(UNLOCKED),
+        biometric: { outcome: 'failed', value: 'the table is down' },
+      },
+    });
+    await settled();
+
+    expect(text(host)).toContain('The enrolment list could not be read: the table is down');
+    expect(host.querySelector('.refusal')).not.toBeNull();
+    expect(host.querySelector('.hd4 .ct'), 'the count is omitted').toBeNull();
+    expect(host.querySelector('.clients-card')).toBeNull();
+    expect(host.querySelector('.empty')).toBeNull();
+    expect(text(host)).not.toContain('the server has no row');
+  });
+
+  it('draws each client with its purposes, stamps, this-client chip and revoke labels', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const { host } = open({
+      wire: wireWith(UNLOCKED, [
+        enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [
+          { purpose: 'vault', usedSecs: 300 },
+          { purpose: 'sso', usedSecs: null },
+        ]),
+        enrolment('other-id', 'macOS app (7d1e4f20)', [{ purpose: 'vault', usedSecs: 7_200 }]),
+      ]),
+    });
+    await settled();
+
+    expect(host.querySelector('.hd4 .ct')?.textContent).toBe('2');
+    const cards = [...host.querySelectorAll<HTMLElement>('.client')];
+    expect(cards).toHaveLength(2);
+    const mine = cards[0];
+    const other = cards[1];
+    expect(text(mine ?? host)).toContain('Chrome on macOS (3f2a9c1b)');
+    expect(mine?.querySelector('.mine')?.textContent).toBe('this client');
+    expect(text(mine ?? host)).toContain('enrolled 2h ago');
+    expect([...(mine?.querySelectorAll('.pcode') ?? [])].map((p) => p.textContent)).toEqual([
+      'vault',
+      'sso',
+    ]);
+    expect([...(mine?.querySelectorAll('.use') ?? [])].map((p) => p.textContent)).toEqual([
+      'last used 5m ago',
+      'never used',
+    ]);
+    const revokes = [...(mine?.querySelectorAll<HTMLButtonElement>('.rev') ?? [])];
+    expect(revokes.map((entry) => entry.getAttribute('aria-label'))).toEqual([
+      'revoke vault on Chrome on macOS (3f2a9c1b)',
+      'revoke sso on Chrome on macOS (3f2a9c1b)',
+    ]);
+    expect(other?.querySelector('.mine')).toBeNull();
+    expect(text(other ?? host)).toContain('macOS app (7d1e4f20)');
+    expect(text(other ?? host)).toContain('last used 2h ago');
+    expect(text(host)).toContain(
+      'A revoked device falls back to the Vaultwarden password on its next start until someone enrols it again.',
+    );
+    expect(host.querySelector('.note code')?.textContent).toBe('forge.toml');
+  });
+
+  it('revokes another device without touching this device record', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const { host, dispatched, platform } = open({
+      wire: wireWith(UNLOCKED, [
+        enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
+        enrolment('other-id', 'macOS app (7d1e4f20)', [{ purpose: 'vault' }]),
+      ]),
+    });
+    await settled();
+
+    const otherRevoke = [
+      ...host.querySelectorAll<HTMLElement>('.client'),
+    ][1]?.querySelector<HTMLButtonElement>('button.rev');
+    otherRevoke?.click();
+    await settled();
+
+    expect(dispatched).toEqual([{ biometric_revoke: { enrolment: 'other-id', purpose: 'vault' } }]);
+    expect(
+      platform.calls.some((call) => call.method === 'biometricRemove'),
+      'another device revoke leaves this device record alone',
+    ).toBe(false);
+    expect(forget.material).not.toHaveBeenCalled();
+    expect(forget.rotation).not.toHaveBeenCalled();
+  });
+
+  it('revokes this client vault purpose with the local record cleanup', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const { host, dispatched, platform } = open({
+      wire: wireWith(LOCKED, [
+        enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
+      ]),
+    });
+    await settled();
+
+    host.querySelector<HTMLButtonElement>('.client button.rev')?.click();
+    await settled();
+
+    expect(dispatched).toEqual([{ biometric_revoke: { enrolment: LOCAL_ID, purpose: 'vault' } }]);
+    expect(
+      platform.calls.some((call) => call.method === 'biometricRemove' && call.args[0] === 'vault'),
+      'the gate record is dropped with the own row',
+    ).toBe(true);
+    expect(forget.material, 'held material is forgotten').toHaveBeenCalled();
+    expect(forget.rotation, 'any kept rotation is forgotten').toHaveBeenCalled();
+  });
+
+  it('leaves the local record alone when revoking another purpose on this client', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const { host, dispatched, platform } = open({
+      wire: wireWith(LOCKED, [
+        enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'sso' }]),
+      ]),
+    });
+    await settled();
+
+    host.querySelector<HTMLButtonElement>('.client button.rev')?.click();
+    await settled();
+
+    expect(dispatched).toEqual([{ biometric_revoke: { enrolment: LOCAL_ID, purpose: 'sso' } }]);
+    expect(platform.calls.some((call) => call.method === 'biometricRemove')).toBe(false);
+    expect(forget.material).not.toHaveBeenCalled();
+    expect(forget.rotation).not.toHaveBeenCalled();
+  });
+});
+
+describe('enrolling this client', () => {
+  it('enrols directly when the vault is open, after the material and enrol dispatches', async () => {
+    const { host, dispatched, platform } = open({
+      wire: wireWith(UNLOCKED, []),
+      answers: (command) => {
+        const name = commandName(command);
+        if (name === 'vault_enrolment_material') return MATERIAL;
+        if (name === 'biometric_enrol') return true;
+        return null;
+      },
+    });
+    await settled();
+
+    button(host, 'enrol this client')?.click();
+    await until(() => text(host).includes('enrolled here'), 'the enrolled state');
+
+    expect(dispatched.map(commandName)).toEqual(['vault_enrolment_material', 'biometric_enrol']);
+    const enrolled = dispatched[1] as {
+      biometric_enrol: { enrolment: string; device: string; purpose: string; blob: string };
+    };
+    expect(enrolled.biometric_enrol.enrolment).toMatch(/^[0-9a-f-]{36}$/);
+    expect(enrolled.biometric_enrol.device).toBe(
+      `Chrome on macOS (${enrolled.biometric_enrol.enrolment.slice(0, 8)})`,
+    );
+    expect(enrolled.biometric_enrol.purpose).toBe('vault');
+    expect(globalThis.localStorage.getItem(ENROLMENT_KEY)).toBe(enrolled.biometric_enrol.enrolment);
+    expect(enrolled.biometric_enrol.blob).not.toBe('');
+    expect(
+      platform.calls.some((call) => call.method === 'biometricStore' && call.args[0] === 'vault'),
+      'the wrapping key went to the gate',
+    ).toBe(true);
+    expect(host.querySelector('form.vform'), 'no form opened for the unlocked press').toBeNull();
+    expect(text(host)).toContain('enrolled here');
+    expect(text(host)).toContain('the server has no row - enrol again');
+  });
+
+  it('opens the enrol form while locked and continues through unlock into enrol', async () => {
+    const { host, dispatched } = open({
+      wire: wireWith(LOCKED, []),
+      answers: (command) => {
+        const name = commandName(command);
+        if (name === 'vault_unlock') return { outcome: 'unlocked' };
+        if (name === 'vault_enrolment_material') return MATERIAL;
+        if (name === 'biometric_enrol') return true;
+        return null;
+      },
+    });
+    await settled();
+
+    button(host, 'enrol this client')?.click();
+    await settled();
+
+    expect(text(host)).toContain('unlock to enrol this client');
+    expect(text(host)).toContain(
+      'Enrolling binds a key to this device, and the vault must be open to read its material. Enter the Vaultwarden master password; add the 2FA code when your account asks for one.',
+    );
+    expect(field(host, 'vault-enrol-password').type).toBe('password');
+    expect(text(host)).toContain('master password');
+    expect(text(host)).toContain('2FA code (optional)');
+    expect(field(host, 'vault-enrol-code').getAttribute('placeholder')).toBe('6 digits');
+    expect(document.activeElement, 'the keyboard lands in the master password').toBe(
+      field(host, 'vault-enrol-password'),
+    );
+    expect(button(host, 'Unlock and enrol')).not.toBeNull();
+    expect(button(host, 'cancel')).not.toBeNull();
+
+    typeInto(field(host, 'vault-enrol-password'), 'open sesame');
+    typeInto(field(host, 'vault-enrol-code'), '123456');
+    button(host, 'Unlock and enrol')?.click();
+    await until(
+      () => host.querySelector('form.vform') === null && text(host).includes('enrolled here'),
+      'the enrol to finish and the form to close',
+    );
+
+    expect(dispatched.map(commandName)).toEqual([
+      'vault_unlock',
+      'vault_enrolment_material',
+      'biometric_enrol',
+    ]);
+    expect(dispatched[0]).toEqual({
+      vault_unlock: { password: 'open sesame', two_factor: '123456' },
+    });
+    expect(host.querySelector('form.vform'), 'the form closed after enrolling').toBeNull();
+  });
+
+  it('draws the working state while the enrol form unlock is in flight', async () => {
+    const pending = deferred<unknown>();
+    const { host } = open({
+      wire: wireWith(LOCKED, []),
+      dispatch: (command) =>
+        commandName(command) === 'vault_unlock' ? pending.promise : Promise.resolve(null),
+    });
+    await settled();
+
+    button(host, 'enrol this client')?.click();
+    await settled();
+    typeInto(field(host, 'vault-enrol-password'), 'open sesame');
+    button(host, 'Unlock and enrol')?.click();
+    await settled();
+
+    const working = button(host, 'unlocking...');
+    expect(working, 'the enrol submit says it is unlocking').not.toBeNull();
+    expect(working?.disabled, 'and cannot be pressed twice').toBe(true);
+
+    pending.resolve({ outcome: 'refused', reason: 'The username or password is incorrect.' });
+    await settled();
+    expect(text(host)).toContain('The username or password is incorrect.');
+  });
+
+  it('keeps the enrol form open with the server refusal when the unlock is refused', async () => {
+    const { host, dispatched } = open({
+      wire: wireWith(LOCKED, []),
+      answers: (command) =>
+        commandName(command) === 'vault_unlock'
+          ? { outcome: 'refused', reason: 'The username or password is incorrect.' }
+          : null,
+    });
+    await settled();
+
+    button(host, 'enrol this client')?.click();
+    await tick();
+    typeInto(field(host, 'vault-enrol-password'), 'wrong');
+    button(host, 'Unlock and enrol')?.click();
+    await settled();
+
+    const alert = host.querySelector('form.vform .refusal[role="alert"]');
+    expect(alert?.textContent).toBe('The username or password is incorrect.');
+    expect(host.querySelector('form.vform')).not.toBeNull();
+    expect(dispatched.map(commandName)).toEqual(['vault_unlock']);
+  });
+
+  it('keeps the form open with the no-material refusal when the core hands out nothing', async () => {
+    const { host, dispatched } = open({
+      wire: wireWith(UNLOCKED, []),
+      answers: () => null,
+    });
+    await settled();
+
+    button(host, 'enrol this client')?.click();
+    await until(
+      () => text(host).includes('has no enrolment material to hand over'),
+      'the no-material refusal',
+    );
+
+    expect(dispatched.map(commandName)).toEqual(['vault_enrolment_material']);
+    expect(text(host)).toContain('the vault session has no enrolment material to hand over; retry');
+    expect(host.querySelector('form.vform .refusal')).not.toBeNull();
+    expect(text(host)).toContain('unlock to enrol this client');
+  });
+
+  it('says the vault locked again when the material vanishes after the unlock', async () => {
+    const { host, dispatched } = open({
+      wire: wireWith(LOCKED, []),
+      answers: (command) =>
+        commandName(command) === 'vault_unlock' ? { outcome: 'unlocked' } : null,
+    });
+    await settled();
+
+    button(host, 'enrol this client')?.click();
+    await settled();
+    typeInto(field(host, 'vault-enrol-password'), 'open sesame');
+    button(host, 'Unlock and enrol')?.click();
+    await until(() => text(host).includes('the vault locked again'), 'the relocked refusal');
+
+    expect(dispatched.map(commandName)).toEqual(['vault_unlock', 'vault_enrolment_material']);
+    expect(host.querySelector('form.vform .refusal')?.textContent).toBe(
+      'the vault locked again; unlock it to enrol',
+    );
+    expect(host.querySelector('form.vform')).not.toBeNull();
+  });
+
+  it('draws the unavailable outcome with its reason and no form', async () => {
+    const { host } = open({ wire: wireWith(UNLOCKED, []) });
+    await settled();
+    vi.stubGlobal('crypto', undefined);
+
+    button(host, 'enrol this client')?.click();
+    await until(() => text(host).includes('unavailable'), 'the unavailable state');
+
+    expect(text(host)).toContain(
+      "cannot use this device's gesture: this browser cannot make a wrapping key",
+    );
+    expect(host.querySelector('form.vform')).toBeNull();
+  });
+
+  it('keeps the enrolled state with the gate sentence beside the row on a focus refusal', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const { host, dispatched } = open({
+      wire: wireWith(UNLOCKED, []),
+      platform: {
+        biometricStore: () =>
+          Promise.reject(
+            errorNamed(
+              'FocusRefused',
+              'the page was not focused when the passkey prompt opened; click again with this page focused',
+            ),
+          ),
+      },
+    });
+    await settled();
+    expect(text(host)).toContain('enrolled here');
+
+    button(host, 'enrol again')?.click();
+    await settled();
+
+    expect(dispatched, 'the focus refusal never reached the core').toEqual([]);
+    expect(text(host)).toContain('enrolled here');
+    expect(text(host)).toContain('the server has no row - enrol again');
+    const note = host.querySelector('[role="status"]');
+    expect(note?.textContent).toContain(
+      'the page was not focused when the passkey prompt opened; click again with this page focused',
+    );
+    expect(button(host, 'enrol again')).not.toBeNull();
+  });
+
+  it('moves a ready client to the failed state on a focus refusal', async () => {
+    const { host, dispatched } = open({
+      wire: wireWith(UNLOCKED, []),
+      platform: {
+        biometricStore: () =>
+          Promise.reject(
+            errorNamed(
+              'FocusRefused',
+              'the page was not focused when the passkey prompt opened; click again with this page focused',
+            ),
+          ),
+      },
+    });
+    await settled();
+    expect(text(host)).toContain('not enrolled');
+
+    button(host, 'enrol this client')?.click();
+    await until(() => text(host).includes('the enrolment did not land'), 'the failed state');
+
+    expect(dispatched, 'the focus refusal never reached the core').toEqual([]);
+    expect(text(host)).toContain(
+      'the enrolment did not land: the page was not focused when the passkey prompt opened; click again with this page focused',
+    );
+    expect(host.querySelector('.rmeta.bad')).not.toBeNull();
+    expect(button(host, 'enrol again')).not.toBeNull();
+  });
+});
+
+describe('the form while a request runs', () => {
+  it('disables cancel while the unlock request is pending', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const pending = deferred<unknown>();
+    const { host } = open({
+      wire: wireWith(LOCKED, [
+        enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
+      ]),
+      dispatch: (command) =>
+        commandName(command) === 'vault_unlock' ? pending.promise : Promise.resolve(null),
+    });
+    await settled();
+
+    button(host, 'unlock')?.click();
+    await settled();
+    button(host, 'use the Vaultwarden password')?.click();
+    await settled();
+    typeInto(field(host, 'vault-unlock-password'), 'open sesame');
+    button(host, 'Unlock')?.click();
+    await settled();
+
+    const cancel = button(host, 'cancel');
+    expect(cancel, 'the open unlock form draws its cancel').not.toBeNull();
+    expect(cancel?.disabled, 'cancel is disabled while the request runs').toBe(true);
+
+    pending.resolve({ outcome: 'refused', reason: 'The username or password is incorrect.' });
+    await settled();
+    expect(button(host, 'cancel')?.disabled, 'cancel returns when the request ends').toBe(false);
+  });
+
+  it('disables the row action and the revoke buttons while busy', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const pending = deferred<unknown>();
+    const { host } = open({
+      wire: wireWith(LOCKED, [
+        enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
+      ]),
+      dispatch: (command) =>
+        commandName(command) === 'vault_unlock' ? pending.promise : Promise.resolve(null),
+    });
+    await settled();
+
+    button(host, 'unlock')?.click();
+    await settled();
+    button(host, 'use the Vaultwarden password')?.click();
+    await settled();
+    typeInto(field(host, 'vault-unlock-password'), 'open sesame');
+    button(host, 'Unlock')?.click();
+    await settled();
+
+    expect(button(host, 'unlock')?.disabled, 'the row action waits while busy').toBe(true);
+    const revoke = host.querySelector<HTMLButtonElement>('.clients-card button.rev');
+    expect(revoke, 'the clients card drew its revoke').not.toBeNull();
+    expect(revoke?.disabled, 'the revoke press waits while busy').toBe(true);
+
+    pending.resolve({ outcome: 'refused', reason: 'nope' });
+    await settled();
+    expect(button(host, 'unlock')?.disabled).toBe(false);
+    expect(host.querySelector<HTMLButtonElement>('.clients-card button.rev')?.disabled).toBe(false);
+  });
+});
+
+describe('the unlock form', () => {
+  it('leads with the gesture, releases the material and sends it to vault_unlock', async () => {
+    const key = cryptoKey();
+    const sealed = await sealVaultMaterial(MATERIAL, key);
+    if (sealed === null) throw new Error('the fixture material did not seal');
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const { host, dispatched } = open({
+      wire: wireWith(LOCKED, [
+        enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
+      ]),
+      platform: {
+        biometricRelease: () => Promise.resolve({ outcome: 'released', blob: key }),
+      },
+      answers: (command) => {
+        const name = commandName(command);
+        if (name === 'biometric_release') return { blob: sealed };
+        if (name === 'vault_unlock') return { outcome: 'unlocked' };
+        return null;
+      },
+    });
+    await settled();
+
+    button(host, 'unlock')?.click();
+    await settled();
+
+    expect(text(host)).toContain('unlock the vault');
+    expect(text(host)).toContain(
+      'The vault is locked. Release it with this device, or enter the Vaultwarden password.',
+    );
+    const gestureButton = button(host, 'Unlock with this device');
+    expect(gestureButton).not.toBeNull();
+    expect(document.activeElement).toBe(gestureButton);
+    expect(button(host, 'use the Vaultwarden password')).not.toBeNull();
+    expect(button(host, 'cancel')).not.toBeNull();
+    expect(
+      host.querySelector('#vault-unlock-password'),
+      'fields stay hidden until asked',
+    ).toBeNull();
+
+    gestureButton?.click();
+    await until(() => host.querySelector('form.vform') === null, 'the unlock to finish');
+
+    expect(dispatched.map(commandName)).toEqual(['biometric_release', 'vault_unlock']);
+    expect(dispatched[0]).toEqual({
+      biometric_release: { enrolment: LOCAL_ID, purpose: 'vault' },
+    });
+    expect(dispatched[1]).toEqual({ vault_unlock: { released: MATERIAL } });
+  });
+
+  it('draws the working state while the gesture prompt is up', async () => {
+    const pending = deferred<{ outcome: 'released'; blob: string }>();
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const { host } = open({
+      wire: wireWith(LOCKED, [
+        enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
+      ]),
+      platform: { biometricRelease: () => pending.promise },
+      answers: (command) =>
+        commandName(command) === 'biometric_release' ? { blob: 'sealed' } : null,
+    });
+    await settled();
+
+    button(host, 'unlock')?.click();
+    await settled();
+    button(host, 'Unlock with this device')?.click();
+    await settled();
+
+    const working = button(host, 'waiting for this device...');
+    expect(working, 'the working state names what it waits for').not.toBeNull();
+    expect(working?.disabled).toBe(true);
+
+    pending.resolve({ outcome: 'released', blob: 'not-the-key' });
+    await settled();
+    expect(text(host)).toContain('the stored unlock could not be opened on this device');
+  });
+
+  it('draws the working state while the password unlock is in flight', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const pending = deferred<unknown>();
+    const { host } = open({
+      wire: wireWith(LOCKED, [
+        enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
+      ]),
+      dispatch: (command) =>
+        commandName(command) === 'vault_unlock' ? pending.promise : Promise.resolve(null),
+    });
+    await settled();
+
+    button(host, 'unlock')?.click();
+    await settled();
+    button(host, 'use the Vaultwarden password')?.click();
+    await settled();
+    typeInto(field(host, 'vault-unlock-password'), 'open sesame');
+    button(host, 'Unlock')?.click();
+    await settled();
+
+    const working = button(host, 'unlocking...');
+    expect(working, 'the password submit says it is unlocking').not.toBeNull();
+    expect(working?.disabled, 'and cannot be pressed twice').toBe(true);
+
+    pending.resolve({ outcome: 'unlocked' });
+    await settled();
+    expect(host.querySelector('form.vform')).toBeNull();
+  });
+
+  it('names the device password when the gate has no biometric', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const { host } = open({
+      wire: wireWith(LOCKED, [enrolment(LOCAL_ID, 'macOS app (7d1e4f20)', [{ purpose: 'vault' }])]),
+      platform: {
+        biometricAvailability: () => Promise.resolve({ available: true, biometric: false }),
+      },
+    });
+    await settled();
+
+    button(host, 'unlock')?.click();
+    await settled();
+
+    expect(button(host, 'Unlock with the device password')).not.toBeNull();
+    expect(button(host, 'Unlock with this device')).toBeNull();
+  });
+
+  it('draws the reason and offers the password when the device has nothing enrolled', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const { host } = open({
+      wire: wireWith(LOCKED, [
+        enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
+      ]),
+      answers: (command) => (commandName(command) === 'biometric_release' ? null : null),
+    });
+    await settled();
+
+    button(host, 'unlock')?.click();
+    await settled();
+    button(host, 'Unlock with this device')?.click();
+    await settled();
+
+    const alert = host.querySelector('form.vform .refusal[role="alert"]');
+    expect(alert?.textContent).toBe('this device has nothing enrolled; use the password');
+    expect(button(host, 'use the Vaultwarden password')).not.toBeNull();
+  });
+
+  it('moves this client off enrolled when the gesture finds nothing enrolled', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const { host } = open({
+      wire: wireWith(LOCKED, [
+        enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
+      ]),
+      answers: () => null,
+    });
+    await settled();
+    const clientWord = (): string =>
+      (
+        [...host.querySelectorAll<HTMLElement>('.rowcard')][1]?.querySelector('.rnm')
+          ?.textContent ?? ''
+      ).trim();
+    expect(clientWord()).toBe('enrolled');
+
+    button(host, 'unlock')?.click();
+    await settled();
+    button(host, 'Unlock with this device')?.click();
+    await until(() => clientWord() === 'not enrolled', 'the row to leave enrolled');
+
+    expect(globalThis.localStorage.getItem(ENROLMENT_KEY)).toBeNull();
+    expect(host.querySelector('form.vform .refusal[role="alert"]')?.textContent).toBe(
+      'this device has nothing enrolled; use the password',
+    );
+    expect(button(host, 'use the Vaultwarden password')).not.toBeNull();
+  });
+
+  it('reveals the password fields and unlocks with the password through the form submit', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const { host, dispatched } = open({
+      wire: wireWith(LOCKED, [
+        enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
+      ]),
+      answers: (command) =>
+        commandName(command) === 'vault_unlock' ? { outcome: 'unlocked' } : null,
+    });
+    await settled();
+
+    button(host, 'unlock')?.click();
+    await settled();
+    button(host, 'use the Vaultwarden password')?.click();
+    await settled();
+    const password = field(host, 'vault-unlock-password');
+    expect(document.activeElement, 'the keyboard lands in the revealed password').toBe(password);
+    expect(text(host)).toContain('master password');
+    expect(text(host)).toContain('2FA code (optional)');
+    expect(field(host, 'vault-unlock-code').getAttribute('placeholder')).toBe('6 digits');
+    typeInto(password, 'open sesame');
+    typeInto(field(host, 'vault-unlock-code'), '123456');
+
+    const form = host.querySelector<HTMLFormElement>('form.vform');
+    form?.requestSubmit();
+    await settled();
+
+    expect(dispatched).toEqual([
+      { vault_unlock: { password: 'open sesame', two_factor: '123456' } },
+    ]);
+    expect(host.querySelector('form.vform')).toBeNull();
+  });
+
+  it('omits the gesture and opens on the password when the gate cannot answer', async () => {
+    const { host, dispatched } = open({
+      wire: wireWith(LOCKED),
+      platform: {
+        biometricAvailability: () =>
+          Promise.resolve({
+            available: false,
+            biometric: false,
+            reason: 'this app is not signed for the keychain',
+          }),
+      },
+      answers: (command) =>
+        commandName(command) === 'vault_unlock' ? { outcome: 'unlocked' } : null,
+    });
+    await settled();
+
+    button(host, 'unlock')?.click();
+    await settled();
+
+    expect(text(host)).toContain(
+      'This device has no gesture to offer, so enter the Vaultwarden password.',
+    );
+    expect(
+      [...host.querySelectorAll('button')].some((entry) =>
+        (entry.textContent ?? '').includes('Unlock with'),
+      ),
+      'no gesture button is drawn',
+    ).toBe(false);
+    const password = field(host, 'vault-unlock-password');
+    expect(document.activeElement).toBe(password);
+    expect(button(host, 'Unlock')).not.toBeNull();
+
+    typeInto(password, 'open sesame');
+    button(host, 'Unlock')?.click();
+    await settled();
+
+    expect(dispatched).toEqual([{ vault_unlock: { password: 'open sesame' } }]);
+    expect(host.querySelector('form.vform')).toBeNull();
+  });
+
+  it('focuses the first field when a form opens and returns the keyboard to the trigger on cancel', async () => {
+    const { host } = open({ wire: wireWith(LOCKED) });
+    await settled();
+
+    const enrolTrigger = button(host, 'enrol this client');
+    enrolTrigger?.click();
+    await settled();
+    expect(document.activeElement).toBe(field(host, 'vault-enrol-password'));
+    button(host, 'cancel')?.click();
+    flushSync();
+    expect(host.querySelector('form.vform')).toBeNull();
+    expect(document.activeElement).toBe(enrolTrigger);
+  });
+
+  it('focuses the unlock gesture on open and returns the keyboard to the trigger on cancel', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const { host } = open({
+      wire: wireWith(LOCKED, [
+        enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
+      ]),
+    });
+    await settled();
+
+    const unlockTrigger = button(host, 'unlock');
+    unlockTrigger?.click();
+    await settled();
+    expect(document.activeElement).toBe(button(host, 'Unlock with this device'));
+    button(host, 'cancel')?.click();
+    flushSync();
+    expect(host.querySelector('form.vform')).toBeNull();
+    expect(document.activeElement).toBe(unlockTrigger);
+  });
+});
+
+describe('the focus after a form closes', () => {
+  it('lands on the session lock when the unlock row action unmounts', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const pending = deferred<unknown>();
+    const { host, setWire } = openLive(
+      wireWith(LOCKED, [enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }])]),
+      {
+        dispatch: (command) =>
+          commandName(command) === 'vault_unlock' ? pending.promise : Promise.resolve(null),
+      },
+    );
+    await settled();
+
+    button(host, 'unlock')?.click();
+    await settled();
+    button(host, 'use the Vaultwarden password')?.click();
+    await settled();
+    typeInto(field(host, 'vault-unlock-password'), 'open sesame');
+    button(host, 'Unlock')?.click();
+    await settled();
+
+    // The unlocked wire lands first, so the row action the form opened from
+    // is gone before the unlock answer closes the form.
+    setWire(
+      wireWith(UNLOCKED, [
+        enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
+      ]),
+    );
+    await settled();
+    expect(button(host, 'unlock'), 'the row action unmounted with the unlock').toBeNull();
+
+    pending.resolve({ outcome: 'unlocked' });
+    await settled();
+    expect(host.querySelector('form.vform')).toBeNull();
+    expect(document.activeElement, 'focus lands on the stable lock control').toBe(
+      button(host, 'lock'),
+    );
+  });
+
+  it('lands on the home link when no lock control is drawn either', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const pending = deferred<unknown>();
+    const { host, setWire } = openLive(
+      wireWith(LOCKED, [enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }])]),
+      {
+        dispatch: (command) =>
+          commandName(command) === 'vault_unlock' ? pending.promise : Promise.resolve(null),
+      },
+    );
+    await settled();
+
+    button(host, 'unlock')?.click();
+    await settled();
+    button(host, 'use the Vaultwarden password')?.click();
+    await settled();
+    typeInto(field(host, 'vault-unlock-password'), 'open sesame');
+    button(host, 'Unlock')?.click();
+    await settled();
+
+    setWire(wireWith(null));
+    await settled();
+    expect(button(host, 'lock')).toBeNull();
+
+    pending.resolve({ outcome: 'unlocked' });
+    await settled();
+    expect(document.activeElement, 'focus lands on the home link').toBe(
+      host.querySelector('a.back'),
+    );
+  });
+});
+
+/** A valid wrapping key for the gate release fixture. */
+function cryptoKey(): string {
+  const bytes = new Uint8Array(32).fill(7);
+  return btoa(String.fromCharCode(...bytes));
+}

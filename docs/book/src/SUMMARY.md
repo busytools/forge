@@ -25,6 +25,7 @@ each with the drawing it is held against beside it.
 - [Review](./ui/client/review.md)
 - [The files](./ui/client/files.md)
 - [Models](./ui/client/models.md)
+- [Vault](./ui/client/vault.md)
 - [A document](./ui/client/document.md)
 - [The browser surface](./ui/client/browser.md)
 - [The terminal surface](./ui/client/terminal.md)

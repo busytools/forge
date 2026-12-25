@@ -81,25 +81,26 @@ pub struct ClientPerfRecord {
     pub subject: Option<String>,
     /// Why the page asked for a whole read or what pushed the frame, on a
     /// `subscribe` or `snapshot`: `open`, `read`, `refresh`, `reread`,
-    /// `resubscribe`, `shell` for a read the shell asked on its own, `more`
-    /// for a `page` frame - a conversation's history answer, which the
-    /// server builds only for a `more` ask - or `settled` for a
-    /// `settled_turns` delta, a turn end's pushed rows that spend no ask. A
-    /// `snapshot` with no page ask outstanding reads `unsolicited`.
+    /// `resubscribe`, or `push` for a whole record the server pushed on a
+    /// live subscription; `more` for a `page` frame and `settled` for a
+    /// `settled_turns` delta stay in the schema as earlier writers' values,
+    /// as with `frame_kind`. A `snapshot` with no ask outstanding for the
+    /// subject reads `unsolicited`.
     ///
     /// **This is the field that answers "who asked"** (row aa9ff6bf): a
     /// window that parsed 71 whole seat records in 70 minutes could say how
     /// big each was and nothing about its cause.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<String>,
-    /// A `snapshot`'s origin: `wire` for a frame forwarded from the server,
-    /// `handoff` for the shell's own stored-record catch-up.
+    /// A `snapshot`'s origin: `wire` for a frame this page parsed from the
+    /// socket. `handoff` stays in the schema for records the retired shell
+    /// transport wrote when it handed the page a stored record; no current
+    /// producer sets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
-    /// The framed message's own kind, on a `snapshot` record: `snapshot` for a
-    /// whole record, `page` for a bounded history page (a `more` answer),
-    /// `patch` for a seat patch, `settled_turns` for a turn end's pushed
-    /// rows.
+    /// The framed message's own kind, on a `snapshot` record. The page's only
+    /// writer sends `snapshot`, for a whole record; `page`, `patch` and
+    /// `settled_turns` stay in the schema for records earlier writers wrote.
     ///
     /// **Every framed message with a subject used to read `snapshot`**, which
     /// made a trimmed seat's ~1 MB page re-fetch indistinguishable from a

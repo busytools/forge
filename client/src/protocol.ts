@@ -191,26 +191,9 @@ export function seatOfSubject(subject: Subject): SessionSlot | null {
   return typeof subject === 'object' && 'session' in subject ? subject.session : null;
 }
 
-/** The subjects whose key is the subject itself, which is what the wire sends. */
-const NAMED_SUBJECTS: readonly string[] = ['home', 'archived', 'dictate_models', 'dictate'];
-
-/**
- * The subject a store key names, or `null` for a key this client does not
- * know. The inverse of [`subjectKey`], used where the wire names no subject
- * and the side that attributed a refusal has to say which one it was.
- */
-export function subjectFromKey(key: string): Subject | null {
-  if (NAMED_SUBJECTS.includes(key)) return key as Subject;
-  if (key.startsWith('board:')) {
-    const [org, name] = key.slice('board:'.length).split('\u0000');
-    if (org === undefined || name === undefined) return null;
-    return { board: { org, name } };
-  }
-  const seat = key.startsWith('session:') ? key.slice('session:'.length) : null;
-  if (seat === null) return null;
-  const [org, project, label] = seat.split('\u0000');
-  if (org === undefined || project === undefined || label === undefined) return null;
-  return { session: { org, project, label } };
+/** Whether two slots name the same seat; the session id names the occupant, not the address. */
+export function sameSlot(a: SessionSlot, b: SessionSlot): boolean {
+  return a.org === b.org && a.project === b.project && a.label === b.label;
 }
 
 /**
@@ -301,7 +284,8 @@ export function slotOfPayload(payload: unknown): SessionSlot | null {
   return isSlot(key) ? key : null;
 }
 
-function isSlot(value: unknown): value is SessionSlot {
+/** Whether a value is a slot: all three fields strings. */
+export function isSlot(value: unknown): value is SessionSlot {
   if (value === null || typeof value !== 'object') return false;
   const fields = value as Record<string, unknown>;
   return (
@@ -393,10 +377,12 @@ export type ClientMessage =
        *
        * Off unless the client says otherwise. Every prompt reaches every
        * subscriber and a permission, question or tool ask parks for the
-       * person whoever is attached, so declaring nothing only means this
-       * client is not handed the browser or terminal hand-offs that need a
-       * view to draw them. It is declared on the FIRST subscribe and stands
-       * for the connection.
+       * person whoever is attached; declaring nothing only means this client
+       * does not count as an answerer - every update still reaches it, and
+       * with no answering subscriber attached a browser or terminal hand-off
+       * fails closed instead of parking a tab or keyboard nobody can take.
+       * It rides every subscribe; the server raises the connection's
+       * answering role once any subscribe declares it.
        */
       answering: boolean;
       /**
@@ -920,17 +906,9 @@ export type ServerMessage =
    * A page's download finished on the server: the client opens its save door
    * and writes the bytes, or says `error` and writes nothing. The wire omits
    * `tab` for a profile-level drop and `dropped`/`lost` when absent; the
-   * client reads each as the `null`/`false` below.
+   * client reads each as the `null`/`false` on BrowserDownloadWire.
    */
-  | {
-      kind: 'browser_download';
-      tab: number | null;
-      name: string;
-      data: string | null;
-      error: string | null;
-      dropped: boolean;
-      lost: number | null;
-    }
+  | ({ kind: 'browser_download' } & BrowserDownloadWire)
   /**
    * One terminal's screen, as a VT stream a client can draw, and where the
    * byte stream continues from. `seq` is the last sequence the repaint

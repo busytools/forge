@@ -162,6 +162,7 @@ describe('a share this launch came from', () => {
 describe('the readiness announcement', () => {
   it('tells the intake the page is listening when a shell is there', async () => {
     globals['__TAURI_INTERNALS__'] = {};
+    invoke.mockResolvedValueOnce(undefined);
     await readyForShares();
     expect(invoke).toHaveBeenCalledWith('client_share_ready');
   });

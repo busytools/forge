@@ -113,7 +113,9 @@
   },
   "command": {
     "AnswerDocumentHandOff": "answer_document_hand_off",
+    "BiometricEnrol": "biometric_enrol",
     "BiometricRelease": "biometric_release",
+    "BiometricRevoke": "biometric_revoke",
     "BiometricRewrite": "biometric_rewrite",
     "BoardSeen": "board_seen",
     "Cancel": "cancel",
@@ -165,7 +167,9 @@
     "TaskSnooze": "task_snooze",
     "TaskVerdict": "task_verdict",
     "UpsertReviewThread": "upsert_review_thread",
+    "VaultEnrolmentMaterial": "vault_enrolment_material",
     "VaultLock": "vault_lock",
+    "VaultUnlock": "vault_unlock",
     "VoiceMode": "voice_mode"
   },
   "client_message": {
@@ -1262,6 +1266,7 @@
       "/data": [
         "accounts",
         "agents",
+        "biometric",
         "boot_id",
         "connectors",
         "dictate",
@@ -1271,6 +1276,7 @@
         "projects",
         "service_status",
         "unseen",
+        "vault",
         "voice"
       ],
       "/data/accounts": [
@@ -1324,6 +1330,10 @@
         "branch",
         "changed",
         "gate"
+      ],
+      "/data/biometric": [
+        "outcome",
+        "value"
       ],
       "/data/connectors": [
         "gotify",
@@ -1817,11 +1827,31 @@
     }
   },
   "command_sampled": {
+    "BiometricEnrol": {
+      "": [
+        "biometric_enrol"
+      ],
+      "/biometric_enrol": [
+        "blob",
+        "device",
+        "enrolment",
+        "purpose"
+      ]
+    },
     "BiometricRelease": {
       "": [
         "biometric_release"
       ],
       "/biometric_release": [
+        "enrolment",
+        "purpose"
+      ]
+    },
+    "BiometricRevoke": {
+      "": [
+        "biometric_revoke"
+      ],
+      "/biometric_revoke": [
         "enrolment",
         "purpose"
       ]
@@ -2061,7 +2091,26 @@
         "side"
       ]
     },
-    "VaultLock": {}
+    "VaultEnrolmentMaterial": {
+      "": [
+        "vault_enrolment_material"
+      ]
+    },
+    "VaultLock": {},
+    "VaultUnlock": {
+      "": [
+        "vault_unlock"
+      ],
+      "/vault_unlock": [
+        "password",
+        "released",
+        "two_factor"
+      ],
+      "/vault_unlock/released": [
+        "refresh_token",
+        "user_key"
+      ]
+    }
   },
   "binary_frames": {
     "header_bytes": 1,
