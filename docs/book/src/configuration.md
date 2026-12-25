@@ -821,7 +821,8 @@ boot of v1.2.41 or later permanently removes the `dictate_active`,
 activated for a role no config key pins, from v1.2.40's models page or the
 dictation panel (a config key already won over the pick in v1.2.40), and
 the other two
-held the scores saved by the models page's dictation and speaking benches;
+held the results saved by v1.2.40's server-side benchmarks - the models
+page's dictation benchmark and its speaking-loop benchmark;
 none of that can be restored. A v1.2.40 server still starts on the same
 store - it reads a missing table as empty - so a rollback works, with the
 roles falling back to their config key or the compiled default and the
