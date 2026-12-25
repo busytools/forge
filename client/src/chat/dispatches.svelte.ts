@@ -482,8 +482,15 @@ class Dispatches {
       // the old refetch was pending must not resurface on the next one.
       for (const [key, entry] of [...this.#entries]) {
         if (entry.connection !== connection) continue;
-        if (entry.buffered.length === 0) continue;
-        this.#entries.set(key, { ...entry, buffered: [] });
+        if (entry.buffered.length === 0 && !entry.earlierInFlight) continue;
+        this.#entries.set(key, {
+          ...entry,
+          buffered: [],
+          // The socket took the earlier-page ask with it; the drawn control
+          // says nothing is in flight until the reader or a reconnect asks
+          // again, and a failure it already recorded stays beside it.
+          earlierInFlight: false,
+        });
       }
       this.#pending.delete(connection);
       this.#detachIfIdle(connection);

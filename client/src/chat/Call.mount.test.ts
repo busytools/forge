@@ -1597,6 +1597,56 @@ describe('the dispatch row, mounted', () => {
     }
   });
 
+  it('clears an in-flight earlier ask on a dropped socket and keeps an earlier error', () => {
+    const dropped = mounted();
+    try {
+      dropped.open();
+      answer(dropped, [dispatchFrame(), prose('p2', 'newer-line')], 'u:c1');
+      const button = dropped.row().querySelector('button.sg-older');
+      if (!(button instanceof HTMLButtonElement)) throw new Error('no load-earlier button');
+      button.click();
+      flushSync();
+      expect(
+        dropped.stub.asks.dispatchPage.at(-1)?.before,
+        'precondition: the earlier page is in flight',
+      ).toBe('u:c1');
+      dropped.stub.status('closed');
+      const view = dispatches.view(ORCHESTRATOR, 'toolu_task');
+      expect(view?.earlierInFlight, 'a dropped socket clears the in-flight flag').toBe(false);
+      expect(view?.earlierError, 'and records no error of its own').toBeNull();
+      expect(dropped.row().querySelector('[role="status"]'), 'the loading status goes').toBeNull();
+      expect(button.getAttribute('aria-disabled'), 'the control is live again').toBeNull();
+    } finally {
+      void unmount(dropped.app);
+    }
+
+    const errored = mounted();
+    try {
+      errored.open();
+      answer(errored, [dispatchFrame(), prose('p2', 'newer-line')], 'u:c1');
+      const button = errored.row().querySelector('button.sg-older');
+      if (!(button instanceof HTMLButtonElement)) throw new Error('no load-earlier button');
+      button.click();
+      flushSync();
+      answer(errored, [], 'u:c1', 'unavailable');
+      expect(errored.row().textContent ?? '', 'precondition: the earlier error draws').toContain(
+        'Could not load earlier frames',
+      );
+      errored.stub.status('closed');
+      const view = dispatches.view(ORCHESTRATOR, 'toolu_task');
+      expect(view?.earlierInFlight, 'nothing is in flight').toBe(false);
+      expect(view?.earlierError, 'the recorded error survives the drop').toBe(
+        'Could not load earlier frames',
+      );
+      expect(
+        errored.row().textContent ?? '',
+        'and the error still draws with Retry beside it',
+      ).toContain('Could not load earlier frames');
+    } finally {
+      void unmount(errored.app);
+    }
+  });
+
   it('keeps the timeline when the earlier ask cannot go out or the seat is refused', () => {
     const unsent = mounted();
     try {
