@@ -7,6 +7,12 @@
  * splitting (a comma inside `:is(a, b)` stays one member), at-rule nesting,
  * line-start matching and statement at-rules; this walk answers them once and
  * each caller projects the record it needs.
+ *
+ * **Quoted values are not parsed.** The walk tracks braces, semicolons and
+ * commas, not CSS string literals or backslash escapes, so a quoted value
+ * holding one of those characters (or a comment marker) would be misread. No
+ * sheet or drawing this suite reads carries one; tracking quotes and escapes
+ * is a separate parser improvement.
  */
 
 /** One style rule read from CSS text. */
