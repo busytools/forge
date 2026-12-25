@@ -384,6 +384,19 @@ mod tests {
         BiometricBlob::encode(bytes).blob
     }
 
+    /// **The vault unlock bound is one number on both sides.** The client pins
+    /// the same value in its socket tests, so a drift on either side reds its
+    /// own suite rather than leaving the two halves disagreeing only in
+    /// production.
+    #[test]
+    fn the_unlock_bound_is_fifteen_minutes() {
+        assert_eq!(
+            forge_tools::vault::UNLOCK_BOUND,
+            std::time::Duration::from_secs(900),
+            "the client's VAULT_UNLOCK_BOUND_MS pins the same bound",
+        );
+    }
+
     /// **A claim is checked against the vault purpose row, never the purpose
     /// the client names**: the token a claim answers is the vault's refresh
     /// token, so a device enrolled only for another purpose receives nothing.
