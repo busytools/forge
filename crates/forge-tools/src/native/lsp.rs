@@ -62,7 +62,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value, json};
 
 use crate::native::js::clone_deep;
-use crate::native::paths::resolve_path;
+use crate::native::paths::{normalise, resolve_path};
 use crate::native::{NativeInvalid, NativeOutcome, NativeResult, NativeTool};
 
 /// What the moved LSP tool needs from its host: the session state the
@@ -865,9 +865,12 @@ fn language_for(config: &ServerConfig, path: &Path) -> String {
 /// The caller passes an absolute path (the module resolves relative paths
 /// against the host's working directory, never the launch directory).
 pub fn file_uri(path: &Path) -> String {
-    let absolute = path.to_path_buf();
+    encode_file_uri(&path.to_string_lossy())
+}
+
+fn encode_file_uri(path: &str) -> String {
     let mut encoded = String::from("file://");
-    for byte in absolute.to_string_lossy().bytes() {
+    for byte in path.bytes() {
         let safe = byte.is_ascii_alphanumeric()
             || matches!(
                 byte,
@@ -896,6 +899,45 @@ pub fn file_uri(path: &Path) -> String {
         }
     }
     encoded
+}
+
+/// Node's `pathToFileURL(path).href` for a configured `workspaceFolder`:
+/// resolve relative paths against `cwd`, fold `.`/`..` lexically, and keep a
+/// trailing slash the raw spelling carried (`ws/` keeps its slash, `../outside`
+/// normalizes to `file://<root>/outside`; measured 2026-12-25, F628).
+fn node_path_to_file_url(raw: &Path, cwd: &Path) -> String {
+    let raw_text = raw.to_string_lossy();
+    let absolute = if raw.is_absolute() { raw.to_path_buf() } else { cwd.join(raw) };
+    let mut resolved = normalise(&absolute).to_string_lossy().into_owned();
+    if raw_text.ends_with('/') && !resolved.ends_with('/') {
+        resolved.push('/');
+    }
+    encode_file_uri(&resolved)
+}
+
+/// Node's `path.basename` for the root path spelling: trailing slashes are
+/// ignored, so `ws/` is `ws` and `/` is the empty string.
+fn node_basename(path: &str) -> String {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    trimmed.rsplit_once('/').map_or_else(|| trimmed.to_owned(), |(_, name)| name.to_owned())
+}
+
+/// The initialize handshake's workspace fields: `rootPath` is the expanded
+/// configured workspaceFolder spelling as written (or cwd when unset), while
+/// `rootUri` and the workspace folder URI are `pathToFileURL` of it, and the
+/// folder name is `path.basename` of `rootPath` (measured 2026-12-25, F628).
+fn workspace_initialize_fields(
+    cwd: &Path,
+    workspace_folder: Option<&Path>,
+) -> (String, String, String) {
+    let root = workspace_folder.map_or_else(|| cwd.to_path_buf(), Path::to_path_buf);
+    let root_path = root.to_string_lossy().into_owned();
+    let root_uri = node_path_to_file_url(&root, cwd);
+    let name = node_basename(&root_path);
+    (root_path, root_uri, name)
 }
 
 /// `new URL(uri).pathname`'s file-path reading: strip the scheme, drop the
@@ -2193,22 +2235,23 @@ impl Server {
         // The reference's start catch stops the server; a child left running
         // here would leak on every retry (the pipes are owned by the I/O
         // threads, so dropping the Server alone never kills it).
-        if let Err(error) = server.initialize(&working) {
+        if let Err(error) = server.initialize(host) {
             server.shutdown();
             return Err(error);
         }
         Ok(server)
     }
 
-    fn initialize(&mut self, workspace: &Path) -> Result<(), String> {
-        let folder = workspace.to_string_lossy().into_owned();
+    fn initialize(&mut self, host: &dyn LspHost) -> Result<(), String> {
+        let (root_path, root_uri, folder_name) =
+            workspace_initialize_fields(host.cwd(), self.config.workspace_folder.as_deref());
         let params = json!({
             "processId": std::process::id(),
             "clientInfo": {"name": "Forge"},
             "initializationOptions": self.config.initialization_options,
-            "workspaceFolders": [{"uri": file_uri(workspace), "name": workspace.file_name().map_or_else(|| folder.clone(), |name| name.to_string_lossy().into_owned())}],
-            "rootPath": folder,
-            "rootUri": file_uri(workspace),
+            "workspaceFolders": [{"uri": root_uri.clone(), "name": folder_name}],
+            "rootPath": root_path,
+            "rootUri": root_uri,
             "capabilities": {
                 "workspace": {
                     "configuration": self.config.settings.is_some(),
@@ -5276,10 +5319,42 @@ process.stdin.on("data", (chunk) => {
             .expect("the server recorded its initialize params");
         let workspace = project.join("ws");
         assert_eq!(initialize["rootUri"], file_uri(&workspace), "{initialize}");
-        assert_eq!(initialize["rootPath"], workspace.to_string_lossy().as_ref(), "{initialize}");
+        assert_eq!(initialize["rootPath"], "ws", "{initialize}");
         assert_eq!(initialize["workspaceFolders"][0]["uri"], file_uri(&workspace), "{initialize}");
+        assert_eq!(initialize["workspaceFolders"][0]["name"], "ws", "{initialize}");
         stop_registered_servers();
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Measured 2026-12-25 (F628): `rootPath` is the expanded configured
+    /// workspaceFolder string as written; `rootUri`/workspace folder URI are
+    /// `pathToFileURL` of it (lexically normalized, trailing slash kept); the
+    /// folder name is `path.basename`, empty for `/`.
+    #[test]
+    fn initialize_workspace_fields_follow_the_configured_spelling() {
+        let cwd = Path::new("/root/cwd");
+        let fields = |folder: Option<&str>| workspace_initialize_fields(cwd, folder.map(Path::new));
+        assert_eq!(
+            fields(Some("ws")),
+            ("ws".to_owned(), "file:///root/cwd/ws".to_owned(), "ws".to_owned())
+        );
+        assert_eq!(
+            fields(Some("../outside")),
+            ("../outside".to_owned(), "file:///root/outside".to_owned(), "outside".to_owned())
+        );
+        assert_eq!(
+            fields(Some("ws/")),
+            ("ws/".to_owned(), "file:///root/cwd/ws/".to_owned(), "ws".to_owned())
+        );
+        assert_eq!(fields(Some("/")), ("/".to_owned(), "file:///".to_owned(), String::new()));
+        assert_eq!(
+            fields(Some("/root/ws")),
+            ("/root/ws".to_owned(), "file:///root/ws".to_owned(), "ws".to_owned())
+        );
+        assert_eq!(
+            fields(None),
+            ("/root/cwd".to_owned(), "file:///root/cwd".to_owned(), "cwd".to_owned())
+        );
     }
 
     /// The same configured name in the user and project files is two
