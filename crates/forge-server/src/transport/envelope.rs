@@ -992,16 +992,19 @@ pub enum ServerMessage {
     /// A page of one dispatch's transcript, in answer to a `dispatch`.
     ///
     /// `messages` carry the dispatch's own frames first (the Task/Agent
-    /// assistant `tool_use` frame whose block id is the dispatch, and its own
-    /// `task_started` / `task_notification` frames when the server has them),
-    /// then the page slice of the dispatch's parented frames, oldest first
-    /// within the page. The own frames are not part of the cursor or cut
-    /// arithmetic. `cursor` is the `u:<uuid>` ask for the page above when the
-    /// server holds older frames, else `None`; `state` says what the read
-    /// found: `frames` when messages are carried, `empty` when the answer
-    /// carries no frames (a dispatch with none at all, or an earlier page
-    /// asked at the start of the retained store or sidecar), `unavailable`
-    /// when the dispatch could not be read.
+    /// assistant `tool_use` call frame and the own task lifecycle frames the
+    /// store kept - `task_started`, `task_progress` coalesced to the newest
+    /// or dropped, `task_notification`; a sidecar page prepends the call
+    /// frame alone), then the page slice of its parented frames, oldest
+    /// first within the page. Own frames count against
+    /// `[server] more_page_cap_kb` and stay outside the cursor and cut
+    /// arithmetic.
+    /// `cursor` is the `u:<uuid>` ask for the page above when the server
+    /// holds older frames, else `None`; `state` says what the read found:
+    /// `frames` when messages are carried, `empty` when the answer carries
+    /// no frames (a dispatch with none at all, or an earlier page asked at
+    /// the start of the retained store or sidecar), `unavailable` when the
+    /// dispatch could not be read.
     DispatchPage {
         conversation: SessionSlot,
         dispatch: String,
@@ -1012,7 +1015,7 @@ pub enum ServerMessage {
     /// One new frame of an open, watched dispatch, pushed while its row is
     /// open. `msg` is one of the CLI's frames, the same shape a turn's
     /// `messages` hold. A watched dispatch's parented frames and its own task
-    /// lifecycle frames cross here.
+    /// lifecycle frames (never the call frame) cross here.
     DispatchFrame {
         conversation: SessionSlot,
         dispatch: String,
