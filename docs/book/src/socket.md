@@ -1726,16 +1726,20 @@ the page budget, each carrying a cursor, until the pagination reaches an
 unread window that cannot be loaded, where the page answers `unavailable`; a
 tree that cannot place a nested block while another source still holds unread
 bytes, or grow a body with no loaded row, within the budget answers
-`unavailable` before any page; a nested block no loaded row names once every
-body is read is emitted after the roots. Every selected
+`unavailable` before any page; a nested sidecar that no loaded row names is
+emitted after the root sidecars once every other selected body has reached
+its start and its own body holds a loaded row, its own unread rows remaining
+a frontier, and it stays there once every body is read. Every selected
 sidecar body is a body whose `.meta.json` `toolUseId` names the dispatch, or
 a descendant of one through `parentAgentId`. **A nested sidecar's rows are
 placed after the row naming its dispatch** - directly after it when the row
 names one, otherwise in that row's tool-use order (a second child of the
 same row follows the first child's block); a nested sidecar no loaded row
-names yet is unplaced until growth reaches its naming row, and one no row
-names once every body is read is emitted after the roots. A body's read
-window doubles from 1 MiB up to a maximum of 64 MiB. A body's
+names yet is unplaced until growth reaches its naming row, and one that no
+loaded row names is emitted after the root sidecars once every other selected
+body has reached its start and its own body holds a loaded row, its own unread
+rows remaining a frontier, and it stays there once every body is read.
+A body's read window doubles from 1 MiB up to a maximum of 64 MiB. A body's
 frontier is the row in the combined dispatch timeline where its loaded rows
 meet its unread older rows, and a page never spans a frontier - the read
 never steps past a frontier into its unread older rows; a page's top boundary

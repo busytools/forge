@@ -2267,8 +2267,10 @@ fn dispatch_sidecar_files(
 /// it cannot grow across rather than claiming the start. While a nested block
 /// is unplaced and another source still holds unread bytes, or a body with
 /// unread bytes holds no loaded row, a spent budget refuses the read outright;
-/// a nested block no loaded row names once every body has reached its start is
-/// emitted after the roots.
+/// a nested block no loaded row names is emitted after the roots once every
+/// other source has reached its start and its own body holds a loaded row, its
+/// own unread rows remaining a frontier; once every body is read it stays
+/// there.
 struct DispatchSidecarBudget {
     remaining: u64,
 }
