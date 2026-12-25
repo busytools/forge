@@ -4666,6 +4666,8 @@ details.leaf > summary .fam-meter .fam-f { display: block; height: 100%;
   color: var(--dim); font-family: var(--mono); font-size: 12.5px;
   padding: 6px 12px; min-height: 32px; cursor: pointer; white-space: nowrap; }
 .vault-page .rev:hover { color: var(--bad); border-color: rgba(224,104,62,.45); }
+.vault-page .rev:disabled { opacity: .5; cursor: default; }
+.vault-page .rev:disabled:hover { color: var(--dim); border-color: var(--line); }
 
 /* the inline forms, full width on their own row inside the this-client card */
 .vault-page .vform { grid-column: 1 / -1; width: 100%; max-width: 640px;
