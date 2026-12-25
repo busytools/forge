@@ -7733,6 +7733,126 @@ mod tests {
         );
     }
 
+    /// **An unplaced child grows its parent before a page is served.** The
+    /// root's naming row sits in its unread head, so the child begins
+    /// unplaced; the read grows the root until the naming row loads rather
+    /// than serving the child's block after the roots. The newest page is the
+    /// grown root's tail carrying no child row; the page below it carries
+    /// r0..r5, the child block placed directly after r5, and the rest of the
+    /// root. A budget spent on both first windows refuses the read outright.
+    #[test]
+    fn a_dispatch_sidecar_unplaced_child_grows_the_parent_before_serving() {
+        use std::fmt::Write as _;
+        let session_id = "550e8400-e29b-41d4-a716-446655440035";
+        let directory = "/Users/me/Projects/playground";
+        let (config_dir, sidecars) = dispatch_sidecar_fixture(session_id, directory);
+        fs::write(
+            sidecars.join("agent-root.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_dispatch\"}",
+        )
+        .unwrap();
+        fs::write(
+            sidecars.join("agent-child.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_child\",\"parentAgentId\":\"root\"}",
+        )
+        .unwrap();
+        let mut root = String::new();
+        for at in 0..10 {
+            if at == 5 {
+                let _ = write!(root, "{}", sidecar_naming_row_line("r5", "toolu_child"));
+            } else {
+                let _ = write!(root, "{}", sidecar_text_row_line(&format!("r{at}"), 0));
+            }
+        }
+        for at in 0..25 {
+            let _ = write!(root, "{}", sidecar_text_row_line(&format!("p{at}"), 50_000));
+        }
+        for at in 0..180 {
+            let _ = write!(root, "{}", sidecar_text_row_line(&format!("s{at}"), 0));
+        }
+        assert!(
+            u64::try_from(root.len()).unwrap() > SPAN_STEP_BYTES,
+            "precondition: the root spans more than its first window and r5 is unread there",
+        );
+        fs::write(sidecars.join("agent-root.jsonl"), root).unwrap();
+        let mut child = String::new();
+        for at in 1..=30 {
+            let _ = write!(child, "{}", sidecar_text_row_line(&format!("c{at}"), 50_000));
+        }
+        assert!(
+            u64::try_from(child.len()).unwrap() > SPAN_STEP_BYTES,
+            "precondition: the child spans more than its first window",
+        );
+        fs::write(sidecars.join("agent-child.jsonl"), child).unwrap();
+
+        let first = dispatch_sidecar_rows(
+            config_dir.path(),
+            session_id,
+            Some(directory),
+            "toolu_dispatch",
+            None,
+            150,
+        )
+        .expect("the newest page");
+        let first_uuids: Vec<String> =
+            first.messages.iter().filter_map(served_uuid).map(str::to_owned).collect();
+        let expected_first: Vec<String> = (30..180).map(|at| format!("s{at}")).collect();
+        assert_eq!(
+            first_uuids, expected_first,
+            "the newest page is the tail of the grown tree and carries no child row",
+        );
+        assert_eq!(first.cursor.as_deref(), Some("u:s30"));
+
+        let second = dispatch_sidecar_rows(
+            config_dir.path(),
+            session_id,
+            Some(directory),
+            "toolu_dispatch",
+            Some("s30"),
+            150,
+        )
+        .expect("the older page");
+        let second_uuids: Vec<String> =
+            second.messages.iter().filter_map(served_uuid).map(str::to_owned).collect();
+        let expected_second: Vec<String> = (0..=5)
+            .map(|at| format!("r{at}"))
+            .chain((1..=30).map(|at| format!("c{at}")))
+            .chain((6..=9).map(|at| format!("r{at}")))
+            .chain((0..25).map(|at| format!("p{at}")))
+            .chain((0..30).map(|at| format!("s{at}")))
+            .collect();
+        assert_eq!(
+            second_uuids, expected_second,
+            "the grown root places the child block directly after the naming row r5",
+        );
+        assert_eq!(second.cursor, None, "the older page reaches the tree's start");
+
+        let mut collected = first_uuids;
+        collected.extend(second_uuids);
+        assert_eq!(collected.len(), 245, "the two pages serve every row once");
+        collected.sort();
+        let mut expected: Vec<String> = (0..10).map(|at| format!("r{at}")).collect();
+        expected.extend((0..25).map(|at| format!("p{at}")));
+        expected.extend((0..180).map(|at| format!("s{at}")));
+        expected.extend((1..=30).map(|at| format!("c{at}")));
+        expected.sort();
+        assert_eq!(collected, expected);
+
+        assert!(
+            dispatch_sidecar_rows_with_budget(
+                config_dir.path(),
+                session_id,
+                Some(directory),
+                "toolu_dispatch",
+                None,
+                150,
+                2 * SPAN_STEP_BYTES,
+            )
+            .is_none(),
+            "a budget spent on both first windows refuses the read while the child is unplaced",
+        );
+    }
+
     /// **A nested tree walk serves every row exactly once.** The walk follows
     /// returned cursors through the root's rows and the child's unread head:
     /// each page is contiguous in composed order and the pages together cover
