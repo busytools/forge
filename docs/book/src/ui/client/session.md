@@ -312,7 +312,9 @@ of its own.
   until the pagination reaches an unread window that cannot be loaded, where
   the page answers `unavailable`; a tree that cannot place a nested block or
   grow a body with no loaded row within the budget answers `unavailable`
-  before any page.
+  before any page. Every selected sidecar body is a body whose `.meta.json`
+  `toolUseId` names the dispatch, or a descendant of one through
+  `parentAgentId`.
   A store entry that never recorded the call frame resolves it through the
   same call-frame read whose frame the sidecar path prepends - the main
   transcript's call row, else the parent chain's sidecar rows for a nested

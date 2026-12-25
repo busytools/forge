@@ -1725,7 +1725,9 @@ first windows fit but whose bodies exceed the budget serves pages cut under
 the page budget, each carrying a cursor, until the pagination reaches an
 unread window that cannot be loaded, where the page answers `unavailable`; a
 tree that cannot place a nested block or grow a body with no loaded row
-within the budget answers `unavailable` before any page. The page
+within the budget answers `unavailable` before any page. Every selected
+sidecar body is a body whose `.meta.json` `toolUseId` names the dispatch, or
+a descendant of one through `parentAgentId`. The page
 carries the dispatch's own frames first - the `Task`/`Agent` call frame and the
 own task lifecycle frames the store kept - then the page slice of its parented
 frames; the own frames count against the page budget and sit outside the cursor
