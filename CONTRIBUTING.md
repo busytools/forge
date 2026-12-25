@@ -367,8 +367,10 @@ health go in `forge-gateway`,
 integration clients, matching, held asks and tools, inbound or outbound,
 and the cron scheduler's policy and fire pass, go in `forge-tools` (its
 durable schedules live in `forge-store`; Gotify's tools are the exception
-and still live in the workspace; the moved families' tool descriptions are
-written against `forge-mcp`),
+and still live in the workspace; the moved MCP families' tool descriptions
+are written against `forge-mcp`, while a native tool moved out of the
+claude-headless port goes in its `native` module behind a host port the
+connector implements),
 anything speaking stream-json goes in `forge-sdk`, OAuth and Anthropic
 API talk go in `forge-agent::cloud` (the rest of environment and I/O is
 split above between `forge-env` and `forge-userdata`), multi-session
