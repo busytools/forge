@@ -10667,6 +10667,25 @@ describe('the HTML and SVG document viewer', () => {
     ).toBe('2 comments');
   });
 
+  it('opens the edit box on a resolved unplaceable thread', () => {
+    const gone = anchorFor('gone-key', 'Vanished words.', 'Document · p');
+    mountHtml('<p data-anchor="keep">Kept words.</p>', {
+      threads: [htmlThread('gone', gone, { line: 1, status: 'Resolved' })],
+    });
+    const edit = document.querySelector<HTMLButtonElement>('.doc-stale .doc-note button.rv-edit');
+    if (edit === null) throw new Error('the unplaceable resolved turn drew no edit act');
+    edit.click();
+    flushSync();
+    expect(
+      document.querySelector('.rv-turnedit'),
+      'the edit box opens on the unplaceable resolved thread',
+    ).not.toBeNull();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-stale .rv-turnedit .rv-txarea')?.value,
+      'the box holds the turn words',
+    ).toBe('from before');
+  });
+
   it('draws the HTML anchor quote for an unplaceable thread with empty context', () => {
     const gone = anchorFor('gone-key', 'Not in document.', 'Document · p');
     const thread = htmlThread('gone', gone);

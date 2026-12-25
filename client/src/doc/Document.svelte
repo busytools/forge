@@ -1262,10 +1262,11 @@
     if (edit.thread !== null) {
       const id = edit.thread;
       if (held.state === 'landed') {
-        const drawn = held.threads.some(
-          (thread) =>
-            thread.id === id && (statusName(thread.status) !== 'resolved' || opened.has(id)),
-        );
+        const drawn =
+          held.threads.some(
+            (thread) =>
+              thread.id === id && (statusName(thread.status) !== 'resolved' || opened.has(id)),
+          ) || unplaceable.some((spot) => spot.thread.id === id);
         if (!drawn) {
           edit.thread = null;
           edit.index = null;
