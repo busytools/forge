@@ -2449,18 +2449,20 @@ impl Server {
         }
     }
 
-    /// A file write told the server its document changed, when that document
-    /// is open on this server. The write is a change plus a save, as the
-    /// reference's file manager sends (`didChange`, then `didSave`).
-    fn did_change(&mut self, path: &Path, text: &str) -> Result<(), String> {
+    /// The reference's file-manager change path for a file write: an open
+    /// document refreshes LRU order and always sends `didChange` (version + 1,
+    /// full text, even when the text is unchanged) then `didSave`; an unopened
+    /// document is opened with `didOpen` at version 1 and gets no `didSave`
+    /// (measured 2026-12-25, F632/F633).
+    fn change_file(&mut self, path: &Path, text: &str) -> Result<(), String> {
         let uri = file_uri(path);
-        let Some(document) = self.documents.get_mut(&uri) else {
-            return Ok(());
-        };
-        if document.text == text {
-            return Ok(());
+        if !self.documents.contains_key(&uri) {
+            return self.open_file(path, text);
         }
-        text.clone_into(&mut document.text);
+        self.touch(&uri);
+        if let Some(document) = self.documents.get_mut(&uri) {
+            text.clone_into(&mut document.text);
+        }
         let version = next_version(&self.config.name, &uri);
         self.notify(
             "textDocument/didChange",
@@ -2470,7 +2472,6 @@ impl Server {
             }),
         )?;
         self.notify("textDocument/didSave", &json!({"textDocument": {"uri": uri}}))?;
-        self.touch(&uri);
         Ok(())
     }
 
@@ -3203,20 +3204,26 @@ pub fn has_server_for(path: &Path, host: &dyn LspHost) -> bool {
     config_for(path, &server_configs(host)).is_some()
 }
 
-/// A file write told the server its document changed, when that document is
-/// open on the file type's server.
+/// A file write follows the reference's manager path: the file's server is
+/// started when none is running, an open document gets `didChange` (even for
+/// an unchanged text) then `didSave`, and an unopened served file gets
+/// `didOpen` at version 1 (measured 2026-12-25, F632/F633).
 pub fn did_change(path: &Path, text: &str, host: &dyn LspHost) -> Result<(), String> {
     let Some(config) = config_for(path, &server_configs(host)) else {
         return Ok(());
     };
-    let server = manager_guard().servers.get(&config.key()).cloned();
-    match server {
+    let lexical = resolve_path(&path.to_string_lossy(), host.cwd());
+    let key = config.key();
+    let existing = manager_guard().servers.get(&key).cloned();
+    let server = match existing {
         Some(server) => {
-            let mut server = lock_server(&server);
-            if server.matches_config(&config) { server.did_change(path, text) } else { Ok(()) }
+            let matches = lock_server(&server).matches_config(&config);
+            if matches { server } else { acquire(&config, host)? }
         }
-        None => Ok(()),
-    }
+        None => acquire(&config, host)?,
+    };
+    let mut server = lock_server(&server);
+    server.change_file(&lexical, text)
 }
 
 /// A stop request for the tracked worker, with an optional acknowledgement
@@ -4349,6 +4356,123 @@ process.stdin.on("data", (chunk) => {
         lock_server(&server).dead.store(true, std::sync::atomic::Ordering::SeqCst);
         request.join().expect("the request thread");
         manager_guard().servers.remove(&project_key(&name));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Measured 2026-12-25 (F632/F633): a write to an open document always
+    /// sends didChange (version + 1, full text, even unchanged text) then
+    /// didSave; a write to an unopened served file sends didOpen at version 1
+    /// with no didSave, and starts the server when none is running.
+    #[test]
+    fn a_file_write_syncs_open_and_unopened_documents() {
+        let _manager = manager_test_lock();
+        let root = std::env::temp_dir().join(format!("hp-lsp-write-sync-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("cwd");
+        std::fs::write(root.join("x.rs"), "fn main() {}\n").expect("x source");
+        std::fs::write(root.join("other.rs"), "fn other() {}\n").expect("other source");
+        std::fs::write(root.join("same.rs"), "fn same() {}\n").expect("same source");
+        install_operation_config(&root);
+        let host = MockHost::new(&root);
+        let config = operation_config(&root);
+        let (server, _replies, frames) = fake_server_for(&config);
+        manager_guard().servers.insert(project_key("srv"), server.clone());
+        let drain = |frames: &Receiver<Value>| {
+            let mut sent = Vec::new();
+            while let Ok(frame) = frames.try_recv() {
+                sent.push(frame);
+            }
+            sent
+        };
+        let x = root.join("x.rs");
+        did_change(&x, "fn written() {}\n", &host).expect("unopened write syncs");
+        let sent = drain(&frames);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0]["method"], "textDocument/didOpen");
+        assert_eq!(sent[0]["params"]["textDocument"]["version"], 1);
+        assert_eq!(sent[0]["params"]["textDocument"]["text"], "fn written() {}\n");
+        let uri = sent[0]["params"]["textDocument"]["uri"].clone();
+        // A same-text write still sends didChange (version 2) then didSave.
+        did_change(&x, "fn written() {}\n", &host).expect("unchanged write notifies");
+        let sent = drain(&frames);
+        let methods: Vec<&str> = sent.iter().filter_map(|frame| frame["method"].as_str()).collect();
+        assert_eq!(methods, vec!["textDocument/didChange", "textDocument/didSave"], "{sent:?}");
+        assert_eq!(sent[0]["params"]["textDocument"]["uri"], uri);
+        assert_eq!(sent[0]["params"]["textDocument"]["version"], 2);
+        assert_eq!(sent[0]["params"]["contentChanges"][0]["text"], "fn written() {}\n");
+        // A changed write increments the version again.
+        did_change(&x, "fn changed() {}\n", &host).expect("changed write syncs");
+        let sent = drain(&frames);
+        assert_eq!(sent[0]["method"], "textDocument/didChange");
+        assert_eq!(sent[0]["params"]["textDocument"]["version"], 3);
+        assert_eq!(sent[0]["params"]["contentChanges"][0]["text"], "fn changed() {}\n");
+        assert_eq!(sent[1]["method"], "textDocument/didSave");
+        // An unopened served file opens at version 1 with no didSave.
+        let other = root.join("other.rs");
+        did_change(&other, "fn other_written() {}\n", &host).expect("unopened file opens");
+        let sent = drain(&frames);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0]["method"], "textDocument/didOpen");
+        assert_eq!(sent[0]["params"]["textDocument"]["version"], 1);
+        assert_eq!(sent[0]["params"]["textDocument"]["text"], "fn other_written() {}\n");
+        // The same-text unopened write also opens at version 1.
+        let same = root.join("same.rs");
+        did_change(&same, "fn same() {}\n", &host).expect("same-text unopened write opens");
+        let sent = drain(&frames);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0]["method"], "textDocument/didOpen");
+        assert_eq!(sent[0]["params"]["textDocument"]["version"], 1);
+        assert_eq!(sent[0]["params"]["textDocument"]["text"], "fn same() {}\n");
+        manager_guard().servers.remove(&project_key("srv"));
+        drop(frames);
+        stop_and_reap(&server);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Measured 2026-12-25 (F633): a write to a served file starts the server
+    /// when none is running and opens the document with the written text.
+    #[test]
+    fn a_file_write_starts_the_server_when_none_is_running() {
+        let _manager = manager_test_lock();
+        let root =
+            std::env::temp_dir().join(format!("hp-lsp-write-start-{}", uuid::Uuid::new_v4()));
+        let project = root.join("project");
+        std::fs::create_dir_all(project.join(".claude")).expect("project config dir");
+        let script = write_recording_lsp_script(&root);
+        let log = root.join("server.log");
+        std::fs::write(
+            project.join(".claude/lsp.json"),
+            json!({
+                "srv": {
+                    "command": "node",
+                    "args": [script.to_string_lossy(), log.to_string_lossy()],
+                    "extensionToLanguage": {".rs": "rust"},
+                }
+            })
+            .to_string(),
+        )
+        .expect("lsp config");
+        let source = project.join("x.rs");
+        std::fs::write(&source, "fn main() {}\n").expect("source file");
+        let host = MockHost::new(&project);
+        did_change(&source, "fn written() {}\n", &host).expect("the write starts the server");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut entries = read_json_log(&log);
+        while !entries.iter().any(|entry| entry["method"] == "textDocument/didOpen")
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+            entries = read_json_log(&log);
+        }
+        assert!(
+            entries.iter().any(|entry| entry["event"] == "initialize"),
+            "the server was initialized: {entries:?}"
+        );
+        let opened = entries
+            .iter()
+            .find(|entry| entry["method"] == "textDocument/didOpen")
+            .expect("the written document opened");
+        assert_eq!(opened["languageId"], "rust", "{opened}");
+        stop_registered_servers();
         std::fs::remove_dir_all(&root).ok();
     }
 
