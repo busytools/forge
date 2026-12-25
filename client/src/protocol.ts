@@ -602,9 +602,9 @@ export type ClientMessage =
    * cursor, for an agent row that is open.
    *
    * `before` is the cursor a page answered with (`u:<uuid>`), or `null` for
-   * the newest page. `turns` is the row-count multiplier the main walk uses:
-   * the server sizes the page to that many turns' worth of rows under the
-   * same byte budget as a `more` page.
+   * the newest page. `turns` is clamped to `1..=SUBSCRIBE_TURNS` like a `more`
+   * ask; it sizes the sidecar row read (`turns * 150` rows), and both the store
+   * and the sidecar pages are cut under `[server] more_page_cap_kb`.
    */
   | {
       kind: 'dispatch';
@@ -624,6 +624,11 @@ export type ClientMessage =
 /**
  * What a `dispatch_page` read found: the frames it carries, no frames at all,
  * or a dispatch that could not be read.
+ *
+ * `empty` means the answer carries no frames: a dispatch with none at all, or
+ * an earlier-page ask that reached the start of the retained store or sidecar.
+ * On an earlier `empty` answer the client keeps its drawn timeline and drops
+ * its Load earlier control.
  */
 export type DispatchPageState = 'frames' | 'empty' | 'unavailable';
 
@@ -723,11 +728,16 @@ export type ServerMessage =
   /**
    * A page of one dispatch's transcript, in answer to `dispatch`.
    *
-   * `messages` are the dispatch's own frames, oldest first within the page;
-   * `cursor` is the `u:<uuid>` ask for the page above when the server holds
-   * older frames, else `null`. `state` says what the read found: `frames`
-   * when messages are carried, `empty` when the dispatch has none at all,
-   * `unavailable` when the dispatch could not be read.
+   * `messages` carry the dispatch's own frames first (the Task/Agent assistant
+   * `tool_use` frame whose block id is the dispatch, and its own `task_started`
+   * / `task_notification` frames when the server has them), then the page slice
+   * of the dispatch's frames (parented frames), oldest first within the page.
+   * The own frames are not part of the cursor or cut arithmetic. `cursor` is
+   * the `u:<uuid>` ask for the page above when the server holds older frames,
+   * else `null`. `state` says what the read found: `frames` when messages are
+   * carried, `empty` when the answer carries no frames (a dispatch with none
+   * at all, or an earlier page asked at the start of the retained store or
+   * sidecar), `unavailable` when the dispatch could not be read.
    */
   | {
       kind: 'dispatch_page';
