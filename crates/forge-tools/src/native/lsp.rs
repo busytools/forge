@@ -2035,14 +2035,20 @@ impl Requests {
                     }
                     if let Some(error) = message.get("error").filter(|error| !error.is_null()) {
                         // The reference's server wrapper reports a failed
-                        // request with its method and server name.
+                        // request with its method and server name, while the
+                        // initialize path rethrows the bare JSON-RPC message.
                         let cause = error["message"]
                             .as_str()
                             .map_or_else(|| error.to_string(), str::to_owned);
-                        return Err(format!(
-                            "LSP request '{method}' failed for server '{name}': {cause}"
-                        )
-                        .into());
+                        return Err(RequestFailure {
+                            message: format!(
+                                "LSP request '{method}' failed for server '{name}': {cause}"
+                            ),
+                            timed_out: false,
+                            interrupted: false,
+                            kind: "user-rejected",
+                            rpc_message: Some(cause),
+                        });
                     }
                     return Ok(message.get("result").cloned().unwrap_or(Value::Null));
                 }
@@ -2077,6 +2083,7 @@ fn interrupted_request(_name: &str, _method: &str) -> RequestFailure {
         timed_out: false,
         interrupted: true,
         kind: denial.kind,
+        rpc_message: None,
     }
 }
 
@@ -2101,6 +2108,7 @@ fn timeout_error(name: &str, method: &str, timeout: Duration) -> RequestFailure 
         timed_out: true,
         interrupted: false,
         kind: "user-rejected",
+        rpc_message: None,
     }
 }
 
@@ -2113,19 +2121,30 @@ struct RequestFailure {
     interrupted: bool,
     /// The synthetic result's denial kind when an interrupt abandoned it.
     kind: &'static str,
+    /// The bare JSON-RPC error message when the server answered with an error
+    /// object; the initialize path surfaces it without the request wrapper.
+    rpc_message: Option<String>,
 }
 
 impl From<String> for RequestFailure {
     fn from(message: String) -> RequestFailure {
-        RequestFailure { message, timed_out: false, interrupted: false, kind: "user-rejected" }
+        RequestFailure {
+            message,
+            timed_out: false,
+            interrupted: false,
+            kind: "user-rejected",
+            rpc_message: None,
+        }
     }
 }
 
 /// The reference evicts the oldest document past this many open ones.
 const MAX_OPEN_DOCUMENTS: usize = 50;
-/// The largest frame the client buffers. The reference's decoder refuses a
-/// larger declared length and treats it as a protocol violation.
-const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+/// The largest frame the client buffers (the reference's 32 MiB `qs`); a
+/// declared length past it is a protocol violation, while a length under it
+/// waits for its body (measured 2026-12-25, F640: a 20,000,000-byte header
+/// during initialize lets the startup guard fire instead of disposing).
+const MAX_MESSAGE_BYTES: usize = 33_554_432;
 /// The header block's per-line and total-line bounds.
 const MAX_HEADER_LINE: usize = 8 * 1024;
 const MAX_HEADER_LINES: usize = 64;
@@ -2784,7 +2803,7 @@ impl Server {
                         timeout.as_millis()
                     )
                 } else {
-                    failure.message.clone()
+                    failure.rpc_message.clone().unwrap_or_else(|| failure.message.clone())
                 };
                 self.state = ServerState::Error;
                 self.last_error = Some(message.clone());
@@ -5144,6 +5163,109 @@ process.stdin.on("data", (chunk) => {
         let (results, startups) = run_case("max-one", json!({"maxRestarts": 1}), "exit-always", 3);
         assert_eq!(startups, 3);
         assert!(results[2].contains("Pending response rejected"), "{}", results[2]);
+        stop_registered_servers();
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    fn write_init_failure_lsp_script(dir: &Path) -> PathBuf {
+        let script = dir.join("init-fail-lsp.mjs");
+        std::fs::write(
+            &script,
+            r#"import fs from "node:fs";
+const log = process.argv[2];
+const mode = process.argv[3];
+fs.appendFileSync(log, JSON.stringify({ startup: true }) + "\n");
+function send(message) {
+  const body = Buffer.from(JSON.stringify(message));
+  process.stdout.write("Content-Length: " + body.length + "\r\n\r\n");
+  process.stdout.write(body);
+}
+function handle(message) {
+  if (message.method === "initialize") {
+    if (mode === "init-error") {
+      return send({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "initboom" } });
+    }
+    if (mode === "init-exit1") process.exit(1);
+    if (mode === "oversize") {
+      process.stdout.write("Content-Length: 20000000\r\n\r\n");
+      return;
+    }
+    return send({ jsonrpc: "2.0", id: message.id, result: { capabilities: {} } });
+  }
+  if (message.method === "shutdown") {
+    return send({ jsonrpc: "2.0", id: message.id, result: null });
+  }
+  if (message.method === "exit") {
+    process.exit(0);
+  }
+}
+let buffer = Buffer.alloc(0);
+process.stdin.on("data", (chunk) => {
+  buffer = Buffer.concat([buffer, chunk]);
+  for (;;) {
+    const headEnd = buffer.indexOf("\r\n\r\n");
+    if (headEnd < 0) return;
+    const head = buffer.subarray(0, headEnd).toString("latin1");
+    const length = Number(head.match(/content-length:\s*(\d+)/i)?.[1] ?? 0);
+    if (buffer.length < headEnd + 4 + length) return;
+    const body = buffer.subarray(headEnd + 4, headEnd + 4 + length).toString("utf8");
+    buffer = buffer.subarray(headEnd + 4 + length);
+    handle(JSON.parse(body));
+  }
+});
+"#,
+        )
+        .expect("init-failure LSP server script");
+        script
+    }
+
+    /// Measured 2026-12-25 (F640): initialize failures answer the bare
+    /// JSON-RPC message or the crash sentence, an oversized Content-Length
+    /// (<32 MiB) waits for its body so the startup guard fires, and the crash
+    /// sentence names the server unquoted while the timeout quotes it.
+    #[test]
+    fn initialize_failure_sentences_match_the_reference() {
+        assert_eq!(MAX_MESSAGE_BYTES, 33_554_432);
+        let _manager = manager_test_lock();
+        let root = std::env::temp_dir().join(format!("hp-lsp-init-fail-{}", uuid::Uuid::new_v4()));
+        let project = root.join("project");
+        std::fs::create_dir_all(project.join(".claude")).expect("project config dir");
+        let script = write_init_failure_lsp_script(&root);
+        std::fs::write(project.join("x.rs"), "fn main() {}\n").expect("source file");
+        let run = |mode: &str, startup_timeout: Option<u64>| {
+            let log = root.join(format!("{mode}.log"));
+            let mut server = serde_json::Map::new();
+            server.insert("command".to_owned(), json!("node"));
+            server.insert(
+                "args".to_owned(),
+                json!([script.to_string_lossy(), log.to_string_lossy(), mode]),
+            );
+            server.insert("extensionToLanguage".to_owned(), json!({".rs": "rust"}));
+            if let Some(timeout) = startup_timeout {
+                server.insert("startupTimeout".to_owned(), json!(timeout));
+            }
+            std::fs::write(
+                project.join(".claude/lsp.json"),
+                json!({"good": Value::Object(server)}).to_string(),
+            )
+            .expect("lsp config");
+            let host = MockHost::new(&project);
+            definition_text(run_operation(
+                &host,
+                &json!({"operation": "goToDefinition", "filePath": "x.rs", "line": 1, "character": 1}),
+            ))
+        };
+        assert_eq!(run("init-error", None), "Error performing goToDefinition: initboom");
+        assert_eq!(
+            run("init-exit1", None),
+            "Error performing goToDefinition: LSP server good crashed with exit code 1"
+        );
+        let started = Instant::now();
+        assert_eq!(
+            run("oversize", Some(400)),
+            "Error performing goToDefinition: LSP server 'good' timed out after 400ms during initialization"
+        );
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
         stop_registered_servers();
         std::fs::remove_dir_all(&root).ok();
     }
