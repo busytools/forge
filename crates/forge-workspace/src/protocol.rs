@@ -373,7 +373,8 @@ pub enum Command {
     ///
     /// `enrolment` is the id the client minted for the device; an id the core
     /// has not seen starts the enrolment, and a known one adds or replaces the
-    /// purpose's blob - a rotation's rewrite is the same command again.
+    /// purpose's blob. A rotation's rewrite goes through the update-only
+    /// [`Self::BiometricRewrite`] (`biometric_rewrite`), which cannot create.
     /// App-level (`key()` returns `None`); the outcome rides
     /// [`SessionUpdate::BiometricEnrolmentsChanged`].
     ///
