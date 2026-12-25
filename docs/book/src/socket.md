@@ -1759,12 +1759,13 @@ knows it), a store entry the page cannot serve (unwitnessed with no call row,
 trimmed, or behind the boundary) whose sidecar meta is absent, a sidecar tree
 whose selected bodies cannot each be given a first read window under the
 sidecar read's aggregate 8 MiB byte budget, a sidecar tree the sidecar read
-cannot place or grow before serving because the budget is spent or a window
-reached its cap, a page whose top boundary reaches an unread frontier that
-cannot grow, older rows remaining with no cursor-bearing row reachable
-without stepping below a frontier within the loaded windows and the aggregate
-byte budget, an unreadable sidecar, a malformed id or cursor, or a read that
-did not finish. A seat forge holds
+cannot grow before serving: a nested block unplaced while another source
+holds unread bytes, or a body with unread bytes holding no loaded row, and
+the budget is spent or a window reached its cap, a page whose top boundary
+reaches an unread frontier that cannot grow, older rows remaining with no
+cursor-bearing row reachable without stepping past a frontier into its unread
+older rows within the loaded windows and the aggregate byte budget, an
+unreadable sidecar, a malformed id or cursor, or a read that did not finish. A seat forge holds
 no session for answers an `error` naming `dispatch`. **A page read and a
 watch see one boundary.** The client registers the watch
 (`watch_dispatch {watch: true}`) before it asks for the page, on opening the
@@ -1982,13 +1983,14 @@ placeholders.
   the page cannot serve (unwitnessed with no call row, trimmed, or behind the
   boundary) whose sidecar meta is absent, a sidecar tree whose selected bodies
   cannot each be given a first read window under the sidecar read's aggregate
-  8 MiB byte budget, a sidecar tree the sidecar read cannot place or grow
-  before serving because the budget is spent or a window reached its cap, a
-  page whose top boundary reaches an unread frontier that cannot grow, older
-  rows remaining with no cursor-bearing row reachable
-  without stepping below a frontier within the loaded windows and the
-  aggregate byte budget, an unreadable sidecar, a malformed id or cursor, or
-  a read that did not finish.
+  8 MiB byte budget, a sidecar tree the sidecar read cannot grow before
+  serving: a nested block unplaced while another source holds unread bytes,
+  or a body with unread bytes holding no loaded row, and the budget is spent
+  or a window reached its cap, a page whose top boundary reaches an unread
+  frontier that cannot grow, older rows remaining with no cursor-bearing row
+  reachable without stepping past a frontier into its unread older rows
+  within the loaded windows and the aggregate byte budget, an unreadable
+  sidecar, a malformed id or cursor, or a read that did not finish.
 - **`dispatch_frame {conversation, dispatch, msg}`** - one new frame of an
   open, watched dispatch, pushed to the connection that watches it and no
   other; the frame is the dispatch's own task lifecycle frame minted live or
