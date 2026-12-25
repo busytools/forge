@@ -322,10 +322,12 @@ of its own.
   child's block); a nested sidecar no loaded row names yet is unplaced until
   growth reaches its naming row, and one no row names once every body is read
   is emitted after the roots. A body's read window doubles from 1 MiB up to a
-  maximum of 64 MiB. A body's frontier is the composed row
-  where its loaded rows meet its unread older rows, and a page never spans a
-  frontier; a page's top boundary is the row it stops before - its `before`
-  row, or the newest end on a first page; and a row is cursor-bearing when
+  maximum of 64 MiB. A body's frontier is the row in the combined dispatch
+  timeline where its loaded rows meet its unread older rows, and a page never
+  spans a frontier - the read never steps past a frontier into its unread
+  older rows; a page's top boundary is the row it stops before: its `before`
+  row when that row resolves, or the newest end when `before` is absent or
+  cannot be resolved; and a row is cursor-bearing when the fold keeps it and
   its uuid fits the `u:<uuid>` cursor.
   A store entry that never recorded the call frame resolves it through the
   same call-frame read whose frame the sidecar path prepends - the main
