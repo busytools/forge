@@ -7575,11 +7575,12 @@ mod tests {
     }
 
     /// **An inline child's unread frontier grows when a cursor ask lands on
-    /// it.** The root holds 150 rows before the row naming the child; the
-    /// child's first window loads c11..c30 while c1..c10 stay unread. Ask 1
-    /// serves the newest page and names `u:c11`; ask 2 lands on the child's
-    /// frontier and grows the child rather than serving the root's rows
-    /// around the gap.
+    /// it.** The root holds 149 rows before the row naming the child (r149 is
+    /// the 150th root row, and the child's block starts at composed index
+    /// 150); the child's first window loads c11..c30 while c1..c10 stay
+    /// unread. Ask 1 serves the newest page and names `u:c11`; ask 2 lands on
+    /// the child's frontier and grows the child rather than serving the
+    /// root's rows around the gap.
     #[test]
     fn a_dispatch_sidecar_inline_child_cursor_grows_across_its_unread_frontier() {
         let session_id = "550e8400-e29b-41d4-a716-446655440030";
