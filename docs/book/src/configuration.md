@@ -813,12 +813,15 @@ skill (the repository's maintainer workflow, not shipped in an install)
 writes the key on the maintainer's word. The models page is a read-only
 status view and offers no install or activation for any role.
 
-**Upgrading from v1.2.40 or earlier drops three retired tables.** The first
-boot of v1.2.41 or later permanently removes the `dictate_active`,
+**Upgrading to v1.2.41 or later drops three retired tables.** The first
+boot of such a build permanently removes the `dictate_active`,
 `bench_results` and `speaking_bench_results` tables from forge's state store
 - the machine-local redb database described under
-[Config versus state](#config-versus-state) - and copies nothing out.
-`dictate_active` held each role's last runtime pick: the model last
+[Config versus state](#config-versus-state) - and copies nothing out. (A
+store last run before v1.2.31 also runs v1.2.31's earlier retired-table drop
+on the same boot, removing `dynamic_workers`, `model_catalog` and
+`settings`.) `dictate_active` held each role's last runtime pick: the model
+last
 activated for a role no config key pins, from v1.2.40's models page or the
 dictation panel (a config key already won over the pick in v1.2.40), and
 the other two
@@ -830,8 +833,8 @@ those names after a rollback are left unread on a later boot. A v1.2.40
 server still starts on the same
 store - it reads a missing table as empty - so a rollback works, with the
 roles falling back to their config key or the compiled default and the
-bench results gone. The installed model records and files, and every other
-table, are kept.
+bench results gone. The installed model records and files are kept; those
+three dictate tables are the only ones this pass drops.
 
 **Rolling back from v1.2.41 is manual.** The desktop app's launch update
 check and the phone's update link offer only a newer release, and the web
