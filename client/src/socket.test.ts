@@ -14,6 +14,7 @@ import { noteAsk } from './ask-ledger';
 import { pendingAsksFor } from './ask-ledger.testing';
 import { ownSettingsFrame, settingsFrame } from './shell/settings-frame';
 import {
+  ANSWERS_THROUGH_A_REPLY,
   browserAudioFrame,
   ChunkDrainTimeout,
   connect,
@@ -22,7 +23,10 @@ import {
   LIVENESS_DEAD_MS,
   LIVENESS_EVERY_MS,
   MAX_INFLATED_BYTES,
+  REPLY_BOUND_MS,
+  replyBoundFor,
   RETRY_MS,
+  VAULT_UNLOCK_BOUND_MS,
   type BrowserFrame,
   type Connection,
   type ConnectionStatus,
@@ -1301,6 +1305,21 @@ describe('the connection', () => {
     // reject unhandled when the connection closes.
     conn.close();
     await Promise.allSettled(asks.filter((ask) => ask !== null));
+  });
+
+  /**
+   * **The direct vault unlock is network work.** Prelogin, PBKDF2, login and
+   * sync against the user's Vaultwarden can outlive the command bound, and a
+   * bound that fires first reports a failure the session then contradicts.
+   */
+  it('sends the vault unlock with a reply and its own longer bound', () => {
+    expect(ANSWERS_THROUGH_A_REPLY.has('vault_unlock')).toBe(true);
+    // **The number is pinned here and in the Rust `UNLOCK_BOUND`**, so a
+    // drift on either side reds its own suite rather than leaving the two
+    // halves disagreeing only in production.
+    expect(VAULT_UNLOCK_BOUND_MS).toBe(900_000);
+    expect(replyBoundFor('vault_unlock', REPLY_BOUND_MS)).toBe(VAULT_UNLOCK_BOUND_MS);
+    expect(replyBoundFor('cancel', REPLY_BOUND_MS)).toBe(REPLY_BOUND_MS);
   });
 
   /**
