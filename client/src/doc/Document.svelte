@@ -219,6 +219,20 @@
     revealPending = false;
   }
 
+  /** Drop every target-derived bit, and the content-dependent layout with it. */
+  function resetHtmlTargets(): void {
+    htmlTargets = [];
+    renderedOrdinals = [];
+    wideBlocks = [];
+    overlayRects = {};
+    selectedOrdinal = null;
+    panelOrdinal = null;
+    hoverOrdinal = null;
+    cardHoverOrdinal = null;
+    cardHoverKey = null;
+    resetHtmlLayout();
+  }
+
   /** The rendered HTML host, its open shadow root, its targets and overlays. */
   let bodyEl = $state<HTMLElement | null>(null);
   let htmlHost = $state<HTMLElement | null>(null);
@@ -487,16 +501,7 @@
       adoptedHost = null;
       adoptedKey = null;
       adoptedReviewable = null;
-      htmlTargets = [];
-      renderedOrdinals = [];
-      wideBlocks = [];
-      overlayRects = {};
-      selectedOrdinal = null;
-      panelOrdinal = null;
-      hoverOrdinal = null;
-      cardHoverOrdinal = null;
-      cardHoverKey = null;
-      resetHtmlLayout();
+      resetHtmlTargets();
       return;
     }
     const key = htmlContentKey();
@@ -516,16 +521,7 @@
       adoptedHost = null;
       adoptedKey = null;
       adoptedReviewable = null;
-      htmlTargets = [];
-      renderedOrdinals = [];
-      wideBlocks = [];
-      overlayRects = {};
-      selectedOrdinal = null;
-      panelOrdinal = null;
-      hoverOrdinal = null;
-      cardHoverOrdinal = null;
-      cardHoverKey = null;
-      resetHtmlLayout();
+      resetHtmlTargets();
       return;
     }
     adoptedHost = host;
@@ -533,16 +529,7 @@
     adoptedReviewable = reviewable;
     htmlAdopted = true;
     if (reviewable !== true) {
-      htmlTargets = [];
-      renderedOrdinals = [];
-      wideBlocks = [];
-      overlayRects = {};
-      selectedOrdinal = null;
-      panelOrdinal = null;
-      hoverOrdinal = null;
-      cardHoverOrdinal = null;
-      cardHoverKey = null;
-      resetHtmlLayout();
+      resetHtmlTargets();
       return;
     }
     const previous = htmlTargets;
@@ -697,20 +684,7 @@
         }
         forgetTake();
       }
-      composing = null;
-      composingLineText = null;
-      composingHtml = null;
-      composingAnchor = null;
-      composerTrigger = null;
-      commentText = '';
-      selectedOrdinal = null;
-      revealPending = false;
-      focusComposerPending = false;
-      composerFieldFocused = false;
-      clearComposerState();
-      // Only the composer's own settings panel went with the box; an edit box's
-      // panel is still its box's.
-      if (!pressedEdit && !pressedFeedback) dictate.panel = false;
+      resetComposer();
       return;
     }
     const nextText = lines[row.line - 1]?.text ?? null;
@@ -1211,6 +1185,48 @@
   let pressedFeedback = $state(false);
   /** Whether the take being attempted began at an EDIT box's mic. */
   let pressedEdit = $state(false);
+  /** What a composer close clears beyond the box itself. */
+  interface ComposerReset {
+    /** 'own' (default) closes the panel unless an edit or feedback press
+     *  opened it; 'close' closes it regardless; 'leave' writes no panel. */
+    panel?: 'own' | 'close' | 'leave';
+    /** Clear the HTML overlay's trigger, marked ordinal and pending reveal.
+     *  The in-flow markdown composer never sets them. */
+    overlay?: boolean;
+    /** Clear composerFieldFocused (the in-flow composer's caret claim).
+     *  focusComposerPending always clears; the HTML overlay composer
+     *  focuses its own field on mount and never reads composerFieldFocused. */
+    focus?: boolean;
+    /** Clear the composer's landed notice and failed-take line; a failed
+     *  composer take's line goes with its closed box even while a submitted
+     *  take is still on its way back to bring the box reopen. */
+    notice?: boolean;
+    /** Drop the measured overlay box position. */
+    box?: boolean;
+  }
+
+  /** Drop the open composer box: its target, its draft, its overlay marks
+   *  and its caret claims. Only the composer's own settings panel goes with
+   *  it unless `panel` says otherwise; an edit or feedback box's panel stays. */
+  function resetComposer(clear: ComposerReset = {}): void {
+    composing = null;
+    composingLineText = null;
+    composingHtml = null;
+    composingAnchor = null;
+    commentText = '';
+    if (clear.overlay !== false) {
+      composerTrigger = null;
+      selectedOrdinal = null;
+      revealPending = false;
+    }
+    focusComposerPending = false;
+    if (clear.focus !== false) composerFieldFocused = false;
+    if (clear.notice !== false) clearComposerState();
+    const panel = clear.panel ?? 'own';
+    if (panel === 'close') dictate.panel = false;
+    else if (panel === 'own' && !pressedEdit && !pressedFeedback) dictate.panel = false;
+    if (clear.box === true) composerBox = null;
+  }
   /** The one box: the answer's note, carried to the agent with whichever
    *  answer is chosen, and the review's own description when drafts exist. */
   let feedbackText = $state('');
@@ -1658,16 +1674,7 @@
       }
       forgetTake();
     }
-    composing = null;
-    composingLineText = null;
-    composingHtml = null;
-    composingAnchor = null;
-    composerTrigger = null;
-    commentText = '';
-    selectedOrdinal = null;
-    revealPending = false;
-    focusComposerPending = false;
-    composerFieldFocused = false;
+    resetComposer({ panel: 'leave', notice: false });
     panelOpen = false;
     panelOrdinal = null;
     panelClosing = false;
@@ -2535,21 +2542,8 @@
    *  press on the block: a line comment must not reopen as a section one. */
   function closeComposer(): void {
     const at = composingHtml;
-    composing = null;
-    composingLineText = null;
-    composingHtml = null;
-    composingAnchor = null;
-    focusComposerPending = false;
-    composerFieldFocused = false;
-    commentText = '';
-    dictate.panel = false;
-    selectedOrdinal = null;
-    revealPending = false;
-    // A failed composer take's line goes with its closed box even while a
-    // submitted take is still on its way back to bring the box reopen.
-    clearComposerState();
     const trigger = composerTrigger;
-    composerTrigger = null;
+    resetComposer({ panel: 'close' });
     let returned = false;
     if (trigger !== null && trigger.isConnected) {
       trigger.focus();
@@ -2937,20 +2931,7 @@
     } catch (why) {
       report('a comment could not be sent', why);
     }
-    composing = null;
-    composingLineText = null;
-    composingHtml = null;
-    composingAnchor = null;
-    commentText = '';
-    clearComposerState();
-    // Only the composer's own settings panel went with the box; an edit box's
-    // panel is still its box's.
-    if (!pressedEdit && !pressedFeedback) dictate.panel = false;
-    composerTrigger = null;
-    selectedOrdinal = null;
-    revealPending = false;
-    focusComposerPending = false;
-    composerBox = null;
+    resetComposer({ focus: false, box: true });
     if (panelOpen) {
       panelEl?.focus();
     } else if (hadKeyboard) {
@@ -3096,18 +3077,7 @@
   function dropPanel(): void {
     focusComposerPending = false;
     composerFieldFocused = false;
-    if (composing !== null) {
-      composing = null;
-      composingLineText = null;
-      composingHtml = null;
-      composingAnchor = null;
-      commentText = '';
-      composerTrigger = null;
-      dictate.panel = false;
-      selectedOrdinal = null;
-      revealPending = false;
-      clearComposerState();
-    }
+    if (composing !== null) resetComposer({ panel: 'close' });
     const wasOpen = panelOpen;
     cardHoverOrdinal = null;
     cardHoverKey = null;
@@ -3167,17 +3137,7 @@
     } catch (why) {
       report('a comment could not be sent', why);
     }
-    composing = null;
-    composingLineText = null;
-    composingHtml = null;
-    composingAnchor = null;
-    focusComposerPending = false;
-    composerFieldFocused = false;
-    commentText = '';
-    clearComposerState();
-    // Only the composer's own settings panel went with the box; an edit box's
-    // panel is still its box's.
-    if (!pressedEdit && !pressedFeedback) dictate.panel = false;
+    resetComposer({ overlay: false });
     if (hadKeyboard) {
       focusAfterPanel();
     }
@@ -3870,6 +3830,45 @@
   {/if}
 {/snippet}
 
+{#snippet staleThread(spot: DocThreadPlacement, showHtml: boolean)}
+  {@const thread = spot.thread}
+  <div class="doc-note doc-quoted">
+    {#if thread.anchor.context.length > 0}
+      <div class="doc-quote">
+        {#each thread.anchor.context as captured, at (at)}<div>{captured}</div>{/each}
+      </div>
+    {:else if showHtml && thread.anchor.html}
+      <div class="doc-quote"><div>{thread.anchor.html.quote}</div></div>
+    {/if}
+    <p class="doc-why">{spot.why}</p>
+    <div class="doc-notehead">
+      <span class="doc-cc">outdated</span>
+      <div class="rv-acts">
+        {#if statusName(thread.status) === 'resolved'}
+          <button class="rv-a" type="button" onclick={() => void reopenedThread(thread.id)}
+            >reopen</button
+          >
+        {:else}
+          <button class="rv-a" type="button" onclick={() => void resolvedThread(thread.id)}
+            >resolve</button
+          >
+        {/if}
+        <ThreadDelete ondelete={() => void deletedThread(thread.id)} />
+      </div>
+    </div>
+    {#each thread.comments as turn, index (index)}
+      <ThreadTurn
+        {turn}
+        rounds={held.reviews}
+        {index}
+        {now}
+        thread={thread.id}
+        editor={turnEditor}
+      />
+    {/each}
+  </div>
+{/snippet}
+
 <main class="doc-shell doc-page" class:wide={held.kind === 'pdf'} data-kind={kindName}>
   <HandoffBar kind="document" title={barTitle} subtitle={barPath} onback={backToChat} {controls} />
   <div
@@ -3986,48 +3985,7 @@
               <section class="doc-stale">
                 <h2>cannot be placed in this version of the document</h2>
                 {#each unplaceable as spot (spot.thread.id)}
-                  {@const thread = spot.thread}
-                  <div class="doc-note doc-quoted">
-                    {#if thread.anchor.context.length > 0}
-                      <div class="doc-quote">
-                        {#each thread.anchor.context as captured, at (at)}<div>
-                            {captured}
-                          </div>{/each}
-                      </div>
-                    {:else if thread.anchor.html}
-                      <div class="doc-quote"><div>{thread.anchor.html.quote}</div></div>
-                    {/if}
-                    <p class="doc-why">{spot.why}</p>
-                    <div class="doc-notehead">
-                      <span class="doc-cc">outdated</span>
-                      <div class="rv-acts">
-                        {#if statusName(thread.status) === 'resolved'}
-                          <button
-                            class="rv-a"
-                            type="button"
-                            onclick={() => void reopenedThread(thread.id)}>reopen</button
-                          >
-                        {:else}
-                          <button
-                            class="rv-a"
-                            type="button"
-                            onclick={() => void resolvedThread(thread.id)}>resolve</button
-                          >
-                        {/if}
-                        <ThreadDelete ondelete={() => void deletedThread(thread.id)} />
-                      </div>
-                    </div>
-                    {#each thread.comments as turn, index (index)}
-                      <ThreadTurn
-                        {turn}
-                        rounds={held.reviews}
-                        {index}
-                        {now}
-                        thread={thread.id}
-                        editor={turnEditor}
-                      />
-                    {/each}
-                  </div>
+                  {@render staleThread(spot, true)}
                 {/each}
                 {#each unplaceableDrafts as placement (placement.draft.id)}
                   {@const draft = placement.draft}
@@ -4255,45 +4213,8 @@
         {#if unplaceable.length > 0}
           <section class="doc-stale">
             <h2>cannot be placed in this version of the document</h2>
-            {#each unplaceable as heldThread (heldThread.thread.id)}
-              {@const thread = heldThread.thread}
-              <div class="doc-note doc-quoted">
-                {#if thread.anchor.context.length > 0}
-                  <div class="doc-quote">
-                    {#each thread.anchor.context as captured, at (at)}<div>{captured}</div>{/each}
-                  </div>
-                {/if}
-                <p class="doc-why">{heldThread.why}</p>
-                <div class="doc-notehead">
-                  <span class="doc-cc">outdated</span>
-                  <div class="rv-acts">
-                    {#if statusName(thread.status) === 'resolved'}
-                      <button
-                        class="rv-a"
-                        type="button"
-                        onclick={() => void reopenedThread(thread.id)}>reopen</button
-                      >
-                    {:else}
-                      <button
-                        class="rv-a"
-                        type="button"
-                        onclick={() => void resolvedThread(thread.id)}>resolve</button
-                      >
-                    {/if}
-                    <ThreadDelete ondelete={() => void deletedThread(thread.id)} />
-                  </div>
-                </div>
-                {#each thread.comments as turn, index (index)}
-                  <ThreadTurn
-                    {turn}
-                    rounds={held.reviews}
-                    {index}
-                    {now}
-                    thread={thread.id}
-                    editor={turnEditor}
-                  />
-                {/each}
-              </div>
+            {#each unplaceable as spot (spot.thread.id)}
+              {@render staleThread(spot, false)}
             {/each}
           </section>
         {/if}
