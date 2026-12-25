@@ -13935,7 +13935,7 @@ describe('the HTML and SVG document viewer', () => {
     const pending = new Promise<OpenedMic>((_resolve, reject) => {
       rejectOpen = reject;
     });
-    vi.spyOn(Microphone, 'open').mockReturnValue(pending);
+    const openSpy = vi.spyOn(Microphone, 'open').mockReturnValue(pending);
     addDraft(docScope(PATH), {
       id: 'd-late-open-old',
       line: 2,
@@ -14006,8 +14006,7 @@ describe('the HTML and SVG document viewer', () => {
     ).not.toBeNull();
 
     rejectOpen('the mic is gone');
-    await Promise.resolve();
-    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
     flushSync();
 
     expect(
@@ -14024,6 +14023,18 @@ describe('the HTML and SVG document viewer', () => {
       document.querySelector('.doc-compose .doc-dictateline'),
       "the old document's late failure is not drawn in the new composer",
     ).toBeNull();
+
+    // Positive sanity: a fresh press on the new document draws its own line.
+    openSpy.mockRejectedValue('the mic is gone');
+    const fresh = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (fresh === null) throw new Error('the new document drew no feedback mic');
+    fresh.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.doc-bottom .hf-line')?.textContent,
+        'the new document draws its own failed mic line',
+      ).toContain('the mic is gone');
+    });
   });
 
   /** **A composer take's failure line is not the feedback box's to clear.**
