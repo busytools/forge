@@ -546,6 +546,26 @@ impl ViewSurface {
         Some(span)
     }
 
+    /// One dispatch's own Task/Agent call frame from the main transcript,
+    /// when the transcript carries it: the same read the sidecar path
+    /// prepends, for a store page born without its own call frame.
+    pub fn dispatch_call_frame(
+        &self,
+        slot: &SessionSlot,
+        cwd_raw: &Path,
+        dispatch: &str,
+    ) -> Option<forge_primitives::Message> {
+        let (session_id, cwd) =
+            crate::transport::conversation::transcript_place(&self.workspace, slot, cwd_raw)?;
+        let directory = if cwd.is_empty() { None } else { Some(cwd.as_str()) };
+        forge_workspace::userdata::catalog::scan::dispatch_call_frame(
+            self.workspace.config_dir(),
+            &session_id,
+            directory,
+            dispatch,
+        )
+    }
+
     /// One dispatch's own frames, read from its sidecar on demand for an
     /// expanded agent row: the read a cold seat answers with, and the one a
     /// page past the retained dispatch store falls back to.

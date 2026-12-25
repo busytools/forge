@@ -1223,7 +1223,7 @@ pub(crate) struct DispatchSnapshot {
 /// The dispatch ids an assistant frame opens: the `Task`/`Agent` tool_use
 /// blocks it carries. An unparented frame opens a dispatch of its own, and a
 /// parented frame's call opens a nested dispatch under the one it ran in.
-fn dispatch_calls(message: &Message) -> impl Iterator<Item = &str> {
+pub(crate) fn dispatch_calls(message: &Message) -> impl Iterator<Item = &str> {
     let content: &[forge_primitives::ContentBlock] = match message {
         Message::Assistant { message: envelope, .. } => &envelope.content,
         _ => &[],

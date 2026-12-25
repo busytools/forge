@@ -11452,6 +11452,8 @@ enum DispatchStoreRead {
 /// that oldest frame falls through to the sidecar instead of ending the walk.
 fn dispatch_store_page(
     conversations: &Conversations,
+    surface: &crate::surface::ViewSurface,
+    cwd: &std::path::Path,
     seat: &SessionSlot,
     dispatch: &str,
     before_uuid: Option<&str>,
@@ -11461,9 +11463,28 @@ fn dispatch_store_page(
     let Some(snapshot) = conversations.dispatch_snapshot(seat, dispatch) else {
         return DispatchStoreRead::FallThrough;
     };
-    let own = dispatch_own_values(snapshot.own, cap, seat);
-    let messages = snapshot.messages;
-    let covered = snapshot.witnessed_start && !snapshot.trimmed_older;
+    let crate::transport::conversation::DispatchSnapshot {
+        messages,
+        own: mut own_frames,
+        trimmed_older,
+        witnessed_start,
+    } = snapshot;
+    let covered = witnessed_start && !trimmed_older;
+    // **A store entry born without its call frame asks the main transcript
+    // for it**, the same read the sidecar path prepends: a cold seed, reseed
+    // or ring rebuild leaves the entry unwitnessed, and serving its parented
+    // frames alone would lose the brief and model until an earlier page. A
+    // call frame the transcript cannot supply falls through to the sidecar.
+    let has_own_call = own_frames.iter().any(|frame| {
+        crate::transport::conversation::dispatch_calls(frame).any(|id| id == dispatch)
+    });
+    if !witnessed_start && !has_own_call {
+        let Some(frame) = surface.dispatch_call_frame(seat, cwd, dispatch) else {
+            return DispatchStoreRead::FallThrough;
+        };
+        own_frames.push(Arc::new(frame));
+    }
+    let own = dispatch_own_values(own_frames, cap, seat);
     let max_index = match before_uuid {
         None => messages.len(),
         Some(uuid) => {
@@ -11661,11 +11682,22 @@ async fn dispatch_page_watched(
     // carries fall through to the sidecar.
     let store_read = if reached {
         let conversations = Arc::clone(&state.conversations);
+        let surface = Arc::clone(&state.surface);
+        let cwd_for_store = cwd.clone();
         let seat = conversation.clone();
         let wanted = dispatch.clone();
         let before_uuid = before_uuid.clone();
         tokio::task::spawn_blocking(move || {
-            dispatch_store_page(&conversations, &seat, &wanted, before_uuid.as_deref(), budget, cap)
+            dispatch_store_page(
+                &conversations,
+                &surface,
+                &cwd_for_store,
+                &seat,
+                &wanted,
+                before_uuid.as_deref(),
+                budget,
+                cap,
+            )
         })
         .await
     } else {
@@ -35733,6 +35765,44 @@ mod tests {
             .expect("body");
     }
 
+    /// Append a main-thread `Agent` call row for `dispatch` to the seat's
+    /// transcript, the read a store page or sidecar page prepends as its own.
+    fn seed_dispatch_call_row(
+        dir: &Path,
+        fleet: &crate::testing::Fleet,
+        seat: &SessionSlot,
+        dispatch: &str,
+    ) {
+        let cwd = fleet.workspace().cwd_for_session(seat).expect("the seat's cwd");
+        let key = forge_workspace::userdata::catalog::scan::project_key_for_directory(Some(&cwd));
+        let session = fleet.workspace().running_session_id_for(seat).expect("the seeded session");
+        let transcript = dir.join("projects").join(key).join(format!("{session}.jsonl"));
+        let row = serde_json::json!({
+            "type": "assistant",
+            "message": {
+                "id": format!("msg_call_{dispatch}"),
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-sonnet-5",
+                "content": [{
+                    "type": "tool_use",
+                    "id": dispatch,
+                    "name": "Agent",
+                    "input": {"prompt": "explore"},
+                }],
+            },
+            "uuid": "call-own",
+            "session_id": "s1",
+        });
+        let mut body = std::fs::read_to_string(&transcript).unwrap_or_default();
+        if !body.is_empty() && !body.ends_with('\n') {
+            body.push('\n');
+        }
+        body.push_str(&serde_json::to_string(&row).expect("the call row encodes"));
+        body.push('\n');
+        std::fs::write(&transcript, body).expect("the transcript carries the call row");
+    }
+
     /// A cold seat's fleet: a transcript on disk and one dispatch sidecar.
     fn a_cold_dispatch_fleet(
         dir: &Path,
@@ -36097,8 +36167,9 @@ mod tests {
             a_sidecar_row("s1", "child 1"),
             a_sidecar_row("s2", "child 2"),
         ];
-        let (_fleet, state) = a_cold_dispatch_fleet(dir.path(), "", "toolu_dispatch", &sidecar);
+        let (fleet, state) = a_cold_dispatch_fleet(dir.path(), "", "toolu_dispatch", &sidecar);
         let seat = orchestrator();
+        seed_dispatch_call_row(dir.path(), &fleet, &seat, "toolu_dispatch");
         for uuid in ["s0", "s1", "s2"] {
             let frame = a_parented_frame("toolu_dispatch", uuid, "live");
             state.conversations.dispatch_append_with(
@@ -36118,7 +36189,11 @@ mod tests {
         };
         assert_eq!(state_word, DispatchPageState::Frames);
         let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
-        assert_eq!(uuids, vec!["s1", "s2"], "the store served its retained frames");
+        assert_eq!(
+            uuids,
+            vec!["call-own", "s1", "s2"],
+            "the store served its retained frames behind the transcript call frame",
+        );
         assert_eq!(
             cursor,
             Some("u:s1".to_owned()),
@@ -36132,7 +36207,11 @@ mod tests {
         };
         assert_eq!(state_word, DispatchPageState::Frames);
         let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
-        assert_eq!(uuids, vec!["s0"], "the sidecar answered the trimmed stretch");
+        assert_eq!(
+            uuids,
+            vec!["call-own", "s0"],
+            "the sidecar answered the trimmed stretch behind its own call frame",
+        );
         assert_eq!(cursor, None, "and the sidecar's first row ends the walk");
     }
 
@@ -36960,8 +37039,9 @@ mod tests {
             a_sidecar_row("s1", "child 1"),
             a_sidecar_row("s2", "child 2"),
         ];
-        let (_fleet, state) = a_cold_dispatch_fleet(dir.path(), "", "toolu_dispatch", &sidecar);
+        let (fleet, state) = a_cold_dispatch_fleet(dir.path(), "", "toolu_dispatch", &sidecar);
         let seat = orchestrator();
+        seed_dispatch_call_row(dir.path(), &fleet, &seat, "toolu_dispatch");
         let first = a_parented_frame("toolu_dispatch", "s1", "live 1");
         let second = a_parented_frame("toolu_dispatch", "s2", "live 2");
         state.conversations.dispatch_append(&seat, "toolu_dispatch", &first);
@@ -36974,7 +37054,11 @@ mod tests {
         };
         assert_eq!(state_word, DispatchPageState::Frames);
         let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
-        assert_eq!(uuids, vec!["s1", "s2"], "the store answered the frames it retains");
+        assert_eq!(
+            uuids,
+            vec!["call-own", "s1", "s2"],
+            "the store answered the frames it retains behind the transcript call frame",
+        );
         assert_eq!(
             cursor.as_deref(),
             Some("u:s1"),
@@ -36988,8 +37072,93 @@ mod tests {
         };
         assert_eq!(state_word, DispatchPageState::Frames);
         let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
-        assert_eq!(uuids, vec!["s0"], "the sidecar answered the stretch above the store");
+        assert_eq!(
+            uuids,
+            vec!["call-own", "s0"],
+            "the sidecar answered the stretch above the store behind its own call frame",
+        );
         assert_eq!(cursor, None, "the sidecar's first row ends the walk");
+    }
+
+    /// **An unwitnessed store page whose transcript carries no call frame
+    /// falls through to the sidecar** rather than serving a brief-less page.
+    #[tokio::test]
+    async fn an_unwitnessed_store_page_without_a_call_row_falls_through_to_the_sidecar() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let sidecar = vec![
+            a_sidecar_row("s0", "child 0"),
+            a_sidecar_row("s1", "child 1"),
+            a_sidecar_row("s2", "child 2"),
+        ];
+        let (_fleet, state) = a_cold_dispatch_fleet(dir.path(), "", "toolu_dispatch", &sidecar);
+        let seat = orchestrator();
+        state.conversations.dispatch_append(
+            &seat,
+            "toolu_dispatch",
+            &a_parented_frame("toolu_dispatch", "live-1", "live"),
+        );
+
+        let answer =
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1, 0).await;
+        let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = answer else {
+            panic!("a dispatch read answers a dispatch_page: {answer:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Frames);
+        let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(
+            uuids,
+            vec!["s0", "s1", "s2"],
+            "the sidecar answered the whole dispatch instead of a brief-less store page",
+        );
+        assert_eq!(cursor, None, "the sidecar's whole read is the true end");
+    }
+
+    /// **A store entry born without its call frame takes it from the main
+    /// transcript and prepends it ahead of the parented frames.**
+    #[tokio::test]
+    async fn an_unwitnessed_store_page_prepends_the_call_frame_from_the_transcript() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir_with_server(dir.path(), &[("TestOrg", &["proj"])], "")
+                .expect("a fleet");
+        let seat = orchestrator();
+        fleet
+            .seed_transcript(
+                "TestOrg",
+                "proj",
+                "orchestrator",
+                &[r#"{"type":"user","uuid":"main-1","session_id":"s1","message":{"role":"user","content":"main"}}"#],
+            )
+            .expect("the seat's transcript");
+        seed_dispatch_call_row(dir.path(), &fleet, &seat, "toolu_dispatch");
+        let state = Arc::new(a_transport(&fleet.workspace()));
+        state.conversations.dispatch_append(
+            &seat,
+            "toolu_dispatch",
+            &a_parented_frame("toolu_dispatch", "d-1", "child"),
+        );
+
+        let answer =
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1, 0).await;
+        let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = answer else {
+            panic!("a dispatch read answers a dispatch_page: {answer:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Frames);
+        let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(
+            uuids,
+            vec!["call-own", "d-1"],
+            "the transcript call frame leads the unwitnessed store page",
+        );
+        assert_eq!(
+            messages[0]["message"]["content"][0]["id"], "toolu_dispatch",
+            "the own frame is the Agent call itself",
+        );
+        assert_eq!(
+            cursor.as_deref(),
+            Some("u:d-1"),
+            "an unwitnessed store page still names a cursor for what lies outside it",
+        );
     }
 
     /// **A store that witnessed the dispatch's own call frame ends at its
@@ -37053,6 +37222,7 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        state.conversations.dispatch_witness_start(&seat, "toolu_dispatch");
         let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
@@ -37173,6 +37343,7 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        state.conversations.dispatch_witness_start(&seat, "toolu_dispatch");
         let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
@@ -37401,6 +37572,7 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        state.conversations.dispatch_witness_start(&seat, "toolu_outer");
         state.conversations.apply(
             &a_chat_update(
                 &seat,

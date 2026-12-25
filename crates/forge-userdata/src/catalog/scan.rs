@@ -2475,10 +2475,41 @@ fn dispatch_call_row_cache()
 }
 
 /// The dispatch's own Task/Agent call frame in the main transcript, when the
-/// transcript carries it: the assistant row holding a `Task`/`Agent` tool_use
-/// whose id is the dispatch. A cold page prepends it so the expanded row
-/// keeps the brief and model it launched with; it is never part of the page
-/// cut or cursor arithmetic.
+/// transcript carries it: the same read the sidecar path prepends. A store
+/// page born without the call frame asks for it here.
+///
+/// `None` when the session id is malformed, the transcript is absent, or no
+/// Task/Agent call names `dispatch`.
+pub fn dispatch_call_frame(
+    config_dir: &Path,
+    session_id: &str,
+    directory: Option<&str>,
+    dispatch: &str,
+) -> Option<forge_primitives::Message> {
+    if !is_valid_uuid(session_id) || dispatch.trim().is_empty() {
+        return None;
+    }
+    let transcript = session_transcript(config_dir, session_id, directory)?;
+    dispatch_own_call_frame(&transcript, session_id, dispatch)
+}
+
+/// The dispatch's own Task/Agent call frame: the main transcript first, then
+/// the parent chain's sidecar rows for a nested dispatch whose call the main
+/// transcript does not carry.
+fn dispatch_own_call_frame(
+    transcript: &Path,
+    session_id: &str,
+    dispatch: &str,
+) -> Option<forge_primitives::Message> {
+    dispatch_call_row(transcript, session_id, dispatch)
+        .or_else(|| dispatch_parent_chain_call_row(transcript, session_id, dispatch))
+}
+
+/// The dispatch's own Task/Agent call frame in a file, when the file carries
+/// it: the assistant row holding a `Task`/`Agent` tool_use whose id is the
+/// dispatch. A cold page prepends it so the expanded row keeps the brief and
+/// model it launched with; it is never part of the page cut or cursor
+/// arithmetic.
 ///
 /// **Streamed line by line, parsing only lines that mention `dispatch`**:
 /// the main transcript can be large and the one row this wants usually names
@@ -2641,8 +2672,7 @@ pub fn dispatch_sidecar_rows(
     }
     let transcript = session_transcript(config_dir, session_id, directory)?;
     let files = dispatch_sidecar_files(&transcript, session_id, dispatch)?;
-    let own_frame = dispatch_call_row(&transcript, session_id, dispatch)
-        .or_else(|| dispatch_parent_chain_call_row(&transcript, session_id, dispatch));
+    let own_frame = dispatch_own_call_frame(&transcript, session_id, dispatch);
     let mut sources: Vec<DispatchSidecarSource> = Vec::with_capacity(files.len());
     for body in files {
         let meta_path = sidecar_meta_path(&body)?;
