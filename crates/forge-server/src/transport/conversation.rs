@@ -7327,15 +7327,13 @@ mod tests {
         let held = Conversations::new();
         let seat = a_seat();
         held.insert(&seat, Conversation::new(vec![a_frame("asked")], 0, 0));
-        let mut seq = 2;
-        for msg in [
+        for (msg_seq, msg) in (2..).zip([
             a_dispatch_start("dispatch-a", "call-a"),
             a_task_started_frame("dispatch-a", "ts-1"),
             a_task_progress_frame("dispatch-a", "p-1", "explore"),
             a_task_notification_frame("dispatch-a", "tn-1"),
-        ] {
-            apply_main(&held, &seat, msg, seq);
-            seq += 1;
+        ]) {
+            apply_main(&held, &seat, msg, msg_seq);
         }
         held.dispatch_append_with(
             &seat,

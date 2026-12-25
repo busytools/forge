@@ -36680,44 +36680,49 @@ mod tests {
             "the other connection heard the own task frame as a main row",
         )
         .await;
-        let frames = watcher_written.lock().expect("the frame log");
-        let own_uuids: Vec<String> = frames
-            .iter()
-            .filter_map(|frame| match frame {
-                ServerMessage::DispatchFrame { dispatch, msg, .. }
-                    if dispatch == "toolu_dispatch" =>
+        let (own_uuids, notification) = {
+            let frames = watcher_written.lock().expect("the frame log");
+            let own_uuids: Vec<String> = frames
+                .iter()
+                .filter_map(|frame| match frame {
+                    ServerMessage::DispatchFrame { dispatch, msg, .. }
+                        if dispatch == "toolu_dispatch" =>
+                    {
+                        serde_json::to_value(&**msg)
+                            .ok()
+                            .and_then(|value| value["uuid"].as_str().map(str::to_owned))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let notification = frames.iter().find_map(|frame| match frame {
+                ServerMessage::DispatchFrame { msg, .. }
+                    if serde_json::to_value(&**msg).is_ok_and(|value| value["uuid"] == "tn-1") =>
                 {
-                    serde_json::to_value(&**msg)
-                        .ok()
-                        .and_then(|value| value["uuid"].as_str().map(str::to_owned))
+                    Some(serde_json::to_value(&**msg).expect("the frame encodes"))
                 }
                 _ => None,
-            })
-            .collect();
+            });
+            (own_uuids, notification)
+        };
         assert_eq!(
             own_uuids,
             vec!["ts-1".to_owned(), "tn-1".to_owned()],
             "both own task frames ride the watch as dispatch_frame",
         );
-        let notification = frames.iter().find_map(|frame| match frame {
-            ServerMessage::DispatchFrame { msg, .. }
-                if serde_json::to_value(&**msg).is_ok_and(|value| value["uuid"] == "tn-1") =>
-            {
-                Some(serde_json::to_value(&**msg).expect("the frame encodes"))
-            }
-            _ => None,
-        });
         assert!(
             notification.is_some_and(|value| value["output_file"] == "/tmp/t1.out"),
             "the live task_notification carries the output file the row draws",
         );
-        drop(frames);
-        let other_frames = other_written.lock().expect("the frame log");
-        assert!(
-            !other_frames.iter().any(|frame| matches!(frame, ServerMessage::DispatchFrame { .. })),
-            "the non-watcher connection receives no dispatch_frame",
-        );
-        drop(other_frames);
+        {
+            let other_frames = other_written.lock().expect("the frame log");
+            assert!(
+                !other_frames
+                    .iter()
+                    .any(|frame| matches!(frame, ServerMessage::DispatchFrame { .. })),
+                "the non-watcher connection receives no dispatch_frame",
+            );
+        }
         drop(watcher_to);
         drop(other_to);
         let _ = watcher_driven.await;
@@ -37528,7 +37533,7 @@ mod tests {
         };
         assert_eq!(state_word, DispatchPageState::Frames);
         let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
-        assert_eq!(uuids, vec!["s0", "s1"], "the sidecar answered instead of the unawaited store",);
+        assert_eq!(uuids, vec!["s0", "s1"], "the sidecar answered instead of the unawaited store");
         assert_eq!(cursor, None, "the whole sidecar fits one page");
     }
 
@@ -37859,7 +37864,7 @@ mod tests {
             matches!(empty, ServerMessage::DispatchPage { state: DispatchPageState::Empty, .. }),
             "the cursor at the store's start answers empty",
         );
-        assert!(!serialised("probe-own-18"), "an Empty answer serialised no own frame",);
+        assert!(!serialised("probe-own-18"), "an Empty answer serialised no own frame");
 
         // An unknown cursor falls through to the sidecar before own frames
         // are serialised either.
@@ -37879,7 +37884,7 @@ mod tests {
             ),
             "the missing sidecar leaves the cursor unanswered",
         );
-        assert!(!serialised("probe-own-18"), "a FallThrough answer serialised no own frame",);
+        assert!(!serialised("probe-own-18"), "a FallThrough answer serialised no own frame");
 
         let frames =
             dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1, 0).await;

@@ -13583,7 +13583,7 @@ mode = \"toggle\"
             .dispatch_snapshot(&seat, "toolu_new")
             .expect("the new occupant's replayed dispatch survives the replacement");
         assert!(stored.witnessed_start, "the replayed call frame witnesses its start");
-        assert_eq!(stored.own.len(), 1, "the replayed own call frame is in the new store",);
+        assert_eq!(stored.own.len(), 1, "the replayed own call frame is in the new store");
         assert_eq!(
             serde_json::to_value(&*stored.own[0]).expect("encodes")["uuid"],
             "new-call",

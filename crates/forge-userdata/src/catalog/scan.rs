@@ -2577,7 +2577,7 @@ fn dispatch_parent_chain_call_row(
     for root in roots {
         let mut parent = root.link.parent_agent.clone();
         let mut visited: HashSet<String> = HashSet::new();
-        while let Some(agent) = parent {
+        while let Some(agent) = parent.take() {
             if !visited.insert(agent.clone()) {
                 break;
             }
@@ -2587,7 +2587,7 @@ fn dispatch_parent_chain_call_row(
             if let Some(frame) = dispatch_call_row(&meta.body, session_id, dispatch) {
                 return Some(frame);
             }
-            parent = meta.link.parent_agent.clone();
+            parent.clone_from(&meta.link.parent_agent);
         }
     }
     None
@@ -6307,7 +6307,11 @@ mod tests {
         // holds has not moved, so the repeated page answers from it.
         let swapped =
             fs::read_to_string(&transcript).unwrap().replace("\"uuid\":\"a1\"", "\"uuid\":\"a9\"");
-        assert_eq!(swapped.len(), original.len() as usize, "precondition: same length");
+        assert_eq!(
+            swapped.len(),
+            usize::try_from(original.len()).expect("the length fits"),
+            "precondition: same length",
+        );
         fs::write(&transcript, &swapped).unwrap();
         let handle = fs::OpenOptions::new().write(true).open(&transcript).unwrap();
         handle.set_modified(original_modified).unwrap();
@@ -6474,7 +6478,7 @@ mod tests {
         )
         .expect("the older page");
         assert_eq!(older.cursor, None, "the walk reaches the sidecar's start");
-        assert_eq!(older.messages.len() - older.own_count, 1, "and serves the one remaining row",);
+        assert_eq!(older.messages.len() - older.own_count, 1, "and serves the one remaining row");
     }
 
     /// **A cursor the sidecar cannot resolve serves the newest sidecar rows**
