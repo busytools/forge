@@ -5586,7 +5586,7 @@ describe("the block's own take", () => {
    *  microphone opens.** The warning belongs to the composer that received
    *  it, not to the take binding the next press overwrites. */
   it('keeps a composer landed warning while another box microphone opens', async () => {
-    drawWithDictation(null);
+    const page = drawWithDictation(null);
     push(dictateSeat(DICTATE_IDLE));
     draftOneComment();
     blockTarget('line two').click();
@@ -5657,8 +5657,12 @@ describe("the block's own take", () => {
       flushWorklet: () => undefined,
       stop: () => undefined,
     } as unknown as OpenedMic);
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.waitFor(
+      () => {
+        expect(page.sent).toContainEqual({ dictate_stop: { key: SLOT, submit: false } });
+      },
+      { timeout: 2000 },
+    );
     flushSync();
     expect(
       document.querySelector('.doc-compose .doc-dictateline.warn')?.textContent,
