@@ -881,6 +881,17 @@ mod tests {
         let material = receiver.try_recv().expect("answered").expect("the material");
         assert_eq!(material.refresh_token, "test-refresh");
         assert!(!material.user_key.is_empty(), "the user key rides with it");
+
+        workspace.dispatch(crate::protocol::Command::VaultLock).expect("the lock routes");
+
+        let (sender, mut receiver) = tokio::sync::oneshot::channel();
+        workspace
+            .dispatch(crate::protocol::Command::VaultEnrolmentMaterial { respond: Some(sender) })
+            .expect("the command routes");
+        assert!(
+            receiver.try_recv().expect("answered").is_none(),
+            "a locked session means no material",
+        );
     }
 
     /// A direct unlock from the client: no session refuses by name; an

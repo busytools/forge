@@ -12222,6 +12222,18 @@ mod tests {
             body["user_key"].as_str().is_some_and(|key| !key.is_empty()),
             "the account's user key rides with it",
         );
+
+        workspace.dispatch(Command::VaultLock).expect("the lock lands");
+
+        dispatch_answering(&transport, Command::VaultEnrolmentMaterial { respond: None }, 9, &tx);
+        let Some(Answer::Reply(message)) = rx.try_recv().ok() else {
+            panic!("the locked material answer is written inside its dispatch");
+        };
+        let ServerMessage::Reply { reply_to, body } = *message else {
+            panic!("the locked material answer is not a reply");
+        };
+        assert_eq!(reply_to, 9);
+        assert_eq!(body, serde_json::Value::Null, "a locked session answers null");
     }
 
     /// **The unlock answers through the reply route.** Missing from
