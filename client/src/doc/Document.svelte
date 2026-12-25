@@ -1451,6 +1451,10 @@
     },
     onaxes: setAxes,
     ondevice: setDevice,
+    abandon: () => {
+      landing.drop();
+      dictate.act('cancel');
+    },
   };
 
   /**

@@ -5725,6 +5725,64 @@ describe("the block's own take", () => {
     ).toContain(TRUNCATED);
   });
 
+  /** **Cancelling the edit box's take card drops its landing arm.** The
+   *  closed edit box keeps no binding, so a later landed notice is not
+   *  appended to a box nothing draws. */
+  it('drops the landing arm when the edit take card is cancelled', async () => {
+    addDraft(docScope(PATH), {
+      id: 'd-edit-abandon',
+      line: 2,
+      text: 'a note to fix',
+      context: ['line two'],
+    });
+    drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const edit = [...document.querySelectorAll<HTMLButtonElement>('.doc-draft .rv-a')].find(
+      (button) => button.textContent?.trim() === 'edit',
+    );
+    if (edit === undefined) throw new Error('the draft drew no edit act');
+    edit.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-editbox .mic');
+    if (mic === null) throw new Error('the edit box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-editbox .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    const abandon = document.querySelector<HTMLButtonElement>(
+      '.doc-editbox [aria-label="abandon the take"]',
+    );
+    if (abandon === null) throw new Error('the take card drew no abandon act');
+    abandon.click();
+    flushSync();
+
+    const cancel = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-editbox .rv-acts button'),
+    ].find((button) => button.textContent?.trim() === 'cancel');
+    if (cancel === undefined) throw new Error('the edit box drew no cancel');
+    cancel.click();
+    flushSync();
+    expect(document.querySelector('.doc-editbox'), 'precondition: the edit box closed').toBeNull();
+
+    // The closed box reopened before the landing flushes: a stranded arm would
+    // place the landed words into the newly opened box's draft.
+    push(dictateSeat(DICTATE_LANDED));
+    const reopened = [...document.querySelectorAll<HTMLButtonElement>('.doc-draft .rv-a')].find(
+      (button) => button.textContent?.trim() === 'edit',
+    );
+    if (reopened === undefined) throw new Error('the draft drew no edit act');
+    reopened.click();
+    flushSync();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-editbox .rv-txarea')?.value,
+      'the abandoned take did not append the landed words to the draft',
+    ).toBe('a note to fix');
+  });
+
   /** Write one draft through the page's own comment box. */
   function draftOneComment(): void {
     blockTarget('line two').click();
