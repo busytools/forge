@@ -3696,7 +3696,8 @@ fn design_skills_carry_the_reference_round_and_design_md() {
         "licence notice",
         "YAML token tree",
         "forge-learn-taste",
-        "A sticky bar or footer keeps its own row in the layout so it never covers content",
+        "A sticky bar or footer sits in its own row outside the scrolling content, never over it: bottom padding alone does not stop content scrolling beneath it",
+        "A reference file supplies a candidate look, not the user's answers",
     ] {
         assert!(flat.contains(clause), "forge-design-direction drops '{clause}'");
     }
@@ -3732,7 +3733,7 @@ fn design_skills_carry_the_reference_round_and_design_md() {
         "Every overlay is pushed onto history",
         "visible door for touch",
         "Discard restores the last saved values",
-        "A sticky bar or footer keeps its own row and never covers a control at rest, at either width",
+        "A sticky bar or footer sits in its own row outside the scrolling content, never over it: no control sits beneath it at first paint or mid-scroll at either width, and bottom padding alone does not stop the overlap",
     ] {
         assert!(ui_flat.contains(clause), "forge-ui-build drops '{clause}'");
     }
