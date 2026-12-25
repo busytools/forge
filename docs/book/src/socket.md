@@ -1614,12 +1614,13 @@ writes it at all - because the command is fire-and-forget: its effect
 arrives through the subscription, which is why a client subscribes before
 it acts.
 
-**`reply_to` is required on exactly ten of them**: a thread spawn, a
-despawn, the three review writes, the vault's two - a release, and a
-rotation's update-only rewrite - and the three file uploads. Their outcome
-rides the reply and no update carries it, so a client that omitted
-`reply_to` would not be declining a reply - it would be declining to learn
-whether the work happened.
+**`reply_to` is required on exactly thirteen of them**: a thread spawn, a
+despawn, the three review writes, the five biometric and vault commands - a
+`biometric_release`, a `biometric_enrol`, a rotation's update-only
+`biometric_rewrite`, `vault_enrolment_material` and `vault_unlock` - and the
+three file uploads. Their outcome rides the reply and no update carries it,
+so a client that omitted `reply_to` would not be declining a reply - it
+would be declining to learn whether the work happened.
 
 **Both mismatches are refused, with a sentence naming the field**, and
 refused before the command runs: a required field left off, and a
@@ -1627,15 +1628,20 @@ refused before the command runs: a required field left off, and a
 for the same reason the first does - a client that set it is waiting on a
 channel nothing will ever come down.
 
-**Each of the ten answers with its own type**: a spawn with a
+**Each of the thirteen answers with its own type**: a spawn with a
 thread-spawn reply, a despawn with a despawn result, the review writes with a
-`bool` and a review set, the vault's two with the released blob and the
-rewrite's `true`/`false`, and the three uploads with their begin, resume and
-end answers. One channel cannot carry ten different answers, so the reply
+`bool` and a review set, `biometric_release` with the released blob or
+`null`, `biometric_enrol` with a `bool` (`true` when the blob was stored; a
+store failure is a refusal body), `biometric_rewrite` with a `bool` (`true`
+when the blob was replaced, `false` when the id or purpose is gone; a store
+failure is a refusal body), `vault_enrolment_material` with `VaultReleased`
+or `null`, `vault_unlock` with `VaultUnlockOutcome` (`unlocked`, or `refused`
+with a reason), and the three uploads with their begin, resume and end
+answers. One channel cannot carry thirteen different answers, so the reply
 type follows the command. A refusal arrives in that same reply, as the body
-of the answer rather than as an `error` - which is what the ten are for. A
-command that is _not_ one of the ten refuses as an `error` like anything
-else the core declines, whether or not a reply was asked for.
+of the answer rather than as an `error` - which is what the thirteen are for.
+A command that is _not_ one of the thirteen refuses as an `error` like
+anything else the core declines, whether or not a reply was asked for.
 
 **`read_call_output` answers a call's own output**: the newest lines of
 the file the CLI streamed the task's output to, or a named reason there
