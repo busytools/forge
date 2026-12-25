@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
 /**
  * The web update check composes the served manifest with the `isNewer` guard.
- * `state.test.ts` mocks `checkForUpdate` and `check.test.ts` stubs fetch to
- * reject, so neither exercises `webPlatform.checkUpdate`'s comparison against
- * this build.
+ * `state.test.ts` mocks the platform, so this is the file that exercises
+ * `webPlatform.checkUpdate`'s comparison against this build.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 

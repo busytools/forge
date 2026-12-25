@@ -4,19 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CLIENT_VERSION } from '../protocol';
 import { setPlatform } from '../platform';
 import { fakePlatform } from '../platform/testing';
-import { checkForUpdate, installUpdate, restartApp } from './check';
 import { install, restart, updateState, watchUpdate } from './state';
 import { versionParts } from './version';
 
-vi.mock('./check', () => ({
-  checkForUpdate: vi.fn(),
-  installUpdate: vi.fn(),
-  restartApp: vi.fn(),
-}));
-
-const mockCheck = vi.mocked(checkForUpdate);
-const mockInstall = vi.mocked(installUpdate);
-const mockRestart = vi.mocked(restartApp);
+const mockCheck = vi.fn((): Promise<string | null> => Promise.resolve(null));
+const mockInstall = vi.fn((): Promise<'restart' | 'browser'> => Promise.resolve('restart'));
+const mockRestart = vi.fn((): Promise<void> => Promise.resolve());
+let hasNative = false;
 
 /** The store's value at import, before any test resets it: the launch state. */
 const initial = get(updateState);
@@ -29,14 +23,23 @@ function nextRelease(): string {
   return `${major}.${minor}.${(patch ?? 0) + 1}`;
 }
 
-/** Select the platform whose updater a case is about. */
+/** Record whether the fake platform has a native updater for this case. */
 function native(hasNativeUpdater: boolean): void {
-  setPlatform(fakePlatform({ hasNativeUpdater: () => hasNativeUpdater }));
+  hasNative = hasNativeUpdater;
 }
 
 beforeEach(() => {
   vi.resetAllMocks();
   updateState.set({ stage: 'checking' });
+  hasNative = false;
+  setPlatform(
+    fakePlatform({
+      hasNativeUpdater: () => hasNative,
+      checkUpdate: mockCheck,
+      installUpdate: mockInstall,
+      restartApp: mockRestart,
+    }),
+  );
 });
 
 afterEach(() => {
