@@ -939,6 +939,10 @@ describe('the dispatch row, mounted', () => {
         document.querySelector('[role="status"]')?.textContent,
         'the open row says it is loading',
       ).toBe('Loading agent transcript...');
+      expect(
+        m.row().querySelector('.sg-result')?.textContent ?? '',
+        'and the row result prose draws while the transcript loads',
+      ).toContain('closed');
       answer(m, [dispatchFrame(), prose('p1', 'first-line')], 'u:c1');
       expect(document.querySelector('[role="status"]'), 'loading gives way').toBeNull();
       const body = m.row().textContent ?? '';
@@ -1034,6 +1038,10 @@ describe('the dispatch row, mounted', () => {
       m.open();
       answer(m, [], null, 'empty');
       expect(m.row().textContent ?? '').toContain('No agent transcript yet');
+      expect(
+        m.row().querySelector('.sg-result')?.textContent ?? '',
+        'and the row result prose still draws',
+      ).toContain('closed');
     } finally {
       void unmount(m.app);
     }
@@ -1045,6 +1053,10 @@ describe('the dispatch row, mounted', () => {
       m.open();
       answer(m, [], null, 'unavailable');
       expect(m.row().textContent ?? '').toContain('Agent transcript not available');
+      expect(
+        m.row().querySelector('.sg-result')?.textContent ?? '',
+        'and the row result prose still draws',
+      ).toContain('closed');
     } finally {
       void unmount(m.app);
     }
@@ -1061,6 +1073,10 @@ describe('the dispatch row, mounted', () => {
         seat: ORCHESTRATOR,
       });
       expect(m.row().textContent ?? '').toContain('Could not load the agent transcript');
+      expect(
+        m.row().querySelector('.sg-result')?.textContent ?? '',
+        'and the row result prose still draws',
+      ).toContain('closed');
     } finally {
       void unmount(m.app);
     }
@@ -1072,6 +1088,10 @@ describe('the dispatch row, mounted', () => {
       m.stub.status('closed');
       m.open();
       expect(m.row().textContent ?? '').toContain('Could not load the agent transcript');
+      expect(
+        m.row().querySelector('.sg-result')?.textContent ?? '',
+        'and the row result prose still draws',
+      ).toContain('closed');
     } finally {
       void unmount(m.app);
     }

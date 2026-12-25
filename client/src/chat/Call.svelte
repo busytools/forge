@@ -803,36 +803,29 @@
         </div>
       {/if}
 
-      {#if grounded && call.body.length > 0}
-        <!-- A dispatch's own result text - the launch ack, the hand-back, the
-             notification's report - is prose, so it renders as markdown here
-             rather than as a terminal box: the report is a list and its
-             backticks are code, and spooning it out raw showed both. One
-             wrapper for the row's own prose voice, so it never reads in the
-             conversation's. -->
-        <div class="sg-result">
-          <span class="sg-lb">output</span>
-          {@render pieces(rest, true)}
-        </div>
-      {/if}
+      {@render dispatchResult()}
     </div>
   {:else if opened && card !== undefined && view !== undefined && view.state === 'empty'}
     <div class="body">
       <div class="sg-pr">No agent transcript yet</div>
+      {@render dispatchResult()}
     </div>
   {:else if opened && card !== undefined && view !== undefined && view.state === 'unavailable'}
     <div class="body">
       <div class="sg-pr">Agent transcript not available</div>
+      {@render dispatchResult()}
     </div>
   {:else if opened && card !== undefined && view !== undefined && view.state === 'failed'}
     <div class="body">
       <div class="sg-pr">Could not load the agent transcript</div>
+      {@render dispatchResult()}
     </div>
   {:else if opened && card !== undefined}
     <!-- The dispatch row is open and its page has not answered yet: the facts
          the row was opened for are still on their way. -->
     <div class="body">
       <div class="sg-pr" role="status">Loading agent transcript...</div>
+      {@render dispatchResult()}
     </div>
   {:else if opened && call.image !== null}
     <!-- The picture the call read, drawn only while the row is open: decoding
@@ -976,6 +969,22 @@
     </div>
   {/if}
 </details>
+
+<!-- A dispatch's own result text - the launch ack, the hand-back, the
+     notification's report - is prose, so it renders as markdown rather than
+     as a terminal box: the report is a list and its backticks are code, and
+     spooning it out raw showed both. One wrapper for the row's own prose
+     voice, so it never reads in the conversation's. It draws whatever the
+     transcript state is: a missing sidecar or an empty dispatch must not take
+     the Task report away. -->
+{#snippet dispatchResult()}
+  {#if grounded && call.body.length > 0}
+    <div class="sg-result">
+      <span class="sg-lb">output</span>
+      {@render pieces(rest, true)}
+    </div>
+  {/if}
+{/snippet}
 
 <!-- One statement of how a result's pieces draw, so the picture's branch and
      the body's branch cannot drift apart. -->
