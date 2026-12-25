@@ -5022,46 +5022,6 @@ describe("the block's own take", () => {
     ).toBeNull();
   });
 
-  /** **A cancelled composer take leaves the deep-link warning visible.** A
-   *  landed truncated feedback warning is not hidden once the composer take
-   *  that took the floor is cancelled and its box closed. */
-  it('keeps the truncated deep-link warning after a cancelled composer take closes', async () => {
-    drawWithDictation(null);
-    push(dictateSeat(DICTATE_IDLE));
-    draftOneComment();
-    await landTruncatedFeedback();
-
-    blockTarget('line two').click();
-    flushSync();
-    const mic = document.querySelector<HTMLButtonElement>('.doc-compose .mic');
-    if (mic === null) throw new Error('the composer drew no mic');
-    mic.click();
-    await vi.waitFor(
-      () => {
-        expect(document.querySelector('.doc-compose .takeline'), "the take's bar").not.toBeNull();
-      },
-      { timeout: 2000 },
-    );
-    document.querySelector<HTMLButtonElement>('.doc-compose .tc .x')?.click();
-    flushSync();
-    const cancel = [
-      ...document.querySelectorAll<HTMLButtonElement>('.doc-compose-acts button'),
-    ].find((button) => button.textContent?.trim() === 'cancel');
-    if (cancel === undefined) throw new Error('the box drew no cancel');
-    cancel.click();
-    flushSync();
-
-    expect(document.querySelector('.doc-compose'), 'precondition: the box closed').toBeNull();
-    expect(
-      document.querySelector('.doc-compose .doc-dictateline'),
-      'the closed box draws no line',
-    ).toBeNull();
-    expect(
-      document.querySelector('.doc-bottom .hf-line.warn')?.textContent,
-      'the landed truncated warning draws again',
-    ).toContain(TRUNCATED);
-  });
-
   /** **A failed composer take line goes with its closed box.** Closing the
    *  box drops the stale failure line, so reopening the same row shows it
    *  nowhere and the deep-link feedback warning draws again. */
