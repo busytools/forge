@@ -631,6 +631,19 @@ describe('the dispatch timeline a row is walked for', () => {
     });
     await painted();
 
+    // Guard the instrument: the page's frames are counted proxies, so a fold
+    // of them spends reads - which is what makes the zero below evidence that
+    // the reader walked the dispatch store's frames instead.
+    const pageFrames = new Set(rows.flatMap((turn) => turn.messages));
+    reads = 0;
+    fold(
+      rows.flatMap((turn) => turn.messages),
+      null,
+      false,
+      true,
+    );
+    expect(reads, 'control: folding the page frames would spend reads').toBeGreaterThan(0);
+
     seam.seen = [];
     const STEPS = 12;
     reads = 0;
@@ -652,6 +665,13 @@ describe('the dispatch timeline a row is walked for', () => {
       seam.seen.length,
       'the reader ran on every arriving dispatch frame',
     ).toBeGreaterThanOrEqual(STEPS);
+    for (const seen of seam.seen) {
+      expect(Array.isArray(seen), 'the reader is handed a frame array').toBe(true);
+      expect(
+        (seen as unknown[]).every((frame) => !pageFrames.has(frame)),
+        "only the dispatch's own frames, never the page's turns",
+      ).toBe(true);
+    }
     expect(reads, 'and walked none of the page frames').toBe(0);
     expect(dispatchRow.textContent ?? '', 'the last live frame drew').toContain('live-11');
   });

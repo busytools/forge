@@ -11078,6 +11078,34 @@ describe('the conversation the chat draws', () => {
     stop();
   });
 
+  it('folds a repaired dispatch_elided placeholder into no row and no ask', () => {
+    const { server, chat, stop } = startedChat();
+    server.send(recordOf('occ', [turn('t1', 'first')], 'c1', false, 3));
+    const before = server.more().length;
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        { seq: 4, update: { dispatch_elided: { key: ORCHESTRATOR } } },
+        {
+          seq: 5,
+          update: {
+            chat_appended: { key: ORCHESTRATOR, msg: said('after the placeholder') },
+          },
+        },
+      ],
+    });
+
+    const text = words(chat);
+    expect(text, 'the placeholder draws no row').not.toContain('dispatch_elided');
+    expect(text, 'the frame numbered after it still folds').toContain('after the placeholder');
+    expect(text, 'the page it held stays').toContain('first');
+    expect(server.more().length, 'and the placeholder asks no page').toBe(before);
+    stop();
+  });
+
   it('does not skip a numbered frame of a restarted run after a numbered seal', () => {
     const { server, chat, stop } = startedChat();
     server.send(recordOf('occ', [turn('t1', 'first')], 'c1'));

@@ -1334,7 +1334,7 @@ describe('the dispatch row, mounted', () => {
     }
   });
 
-  it('reaches load earlier by keyboard and wears the coarse target class', () => {
+  it('reaches load earlier by keyboard and keeps focus while it is in flight', () => {
     const m = mounted();
     try {
       m.open();
@@ -1342,10 +1342,6 @@ describe('the dispatch row, mounted', () => {
       const button = m.row().querySelector('button.sg-older');
       if (!(button instanceof HTMLButtonElement)) throw new Error('no load-earlier button');
       expect(button.type, 'a native button, activated by Enter and Space').toBe('button');
-      expect(
-        button.classList.contains('sg-older'),
-        'the coarse target class rides the control',
-      ).toBe(true);
       button.focus();
       expect(document.activeElement, 'it takes keyboard focus').toBe(button);
       button.click();
@@ -1499,7 +1495,48 @@ describe('the dispatch row, mounted', () => {
     }
   });
 
-  it('refetches every watched dispatch when the connection opens again', () => {
+  it('ignores a dispatch refusal naming another seat', () => {
+    const m = mounted();
+    try {
+      m.open();
+      m.stub.send({
+        kind: 'error',
+        what: 'dispatch',
+        why: 'forge holds no session for the other seat',
+        seat: { ...ORCHESTRATOR, label: 'elsewhere' },
+      });
+      expect(m.row().textContent ?? '', 'the other seat refusal leaves this row loading').toContain(
+        'Loading agent transcript...',
+      );
+      answer(m, [dispatchFrame(), prose('p1', 'still-draws')], null);
+      expect(m.row().textContent ?? '', 'and its own page still lands').toContain('still-draws');
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('ends the watch and drops the entry when an open row unmounts', async () => {
+    const m = mounted(true);
+    try {
+      expect(m.stub.asks.watchDispatch, 'precondition: the open row watched').toEqual([
+        { conversation: ORCHESTRATOR, dispatch: 'toolu_task', watch: true },
+      ]);
+      expect(dispatches.view(ORCHESTRATOR, 'toolu_task'), 'and held an entry').toBeDefined();
+      await unmount(m.app);
+      flushSync();
+      expect(m.stub.asks.watchDispatch.at(-1), 'unmounting stops the watch').toEqual({
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        watch: false,
+      });
+      expect(dispatches.view(ORCHESTRATOR, 'toolu_task'), 'and drops the entry').toBeUndefined();
+    } finally {
+      subagents.sync(null);
+      document.body.innerHTML = '';
+    }
+  });
+
+  it('refetches a watched dispatch when the connection opens again', () => {
     const m = mounted();
     try {
       m.open();

@@ -719,11 +719,14 @@ describe('a dispatch read into its timeline', () => {
 });
 
 describe('the frames a dispatch timeline reads', () => {
-  /** The dispatch's own frames, flattened across the page's turns. */
-  const whole = (turns: { messages: unknown[] }[], dispatchId: string) =>
-    dispatchFrames(
-      turns.flatMap((turn): unknown[] => turn.messages),
-      dispatchId,
+  /** The lines a read draws, named so an assertion states the order. */
+  const shape = (frames: ReturnType<typeof dispatchFrames>): string[] =>
+    frames.lines.map((line) =>
+      line.kind === 'call'
+        ? `call:${line.leaf.id}`
+        : line.kind === 'prose'
+          ? `prose:${line.text}`
+          : line.kind,
     );
 
   /**
@@ -783,7 +786,13 @@ describe('the frames a dispatch timeline reads', () => {
       turns.flatMap((turn): unknown[] => turn.messages),
       'tu-task',
     );
-    expect(carried, 'the whole dispatch').toEqual(whole(turns, 'tu-task'));
+    expect(shape(carried), 'the whole dispatch in arrival order').toEqual([
+      'call:c1',
+      'prose:between',
+      'call:c2',
+      'call:c4',
+      'call:c3',
+    ]);
     // A result answers the call an EARLIER turn made, and the beat on the one
     // still running is the caller's: a per-turn read would drop both.
     expect(carried.beats, 'the open call keeps its beat').toEqual(new Set(['c2']));
@@ -795,16 +804,9 @@ describe('the frames a dispatch timeline reads', () => {
       return line?.kind === 'call' ? line.leaf.status : null;
     };
     expect(status('c1'), 'a task settled by its patch').toBe('failed');
+    expect(status('c2'), 'a call answered in the next turn').toBe('completed');
     expect(status('c3'), 'a task stopped by its notification').toBe('killed');
     expect(status('c4'), 'a refused call settled by its stamped refusal').toBe('failed');
-    // The answer is the same one a second read gets.
-    expect(
-      dispatchFrames(
-        turns.flatMap((turn): unknown[] => turn.messages),
-        'tu-task',
-      ),
-      'answered again',
-    ).toEqual(whole(turns, 'tu-task'));
   });
 
   /**
@@ -841,16 +843,18 @@ describe('the frames a dispatch timeline reads', () => {
     const messages = turns.flatMap((turn): unknown[] => turn.messages);
 
     const first = dispatchFrames(messages, 'tu-task');
-    expect(first, 'the first dispatch').toEqual(whole(turns, 'tu-task'));
+    expect(shape(first), 'the first dispatch reads only its own frames').toEqual([
+      'call:c1',
+      'prose:between',
+    ]);
+    expect(first.brief, 'and its own brief').toBe('Read the pane and report two nits.');
     const second = dispatchFrames(messages, 'tu-other');
-    expect(second, 'the second dispatch, off the same frames').toEqual(whole(turns, 'tu-other'));
-    expect(dispatchFrames(messages, 'tu-task'), 'and the first again').toEqual(
-      whole(turns, 'tu-task'),
-    );
-    const ids = (lines: typeof first.lines): string[] =>
-      lines.flatMap((line) => (line.kind === 'call' ? [line.leaf.id] : []));
-    expect(ids(first.lines), "the first instance's own call").toEqual(['c1']);
-    expect(ids(second.lines), "the second instance's, and nothing of the first").toEqual(['o1']);
+    expect(shape(second), 'the second dispatch reads only its own frames').toEqual(['call:o1']);
+    expect(second.brief, 'and its own brief').toBe('sweep');
+    expect(shape(dispatchFrames(messages, 'tu-task')), 'the first read again is the same').toEqual([
+      'call:c1',
+      'prose:between',
+    ]);
   });
 
   it('chips a pending vault call waiting while the ask is pending and running once it resolves', () => {
