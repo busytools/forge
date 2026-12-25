@@ -3909,6 +3909,12 @@ process.stdin.on("data", (chunk) => {
     const message = JSON.parse(buffer.subarray(at + 4, at + 4 + size).toString());
     buffer = buffer.subarray(at + 4 + size);
     if (message.method === "initialize") {
+      record({
+        event: "initialize",
+        rootUri: message.params.rootUri,
+        rootPath: message.params.rootPath,
+        workspaceFolders: message.params.workspaceFolders,
+      });
       send({ jsonrpc: "2.0", id: message.id, result: { capabilities: {} } });
     } else if (message.method === "textDocument/didOpen") {
       record({ method: message.method, languageId: message.params.textDocument.languageId });
@@ -5053,6 +5059,55 @@ process.stdin.on("data", (chunk) => {
             Duration::from_secs(5),
             "a configured timeout cannot hold the session open"
         );
+    }
+
+    /// A relative `workspaceFolder` resolves against the host's working
+    /// directory (never `std::env::current_dir`), so the initialize handshake
+    /// carries that join as `rootUri`/`rootPath`.
+    #[test]
+    fn a_relative_workspace_folder_resolves_against_the_host_cwd() {
+        let _manager = manager_test_lock();
+        let root =
+            std::env::temp_dir().join(format!("hp-lsp-relative-folder-{}", uuid::Uuid::new_v4()));
+        let project = root.join("project");
+        std::fs::create_dir_all(project.join(".claude")).expect("project config dir");
+        std::fs::create_dir_all(project.join("ws")).expect("relative workspace folder");
+        let script = write_recording_lsp_script(&root);
+        let log = root.join("server.log");
+        std::fs::write(
+            project.join(".claude/lsp.json"),
+            json!({
+                "srv": {
+                    "command": "node",
+                    "args": [script.to_string_lossy(), log.to_string_lossy()],
+                    "extensionToLanguage": {".rs": "rust"},
+                    "workspaceFolder": "ws",
+                }
+            })
+            .to_string(),
+        )
+        .expect("lsp config");
+        std::fs::write(project.join("x.rs"), "fn main() {}\n").expect("rust source");
+        let host = MockHost::new(&project);
+        let outcome = run_operation(
+            &host,
+            &json!({"operation": "hover", "filePath": "x.rs", "line": 1, "character": 1}),
+        );
+        assert!(
+            matches!(outcome, NativeOutcome::Answered(ref result) if !result.is_error),
+            "{outcome:?}"
+        );
+        let entries = read_json_log(&log);
+        let initialize = entries
+            .iter()
+            .find(|entry| entry["event"] == "initialize")
+            .expect("the server recorded its initialize params");
+        let workspace = project.join("ws");
+        assert_eq!(initialize["rootUri"], file_uri(&workspace), "{initialize}");
+        assert_eq!(initialize["rootPath"], workspace.to_string_lossy().as_ref(), "{initialize}");
+        assert_eq!(initialize["workspaceFolders"][0]["uri"], file_uri(&workspace), "{initialize}");
+        stop_registered_servers();
+        std::fs::remove_dir_all(&root).ok();
     }
 
     /// The same configured name in the user and project files is two
