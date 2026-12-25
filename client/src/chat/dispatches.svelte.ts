@@ -62,6 +62,8 @@ interface Entry extends DispatchEntryView {
   generation: number;
   /** Live frames that landed before the first page answered. */
   buffered: unknown[];
+  /** How many open rows hold this entry; the watch ends at the last close. */
+  owners: number;
 }
 
 /** One dispatch ask in flight on a connection, in the order it was sent. */
@@ -183,6 +185,22 @@ class Dispatches {
   open(connection: Connection, slot: SessionSlot, dispatch: string): void {
     const key = keyOf(slot, dispatch);
     const previous = this.#entries.get(key);
+    if (previous !== undefined && previous.connection === connection) {
+      // **A second row sharing the tool_use id shares the entry.** Engines
+      // repeat ids, so the entry lives until the last owner closes and its
+      // watch starts and ends once.
+      this.#entries.set(key, {
+        ...previous,
+        owners: previous.owners + 1,
+        watched: true,
+      });
+      if (!previous.watched) askWatch(connection, previous.slot, previous.dispatch, true);
+      return;
+    }
+    if (previous !== undefined) {
+      askWatch(previous.connection, previous.slot, previous.dispatch, false);
+      this.#detachIfIdle(previous.connection);
+    }
     const generation = ++nextGeneration;
     this.#entries.set(key, {
       connection,
@@ -198,11 +216,9 @@ class Dispatches {
       loaded: false,
       earlierError: null,
       buffered: [],
+      owners: 1,
     });
     this.#attach(connection);
-    if (previous !== undefined && previous.connection !== connection) {
-      this.#detachIfIdle(previous.connection);
-    }
     const sent = askPage(connection, slot, dispatch, null);
     if (sent) {
       this.#enqueue(connection, { slot, dispatch, before: null, generation });
@@ -224,6 +240,10 @@ class Dispatches {
     // A stale binding's close must not end an entry opened on another
     // connection; the entry's own connection and slot end its watch.
     if (entry.connection !== connection) return;
+    if (entry.owners > 1) {
+      this.#entries.set(key, { ...entry, owners: entry.owners - 1 });
+      return;
+    }
     askWatch(entry.connection, entry.slot, entry.dispatch, false);
     this.#entries.delete(key);
     this.#detachIfIdle(entry.connection);

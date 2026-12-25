@@ -1348,6 +1348,58 @@ describe('the dispatch row, mounted', () => {
     }
   });
 
+  it('keeps a shared dispatch entry and watch until the last open row closes', async () => {
+    const stub = chatStub(ORCHESTRATOR);
+    subagents.sync([card]);
+    const binding: DispatchAccess = {
+      open: (id) => dispatches.open(stub.connection, ORCHESTRATOR, id),
+      close: (id) => dispatches.close(stub.connection, ORCHESTRATOR, id),
+      earlier: (id) => dispatches.earlier(stub.connection, ORCHESTRATOR, id),
+      view: (id) => dispatches.view(ORCHESTRATOR, id),
+    };
+    const first = mount(Call, {
+      target: document.body,
+      props: { k: 'dispatch-1', call: dispatchLeaf, open: true, dispatch: binding },
+    });
+    const second = mount(Call, {
+      target: document.body,
+      props: { k: 'dispatch-2', call: dispatchLeaf, open: true, dispatch: binding },
+    });
+    try {
+      flushSync();
+      expect(stub.asks.dispatchPage, 'the shared entry asks for one page').toHaveLength(1);
+      expect(stub.asks.watchDispatch, 'and starts one watch').toEqual([
+        { conversation: ORCHESTRATOR, dispatch: 'toolu_task', watch: true },
+      ]);
+      stub.send({
+        kind: 'dispatch_page',
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        messages: [dispatchFrame(), prose('p1', 'one-line')],
+        cursor: null,
+        state: 'frames',
+      });
+      await unmount(first);
+      flushSync();
+      expect(stub.asks.watchDispatch, 'closing one owner keeps the watch').toHaveLength(1);
+      expect(dispatches.view(ORCHESTRATOR, 'toolu_task'), 'and the entry').toBeDefined();
+
+      await unmount(second);
+      flushSync();
+      expect(stub.asks.watchDispatch.at(-1), 'the last close ends the watch').toEqual({
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        watch: false,
+      });
+      expect(dispatches.view(ORCHESTRATOR, 'toolu_task'), 'and drops the entry').toBeUndefined();
+    } finally {
+      void unmount(first);
+      void unmount(second);
+      subagents.sync(null);
+      document.body.innerHTML = '';
+    }
+  });
+
   it('ignores a stale earlier-page answer after collapse and re-expand', () => {
     const m = mounted();
     try {
