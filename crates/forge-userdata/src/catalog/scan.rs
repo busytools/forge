@@ -3016,7 +3016,7 @@ fn scan_dispatch_call_row(
 /// session transcript is missing, no meta names `dispatch`, a selected meta
 /// or body is unreadable, the aggregate byte budget cannot give every
 /// selected body its first read window, a nested block stays unplaced while
-/// another source holds unread bytes, and a body with unread bytes holds no
+/// another source holds unread bytes, or a body with unread bytes holds no
 /// loaded row, and the aggregate budget cannot grow the tree, a page's top
 /// boundary lands on an unread frontier that cannot grow, or older rows
 /// remain with no cursor-bearing row reachable without stepping past a
