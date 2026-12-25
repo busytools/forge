@@ -1123,6 +1123,26 @@ describe('the document filing path', () => {
     }
   }
 
+  it('files nothing for an empty draft list', async () => {
+    const scope = docScope('/unit/empty.md');
+    const sent: unknown[] = [];
+    const connection = {
+      dispatch: (command: unknown): Promise<unknown> => {
+        sent.push(command);
+        return Promise.resolve({ id: 'r9', number: 4 });
+      },
+    };
+    try {
+      expect(await fileDocumentDrafts(connection, SLOT, scope, [], null)).toEqual({
+        ok: true,
+        review: { reviewId: null, number: null },
+      });
+      expect(sent, 'no command was dispatched').toEqual([]);
+    } finally {
+      resetFilings();
+    }
+  });
+
   it.each([null, undefined])('answers a nullish filing reply as refused (%s)', async (reply) => {
     const scope = docScope('/unit/nullish.md');
     const { filed, sent, drafts, remaining } = await unitFiling(scope, reply);
