@@ -93,13 +93,13 @@ Check candidate?
     +-- Is DESIGN.md's section for this aspect over ~40 lines, AND relevant to only some tasks
     |   (motion rules don't matter when building a settings form)?
     |   +-- Yes -> move the whole section into a project skill and leave a one-line pointer in DESIGN.md
-    +-- Default -> DESIGN.md at the repo root, under the matching section:
+    +-- Default -> DESIGN.md at the project root, under the matching section:
         Surfaces, Color, Typography, Spacing & layout, Motion, Interaction, Copy
 ```
 
 Create DESIGN.md or the section if it's missing.
 
-When forge-design-direction wrote DESIGN.md, its YAML token tree stays at the top: append your sections under it and never rewrite the tokens.
+When DESIGN.md carries a YAML token tree (forge-design-direction writes it), the tree stays at the top: append your sections under it and never rewrite the tokens.
 
 **Make sure it gets read.** A DESIGN.md that no agent loads changes nothing. If neither CLAUDE.md nor AGENTS.md points to it, propose adding this line to whichever one the project uses: `Before building or changing UI, read DESIGN.md.`
 
