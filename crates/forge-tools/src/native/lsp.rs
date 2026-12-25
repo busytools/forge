@@ -6,11 +6,12 @@
 //! directory, the Claude config directory whose `lsp.json` is the user
 //! scope, whether discovery is reduced (safe/simple mode), the host's
 //! `${NAME}` expansion and JS-compatible JSON parse, the published child
-//! environment and its program resolution. The connector keeps advertisement
-//! and ordering, the tool-name dispatch into [`validate_input`], the
-//! permission gate (`validate` hands it the resolved path spellings;
-//! `execute` runs after the gate allows), the write-sync hook and the engine
-//! dispatch.
+//! environment and its program resolution. The module supplies the tool's
+//! name, description and input schema ([`tool`]); the connector keeps which
+//! tools are advertised and their order, the schema coercions, the tool-name
+//! dispatch into [`validate_input`], the permission gate (`validate` hands
+//! it the resolved path spellings; `execute` runs after the gate allows),
+//! the write-sync hook, the `ToolContext` and the engine dispatch.
 //!
 //! The interrupt scope travels with the tool because its waits are the
 //! tool's: the host creates one per turn, registers and fires it, and reads

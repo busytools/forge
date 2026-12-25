@@ -612,7 +612,7 @@ impl WebHost for MockWebHost {
     async fn stream_messages(
         &self,
         request: &Value,
-        _agentic: bool,
+        _kind: StreamKind,
     ) -> Result<(Vec<Value>, Option<Value>), String> {
         self.requests.lock().expect("the mock request log").push(request.clone());
         Ok((self.stream_content.clone(), self.stream_usage.clone()))
@@ -666,7 +666,7 @@ impl WebHost for MockWebHost {
         self.search_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
     }
 
-    fn tool_results_dir(&self, _session_id: &str) -> Option<PathBuf> {
+    fn tool_results_dir(&self) -> Option<PathBuf> {
         None
     }
 }

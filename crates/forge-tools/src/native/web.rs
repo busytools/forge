@@ -7,11 +7,13 @@
 //! the streaming search, with its event assembly), the session's model and
 //! token limits, the turn's usage ledger, the settings and env reads, the
 //! identity string and the session's tool-results directory for persisted
-//! bodies. The connector keeps advertisement and ordering (these modules
-//! expose the tool descriptions and schemas, month and cache-TTL line
-//! included), the permission gate (`validate` and the rule predicates are
-//! here; the decision flow and its ask frame are the connector's) and the
-//! hooks, and it runs the gate before calling [`fetch`] or [`search`].
+//! bodies. The module supplies each tool's name, description and input schema
+//! ([`tools`], [`web_fetch_tool`], [`web_search_tool`], month and cache-TTL
+//! line included); the connector keeps which tools are advertised and their
+//! order, the schema coercions, the permission gate (`validate` and the rule
+//! predicates are here; the decision flow and its ask frame are the
+//! connector's), the hooks, the `ToolContext` and the engine dispatch, and it
+//! runs the gate before calling [`fetch`] or [`search`].
 
 mod fence;
 mod turndown;
@@ -30,6 +32,17 @@ use crate::native::js::{is_js_space, js_float_string, js_trim};
 use crate::native::web::fence::escape_fence;
 use crate::native::web::turndown::turndown;
 use crate::native::{NativeInvalid, NativeOutcome, NativeResult, NativeTool};
+
+/// Which streaming event assembly [`WebHost::stream_messages`] runs: the
+/// port's `streaming_content_and_usage` for a session-style call, or
+/// `streaming_content_and_usage_non_agentic` for a nested non-agentic one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamKind {
+    /// The port's `streaming_content_and_usage`.
+    Agentic,
+    /// The port's `streaming_content_and_usage_non_agentic`.
+    NonAgentic,
+}
 
 /// What the moved web tools need from their host: the port-specific pieces
 /// the modules no longer own. Implemented by the connector.
@@ -50,11 +63,12 @@ pub trait WebHost: Send + Sync {
 
     /// One streaming Messages API call (the WebSearch nested request): the
     /// assembled content blocks and the stream's final usage, assembled the
-    /// way the port's `streaming_content_and_usage{,_non_agentic}` do.
+    /// way the port's `streaming_content_and_usage{,_non_agentic}` do, chosen
+    /// by [`StreamKind`].
     async fn stream_messages(
         &self,
         request: &Value,
-        agentic: bool,
+        kind: StreamKind,
     ) -> Result<(Vec<Value>, Option<Value>), String>;
 
     /// The session's base system identity (`SDK_IDENTITY`).
@@ -103,7 +117,7 @@ pub trait WebHost: Send + Sync {
     fn next_web_search_call(&self) -> u64;
 
     /// The session's tool-results directory for a persisted binary body.
-    fn tool_results_dir(&self, session_id: &str) -> Option<PathBuf>;
+    fn tool_results_dir(&self) -> Option<PathBuf>;
 }
 
 /// The WebFetch and WebSearch tools, in advertisement order, with the live
@@ -1997,7 +2011,7 @@ fn persist_binary(web: &dyn WebHost, content_type: &str, bytes: &[u8]) -> Option
     if bytes.len() > PERSIST_LIMIT {
         return None;
     }
-    let dir = web.tool_results_dir(web.session_id())?;
+    let dir = web.tool_results_dir()?;
     write_persisted(&dir, content_type, bytes)
 }
 
@@ -2171,7 +2185,7 @@ pub async fn search(web: &dyn WebHost, input: &Value) -> NativeOutcome {
     if !output_config.is_null() {
         request["output_config"] = output_config;
     }
-    let content = match web.stream_messages(&request, true).await {
+    let content = match web.stream_messages(&request, StreamKind::Agentic).await {
         Ok((content, usage)) => {
             // The search request is a session model call: the reference
             // counts it in `modelUsage` and the turn's cost but not in the
