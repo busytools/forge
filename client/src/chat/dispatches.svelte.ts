@@ -22,6 +22,7 @@ import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import { subjectKey, type DispatchPageState, type ServerMessage } from '../protocol';
 import type { Connection, ConnectionStatus } from '../socket';
 import type { SessionSlot } from '../wire/types';
+import { identityOf } from './timeline';
 
 /** What an open row draws for its dispatch. */
 export interface DispatchEntryView {
@@ -79,32 +80,6 @@ let nextGeneration = 0;
 
 function keyOf(slot: SessionSlot, dispatch: string): string {
   return `${subjectKey({ session: slot })}|${dispatch}`;
-}
-
-/** Frame identities already serialised, so a held frame is hashed once. */
-const identities = new WeakMap<object, string>();
-
-/**
- * A frame's identity for the page/watch join.
- *
- * The CLI stamps its top-level frames with a `uuid`; a frame without one is
- * joined on its own serialised shape, which is the most two copies can share.
- * The answer is cached per frame object so a page join over held frames does
- * not re-serialise each one on every incoming frame.
- */
-function identityOf(frame: unknown): string {
-  if (typeof frame === 'object' && frame !== null) {
-    const cached = identities.get(frame);
-    if (cached !== undefined) return cached;
-    const uuid = (frame as { uuid?: unknown }).uuid;
-    const id =
-      typeof uuid === 'string' && uuid !== ''
-        ? `u:${uuid}`
-        : `j:${JSON.stringify(frame) ?? '[unserialisable]'}`;
-    identities.set(frame, id);
-    return id;
-  }
-  return `p:${typeof frame}:${JSON.stringify(frame) ?? 'undefined'}`;
 }
 
 /** Concatenate two frame runs, keeping the first occurrence of each identity. */

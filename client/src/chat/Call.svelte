@@ -808,7 +808,7 @@
 
       {#if sub.lines.length > 0}
         <div class="sg-tl">
-          {#each sub.lines as line, at (at)}
+          {#each sub.lines as line (line.key)}
             {#if line.kind === 'call'}
               <!-- The instance's calls are the session's own tool rows: the
                    same component, the same glyph and body, because a second

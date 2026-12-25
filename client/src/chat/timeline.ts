@@ -36,18 +36,18 @@ import {
 
 /** One line of the instance's own work. */
 type SubLine =
-  | { kind: 'call'; leaf: ToolLeaf }
-  | { kind: 'prose'; text: string }
-  | { kind: 'thought'; text: string }
+  | { kind: 'call'; key: string; leaf: ToolLeaf }
+  | { kind: 'prose'; key: string; text: string }
+  | { kind: 'thought'; key: string; text: string }
   /** One of the instance's own stop-hook batches, drawn with the batch's
    * hooks behind it: its steps and its hooks in the same expansion. */
-  | { kind: 'hook'; batch: HookBatchLeaf }
+  | { kind: 'hook'; key: string; batch: HookBatchLeaf }
   /** A notice with no call on the page to attach it to: it draws with the
    * session notice's level glyph and the wire's own subtype as its chip. */
-  | { kind: 'notice'; text: string; mark: string }
+  | { kind: 'notice'; key: string; text: string; mark: string }
   /** A provider continuation block with no call to anchor to: the session's
    * own marker row (payload behind the open), never the refusal line. */
-  | { kind: 'marker'; notice: Notice };
+  | { kind: 'marker'; key: string; notice: Notice };
 
 /** Everything the row's expansion reads off a dispatch's frames. */
 interface DispatchFrames {
@@ -101,6 +101,32 @@ function obj(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
 }
 
+/** Frame identities already serialised, so a held frame is hashed once. */
+const identities = new WeakMap<object, string>();
+
+/**
+ * A frame's identity for the page/watch join and for a timeline line's key.
+ *
+ * The CLI stamps its top-level frames with a `uuid`; a frame without one is
+ * joined on its own serialised shape, which is the most two copies can share.
+ * The answer is cached per frame object so a page join over held frames and a
+ * timeline re-read do not re-serialise each one.
+ */
+export function identityOf(frame: unknown): string {
+  if (typeof frame === 'object' && frame !== null) {
+    const cached = identities.get(frame);
+    if (cached !== undefined) return cached;
+    const uuid = (frame as { uuid?: unknown }).uuid;
+    const id =
+      typeof uuid === 'string' && uuid !== ''
+        ? `u:${uuid}`
+        : `j:${JSON.stringify(frame) ?? '[unserialisable]'}`;
+    identities.set(frame, id);
+    return id;
+  }
+  return `p:${typeof frame}:${JSON.stringify(frame) ?? 'undefined'}`;
+}
+
 function str(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null;
 }
@@ -133,10 +159,10 @@ export function dispatchFrames(
 ): DispatchFrames {
   const lines: (
     | CallDraft
-    | { kind: 'prose' | 'thought'; text: string }
-    | { kind: 'hook'; batch: HookBatchLeaf }
-    | { kind: 'notice'; text: string; mark: string }
-    | { kind: 'marker'; notice: Notice }
+    | { kind: 'prose' | 'thought'; key: string; text: string }
+    | { kind: 'hook'; key: string; batch: HookBatchLeaf }
+    | { kind: 'notice'; key: string; text: string; mark: string }
+    | { kind: 'marker'; key: string; notice: Notice }
   )[] = [];
   const at = new Map<string, CallDraft>();
   const beats = new Set<string>();
@@ -157,6 +183,8 @@ export function dispatchFrames(
    * belongs to, so it anchors to the next call the instance makes.
    */
   let providerState: ProviderState | null = null;
+  /** The stable key of the frame block that carried `providerState`. */
+  let providerStateKey: string | null = null;
   /** What the roster said about each child call, by call id. */
   const tasks = new Map<string, TaskFact>();
   let brief: string | null = null;
@@ -230,6 +258,13 @@ export function dispatchFrames(
   for (const raw of messages) {
     const frame = obj(raw) as Frame;
     const parent = str(frame.parent_tool_use_id);
+    const frameKey = identityOf(raw);
+    let blockAt = 0;
+    // **A line's key is its frame's identity plus its place in that frame.**
+    // Load earlier prepends whole frames at the front, so a frame's own key
+    // and its blocks' order inside it never change and a keyed row keeps its
+    // mounted state - unlike a position in the whole line list, which shifts.
+    const nextKey = (): string => `${frameKey}#${blockAt++}`;
 
     // The heartbeat names the call it beats for, so it lands on that line.
     if (frame.type === 'tool_progress') {
@@ -244,7 +279,8 @@ export function dispatchFrames(
     // builds, read by the same parser.
     if (frame.type === 'system' && parent === dispatchId) {
       if (frame.subtype === 'stop_hook_summary') {
-        lines.push({ kind: 'hook', batch: hookBatchOf(frame, `hooks-${lines.length}`) });
+        const key = nextKey();
+        lines.push({ kind: 'hook', key, batch: hookBatchOf(frame, key) });
       }
       // **A refusal draws through the call it names.** The call's own row
       // carries the refusal's words, so a line here would say them twice; a
@@ -261,6 +297,7 @@ export function dispatchFrames(
           const tool = str(frame.tool_name) ?? 'a tool';
           lines.push({
             kind: 'notice',
+            key: nextKey(),
             text: `${tool} refused${words === '' ? '' : `: ${words}`}`,
             mark: 'permission_denied',
           });
@@ -300,12 +337,12 @@ export function dispatchFrames(
           at.set(id, draft);
         } else if (frame.type === 'assistant' && block.type === 'text') {
           const text = typeof block.text === 'string' ? block.text.trim() : '';
-          if (text !== '') lines.push({ kind: 'prose', text });
+          if (text !== '') lines.push({ kind: 'prose', key: nextKey(), text });
         } else if (frame.type === 'assistant' && block.type === 'thinking') {
           // The instance's reasoning, which the session draws as its own row -
           // dropped here it would be the one frame type with no row at all.
           const text = typeof block.thinking === 'string' ? block.thinking.trim() : '';
-          if (text !== '') lines.push({ kind: 'thought', text });
+          if (text !== '') lines.push({ kind: 'thought', key: nextKey(), text });
         } else if (frame.type === 'assistant' && block.type === 'redacted_thinking') {
           // The provider state the next call continues: anchored to that
           // call's row like the session's fold anchors it. One that never
@@ -313,10 +350,12 @@ export function dispatchFrames(
           if (providerState !== null) {
             lines.push({
               kind: 'marker',
+              key: providerStateKey ?? nextKey(),
               notice: providerStateMarker(providerState.text, providerState.raw),
             });
           }
           providerState = providerStateOf(block);
+          providerStateKey = nextKey();
         } else if (frame.type === 'user' && block.type === 'tool_result') {
           const owner = at.get(str(block.tool_use_id) ?? '');
           if (owner === undefined) continue;
@@ -372,6 +411,7 @@ export function dispatchFrames(
   if (!live && providerState !== null) {
     lines.push({
       kind: 'marker',
+      key: providerStateKey ?? `marker-${lines.length}`,
       notice: providerStateMarker(providerState.text, providerState.raw),
     });
   }
@@ -406,7 +446,7 @@ export function dispatchFrames(
       // The provider state the assistant message before this call carried,
       // anchored to the row the instance made.
       if (line.providerState !== undefined) leaf.providerState = line.providerState;
-      return { kind: 'call', leaf };
+      return { kind: 'call', key: line.id, leaf };
     }),
     beats,
   };

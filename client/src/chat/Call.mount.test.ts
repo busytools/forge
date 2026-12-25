@@ -841,6 +841,28 @@ describe('the dispatch row, mounted', () => {
     message: { role: 'assistant', content: [{ type: 'text', text }] },
   });
 
+  /** One call the instance made, parented under the dispatch. */
+  const callFrame = (id: string, uuid: string, command: string) => ({
+    type: 'assistant',
+    uuid,
+    parent_tool_use_id: 'toolu_task',
+    message: {
+      role: 'assistant',
+      content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }],
+    },
+  });
+
+  /** The frame that answers one of the instance's calls. */
+  const resultFrame = (id: string, uuid: string, text: string) => ({
+    type: 'user',
+    uuid,
+    parent_tool_use_id: 'toolu_task',
+    message: {
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: id, content: text }],
+    },
+  });
+
   interface Mounted {
     stub: ReturnType<typeof chatStub>;
     app: ReturnType<typeof mount>;
@@ -1490,6 +1512,63 @@ describe('the dispatch row, mounted', () => {
       ).toBe(button);
       expect(document.activeElement, 'focus stays on Load earlier').toBe(button);
       expect(button.getAttribute('aria-disabled'), 'the control is live again').toBeNull();
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('keeps a nested row open when Load earlier prepends a page above it', () => {
+    const m = mounted();
+    try {
+      m.open();
+      answer(
+        m,
+        [
+          dispatchFrame(),
+          callFrame('call-new', 'a-new', 'echo newer'),
+          resultFrame('call-new', 'r-new', 'newer-output'),
+          prose('p2', 'newer-line'),
+        ],
+        'u:c1',
+      );
+      const nested = (id: string): HTMLDetailsElement => {
+        const found = m.row().querySelector(`details[data-callid="${id}"]`);
+        if (!(found instanceof HTMLDetailsElement)) throw new Error(`the row drew no ${id}`);
+        return found;
+      };
+      const newer = nested('call-new');
+      newer.open = true;
+      newer.dispatchEvent(new Event('toggle'));
+      flushSync();
+      expect(newer.open, 'precondition: the nested row is open').toBe(true);
+      expect(newer.textContent ?? '', 'precondition: its body drew').toContain('newer-output');
+
+      const button = m.row().querySelector('button.sg-older');
+      if (!(button instanceof HTMLButtonElement)) throw new Error('no load-earlier button');
+      button.click();
+      flushSync();
+      answer(
+        m,
+        [
+          dispatchFrame(),
+          callFrame('call-old', 'a-old', 'echo older'),
+          resultFrame('call-old', 'r-old', 'older-output'),
+          prose('p0', 'older-line'),
+        ],
+        null,
+      );
+
+      const old = nested('call-old');
+      expect(old, 'the older page drew its own nested row').not.toBeNull();
+      expect(old.open, 'and it opens no row').toBe(false);
+      expect(old.textContent ?? '', 'its body stays shut').not.toContain('older-output');
+      const kept = nested('call-new');
+      expect(kept.open, 'the nested row the reader opened stays open').toBe(true);
+      expect(kept.textContent ?? '', 'and its body is still drawn').toContain('newer-output');
+      const order = [...m.row().querySelectorAll('details[data-callid]')].map((row) =>
+        row.getAttribute('data-callid'),
+      );
+      expect(order, 'the older row draws above the newer').toEqual(['call-old', 'call-new']);
     } finally {
       void unmount(m.app);
     }
