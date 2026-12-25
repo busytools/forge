@@ -61,7 +61,7 @@ import {
   scopeForHandoff,
 } from './comments';
 import type { DocDraft } from './comments';
-import { fileDocumentDrafts, type DocumentFiling } from './filing';
+import { fileDocumentDrafts, resetFilings, type DocumentFiling } from './filing';
 import { fakeDoc, SLOT } from './testing';
 import Document from './Document.svelte';
 import Dock from '../composer/Dock.svelte';
@@ -325,6 +325,7 @@ afterEach(async () => {
     scope,
     draftsFor(scope).map((draft) => draft.id),
   );
+  resetFilings();
   vi.restoreAllMocks();
 });
 
@@ -797,6 +798,97 @@ describe('the dock approve files the viewer drafts', () => {
     });
   });
 
+  /** **The new ask answers with the review the old press's filing lands.**
+   *  The drafts are module-wide and already on the wire, so a press that
+   *  arrives after the ask changes joins that filing rather than submitting
+   *  the same drafts a second time. */
+  it('answers the new ask with the filed review when the ask changes mid-filing', async () => {
+    const draftId = await openAndDraft('h-a2', ROUTE_PATH, PATH);
+    let release: () => void = () => {};
+    submitGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    approveAction().click();
+    flushSync();
+    ask = {
+      kind: 'document_hand_off',
+      request: {
+        id: 'h-b2',
+        path: PATH,
+        reviewable: true,
+        reason: 'Read the next document.',
+      },
+    };
+    props.ask = ask;
+    props.answered = false;
+    flushSync();
+    approveAction().click();
+    flushSync();
+    release();
+    await vi.waitFor(() => {
+      expect(variants()).toContain('answer_document_hand_off');
+    });
+    expect(variants().filter((name) => name === 'submit_review')).toHaveLength(1);
+    expect(variants().filter((name) => name === 'prompt_under')).toHaveLength(1);
+    const answers = commands().filter((command) => 'answer_document_hand_off' in command);
+    expect(answers).toHaveLength(1);
+    expect(answers[0]?.['answer_document_hand_off']).toEqual({
+      key: SLOT,
+      id: 'h-b2',
+      answer: { approve: { review_id: 'r9', note: null } },
+    });
+    expect(commands().find((command) => 'submit_review' in command)?.['submit_review']).toEqual({
+      project: SLOT.project,
+      branch: `doc:${PATH}`,
+      summary: null,
+      thread_ids: [draftId],
+      origin: SLOT,
+    });
+    expect(draftsFor(docScope(PATH))).toEqual([]);
+  });
+
+  /** **A remounted dock joins the filing the unmounted one started.** The
+   *  drafts stay held until the first press's submit resolves, so the
+   *  remount's Approve presses while they are still in the scope: it shares
+   *  the one filing and answers with the review that lands. */
+  it('answers the remounted dock with the filed review when it presses mid-filing', async () => {
+    const draftId = await openAndDraft('h-remount-race', ROUTE_PATH, PATH);
+    let release: () => void = () => {};
+    submitGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    approveAction().click();
+    flushSync();
+    if (dockApp === null) throw new Error('the dock did not mount');
+    await unmount(dockApp);
+    dockApp = null;
+    document.body.innerHTML = '';
+    mountDock('h-remount-race', PATH);
+    approveAction().click();
+    flushSync();
+    release();
+    await vi.waitFor(() => {
+      expect(variants()).toContain('answer_document_hand_off');
+    });
+    expect(variants().filter((name) => name === 'submit_review')).toHaveLength(1);
+    expect(variants().filter((name) => name === 'prompt_under')).toHaveLength(1);
+    const answers = commands().filter((command) => 'answer_document_hand_off' in command);
+    expect(answers).toHaveLength(1);
+    expect(answers[0]?.['answer_document_hand_off']).toEqual({
+      key: SLOT,
+      id: 'h-remount-race',
+      answer: { approve: { review_id: 'r9', note: null } },
+    });
+    expect(commands().find((command) => 'submit_review' in command)?.['submit_review']).toEqual({
+      project: SLOT.project,
+      branch: `doc:${PATH}`,
+      summary: null,
+      thread_ids: [draftId],
+      origin: SLOT,
+    });
+    expect(draftsFor(docScope(PATH))).toEqual([]);
+  });
+
   it('resets the refused sentence and the filed review when a new document ask parks', async () => {
     submitReply = { reject: 'the store is not open' };
     await openAndDraft('h-r1', ROUTE_PATH, PATH);
@@ -1038,5 +1130,175 @@ describe('the document filing path', () => {
     expect(filed).toEqual({ ok: true, review: { reviewId: 'r7', number: 3 } });
     expect(remaining, 'the drafts cleared').toEqual([]);
     expect(JSON.stringify(sent), 'the nudge was attempted').toContain('prompt_under');
+  });
+
+  /** **Two concurrent filings of the same drafts share one submit.** The
+   *  second caller joins the promise already on the wire and receives the
+   *  same review, with one nudge between them. */
+  it('shares one submit between two concurrent filings of the same drafts', async () => {
+    const scope = docScope('/unit/share.md');
+    const one = { id: 's1', line: 1, text: 'a note', context: ['line one'] };
+    addDraft(scope, one);
+    const sent: unknown[] = [];
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const connection = {
+      dispatch: (command: unknown): Promise<unknown> => {
+        sent.push(command);
+        return gate.then(() => Promise.resolve({ id: 'r9', number: 4 }));
+      },
+    };
+    try {
+      const first = fileDocumentDrafts(connection, SLOT, scope, [one], null);
+      const second = fileDocumentDrafts(connection, SLOT, scope, [one], null);
+      release();
+      expect(await first).toEqual({ ok: true, review: { reviewId: 'r9', number: 4 } });
+      expect(await second).toEqual({ ok: true, review: { reviewId: 'r9', number: 4 } });
+      expect(
+        sent.filter((c) => typeof c === 'object' && c !== null && 'submit_review' in c),
+      ).toHaveLength(1);
+      expect(
+        sent.filter((c) => typeof c === 'object' && c !== null && 'prompt_under' in c),
+        'one nudge',
+      ).toHaveLength(1);
+    } finally {
+      clearDrafts(scope, ['s1']);
+      resetFilings();
+    }
+  });
+
+  /** **The in-flight entry clears when its filing settles.** A later press
+   *  with a fresh draft dispatches its own round instead of joining a
+   *  resolved promise. */
+  it('removes the in-flight entry when a filing settles', async () => {
+    const scope = docScope('/unit/settle.md');
+    const one = { id: 'e1', line: 1, text: 'one', context: ['line one'] };
+    const two = { id: 'e2', line: 2, text: 'two', context: ['line two'] };
+    addDraft(scope, one);
+    const sent: unknown[] = [];
+    const connection = {
+      dispatch: (command: unknown): Promise<unknown> => {
+        sent.push(command);
+        return Promise.resolve({ id: 'r9', number: 4 });
+      },
+    };
+    try {
+      expect(await fileDocumentDrafts(connection, SLOT, scope, [one], null)).toEqual({
+        ok: true,
+        review: { reviewId: 'r9', number: 4 },
+      });
+      addDraft(scope, two);
+      expect(await fileDocumentDrafts(connection, SLOT, scope, [two], null)).toEqual({
+        ok: true,
+        review: { reviewId: 'r9', number: 4 },
+      });
+      const submits = sent
+        .filter(
+          (c): c is { submit_review: { thread_ids: string[] } } =>
+            typeof c === 'object' && c !== null && 'submit_review' in c,
+        )
+        .map((c) => c.submit_review.thread_ids);
+      expect(submits, 'the second round dispatched fresh').toEqual([['e1'], ['e2']]);
+    } finally {
+      clearDrafts(scope, ['e1', 'e2']);
+      resetFilings();
+    }
+  });
+
+  /** **A press carrying a fresh draft files only that draft.** The ids
+   *  already on the wire stay with their filing, and the held draft is not
+   *  cleared until its own filing resolves. */
+  it('dispatches only the ids a held filing does not cover', async () => {
+    const scope = docScope('/unit/uncovered.md');
+    const first = { id: 'u1', line: 1, text: 'one', context: ['line one'] };
+    const second = { id: 'u2', line: 2, text: 'two', context: ['line two'] };
+    addDraft(scope, first);
+    addDraft(scope, second);
+    const sent: unknown[] = [];
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let hold = true;
+    const connection = {
+      dispatch: (command: unknown): Promise<unknown> => {
+        sent.push(command);
+        if (hold) {
+          hold = false;
+          return gate.then(() => Promise.resolve({ id: 'r1', number: 1 }));
+        }
+        return Promise.resolve({ id: 'r2', number: 2 });
+      },
+    };
+    try {
+      const one = fileDocumentDrafts(connection, SLOT, scope, [first], null);
+      const two = fileDocumentDrafts(connection, SLOT, scope, [first, second], null);
+      expect(await two).toEqual({ ok: true, review: { reviewId: 'r2', number: 2 } });
+      const submits = sent
+        .filter(
+          (c): c is { submit_review: { thread_ids: string[] } } =>
+            typeof c === 'object' && c !== null && 'submit_review' in c,
+        )
+        .map((c) => c.submit_review.thread_ids);
+      expect(submits, 'the second dispatch carries only the uncovered id').toEqual([
+        ['u1'],
+        ['u2'],
+      ]);
+      expect(
+        draftsFor(scope).map((d) => d.id),
+        'the held draft stays until its filing settles',
+      ).toEqual(['u1']);
+      release();
+      expect(await one).toEqual({ ok: true, review: { reviewId: 'r1', number: 1 } });
+      expect(draftsFor(scope)).toEqual([]);
+    } finally {
+      clearDrafts(scope, ['u1', 'u2']);
+      resetFilings();
+    }
+  });
+
+  /** **A filed round clears only the ids it dispatched.** The fresh round's
+   *  success clears its own draft while the held filing's later rejection
+   *  keeps the draft it carried. */
+  it('clears only the ids its own dispatch filed', async () => {
+    const scope = docScope('/unit/clear-own.md');
+    const first = { id: 'c1', line: 1, text: 'one', context: ['line one'] };
+    const second = { id: 'c2', line: 2, text: 'two', context: ['line two'] };
+    addDraft(scope, first);
+    addDraft(scope, second);
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let hold = true;
+    const connection = {
+      dispatch: (command: unknown): Promise<unknown> => {
+        if (typeof command === 'object' && command !== null && 'submit_review' in command && hold) {
+          hold = false;
+          return gate.then(() => Promise.reject(new Error('the store is not open')));
+        }
+        return Promise.resolve({ id: 'r2', number: 2 });
+      },
+    };
+    try {
+      const one = fileDocumentDrafts(connection, SLOT, scope, [first], null);
+      const two = fileDocumentDrafts(connection, SLOT, scope, [first, second], null);
+      expect(await two).toEqual({ ok: true, review: { reviewId: 'r2', number: 2 } });
+      expect(
+        draftsFor(scope).map((d) => d.id),
+        'only c2 cleared',
+      ).toEqual(['c1']);
+      release();
+      expect(await one).toEqual({ ok: false, why: 'the store is not open' });
+      expect(
+        draftsFor(scope).map((d) => d.id),
+        'the refused filing keeps c1',
+      ).toEqual(['c1']);
+    } finally {
+      clearDrafts(scope, ['c1', 'c2']);
+      resetFilings();
+    }
   });
 });

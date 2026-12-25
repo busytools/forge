@@ -126,6 +126,7 @@ import {
   noteFiledReview,
 } from './comments';
 import { resetFiledReviews } from './filed-reviews';
+import { resetFilings } from './filing';
 import { TRUNCATED } from '../composer/view';
 import { fakeDoc, SLOT, type DocAnswer } from './testing';
 import Document from './Document.svelte';
@@ -165,6 +166,9 @@ afterEach(async () => {
   // ids are unique in production; tests reuse these ids, so each case starts
   // from none.
   resetFiledReviews();
+  // The in-flight filing map is module-wide too; a held dispatch must not
+  // answer the next case.
+  resetFilings();
   // The draft map is module-wide by design (drafts outlive the viewer);
   // each test starts from an empty scope.
   for (const scopePath of [PATH, HTML_PATH, SVG_PATH]) {
@@ -3565,6 +3569,99 @@ describe('the hand-off answers', () => {
       answers[1]?.answer?.approve?.review_id,
       'the retry names the review the newer ask filed',
     ).toBe('r2');
+  });
+
+  /** **A press on the new ask joins the filing the old ask already put on
+   *  the wire.** The drafts are module-wide, so an ask change mid-filing
+   *  leaves the first press's submit in flight with the drafts still held;
+   *  the new ask's Approve answers with the review that filing lands instead
+   *  of filing the same drafts a second time. */
+  it('answers the new ask with the filed review when the first filing is held', async () => {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+
+    // Hold ask A's review submit, so ask B's Approve presses before it lands.
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let heldDone: Promise<unknown> = Promise.resolve();
+    const send = page.connection.dispatch.bind(page.connection);
+    page.connection.dispatch = (command, seat) => {
+      if (typeof command === 'object' && command !== null && 'submit_review' in command) {
+        heldDone = held.then(() => send(command, seat));
+        return heldDone;
+      }
+      return send(command, seat);
+    };
+
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector('textarea');
+    if (!(box instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    box.value = 'a note to file';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+    const draftId = draftsFor(docScope(PATH))[0]?.id;
+    if (draftId === undefined) throw new Error('the draft is not held');
+
+    page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
+    buttonByText('Approve').click();
+    flushSync();
+
+    props.handoff = 'h-2';
+    pushAsk('h-2', 'a second look');
+    flushSync();
+    buttonByText('Approve').click();
+    flushSync();
+
+    release();
+    await heldDone;
+    await vi.waitFor(() => {
+      expect(
+        (page.sent as Record<string, Record<string, unknown>>[]).some(
+          (command) => 'answer_document_hand_off' in command,
+        ),
+      ).toBe(true);
+    });
+    flushSync();
+
+    const sent = page.sent as Record<string, Record<string, unknown>>[];
+    const submits = sent.filter((command) => 'submit_review' in command);
+    expect(submits, 'one submit_review').toHaveLength(1);
+    expect(submits[0]?.['submit_review']).toEqual({
+      project: SLOT.project,
+      branch: `doc:${PATH}`,
+      summary: null,
+      thread_ids: [draftId],
+      origin: SLOT,
+    });
+    const nudges = sent.filter((command) => 'prompt_under' in command);
+    expect(nudges, 'one prompt_under').toHaveLength(1);
+    const answers = sent
+      .filter((command) => 'answer_document_hand_off' in command)
+      .map((command) => command['answer_document_hand_off']);
+    expect(answers).toEqual([
+      { key: SLOT, id: 'h-2', answer: { approve: { review_id: 'r9', note: null } } },
+    ]);
+    expect(draftsFor(docScope(PATH)), 'the filed drafts cleared').toEqual([]);
   });
 
   /** **A Done press that crosses a park keeps its leave from the new ask.**

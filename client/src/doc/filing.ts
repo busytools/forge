@@ -27,7 +27,27 @@ export interface FiledDocumentReview {
 
 export type DocumentFiling = { ok: true; review: FiledDocumentReview } | { ok: false; why: string };
 
-export async function fileDocumentDrafts(
+/**
+ * One filing on the wire for a scope: the draft ids it carries and its
+ * outcome. **The drafts are module-wide, so the guard that keeps a second
+ * press or a remounted dock from filing them again must be too**: per-ask
+ * answer state resets when an ask changes, while the drafts the first press
+ * is filing are still in the store until that dispatch resolves.
+ */
+interface RunningFiling {
+  ids: string[];
+  done: Promise<DocumentFiling>;
+}
+
+const running = new Map<string, RunningFiling[]>();
+
+/** Reset the in-flight map: tests reuse scopes across cases, and a gated
+ *  dispatch left unresolved must not answer the next case. */
+export function resetFilings(): void {
+  running.clear();
+}
+
+export function fileDocumentDrafts(
   connection: Pick<Connection, 'dispatch'>,
   slot: SessionSlot,
   scope: string,
@@ -35,6 +55,50 @@ export async function fileDocumentDrafts(
   summary: string | null,
 ): Promise<DocumentFiling> {
   const ids = drafts.map((draft) => draft.id);
+  if (ids.length === 0)
+    return Promise.resolve({ ok: true, review: { reviewId: null, number: null } });
+  const inFlight = running.get(scope) ?? [];
+  const covered = new Set(inFlight.flatMap((entry) => entry.ids));
+  const fresh = ids.filter((id) => !covered.has(id));
+  if (fresh.length === 0) {
+    // Every draft this press names is already on the wire: join the filing
+    // that carries the first of them instead of sending the same ids again.
+    const first = ids[0];
+    const entry =
+      first === undefined
+        ? undefined
+        : (inFlight.find((held) => held.ids.includes(first)) ?? inFlight[0]);
+    if (entry !== undefined) return entry.done;
+  }
+  const dispatchIds = fresh.length === 0 ? ids : fresh;
+  const entry: RunningFiling = {
+    ids: dispatchIds,
+    done: fileOne(connection, slot, scope, dispatchIds, summary),
+  };
+  running.set(scope, [...inFlight, entry]);
+  const settle = (): void => {
+    const held = running.get(scope);
+    if (held !== undefined) {
+      const left = held.filter((other) => other !== entry);
+      if (left.length === 0) running.delete(scope);
+      else running.set(scope, left);
+    }
+  };
+  // Remove the entry however the filing settles, and return the filing's own
+  // promise rather than wrapping it in an async await: a wrapper delays the
+  // caller's continuation behind it, which left the page's draft-version tick
+  // to land after the render that should already show the cleared drafts.
+  void entry.done.then(settle, settle);
+  return entry.done;
+}
+
+async function fileOne(
+  connection: Pick<Connection, 'dispatch'>,
+  slot: SessionSlot,
+  scope: string,
+  ids: string[],
+  summary: string | null,
+): Promise<DocumentFiling> {
   let filed: unknown;
   try {
     filed = await connection.dispatch(submitCommand(slot, scope, ids, summary), slot);
