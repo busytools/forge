@@ -40,8 +40,6 @@ function wireLink(connection: Connection & BrowserWire): BrowserLink {
     sizesAsWatcher: true,
     /** **The attach lived on the socket that dropped**, so the page re-asks. */
     reattachesOnReconnect: true,
-    /** The picture is this document's canvas, so its keyboard is too. */
-    pageHoldsKeyboard: false,
     /** A tab's Back would leave the seat; it lowers the takeover instead. */
     usesPageHistory: true,
 
@@ -80,9 +78,6 @@ function wireLink(connection: Connection & BrowserWire): BrowserLink {
       void seat;
       return Promise.resolve(connection.browserDetach() ? true : 'the connection is not open');
     },
-
-    /** **The page is its own surface**: its box is what it draws in. */
-    reportRect: () => Promise.resolve(),
 
     resize(width, height, scale): Promise<void> {
       // **A size the page already has is not a request.** A re-measure that

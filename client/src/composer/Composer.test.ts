@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { hideBrowser, onModifier, onModifierChord, showBrowser } from '../browser/link';
+import { hideBrowser, showBrowser } from '../browser/link';
 import { openSurface, selectTab, surface } from '../browser/surface.svelte';
 import { repoPath } from '../repo';
 import { handOff, surface as terminalSurface } from '../terminal/surface.svelte';
@@ -50,13 +50,6 @@ vi.mock('../browser/link', async (importOriginal) => {
     // that wants the failure resolves the reason instead.
     showBrowser: vi.fn(() => Promise.resolve({ profile: 'example', tab: 2 })),
     hideBrowser: vi.fn(() => Promise.resolve(true)),
-    // The overlay's own key route, opened by the composer while a takeover is
-    // up. jsdom has no responder chain to deliver it from, so a case fires
-    // the handler this recorded.
-    onModifier: vi.fn((_fn: (press: { code: number; down: boolean }) => void) =>
-      Promise.resolve(() => {}),
-    ),
-    onModifierChord: vi.fn((_fn: () => void) => Promise.resolve(() => {})),
   };
 });
 
@@ -333,10 +326,6 @@ function resetCase(): void {
   // The voice registry outlives a component, so a case's cached voice and
   // its pending release would otherwise decide the next case's switch.
   resetVoices();
-  // The overlay's key doors are this file's own state too: a registration
-  // left in the history would answer the next case's mount.
-  vi.mocked(onModifier).mockClear();
-  vi.mocked(onModifierChord).mockClear();
   // A clipboard a case stubbed is jsdom's no longer: the next case's landing
   // would write into a spy the case before still owns. The shell marker is
   // the same kind of state: left set, it hands the next case's landings to
@@ -13179,134 +13168,6 @@ describe("the takeover bar's note line", () => {
     await raised();
   });
 
-  /** **The overlay's bare modifier is the key too.** While the overlay holds
-   *  first responder the webview gets no keydown, so a person pressing the
-   *  binding on the page reached nothing at all. The shell forwards the raw
-   *  side and the page decides which one is bound. */
-  it("begins the bar take from the overlay's modifier with the caret on the page", async () => {
-    const harness = open({
-      record: record({ pending_asks: [browserHandOffAsk()] }),
-      dictation: true,
-    });
-    action('Open browser').click();
-    await opened();
-    const pressed = await modifierRoute();
-    (document.activeElement as HTMLElement | null)?.blur();
-    expect(document.activeElement, 'precondition: the caret sits on the page').toBe(document.body);
-
-    pressed({ code: 62, down: true });
-    flushSync();
-    pressed({ code: 62, down: false });
-    await opened();
-
-    expect(commands(harness), 'the overlay press begins the bar take').toMatchObject([
-      { dictate_stream: { key: SLOT } },
-    ]);
-    expect(
-      document.querySelector('.hf-ask .tc'),
-      'and the bar draws the take it opened for',
-    ).not.toBeNull();
-  });
-
-  /** **The overlay's release ends it too.** A take in flight is the stop
-   *  wherever the caret is; the shell's route has to land on the same finish
-   *  the window key does, or a person driving the page can start a take they
-   *  cannot end. */
-  it("ends a live bar take from the overlay's modifier", async () => {
-    vi.useFakeTimers();
-    try {
-      const harness = open({
-        record: record({ pending_asks: [browserHandOffAsk()] }),
-        dictation: true,
-      });
-      action('Open browser').click();
-      await opened();
-      flushSync();
-      await startBarTake();
-      const pressed = await modifierRoute();
-      (document.activeElement as HTMLElement | null)?.blur();
-
-      pressed({ code: 62, down: true });
-      flushSync();
-      pressed({ code: 62, down: false });
-      settle();
-
-      expect(commands(harness).at(-1), 'the overlay press ends the take').toMatchObject({
-        dictate_stop: { key: SLOT, submit: true },
-      });
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  /** **A chord heard on the overlay's route discards the take it began.** The
-   *  page never sees Cmd+C while the overlay holds the keyboard, so the shell
-   *  reports the other key; without it the release would submit a take the
-   *  person meant as a shortcut. */
-  it("discards the take when a chord arrives on the overlay's route", async () => {
-    vi.useFakeTimers();
-    try {
-      const harness = open({
-        record: record({ pending_asks: [browserHandOffAsk()] }),
-        dictation: true,
-      });
-      action('Open browser').click();
-      await opened();
-      const pressed = await modifierRoute();
-      const chord = await modifierChordRoute();
-
-      pressed({ code: 62, down: true });
-      await opened();
-      chord();
-      pressed({ code: 62, down: false });
-      settle();
-
-      expect(
-        commands(harness).at(-1),
-        'the release discards the take rather than submitting it',
-      ).toMatchObject({ dictate_stop: { key: SLOT, submit: false } });
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  /** **One press is one act, whichever route delivered it.** The webview gets
-   *  no keydown while the overlay is first responder, but if a shell ever
-   *  forwarded both, they land in ONE handler pair - and a second press while
-   *  one is already down carries no instruction.
-   *
-   *  **The take is the record's and the mode auto**, which is what makes the
-   *  count discriminating: a separate pair would track its own press and send
-   *  its own finish, where the shared pair's second release has nothing left
-   *  to end. */
-  it('acts once when the overlay and the window both deliver the press', async () => {
-    const harness = open({
-      record: record({
-        pending_asks: [browserHandOffAsk()],
-        composer: { take: take(), notice: null, machine: null, bind: 'right_cmd', mode: 'auto' },
-      }),
-      dictation: true,
-    });
-    action('Open browser').click();
-    await opened();
-    const pressed = await modifierRoute();
-
-    pressed({ code: 62, down: true });
-    key('ControlRight', 'keydown');
-    key('ControlRight', 'keyup');
-    pressed({ code: 62, down: false });
-    await opened();
-
-    expect(
-      commands(harness).filter((command) => 'dictate_stop' in command),
-      'both routes end the seat take exactly once',
-    ).toHaveLength(1);
-    expect(
-      commands(harness).filter((command) => 'dictate_stream' in command),
-      'and nothing begins a take behind the page',
-    ).toHaveLength(0);
-  });
-
   /** **The field comes back with the words and the keyboard with it.** A take
    *  lands its words in the line and the line's field returns; a reader who
    *  just dictated them is about to press Enter or type, and a keystroke on
@@ -13368,48 +13229,6 @@ describe("the takeover bar's note line", () => {
     );
   });
 
-  /** **An install that cannot dictate opens no overlay key routes.** The
-   *  shell's doors sit behind the same gate the window listener does. */
-  it('opens no overlay key route on an install that cannot dictate', async () => {
-    open({ record: record({ pending_asks: [browserHandOffAsk()] }), dictation: false });
-    action('Open browser').click();
-    await opened();
-    await opened();
-
-    expect(vi.mocked(onModifier), 'no modifier door is opened').not.toHaveBeenCalled();
-    expect(vi.mocked(onModifierChord), 'and no chord door either').not.toHaveBeenCalled();
-  });
-
-  /** **A refused event door is said, and the next run opens it again.** A
-   *  route that dies in silence is a key that stops working with no line
-   *  anywhere. */
-  it('says when the overlay key door could not open, and opens it on the next run', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    try {
-      vi.mocked(onModifier).mockReturnValueOnce(
-        Promise.reject(new Error('the event plugin was not ready')),
-      );
-      open({ record: record({ pending_asks: [browserHandOffAsk()] }), dictation: true });
-      action('Open browser').click();
-      await opened();
-
-      await vi.waitFor(() =>
-        expect(
-          warn.mock.calls.some((call) =>
-            String(call[0]).includes('overlay key route did not open'),
-          ),
-          'the refusal is said rather than swallowed',
-        ).toBe(true),
-      );
-      expect(
-        vi.mocked(onModifier).mock.calls.length,
-        'the next run of the door opens it again',
-      ).toBeGreaterThan(1);
-    } finally {
-      warn.mockRestore();
-    }
-  });
-
   /** **A press whose release landed while the window was away is forgotten.**
    *  Without the reset the press stays on record, the next key is taken for a
    *  repeat, and the key looks dead. */
@@ -13447,41 +13266,6 @@ describe("the takeover bar's note line", () => {
     }
   });
 });
-
-/**
- * The handler the shell's modifier door carried, once the takeover is up and
- * the composer has opened it.
- *
- * **jsdom has no responder chain**, so nothing here proves AppKit delivers
- * `flagsChanged:` - the shell's own test pins the payload it emits. What the
- * cases below pin is the client's half: the door is opened only while the
- * takeover is up, and what arrives through it goes into the same handler pair
- * the window key does.
- */
-async function modifierRoute(): Promise<(press: { code: number; down: boolean }) => void> {
-  await vi.waitFor(() =>
-    expect(
-      vi.mocked(onModifier),
-      'the overlay key door is opened while the takeover is up',
-    ).toHaveBeenCalled(),
-  );
-  const call = vi.mocked(onModifier).mock.calls.at(-1);
-  if (call === undefined) throw new Error('the overlay key door was never opened');
-  return call[0];
-}
-
-/** The handler the shell's chord door carried, once the takeover is up. */
-async function modifierChordRoute(): Promise<() => void> {
-  await vi.waitFor(() =>
-    expect(
-      vi.mocked(onModifierChord),
-      'the overlay chord door is opened while the takeover is up',
-    ).toHaveBeenCalled(),
-  );
-  const call = vi.mocked(onModifierChord).mock.calls.at(-1);
-  if (call === undefined) throw new Error('the overlay chord door was never opened');
-  return call[0];
-}
 
 /**
  * The list that opens over the box: five triggers, one popover shape.

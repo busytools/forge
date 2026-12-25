@@ -6,12 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { surface } from '../browser/surface.svelte';
-import {
-  type Dictation,
-  pushToTalkHandlers,
-  type PushToTalk,
-  routeModifier,
-} from './dictate.svelte';
+import { type Dictation, pushToTalkHandlers, type PushToTalk } from './dictate.svelte';
 
 /** The bound key on this platform: jsdom reports no mac. */
 const BOUND = { code: 'ControlRight', key: 'Control' };
@@ -211,64 +206,6 @@ describe('the push-to-talk key', () => {
     expect(act, 'the capture begun before the takeover still ends').toHaveBeenCalledWith('finish');
   });
 
-  /// **The overlay's route is the window's route.** AppKit hands the overlay a
-  /// bare modifier as its raw keycode; the shell forwards it here, and it goes
-  /// into the same handlers, so the side this client binds ends the one take.
-  it("routes the overlay's modifier into the same handlers", () => {
-    const { wiring: w, act } = wiring({ mode: () => 'toggle' }, true);
-    const handlers = pushToTalkHandlers(w);
-    surface.phase = 'live';
-    routeModifier(handlers, { code: 62, down: true });
-    expect(act, 'the raw right Control is this platform bound key').toHaveBeenCalledWith('finish');
-  });
-
-  /// **A forwarded chord discards the take it began.** The page never hears
-  /// the other key on the overlay route; the shell reports it, and without the
-  /// mark the release submits a take the person meant as a shortcut.
-  it('cancels a take when a key arrives under the forwarded modifier', () => {
-    const { wiring: w, act } = wiring({ mode: () => 'hold' });
-    const handlers = pushToTalkHandlers(w);
-    routeModifier(handlers, { code: 62, down: true });
-    expect(act).toHaveBeenCalledWith('begin');
-    act.mockClear();
-    handlers.chord();
-    routeModifier(handlers, { code: 62, down: false });
-    expect(act, 'the release discards the take its press began').toHaveBeenCalledWith('cancel');
-  });
-
-  /// **A bare forwarded modifier is not a chord.** The control beside the case
-  /// above: with no other key the release finishes the take as it always did.
-  it('finishes a bare forwarded modifier without a chord', () => {
-    const { wiring: w, act } = wiring({ mode: () => 'hold' });
-    const handlers = pushToTalkHandlers(w);
-    routeModifier(handlers, { code: 62, down: true });
-    act.mockClear();
-    routeModifier(handlers, { code: 62, down: false });
-    expect(act, 'a bare modifier release finishes the take').toHaveBeenCalledWith('finish');
-  });
-
-  /// **The Mac sides are the bind's.** Every other case runs jsdom's non-mac
-  /// substitution; the desktop is the platform where raw 54 is the bound
-  /// right Command and 55 is the other side, which must not chord.
-  it('binds the Mac sides: the right Command acts and the left does not chord', () => {
-    const platform = navigator.platform;
-    Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' });
-    try {
-      const { wiring: w, act } = wiring({ mode: () => 'hold' });
-      const handlers = pushToTalkHandlers(w);
-      routeModifier(handlers, { code: 54, down: true });
-      expect(act, 'the right Command is the bound side').toHaveBeenCalledWith('begin');
-      act.mockClear();
-      routeModifier(handlers, { code: 55, down: true });
-      routeModifier(handlers, { code: 54, down: false });
-      expect(act, 'the left Command does not chord, so the release finishes').toHaveBeenCalledWith(
-        'finish',
-      );
-    } finally {
-      Object.defineProperty(navigator, 'platform', { configurable: true, value: platform });
-    }
-  });
-
   /// **A press whose release was lost is forgotten.** The window blur and a
   /// hidden page clear it; a press kept on record would take the next one for
   /// a repeat and ignore it.
@@ -283,19 +220,41 @@ describe('the push-to-talk key', () => {
     expect(act, 'the next press begins again').toHaveBeenCalledWith('begin');
   });
 
-  /// **The other side's modifier is bare, not a chord.** The window route
-  /// reads the DOM `key` for that; the overlay's route has to carry it too, or
-  /// brushing the other Control while the key is held would discard the take
-  /// the press began.
+  /// **The configured side is the platform's own modifier.** On macOS the
+  /// right Command is the bound side for `right_cmd`, and the left Command is
+  /// a bare modifier that must not chord the press, so its release still
+  /// finishes the take. This pins the live `mac` branch of the handlers.
+  it('binds the Mac sides: the right Command acts and the left does not chord', () => {
+    const original = navigator.platform;
+    Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' });
+    try {
+      const { wiring: w, act } = wiring({ mode: () => 'hold' });
+      const handlers = pushToTalkHandlers(w);
+      handlers.down(new KeyboardEvent('keydown', { code: 'MetaRight', key: 'Meta' }));
+      expect(act, 'the right Command begins the take on a Mac').toHaveBeenCalledWith('begin');
+      act.mockClear();
+      handlers.down(new KeyboardEvent('keydown', { code: 'MetaLeft', key: 'Meta' }));
+      handlers.up(new KeyboardEvent('keyup', { code: 'MetaRight', key: 'Meta' }));
+      expect(act, 'the left Command is bare, so the release still finishes').toHaveBeenCalledWith(
+        'finish',
+      );
+    } finally {
+      Object.defineProperty(navigator, 'platform', { configurable: true, value: original });
+    }
+  });
+
+  /// **The other side's modifier is not a chord.** ControlLeft while the bound
+  /// ControlRight is held must not abandon the take on release: this pins the
+  /// live `isBareModifier('Control')` path of the handlers.
   it("leaves the other side's modifier out of a press in flight", () => {
     const { wiring: w, act } = wiring({ mode: () => 'hold' });
     const handlers = pushToTalkHandlers(w);
     press(handlers);
+    expect(act, 'the bound Control begins the take').toHaveBeenCalledWith('begin');
     act.mockClear();
-    routeModifier(handlers, { code: 59, down: true });
+    handlers.down(new KeyboardEvent('keydown', { code: 'ControlLeft', key: 'Control' }));
     release(handlers);
-    expect(act, 'the release still finishes rather than abandoning the take').toHaveBeenCalledWith(
-      'finish',
-    );
+    expect(act, 'the release finishes the take').toHaveBeenCalledWith('finish');
+    expect(act, 'the other side did not chord it into a cancel').not.toHaveBeenCalledWith('cancel');
   });
 });
