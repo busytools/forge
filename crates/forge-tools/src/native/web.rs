@@ -2070,18 +2070,23 @@ fn search_budget(web: &dyn WebHost) -> u64 {
 
 /// One `web_search_result` entry as `JSON.stringify` writes it: JavaScript
 /// property access reads an absent key as `undefined`, which `stringify`
-/// omits, and boxes a primitive entry so both properties read `undefined`.
-fn search_link(item: &Value) -> Value {
+/// omits, boxes a primitive entry so both properties read `undefined`, and
+/// throws on a null entry.
+fn search_link(item: &Value) -> Result<Value, String> {
+    let Value::Object(fields) = item else {
+        if item.is_null() {
+            return Err("null is not an object (evaluating 'w.title')".to_owned());
+        }
+        return Ok(Value::Object(Map::new()));
+    };
     let mut link = Map::new();
-    if let Value::Object(fields) = item {
-        if let Some(title) = fields.get("title") {
-            link.insert("title".to_owned(), title.clone());
-        }
-        if let Some(url) = fields.get("url") {
-            link.insert("url".to_owned(), url.clone());
-        }
+    if let Some(title) = fields.get("title") {
+        link.insert("title".to_owned(), title.clone());
     }
-    Value::Object(link)
+    if let Some(url) = fields.get("url") {
+        link.insert("url".to_owned(), url.clone());
+    }
+    Ok(Value::Object(link))
 }
 
 /// JavaScript's `String(value)` for the search error code: null, booleans,
@@ -2121,8 +2126,10 @@ fn search_error_code(content: &Value) -> String {
     }
 }
 
-/// `Vk`: the results the nested search response contributes.
-fn search_results(content: &[Value], query: &str, seconds: f64) -> Value {
+/// `Vk`: the results the nested search response contributes. A null or
+/// missing `content` or a null result entry throws on the reference, so the
+/// error carries the JavaScript TypeError sentence.
+fn search_results(content: &[Value], query: &str, seconds: f64) -> Result<Value, String> {
     let mut results: Vec<Value> = Vec::new();
     let mut text = String::new();
     let mut server_uses = 0u64;
@@ -2138,14 +2145,25 @@ fn search_results(content: &[Value], query: &str, seconds: f64) -> Value {
             }
             Some("web_search_tool_result") => {
                 searches += 1;
-                if let Some(items) = block["content"].as_array() {
-                    let links: Vec<Value> = items.iter().map(search_link).collect();
+                let Some(block_content) = block.get("content") else {
+                    return Err(
+                        "undefined is not an object (evaluating 'T.content.error_code')".to_owned()
+                    );
+                };
+                if block_content.is_null() {
+                    return Err(
+                        "null is not an object (evaluating 'T.content.error_code')".to_owned()
+                    );
+                }
+                if let Some(items) = block_content.as_array() {
+                    let links =
+                        items.iter().map(search_link).collect::<Result<Vec<Value>, String>>()?;
                     results.push(json!({
                         "tool_use_id": block["tool_use_id"],
                         "content": links,
                     }));
                 } else {
-                    let error = search_error_code(&block["content"]);
+                    let error = search_error_code(block_content);
                     results.push(json!(format!("Web search error: {error}")));
                 }
             }
@@ -2158,12 +2176,12 @@ fn search_results(content: &[Value], query: &str, seconds: f64) -> Value {
     if !text.trim().is_empty() {
         results.push(json!(text.trim()));
     }
-    json!({
+    Ok(json!({
         "query": query,
         "results": results,
         "durationSeconds": seconds,
         "searchCount": server_uses.max(searches),
-    })
+    }))
 }
 
 /// The WebSearch tool_result content from its data.
@@ -2260,7 +2278,10 @@ pub async fn search(web: &dyn WebHost, input: &Value) -> NativeOutcome {
         }
     };
     let seconds = started.elapsed().as_secs_f64();
-    search_result(web, search_results(&content, &query, seconds))
+    match search_results(&content, &query, seconds) {
+        Ok(data) => search_result(web, data),
+        Err(message) => NativeOutcome::Answered(NativeResult::failed(message)),
+    }
 }
 
 fn search_result(web: &dyn WebHost, data: Value) -> NativeOutcome {

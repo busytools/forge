@@ -56,7 +56,7 @@ fn web_search_results_format_like_the_reference() {
     assert!(search_content(&host, &empty).contains("No links found."));
     // `Vk`: a text answer without a search result is the results array.
     let content = vec![json!({"type": "text", "text": "done"})];
-    let built = search_results(&content, "q", 0.0);
+    let built = search_results(&content, "q", 0.0).expect("a text result");
     assert_eq!(built["results"], json!(["done"]));
     assert_eq!(built["searchCount"], 0);
 }
@@ -70,7 +70,7 @@ fn web_search_links_omit_absent_fields_and_box_primitive_entries() {
             "tool_use_id": "t",
             "content": items,
         })];
-        search_results(&content, "q", 0.0)
+        search_results(&content, "q", 0.0).expect("valid search result")
     };
     // JavaScript property access: an absent key is `undefined` and
     // JSON.stringify omits it; an explicit null stays.
@@ -133,7 +133,7 @@ fn web_search_error_sentence_stringifies_the_code_like_javascript() {
             "tool_use_id": "t",
             "content": content,
         })];
-        search_results(&blocks, "q", 0.0)["results"][0].clone()
+        search_results(&blocks, "q", 0.0).expect("valid search result")["results"][0].clone()
     };
     for (content, expected) in [
         (json!({}), "Web search error: undefined"),
@@ -178,6 +178,43 @@ fn web_search_error_sentence_stringifies_the_code_like_javascript() {
         ),
     ] {
         assert_eq!(build(content.clone()), json!(expected), "{content}");
+    }
+}
+
+#[tokio::test]
+async fn search_reports_thrown_result_shapes_as_tool_errors() {
+    let cases = [
+        (
+            json!({"type": "web_search_tool_result", "tool_use_id": "t", "content": null}),
+            "null is not an object (evaluating 'T.content.error_code')",
+        ),
+        (
+            json!({"type": "web_search_tool_result", "tool_use_id": "t"}),
+            "undefined is not an object (evaluating 'T.content.error_code')",
+        ),
+        (
+            json!({"type": "web_search_tool_result", "tool_use_id": "t", "content": [null]}),
+            "null is not an object (evaluating 'w.title')",
+        ),
+        (
+            json!({
+                "type": "web_search_tool_result",
+                "tool_use_id": "t",
+                "content": [null, {"title": "Two", "url": "https://two.example/"}],
+            }),
+            "null is not an object (evaluating 'w.title')",
+        ),
+    ];
+    for (block, expected) in cases {
+        let mut host = MockWebHost::new();
+        host.stream_content = vec![block];
+        let outcome = search(&host, &json!({"query": "q"})).await;
+        let NativeOutcome::Answered(result) = outcome else {
+            panic!("a thrown result shape answers a failed result, got {outcome:?}");
+        };
+        assert!(result.is_error, "{expected}");
+        assert_eq!(result.text(), expected);
+        assert_eq!(result.tool_use_result, None);
     }
 }
 
