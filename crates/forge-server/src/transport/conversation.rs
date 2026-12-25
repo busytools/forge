@@ -1342,11 +1342,13 @@ pub(crate) fn own_task_call(message: &Message) -> Option<&str> {
 }
 
 /// Drop the frames a dispatch's ceilings no longer admit: the oldest parented
-/// frames of `dispatch` first, then the oldest frames of whichever dispatch
-/// holds the most charged bytes until the seat fits. Answers the charged
-/// bytes dropped. Own frames are never dropped here; the per-dispatch loop
-/// stops when no parented frame is left and the per-seat loop skips an entry
-/// with none.
+/// frames of `dispatch` first, then non-witness own frames oldest-first once
+/// no parented frame is left (the call-frame witness is never dropped).
+/// Over the per-seat ceiling the oldest frames go from whichever dispatch
+/// holds the most charged bytes until the seat fits; the per-seat loop skips
+/// an entry whose only frame is the witness. Once no entry holds a droppable
+/// frame and the store is still over its byte cap, witness-only entries evict
+/// whole, heaviest first (C23). Answers the charged bytes dropped.
 fn trim_dispatch_store(
     store: &mut DispatchStore,
     dispatch: &str,
