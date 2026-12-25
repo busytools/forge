@@ -59,14 +59,12 @@ const PLATFORM_MEMBERS = [
   'onMicAwake',
   'copyText',
   'onForeground',
-  'looking',
   'biometricAvailability',
   'biometricRelease',
   'biometricRemove',
   'shareTake',
   'onShare',
   'shareReady',
-  'shareAck',
   'shareRead',
   'checkUpdate',
   'installUpdate',
@@ -226,7 +224,6 @@ describe('the Tauri platform', () => {
   });
 
   it('reports platform facts in the shell form', () => {
-    expect(tauriPlatform.looking()).toBe(true);
     expect(tauriPlatform.hasNativeUpdater()).toBe(true);
     expect(tauriPlatform.dictationDeviceKey('seat-a')).toBe('forge.dictate.device.shell.seat-a');
   });

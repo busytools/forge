@@ -232,14 +232,6 @@ export const webPlatform: Platform = {
     return () => {};
   },
 
-  looking(): boolean {
-    return (
-      typeof document !== 'undefined' &&
-      document.visibilityState === 'visible' &&
-      document.hasFocus()
-    );
-  },
-
   biometricAvailability(): Promise<Availability> {
     return webBiometric.availability();
   },
@@ -269,10 +261,6 @@ export const webPlatform: Platform = {
   },
 
   shareReady(): Promise<void> {
-    return Promise.resolve();
-  },
-
-  shareAck(): Promise<void> {
     return Promise.resolve();
   },
 
