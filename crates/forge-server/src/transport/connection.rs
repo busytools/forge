@@ -38419,8 +38419,10 @@ mod tests {
     }
 
     /// **Repeated `task_progress` own frames are coalesced and the page stays
-    /// within its budget**: the store's own list is bounded and the page
-    /// trims non-witness own frames before it can exceed `more_page_cap_kb`.
+    /// within its budget**: the store's own list is bounded and the page's
+    /// measured bytes stay under `more_page_cap_kb`; the fit loop's drop of a
+    /// non-witness own frame is covered by
+    /// `a_dispatch_page_drops_a_non_witness_own_frame_to_fit_the_budget`.
     #[tokio::test]
     async fn repeated_task_progress_keeps_the_own_charge_and_page_budget_bounded() {
         let dir = tempfile::tempdir().expect("a config dir of its own");
