@@ -1222,6 +1222,13 @@ fn own_frame_kind(message: &Message) -> OwnKind {
     }
 }
 
+/// Whether `message` is a dispatch's call-frame witness rather than one of
+/// its task lifecycle frames. A page fit drops task frames explicitly and
+/// never the witness.
+pub(crate) fn own_frame_is_witness(message: &Message) -> bool {
+    own_frame_kind(message) == OwnKind::Witness
+}
+
 /// One dispatch's retained frames, newest kept.
 pub(crate) struct DispatchEntry {
     /// The newest parented frames, oldest first, within the per-dispatch

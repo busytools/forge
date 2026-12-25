@@ -11533,7 +11533,9 @@ fn dispatch_store_page(
         let Some(frame) = surface.dispatch_call_frame(seat, cwd, dispatch) else {
             return DispatchStoreRead::FallThrough;
         };
-        own_frames.push(Arc::new(frame));
+        // The fetched call frame is the witness and leads the own frames,
+        // ahead of any task frames an unwitnessed entry already holds.
+        own_frames.insert(0, Arc::new(frame));
     }
     let (own, own_bytes) = dispatch_own_values(own_frames, cap, seat);
     let cut =
@@ -11552,6 +11554,15 @@ fn dispatch_store_page(
 #[cfg(test)]
 static OWN_SERIALIZED_PROBE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+/// One serialised own frame and whether it is the dispatch's call-frame
+/// witness. **The witness is identified by the frame itself**, never by a
+/// fixed position, so a transcript-fetched call frame and a stored one drop
+/// the same task frames and keep the witness first.
+struct DispatchOwnValue {
+    value: serde_json::Value,
+    witness: bool,
+}
+
 /// Serialise a dispatch's own frames for a page, record-capped like any
 /// client frame. **Own frames are prepended to every page and never counted
 /// in the page cut or cursor arithmetic.** Answers the values and their wire
@@ -11560,10 +11571,11 @@ fn dispatch_own_values(
     own: Vec<std::sync::Arc<forge_primitives::Message>>,
     cap: usize,
     seat: &SessionSlot,
-) -> (Vec<serde_json::Value>, usize) {
+) -> (Vec<DispatchOwnValue>, usize) {
     let mut values = Vec::new();
     let mut used = 0usize;
     for message in own {
+        let witness = crate::transport::conversation::own_frame_is_witness(&message);
         let mut message = (*message).clone();
         cap_message_record(&mut message, cap, seat);
         let value = serde_json::to_value(&message).unwrap_or(serde_json::Value::Null);
@@ -11575,31 +11587,37 @@ fn dispatch_own_values(
                 .push(uuid.to_owned());
         }
         used = used.saturating_add(json_wire_bytes(&value));
-        values.push(value);
+        values.push(DispatchOwnValue { value, witness });
     }
     (values, used)
 }
 
 /// Assemble a dispatch page's own frames ahead of the parented cut within the
-/// page budget. Non-witness own frames are capped per page newest-first; the
-/// call-frame witness (the first own frame) is never dropped from the page,
-/// nor is the parented cut's at-least-one-frame floor.
+/// page budget. Non-witness own frames drop oldest-first (keeping the newest)
+/// while the page is over budget; the call-frame witness is never dropped
+/// from the page, nor is the parented cut's at-least-one-frame floor. **The
+/// witness is chosen by kind, not position**: a transcript-fetched call frame
+/// is inserted at index 0 ahead of any stored task frames.
 fn fit_dispatch_page(
-    mut own: Vec<serde_json::Value>,
+    mut own: Vec<DispatchOwnValue>,
     cut: Vec<serde_json::Value>,
     budget: usize,
 ) -> Vec<serde_json::Value> {
     let mut total: usize = own
         .iter()
-        .map(json_wire_bytes)
+        .map(|frame| json_wire_bytes(&frame.value))
         .sum::<usize>()
         .saturating_add(cut.iter().map(json_wire_bytes).sum::<usize>());
-    while total > budget && own.len() > 1 {
-        let dropped = own.remove(1);
-        total = total.saturating_sub(json_wire_bytes(&dropped));
+    while total > budget {
+        let Some(at) = own.iter().position(|frame| !frame.witness) else {
+            break;
+        };
+        let dropped = own.remove(at);
+        total = total.saturating_sub(json_wire_bytes(&dropped.value));
     }
-    own.extend(cut);
-    own
+    let mut served: Vec<serde_json::Value> = own.into_iter().map(|frame| frame.value).collect();
+    served.extend(cut);
+    served
 }
 
 /// A dispatch read's answer when the read could not start or finish.
@@ -11895,7 +11913,7 @@ async fn dispatch_page_watched(
 /// dispatch's own frames as served values, the parented page cut (`None`
 /// when the sidecar carried no parented row) and the scan's own cursor.
 struct DispatchSidecarCut {
-    own: Vec<serde_json::Value>,
+    own: Vec<DispatchOwnValue>,
     cut: Option<DispatchCut>,
     scan_cursor: Option<String>,
 }
@@ -37784,6 +37802,79 @@ mod tests {
         assert_eq!(
             messages[0]["message"]["content"][0]["id"], "toolu_dispatch",
             "the own frame is the Agent call itself",
+        );
+    }
+
+    /// **An unwitnessed store entry holding an own task frame puts the
+    /// transcript call frame first and trims the task frame, never the
+    /// witness**, while the parented page floor survives under the tight
+    /// budget.
+    #[tokio::test]
+    async fn an_unwitnessed_store_page_with_an_own_task_frame_keeps_the_witness_first() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet = crate::testing::Fleet::in_dir_with_server(
+            dir.path(),
+            &[("TestOrg", &["proj"])],
+            "[server]\nmore_page_cap_kb = 1\n",
+        )
+        .expect("a fleet");
+        let seat = orchestrator();
+        fleet
+            .seed_transcript(
+                "TestOrg",
+                "proj",
+                "orchestrator",
+                &[r#"{"type":"user","uuid":"main-1","session_id":"s1","message":{"role":"user","content":"main"}}"#],
+            )
+            .expect("the seat's transcript");
+        seed_dispatch_call_row(dir.path(), &fleet, &seat, "toolu_dispatch");
+        let state = Arc::new(a_transport(&fleet.workspace()));
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        state.conversations.dispatch_append(
+            &seat,
+            "toolu_dispatch",
+            &a_parented_frame("toolu_dispatch", "floor-frame", "ok"),
+        );
+        let task: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": "t1",
+            "description": "x".repeat(900),
+            "uuid": "task-own",
+            "session_id": "s1",
+            "tool_use_id": "toolu_dispatch",
+            "task_type": "Explore",
+        }))
+        .expect("a task_started frame");
+        state.conversations.apply(&a_chat_update(&seat, task), Some(2));
+        let snapshot =
+            state.conversations.dispatch_snapshot(&seat, "toolu_dispatch").expect("stored");
+        assert!(!snapshot.witnessed_start, "precondition: the entry is unwitnessed");
+        assert_eq!(snapshot.own.len(), 1, "precondition: the entry holds one own task frame");
+        assert_eq!(serde_json::to_value(&*snapshot.own[0]).expect("encodes")["uuid"], "task-own");
+
+        let answer =
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1, 0).await;
+        let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = answer else {
+            panic!("a dispatch read answers a dispatch_page: {answer:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Frames);
+        let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(
+            uuids,
+            vec!["call-own", "floor-frame"],
+            "the fetched call frame leads, the task frame is trimmed and the parented floor survives",
+        );
+        assert_eq!(
+            messages[0]["message"]["content"][0]["id"], "toolu_dispatch",
+            "the witness is the transcript call frame",
+        );
+        assert_eq!(
+            cursor.as_deref(),
+            Some("u:floor-frame"),
+            "an unwitnessed store still names the cursor to the sidecar",
         );
     }
 
