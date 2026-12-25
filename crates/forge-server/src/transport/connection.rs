@@ -37554,6 +37554,10 @@ mod tests {
             "the store answered the frames it retains behind the transcript call frame",
         );
         assert_eq!(
+            messages[0]["message"]["content"][0]["id"], "toolu_dispatch",
+            "the own frame is the Agent call itself",
+        );
+        assert_eq!(
             cursor.as_deref(),
             Some("u:s1"),
             "an unwitnessed store hands a cursor to the sidecar rather than claiming the end",
@@ -37688,57 +37692,6 @@ mod tests {
             "the sidecar answered the evicted dispatch with its transcript call frame",
         );
         assert_eq!(cursor, None, "the whole sidecar fits one page");
-    }
-
-    /// **A store entry born without its call frame takes it from the main
-    /// transcript and prepends it ahead of the parented frames.**
-    #[tokio::test]
-    async fn an_unwitnessed_store_page_prepends_the_call_frame_from_the_transcript() {
-        let dir = tempfile::tempdir().expect("a config dir of its own");
-        let fleet =
-            crate::testing::Fleet::in_dir_with_server(dir.path(), &[("TestOrg", &["proj"])], "")
-                .expect("a fleet");
-        let seat = orchestrator();
-        fleet
-            .seed_transcript(
-                "TestOrg",
-                "proj",
-                "orchestrator",
-                &[r#"{"type":"user","uuid":"main-1","session_id":"s1","message":{"role":"user","content":"main"}}"#],
-            )
-            .expect("the seat's transcript");
-        seed_dispatch_call_row(dir.path(), &fleet, &seat, "toolu_dispatch");
-        let state = Arc::new(a_transport(&fleet.workspace()));
-        state
-            .conversations
-            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        state.conversations.dispatch_append(
-            &seat,
-            "toolu_dispatch",
-            &a_parented_frame("toolu_dispatch", "d-1", "child"),
-        );
-
-        let answer =
-            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1, 0).await;
-        let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = answer else {
-            panic!("a dispatch read answers a dispatch_page: {answer:?}");
-        };
-        assert_eq!(state_word, DispatchPageState::Frames);
-        let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
-        assert_eq!(
-            uuids,
-            vec!["call-own", "d-1"],
-            "the transcript call frame leads the unwitnessed store page",
-        );
-        assert_eq!(
-            messages[0]["message"]["content"][0]["id"], "toolu_dispatch",
-            "the own frame is the Agent call itself",
-        );
-        assert_eq!(
-            cursor.as_deref(),
-            Some("u:d-1"),
-            "an unwitnessed store page still names a cursor for what lies outside it",
-        );
     }
 
     /// **A store that witnessed the dispatch's own call frame ends at its
