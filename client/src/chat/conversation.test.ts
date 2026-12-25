@@ -2426,7 +2426,7 @@ describe('the conversation the chat draws', () => {
       expect(chat.older(), 'the reader pulls the older page').toBe(true);
       server.send(page([turn('old', big('old', 0.1))], 'c9'));
       expect(chat.automaticOlder(), 'the older landing re-enables the automatic fill').toBe(true);
-      server.send(page([turn('back', big('back', 0.1))], 'c0'));
+      server.send(page([turn('back', big('back', 0.1))], 'c1'));
       expect(chat.automaticOlder(), 'and a later landing on the old cursor keeps it enabled').toBe(
         true,
       );
