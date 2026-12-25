@@ -2304,7 +2304,7 @@ fn configuration_section(
 /// The `workspace/configuration` reply frame. A malformed request errors with
 /// `-32603` and the reference's `Request workspace/configuration failed with
 /// message: <JS message>` (measured 2026-12-25, F634).
-fn configuration_reply(id: Value, settings: Option<&Value>, params: Option<&Value>) -> Value {
+fn configuration_reply(id: &Value, settings: Option<&Value>, params: Option<&Value>) -> Value {
     let items = params.and_then(Value::as_object).and_then(|params| params.get("items"));
     let outcome = match items {
         Some(Value::Array(items)) => {
@@ -2386,7 +2386,7 @@ fn spawn_io(
     });
     let (sender, receiver) = std::sync::mpsc::sync_channel(MAX_LSP_EVENTS);
     let replies = writer.clone();
-    let reader_dead = dead.clone();
+    let reader_dead = dead;
     std::thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
         loop {
@@ -2395,7 +2395,7 @@ fn spawn_io(
                     if let Some(method) = message.get("method").and_then(Value::as_str) {
                         if let Some(id) = message.get("id").cloned() {
                             let reply = if method == "workspace/configuration" {
-                                configuration_reply(id, settings.as_ref(), message.get("params"))
+                                configuration_reply(&id, settings.as_ref(), message.get("params"))
                             } else {
                                 json!({
                                     "jsonrpc": "2.0",
@@ -4138,11 +4138,11 @@ mod tests {
         };
         let upper = config_for_map(json!({".RS": "rust"}));
         assert_eq!(upper.languages[0].0, ".RS", "the configured key keeps its case");
-        assert!(config_for(Path::new("src/lib.rs"), &[upper.clone()]).is_some());
+        assert!(config_for(Path::new("src/lib.rs"), std::slice::from_ref(&upper)).is_some());
         assert_eq!(language_for(&upper, Path::new("src/lib.rs")), "plaintext");
         assert_eq!(language_for(&upper, Path::new("src/LIB.RS")), "plaintext");
         let lower = config_for_map(json!({".rs": "rust"}));
-        assert!(config_for(Path::new("src/LIB.RS"), &[lower.clone()]).is_some());
+        assert!(config_for(Path::new("src/LIB.RS"), std::slice::from_ref(&lower)).is_some());
         assert_eq!(language_for(&lower, Path::new("src/LIB.RS")), "rust");
         assert_eq!(language_for(&lower, Path::new("src/lib.rs")), "rust");
         let mixed = config_for_map(json!({".rs": "Rust"}));
@@ -6069,7 +6069,7 @@ process.stdin.on("data", (chunk) => {
     #[test]
     fn workspace_configuration_requests_match_the_reference_answers_and_errors() {
         let reply = |settings: Option<Value>, params: Option<Value>| {
-            configuration_reply(json!(900), settings.as_ref(), params.as_ref())
+            configuration_reply(&json!(900), settings.as_ref(), params.as_ref())
         };
         let settings = json!({"section": {"a": 1}});
         let params = |items: Value| Some(json!({"items": items}));
@@ -6105,7 +6105,7 @@ process.stdin.on("data", (chunk) => {
         assert_eq!(reply(Some(whole.clone()), params(json!([])))["result"], json!([]));
         assert_eq!(
             configuration_reply(
-                json!("cfg-str"),
+                &json!("cfg-str"),
                 Some(&settings),
                 Some(&json!({"items": [{"section": "section"}]})),
             ),
@@ -6113,14 +6113,14 @@ process.stdin.on("data", (chunk) => {
         );
         assert_eq!(
             configuration_reply(
-                json!(0),
+                &json!(0),
                 Some(&settings),
                 Some(&json!({"items": [{"section": "section"}]})),
             ),
             json!({"jsonrpc": "2.0", "id": 0, "result": [{"a": 1}]})
         );
         let error_message = |params: Option<Value>, settings: Option<Value>| {
-            let reply = configuration_reply(json!(900), settings.as_ref(), params.as_ref());
+            let reply = configuration_reply(&json!(900), settings.as_ref(), params.as_ref());
             assert_eq!(reply["error"]["code"], json!(-32603), "{reply}");
             reply["error"]["message"]
                 .as_str()
