@@ -1923,6 +1923,8 @@ struct CrashSignal {
     stopping: std::sync::atomic::AtomicBool,
     /// Stops the watcher and helper threads when the process is replaced.
     stop_monitor: std::sync::atomic::AtomicBool,
+    /// The reader observed stdout EOF.
+    stream_closed: std::sync::atomic::AtomicBool,
 }
 
 impl Default for CrashSignal {
@@ -1934,6 +1936,7 @@ impl Default for CrashSignal {
             classified: std::sync::atomic::AtomicBool::new(false),
             stopping: std::sync::atomic::AtomicBool::new(false),
             stop_monitor: std::sync::atomic::AtomicBool::new(false),
+            stream_closed: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -2365,9 +2368,9 @@ fn spawn_io(
     stdout: std::process::ChildStdout,
     stdin: ChildStdin,
     settings: Option<Value>,
-) -> (std::sync::mpsc::Sender<Value>, Receiver<Value>, std::sync::Arc<std::sync::atomic::AtomicBool>)
-{
-    let dead = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    dead: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    crash: std::sync::Arc<CrashSignal>,
+) -> (std::sync::mpsc::Sender<Value>, Receiver<Value>) {
     let (writer, writer_rx) = std::sync::mpsc::channel::<Value>();
     let mut stdin = stdin;
     let writer_dead = dead.clone();
@@ -2424,13 +2427,24 @@ fn spawn_io(
                 // A malformed body is skipped; the stream is back in sync.
                 Err(FrameError::Malformed) => {}
                 Err(FrameError::Closed) => {
-                    reader_dead.store(true, std::sync::atomic::Ordering::SeqCst);
+                    // The reference's reader close leaves pending requests
+                    // unresolved (an exit code 0 stop included); only a crash
+                    // watcher or deliberate stop disposes the connection
+                    // (measured 2026-12-25, F641). Keep the reply channel open
+                    // until the connection is disposed.
+                    crash.stream_closed.store(true, std::sync::atomic::Ordering::SeqCst);
+                    while !reader_dead.load(std::sync::atomic::Ordering::SeqCst)
+                        && !crash.stopping.load(std::sync::atomic::Ordering::SeqCst)
+                        && !crash.stop_monitor.load(std::sync::atomic::Ordering::SeqCst)
+                    {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
                     return;
                 }
             }
         }
     });
-    (writer, receiver, dead)
+    (writer, receiver)
 }
 
 /// The shutdown request's timeout: the configured value (500 ms when absent),
@@ -2604,8 +2618,10 @@ fn spawn_process(config: &ServerConfig, host: &dyn LspHost) -> Result<SpawnedPro
         return Err(missing_stdio());
     };
     let pid = child.id();
-    let (writer, messages, dead) = spawn_io(stdout, stdin, config.settings.clone());
+    let dead = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let crash = std::sync::Arc::new(CrashSignal::default());
+    let (writer, messages) =
+        spawn_io(stdout, stdin, config.settings.clone(), dead.clone(), crash.clone());
     let child = std::sync::Arc::new(Mutex::new(child));
     spawn_exit_watch(config.name.clone(), child.clone(), dead.clone(), crash.clone());
     Ok(SpawnedProcess {
@@ -4481,7 +4497,9 @@ setTimeout(() => {}, 10000);
         let stdin = child.stdin.take().expect("stdin");
         LSP_SENDS_ATTEMPTED.store(0, std::sync::atomic::Ordering::SeqCst);
         LSP_SENDS_COMPLETED.store(0, std::sync::atomic::Ordering::SeqCst);
-        let (_writer, messages, _dead) = spawn_io(stdout, stdin, None);
+        let dead = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let crash = std::sync::Arc::new(CrashSignal::default());
+        let (_writer, messages) = spawn_io(stdout, stdin, None, dead, crash);
         // The reader drains the pipe and stops at the bound, blocking on the
         // next frame. A drained-queue count could not see the bound (draining
         // frees slots), so the counters prove the block. Poll to the blocked
@@ -5041,6 +5059,7 @@ function send(message) {
 }
 function handle(message) {
   if (message.method === "initialize") {
+    if (mode === "exit0-init") process.exit(0);
     return send({ jsonrpc: "2.0", id: message.id, result: { capabilities: { textDocumentSync: 1, definitionProvider: true } } });
   }
   if (message.method === "shutdown") {
@@ -5050,6 +5069,8 @@ function handle(message) {
     process.exit(0);
   }
   if (message.id !== undefined) {
+    if (mode === "exit0-request") process.exit(0);
+    if (mode === "exit2") process.exit(2);
     if (mode === "exit-always") process.exit(1);
     if (mode === "exit-once" && !crashed) {
       crashed = true;
@@ -5267,6 +5288,96 @@ process.stdin.on("data", (chunk) => {
         );
         assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
         stop_registered_servers();
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Measured 2026-12-25 (F641): an exit code 0 stop leaves pending
+    /// requests unresolved (no disposed failure) on the reference; a non-zero
+    /// exit or signal disposes them. The initialize path inherits the same
+    /// rule, so an exit-0 server is bounded only by the startup guard.
+    #[test]
+    fn exit_code_zero_leaves_pending_requests_unresolved() {
+        let _manager = manager_test_lock();
+        let root = std::env::temp_dir().join(format!("hp-lsp-exit0-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("fixture dir");
+        let script = write_crash_lsp_script(&root);
+        let config = |name: &str, log: &Path, mode: &str| ServerConfig {
+            scope: ConfigScope::Project,
+            name: name.to_owned(),
+            command: "node".to_owned(),
+            args: vec![
+                script.to_string_lossy().into_owned(),
+                log.to_string_lossy().into_owned(),
+                mode.to_owned(),
+            ],
+            env: Vec::new(),
+            languages: vec![(".rs".to_owned(), "rust".to_owned())],
+            workspace_folder: None,
+            initialization_options: Value::Null,
+            settings: None,
+            startup_timeout: None,
+            shutdown_timeout: Some(Duration::from_millis(50)),
+            restart_on_crash: None,
+            max_restarts: None,
+        };
+        let host = MockHost::new(&root);
+        // Exit 0 on the definition request: the pending request waits for its
+        // own timeout, not a disposed failure.
+        let name = format!("hp-exit0-{}", uuid::Uuid::new_v4());
+        let mut server =
+            Server::start(&config(&name, &root.join("exit0.log"), "exit0-request"), &host)
+                .expect("the server starts");
+        let failure = server
+            .request_with_timeout("textDocument/definition", &json!({}), Duration::from_millis(200))
+            .expect_err("no reply arrives");
+        assert!(failure.timed_out, "{}", failure.message);
+        assert!(!failure.message.contains("disposed"), "{}", failure.message);
+        assert!(
+            server.crash.exited_zero.load(std::sync::atomic::Ordering::SeqCst),
+            "the watcher classified exit code 0"
+        );
+        assert!(
+            !server.dead.load(std::sync::atomic::Ordering::SeqCst),
+            "exit code 0 does not dispose the connection"
+        );
+        server.shutdown();
+
+        // Exit code 2 on the request disposes it and records the crash.
+        let name = format!("hp-exit2-{}", uuid::Uuid::new_v4());
+        let mut server = Server::start(&config(&name, &root.join("exit2.log"), "exit2"), &host)
+            .expect("the server starts");
+        let failure = server
+            .request_with_timeout("textDocument/definition", &json!({}), Duration::from_millis(500))
+            .expect_err("the crash fails the request");
+        assert!(!failure.timed_out, "{}", failure.message);
+        assert!(
+            failure.message.contains("Pending response rejected since connection got disposed"),
+            "{}",
+            failure.message
+        );
+        server.wait_classified(Duration::from_millis(200));
+        server.sync_crash();
+        assert_eq!(server.last_error, Some(format!("LSP server {name} crashed with exit code 2")));
+        server.shutdown();
+
+        // Exit 0 during initialize: the startup guard fires with the timeout
+        // sentence rather than a disposed failure.
+        let name = format!("hp-exit0-init-{}", uuid::Uuid::new_v4());
+        TEST_STARTUP_GUARD.with(|cell| cell.set(Some(Duration::from_millis(150))));
+        let started = Instant::now();
+        let failure = Server::start(&config(&name, &root.join("init.log"), "exit0-init"), &host)
+            .err()
+            .expect("the initialize never answers");
+        TEST_STARTUP_GUARD.with(|cell| cell.set(None));
+        assert_eq!(
+            failure,
+            format!("LSP server '{name}' timed out after 150ms during initialization")
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the startup guard returned after {:?}",
+            started.elapsed()
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 
