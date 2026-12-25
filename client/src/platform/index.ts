@@ -55,14 +55,12 @@ export interface Platform {
   onMicAwake(cb: () => void): () => void;
   copyText(text: string): Promise<void>;
   onForeground(cb: () => void): () => void;
-  looking(): boolean;
   biometricAvailability(): Promise<Availability>;
   biometricRelease(purpose: string): Promise<Release>;
   biometricRemove(purpose: string): Promise<void>;
   shareTake(): Promise<Shared | null>;
   onShare(cb: (shared: Shared) => void): () => void;
   shareReady(): Promise<void>;
-  shareAck(seq: number): Promise<void>;
   shareRead(path: string, offset: number, length: number): Promise<{ data: string; size: number }>;
   checkUpdate(): Promise<string | null>;
   installUpdate(): Promise<'restart' | 'browser'>;
