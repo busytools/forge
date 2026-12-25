@@ -1526,6 +1526,10 @@
     // parked, belongs to the document it was spoken on.
     const deckFeedback =
       takeIn === 'feedback' && takeAsk !== null && takeAsk === handoff && deckHere;
+    // A refused microphone press in the deck's box leaves its line stamped
+    // there with no take bound; a document change while the deck stays parked
+    // keeps that line with the box the reader is looking at.
+    const deckLineHome = deckFeedback || (lineIn === 'feedback' && deckHere);
     const forgotTake = takeIn !== null && !deckFeedback;
     if (forgotTake) {
       const live = dictate.take;
@@ -1560,16 +1564,16 @@
     pressedEdit = false;
     // The deck's settings panel stays with its box while the ask stays parked
     // (a refused seat read cannot prove it left); the deck's own feedback
-    // take's failed line stays with it, and a composer, edit or bottom-box
-    // take's line goes with the document whose reset drops it, whether or not
-    // the reset itself cancelled or forgot the take.
+    // take's or refused press's failed line stays with it, and a composer,
+    // edit or bottom-box take's line goes with the document whose reset drops
+    // it, whether or not the reset itself cancelled or forgot the take.
     if (!deckHere) {
       pressedFeedback = false;
       feedbackText = '';
       feedbackHint = false;
       feedbackLanded = false;
     }
-    if (!deckFeedback) {
+    if (!deckLineHome) {
       dictateLine = null;
       lineIn = null;
     }
@@ -2103,12 +2107,15 @@
     return () => {
       // A feedback box's own failure line goes with the box; a composer's or
       // an edit box's line stays with its own.
-      const feedbackTake = takeIn === 'feedback';
+      const feedbackTake = takeIn === 'feedback' || lineIn === 'feedback';
       cancelFeedbackTake();
       // A cancelled take leaves nothing to land, so its binding goes with the
       // box; a submitted take keeps it for the landing that clears it.
       if (takeIn === 'feedback' && !feedbackTakeToLand()) takeIn = null;
-      if (feedbackTake) dictateLine = null;
+      if (feedbackTake) {
+        dictateLine = null;
+        lineIn = null;
+      }
       if (pressedFeedback) {
         pressedFeedback = false;
         dictate.panel = false;
@@ -2182,9 +2189,9 @@
     lastParkedId = id;
     if (id === null) {
       if (previous !== null) {
-        // A feedback take's line goes with its deck; a composer's or an edit
-        // box's line is not the deck's to clear.
-        const deckTake = takeIn === 'feedback';
+        // A feedback take's or refused press's line goes with its deck; a
+        // composer's or an edit box's line is not the deck's to clear.
+        const deckTake = takeIn === 'feedback' || lineIn === 'feedback';
         cancelFeedbackTake();
         // Only the deck's own take goes: a submitted feedback take keeps its
         // binding so its words reach the box, and a row or edit take is not
@@ -2195,7 +2202,10 @@
           takeIn = null;
           takeAsk = null;
         }
-        if (deckTake) dictateLine = null;
+        if (deckTake) {
+          dictateLine = null;
+          lineIn = null;
+        }
         const deckPanel = pressedFeedback && dictate.panel;
         pressedFeedback = false;
         // A comment or edit panel is not the deck's to close.
@@ -2210,9 +2220,9 @@
     }
     askGeneration += 1;
     cancelBeat();
-    // A feedback take's line goes with its ask; a composer's or an edit box's
-    // line is not the deck's to clear.
-    const deckTake = takeIn === 'feedback';
+    // A feedback take's or refused press's line goes with its ask; a
+    // composer's or an edit box's line is not the deck's to clear.
+    const deckTake = takeIn === 'feedback' || lineIn === 'feedback';
     cancelFeedbackTake();
     // A submitted feedback take outlives the reset only for the ask it was
     // spoken into; another ask's take is dropped with its binding rather
@@ -2229,7 +2239,10 @@
     pendingAnswer = null;
     filedReview = null;
     promptedWords = null;
-    if (deckTake) dictateLine = null;
+    if (deckTake) {
+      dictateLine = null;
+      lineIn = null;
+    }
     const deckPanel = pressedFeedback && dictate.panel;
     pressedFeedback = false;
     if (deckPanel) dictate.panel = false;

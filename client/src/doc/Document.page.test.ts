@@ -16218,6 +16218,147 @@ describe('the HTML and SVG document viewer', () => {
     );
   });
 
+  /** **A refused press belongs to the ask it was made on.** A deck mic
+   *  refused by a take live on another seat leaves its busy line stamped
+   *  with no take bound; a path change while the deck stays parked keeps the
+   *  line with the deck, and a new ask parking clears it with the rest of
+   *  the old deck's state. */
+  it('clears a refused-press line when a new ask parks', async () => {
+    const SLOT2 = { ...SLOT, label: 'reviewer' };
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+
+    // A take starts on the first seat and lands its words; the capture stays
+    // attached to that seat when the route moves to the second.
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+
+    props.slot = SLOT2;
+    flushSync();
+    const second = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (second === null) throw new Error('the moved deck drew no mic');
+    second.click();
+    flushSync();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'the microphone is in use by session',
+      );
+    });
+
+    // A document change while the deck stays parked keeps the deck's line.
+    props.path = HTML_PATH;
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+      'the parked deck keeps its refused-press line across a document change',
+    ).toContain('the microphone is in use by session');
+
+    props.handoff = 'h-2';
+    pushAsk('h-2', 'a second look');
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask .hf-line'),
+      "the new ask draws none of the old ask's refused-press line",
+    ).toBeNull();
+  });
+
+  /** **A refused deep-link press stays in the box that was pressed.** With a
+   *  take live on the seat the route left, the busy line belongs to the
+   *  bottom box and never to a block composer opened afterwards. */
+  it('keeps a refused deep-link press line in the bottom box', async () => {
+    const SLOT2 = { ...SLOT, label: 'reviewer' };
+    addDraft(docScope(PATH), {
+      id: 'd-refused-box',
+      line: 2,
+      text: 'a note to file',
+      context: ['line two'],
+    });
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the deep-link feedback box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+
+    props.slot = SLOT2;
+    flushSync();
+    const moved = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (moved === null) throw new Error('the moved deep-link box drew no mic');
+    moved.click();
+    flushSync();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.doc-bottom .hf-line')?.textContent).toContain(
+        'the microphone is in use by session',
+      );
+    });
+    blockTarget('line two').click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: the composer is open on the new seat',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline'),
+      'the refused press is not the block composer to draw',
+    ).toBeNull();
+  });
+
   it('hides the reason row when the pending ask carries no reason', () => {
     mountHtml(SAMPLE_HTML, { handoff: 'h-1' });
     pushAsk('h-1', '');
