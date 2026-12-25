@@ -27,7 +27,7 @@ writes: the markup and styles.
 
 Draw every state: idle, focus, working with the press acknowledged, done, error, disabled and empty. Press feedback uses `scale(0.97)` on `:active` over 100-160ms; hover motion is gated under `@media (hover: hover) and (pointer: fine)`; popovers and menus set `transform-origin` at their trigger; every animation ships its `prefers-reduced-motion` variant. See forge-animate and forge-design-eng. A control that does nothing visible when used, or that shows only on hover, is unfinished.
 
-Every overlay is pushed onto history so Back closes it; anything opened by a keyboard gesture has a visible door for touch; where a page saves changes, Save acknowledges in place and Discard restores the last saved values, never the sample defaults.
+Every overlay is pushed onto history so Back closes it; anything opened by a keyboard gesture has a visible door for touch; where a page saves changes, Save acknowledges in place and Discard restores the last saved values, never the sample defaults. A sticky bar or footer keeps its own row and never covers a control at rest, at either width.
 
 writes: the state proofs.
 

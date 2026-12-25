@@ -31,7 +31,7 @@ writes: the design answers and the project DESIGN.md.
 
 ## Step 3
 
-Write a compact two-pass plan from the DESIGN.md token tree or the theme: 4-6 colour roles, the type roles and density, the motion rules (one attention moment, plus motion that answers an action), a layout concept sketched in one line, and the principles that make this page specific to its subject. Every value comes from the DESIGN.md tokens or the theme, never from outside them. For motion, use forge-animate, forge-choreograph, forge-gestures, forge-interrupt-ui and forge-design-eng. Review the plan against the brief and revise any part that would fall out of the same prompt for any similar page.
+Write a compact two-pass plan from the DESIGN.md token tree or the theme: 4-6 colour roles, the type roles and density, the motion rules (one attention moment, plus motion that answers an action), a layout concept sketched in one line, and the principles that make this page specific to its subject. Every value comes from the DESIGN.md tokens or the theme, never from outside them. A sticky bar or footer keeps its own row in the layout so it never covers content. For motion, use forge-animate, forge-choreograph, forge-gestures, forge-interrupt-ui and forge-design-eng. Review the plan against the brief and revise any part that would fall out of the same prompt for any similar page.
 
 writes: the direction.
 

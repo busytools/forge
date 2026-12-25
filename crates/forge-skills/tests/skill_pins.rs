@@ -3696,6 +3696,7 @@ fn design_skills_carry_the_reference_round_and_design_md() {
         "licence notice",
         "YAML token tree",
         "forge-learn-taste",
+        "A sticky bar or footer keeps its own row in the layout so it never covers content",
     ] {
         assert!(flat.contains(clause), "forge-design-direction drops '{clause}'");
     }
@@ -3731,6 +3732,7 @@ fn design_skills_carry_the_reference_round_and_design_md() {
         "Every overlay is pushed onto history",
         "visible door for touch",
         "Discard restores the last saved values",
+        "A sticky bar or footer keeps its own row and never covers a control at rest, at either width",
     ] {
         assert!(ui_flat.contains(clause), "forge-ui-build drops '{clause}'");
     }
