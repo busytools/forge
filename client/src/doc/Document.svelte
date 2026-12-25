@@ -1244,6 +1244,34 @@
    *  the same rule every surface keeps. */
   const opened = new SvelteSet<string>();
 
+  /** **An edit box whose item left the page closes with it.** A filing
+   *  clears the scope's drafts and a re-read can resolve or remove the edited
+   *  thread, unmounting the box while its id stayed set; clearing the state
+   *  here keeps `editBoxOpen` off a box nothing draws. */
+  $effect(() => {
+    if (edit.draftId !== null) {
+      const id = edit.draftId;
+      if (!drafts.some((draft) => draft.id === id)) {
+        edit.draftId = null;
+        edit.draft = '';
+        clearClosedEditState();
+      }
+    }
+    if (edit.thread !== null) {
+      const id = edit.thread;
+      const drawn = held.threads.some(
+        (thread) =>
+          thread.id === id && (statusName(thread.status) !== 'resolved' || opened.has(id)),
+      );
+      if (!drawn) {
+        edit.thread = null;
+        edit.index = null;
+        edit.draft = '';
+        clearClosedEditState();
+      }
+    }
+  });
+
   /**
    * The seat's own record, read as an observer: the take's phase and the
    * notice a landing arrives on are the record's, and this page reads one for
@@ -3073,6 +3101,13 @@
       selectedOrdinal = null;
       revealPending = false;
       clearComposerState();
+    }
+    if (edit.thread !== null || edit.draftId !== null) {
+      edit.thread = null;
+      edit.draftId = null;
+      edit.index = null;
+      edit.draft = '';
+      clearClosedEditState();
     }
     const wasOpen = panelOpen;
     cardHoverOrdinal = null;

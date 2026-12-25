@@ -5981,6 +5981,184 @@ describe("the block's own take", () => {
     }
   });
 
+  /** **An edit box whose draft is filed away closes its state.** The
+   *  unmounted editor takes its failed line with it, so the deck's own box
+   *  is the one a push-to-talk press and a record line belong to. */
+  it('clears the edit box state when its draft is filed away', async () => {
+    addDraft(docScope(PATH), {
+      id: 'd-edit-filed',
+      line: 2,
+      text: 'a note to fix',
+      context: ['line two'],
+    });
+    const page = drawWithDictation('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const edit = [...document.querySelectorAll<HTMLButtonElement>('.doc-draft .rv-a')].find(
+      (button) => button.textContent?.trim() === 'edit',
+    );
+    if (edit === undefined) throw new Error('the draft drew no edit act');
+    edit.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-editbox'),
+      'precondition: the edit box is open',
+    ).not.toBeNull();
+    const openSpy = vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    const editMic = document.querySelector<HTMLButtonElement>('.doc-editbox .mic');
+    if (editMic === null) throw new Error('the edit box drew no mic');
+    editMic.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.doc-editbox .rv-dictateline')?.textContent,
+        'the failed edit take draws its line in the edit box',
+      ).toContain('the mic is gone');
+    });
+
+    page.submitAnswer = { body: { id: 'r9', number: 4 } };
+    page.answerReject = 'the call is gone';
+    buttonByText('Approve').click();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.hf-ask .hf-line')?.textContent,
+          'the refused answer draws in the deck',
+        ).toContain('the call is gone');
+      },
+      { timeout: 2000 },
+    );
+    flushSync();
+    expect(
+      document.querySelector('.doc-editbox'),
+      'the edit box went with its filed draft',
+    ).toBeNull();
+    expect(draftsFor(docScope(PATH)), 'the filing cleared the draft').toHaveLength(0);
+
+    openSpy.mockResolvedValue({
+      onFrame: null,
+      resolved: undefined,
+      flush: () => null,
+      flushWorklet: () => undefined,
+      stop: () => undefined,
+    } as unknown as OpenedMic);
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'ControlRight', bubbles: true, cancelable: true }),
+    );
+    window.dispatchEvent(
+      new KeyboardEvent('keyup', { code: 'ControlRight', bubbles: true, cancelable: true }),
+    );
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.hf-ask .mic')?.getAttribute('aria-label'),
+          'the push-to-talk press opened the microphone',
+        ).toBe('stop dictating');
+      },
+      { timeout: 2000 },
+    );
+    flushSync();
+    const filler = { kind: 'line', tone: 'q', text: 'that was all filler · nothing to insert' };
+    push(dictateSeat({ ...DICTATE_TAKE, notice: filler }));
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask .hf-line')?.textContent,
+      'the push-to-talk press belongs to the deck box, not the stale edit box',
+    ).toContain(filler.text);
+  });
+
+  /** **An edit box whose thread is resolved by a re-read closes its state.**
+   *  The collapsed card leaves no stale edit line hiding the feedback box's
+   *  landed warning. */
+  it('clears the edit box state when a reread resolves its thread', async () => {
+    const thread = {
+      id: 't-edit-reread',
+      anchor: {
+        path: PATH,
+        side: 'New',
+        line: 2,
+        content_hash: anchorHash('line two').toString(),
+        context: ['line two'],
+        base_ref: `doc:${PATH}`,
+      },
+      comments: [{ author: 'User', text: 'from before', at: 'x', review_id: null }],
+      status: 'Open',
+      created_at: 'x',
+      updated_at: 'x',
+      commit: null,
+      resolution: { state: 'placed', line: 2, moved_from: null },
+    };
+    addDraft(docScope(PATH), {
+      id: 'd-thread-reread',
+      line: 3,
+      text: 'a note to file',
+      context: ['line three'],
+    });
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [thread],
+    });
+    app = mount(Document, {
+      target: document.body,
+      props: {
+        slot: SLOT,
+        path: PATH,
+        reviewable: true,
+        handoff: null,
+        connection: page.connection,
+        dictation: true,
+      },
+    });
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    await landTruncatedFeedback();
+
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    const edit = document.querySelector<HTMLButtonElement>('.doc-note button.rv-edit');
+    if (edit === null) throw new Error('the thread turn drew no edit act');
+    edit.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.rv-turnedit .mic');
+    if (mic === null) throw new Error('the thread edit box drew no mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.rv-turnedit .rv-dictateline')?.textContent,
+        'the failed thread edit take draws its line in the box',
+      ).toContain('the mic is gone');
+    });
+    expect(
+      document.querySelector('.doc-bottom .hf-line'),
+      'the edit failure line hides the feedback warning while the box stands',
+    ).toBeNull();
+
+    thread.status = 'Resolved';
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [thread],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.rv-turnedit'),
+      'the resolved card collapsed its edit box',
+    ).toBeNull();
+    expect(
+      document.querySelector('.doc-bottom .hf-line.warn')?.textContent,
+      'the feedback warning draws again once the resolved card collapsed',
+    ).toContain(TRUNCATED);
+  });
+
   /** **Deleting the draft whose edit box is open clears the box's state.**
    *  The unmounted editor leaves no stale edit binding hiding the feedback
    *  box's landed warning. */
