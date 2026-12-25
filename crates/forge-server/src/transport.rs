@@ -654,8 +654,8 @@ pub mod wire;
 /// absent list (V8 words it `installed is not iterable`) when the Models
 /// page or the dictation panel reads the record. Its lifecycle command
 /// frames are refused as `dispatch` errors, whose refusal names the
-/// restart. A new client defaults every field its `modelsFrom` reader takes
-/// - the v64 reader reads only `enabled`, `models_dir`, `speaking` and
+/// restart. A new client defaults every field its `modelsFrom` reader takes -
+/// the v64 reader reads only `enabled`, `models_dir`, `speaking` and
 /// `in_use`, and ignores the removed fields - so a server at a skew in
 /// either direction never makes it throw; the shipped v1.2.40 client cannot
 /// be changed retroactively.
