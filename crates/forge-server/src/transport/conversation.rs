@@ -1984,7 +1984,8 @@ impl Conversations {
     /// witness: an entry opened without it has unknown coverage.
     fn capture_own_frames(&self, slot: &SessionSlot, message: &Message) {
         // **A once-per-dispatch event**: only a Task/Agent call frame or one
-        // of its own task frames reaches here, never a plain parented row.
+        // of its own task frames is captured here; a plain parented row
+        // returns below.
         let starts: Vec<&str> = dispatch_calls(message).collect();
         let task_call = own_task_call(message);
         if starts.is_empty() && task_call.is_none() {
@@ -7402,9 +7403,9 @@ mod tests {
         );
     }
 
-    /// **Trim may drop non-witness own frames newest-first and never the
-    /// call-frame witness**, so a dispatch's own charge stays inside the
-    /// dispatch and seat byte caps.
+    /// **Trim drops the oldest non-witness own frames first (keeping the
+    /// newest) and never the call-frame witness**, so a dispatch's own charge
+    /// stays inside the dispatch and seat byte caps.
     #[test]
     fn dispatch_trim_drops_oldest_own_frames_and_keeps_the_witness() {
         let held = Conversations::new();
