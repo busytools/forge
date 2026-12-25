@@ -1484,6 +1484,11 @@
         return;
       }
       if (message.what !== 'dispatch') return;
+      // **A seat-named dispatch error is a transcript read's refusal, not a
+      // command's.** Only the dispatch store answers it; a command refusal
+      // names no seat, so the composer must not take the read error for a
+      // refused answer, a take or an outstanding send.
+      if (message.seat !== null && message.seat !== undefined) return;
       // **A numbered refusal belongs to the press it names, matched or not.**
       // The send minted a dispatch id and the core echoes it, so two seats
       // waiting on a send are not both marked, and a refusal that lands after

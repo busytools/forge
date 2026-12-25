@@ -2626,6 +2626,25 @@ describe('the box', () => {
     });
   });
 
+  it('ignores a seat-named dispatch transcript error', async () => {
+    const harness = open({ record: record({ header: { turn_in_flight: true } }) });
+    type('run the gate again');
+    sendBox();
+    await crossed();
+    expect(echoAt(SLOT)?.state, 'the send is on its way').toBe('sending');
+
+    harness.say({
+      kind: 'error',
+      what: 'dispatch',
+      why: 'forge holds no session for Busytools/forge/orchestrator',
+      seat: SLOT,
+    });
+    flushSync();
+
+    expect(echoAt(SLOT)?.state, 'the transcript refusal left the send alone').toBe('sending');
+    expect(drawn(), 'and no refusal was drawn on the box').not.toContain('holds no session');
+  });
+
   /**
    * **A send reads the seat's state as it is now, not as the page last drew
    * it.** The record this box draws is written once per painted frame, so the
