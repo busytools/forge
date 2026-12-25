@@ -813,6 +813,26 @@ skill (the repository's maintainer workflow, not shipped in an install)
 writes the key on the maintainer's word. The models page is a read-only
 status view and offers no install or activation for any role.
 
+**Upgrading from v1.2.40 drops three retired tables.** The first v1.2.41
+boot permanently removes the `dictate_active`, `bench_results` and
+`speaking_bench_results` store tables and copies nothing out.
+`dictate_active` held each role's last runtime pick - the model chosen on
+the models page, before the config keys pinned roles - and the other two
+held the scores saved by the models page's dictation and speaking benches;
+none of that can be restored. A v1.2.40 server still starts on the same
+store - it reads a missing table as empty - so a rollback works, with the
+roles falling back to their config key or the compiled default and the
+bench results gone. The installed model records and files, and every other
+table, are kept. The desktop updater is forward-only, so rolling back is
+manual: in a forge checkout run `git checkout v1.2.40` and
+`./scripts/install.sh` to build and install that server (`just install`
+runs `scripts/require-main.sh`, which refuses a detached tag or any branch
+other than `main`), then restart forge; quit the app and replace
+`/Applications/forge.app` with the `forge.app` unpacked from the v1.2.40
+GitHub release's `forge.app.tar.gz`; where the web or Android client is
+used, replace it with that release's `forge-web-1.2.40.tar.gz` archive or
+`forge-1.2.40-arm64.apk` APK.
+
 **The feeds.** The transcribe feed is the transcribe.cpp catalogue - the ASR
 variants with their sizes, licences, and measured speed and error; the
 cleanup feed is the Hugging Face cleanup listing - the llama.cpp normalizer
