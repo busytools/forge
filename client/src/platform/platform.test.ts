@@ -12,6 +12,8 @@ const tauri = vi.hoisted(() => ({
   emit: vi.fn((..._args: unknown[]): Promise<unknown> => Promise.resolve()),
   listens: [] as { name: string; cb: (event: { payload: unknown }) => void }[],
   stops: [] as ReturnType<typeof vi.fn>[],
+  /** One-shot refusal of the next `listen` call, spent when it rejects. */
+  refuseListen: null as Error | null,
 }));
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -23,6 +25,11 @@ vi.mock('@tauri-apps/api/core', () => ({
 
 vi.mock('@tauri-apps/api/event', () => ({
   listen: (name: string, cb: (event: { payload: unknown }) => void) => {
+    if (tauri.refuseListen !== null) {
+      const why = tauri.refuseListen;
+      tauri.refuseListen = null;
+      return Promise.reject(why);
+    }
     tauri.listens.push({ name, cb });
     const stop = vi.fn();
     tauri.stops.push(stop);
@@ -110,6 +117,7 @@ beforeEach(() => {
   tauri.emit.mockImplementation(() => Promise.resolve());
   tauri.listens.length = 0;
   tauri.stops.length = 0;
+  tauri.refuseListen = null;
   Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
   setPlatform(null);
 });
@@ -205,6 +213,41 @@ describe('the Tauri platform', () => {
     ]);
     stop();
     expect(tauri.stops.at(-1)).toHaveBeenCalled();
+  });
+
+  it('reports a listener that could not be registered', async () => {
+    const cases: { name: string; message: string; start: () => () => void }[] = [
+      {
+        name: 'the foreground listener',
+        message: 'the foreground listener could not be installed',
+        start: () => tauriPlatform.onForeground(() => {}),
+      },
+      {
+        name: 'the browser chord listener',
+        message: 'the browser chord listener could not be installed',
+        start: () => tauriPlatform.onBrowserChord(() => {}),
+      },
+      {
+        name: 'the microphone wake route',
+        message: 'the microphone wake route did not open',
+        start: () => tauriPlatform.onMicAwake(() => {}),
+      },
+    ];
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      for (const c of cases) {
+        warn.mockClear();
+        const why = new Error(c.name);
+        tauri.refuseListen = why;
+        c.start();
+        await vi.waitFor(() =>
+          expect(warn, c.name).toHaveBeenCalledWith(`forge client: ${c.message}`, why),
+        );
+        expect(tauri.refuseListen, `${c.name} refusal is spent`).toBeNull();
+      }
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('tells the shell whether the page canvas holds the keyboard', async () => {
