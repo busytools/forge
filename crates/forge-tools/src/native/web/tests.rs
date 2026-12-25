@@ -1141,3 +1141,36 @@ async fn web_search_call_counts_are_per_host() {
     let fresh = search(&host_b, &input).await;
     assert!(!outcome_text(&fresh).contains("web search budget"), "{}", outcome_text(&fresh));
 }
+
+#[test]
+fn web_search_results_omit_absent_tool_use_ids_and_keep_explicit_nulls() {
+    let content = vec![json!({
+        "type": "web_search_tool_result",
+        "content": [{"title": "T", "url": "https://e.com"}],
+    })];
+    let built = search_results(&content, "q", 0.0).expect("valid search result");
+    let entry = built["results"][0].as_object().expect("a result entry");
+    assert!(!entry.contains_key("tool_use_id"), "{built}");
+    assert_eq!(entry["content"], json!([{"title": "T", "url": "https://e.com"}]));
+    let explicit = vec![json!({
+        "type": "web_search_tool_result",
+        "tool_use_id": null,
+        "content": [],
+    })];
+    let built = search_results(&explicit, "q", 0.0).expect("valid search result");
+    assert_eq!(built["results"][0]["tool_use_id"], Value::Null);
+    assert_eq!(built["results"][0]["content"], json!([]));
+}
+
+#[tokio::test]
+async fn a_null_outer_search_block_throws_the_reference_sentence() {
+    let mut host = MockWebHost::new();
+    host.stream_content = vec![json!({"type": "text", "text": "answer"}), Value::Null];
+    let outcome = search(&host, &json!({"query": "q"})).await;
+    let NativeOutcome::Answered(result) = outcome else {
+        panic!("a thrown result shape answers a failed result, got {outcome:?}");
+    };
+    assert!(result.is_error);
+    assert_eq!(result.text(), "null is not an object (evaluating 'T.type')");
+    assert_eq!(result.tool_use_result, None);
+}

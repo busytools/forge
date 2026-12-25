@@ -2126,6 +2126,9 @@ fn search_results(content: &[Value], query: &str, seconds: f64) -> Result<Value,
     let mut server_uses = 0u64;
     let mut searches = 0u64;
     for block in content {
+        if block.is_null() {
+            return Err("null is not an object (evaluating 'T.type')".to_owned());
+        }
         match block["type"].as_str() {
             Some("server_tool_use") => {
                 server_uses += 1;
@@ -2149,10 +2152,12 @@ fn search_results(content: &[Value], query: &str, seconds: f64) -> Result<Value,
                 if let Some(items) = block_content.as_array() {
                     let links =
                         items.iter().map(search_link).collect::<Result<Vec<Value>, String>>()?;
-                    results.push(json!({
-                        "tool_use_id": block["tool_use_id"],
-                        "content": links,
-                    }));
+                    let mut result = Map::new();
+                    if let Some(tool_use_id) = block.get("tool_use_id") {
+                        result.insert("tool_use_id".to_owned(), tool_use_id.clone());
+                    }
+                    result.insert("content".to_owned(), Value::Array(links));
+                    results.push(Value::Object(result));
                 } else {
                     let error = search_error_code(block_content);
                     results.push(json!(format!("Web search error: {error}")));
