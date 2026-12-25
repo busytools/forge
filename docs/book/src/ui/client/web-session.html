@@ -953,7 +953,7 @@
     background: none; color: var(--accent); font: inherit; font-size: var(--fs-data);
     cursor: pointer; }
   .sg-older:hover { color: var(--text); }
-  .sg-older:disabled { color: var(--dim); cursor: default; }
+  .sg-older[aria-disabled='true'] { color: var(--dim); cursor: default; }
   .sg-brief { color: var(--dim); font-size: var(--fs-base); padding: 2px 0 6px; }
   .sg-brief .sg-lb { color: var(--warn); font-family: var(--mono);
     font-size: var(--fs-label); letter-spacing: .06em; text-transform: uppercase; }
@@ -4157,7 +4157,11 @@ branch main, nothing to commit</div>
   seat on a page still loading, or a send the connection could not take, draws
   <span class="mono">Could not load the agent transcript</span>. An empty answer to an
   earlier-page ask keeps the timeline and drops
-  <span class="mono">Load earlier</span>. The
+  <span class="mono">Load earlier</span>. While an earlier-page ask is in flight the
+  control stays focusable and is marked
+  <span class="mono">aria-disabled</span> (a press is ignored), with the
+  <span class="mono">Loading earlier...</span> status line beside it; when the last
+  earlier page lands and the control goes, focus moves to the row's summary. The
   <a href="./session.html" style="color:var(--dim)">session.md</a> page defines the
   dispatch store, the sidecar and its meta, and the earlier-page failure.</p>
   <div class="stage">
@@ -4205,7 +4209,7 @@ branch main, nothing to commit</div>
           <details class="leaf" open>
             <summary><svg class="ic gl"><use href="#i-subagents"/></svg><span class="tn">review the fold</span><span class="sg-fields"><span class="sg-ty">code-reviewer</span><span class="sg-fig">3 calls &#183; 12.4k tokens &#183; 1m 12s</span></span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
             <div class="body">
-              <div class="sg-older-row"><button class="sg-older" type="button" disabled>Load earlier</button><span class="sg-pr" role="status">Loading earlier...</span></div>
+              <div class="sg-older-row"><button class="sg-older" type="button" aria-disabled="true">Load earlier</button><span class="sg-pr" role="status">Loading earlier...</span></div>
               <div class="sg-tl"><div class="prose"><p>The timeline already held stays drawn while the older page is fetched.</p></div></div>
             </div>
           </details>

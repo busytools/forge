@@ -328,9 +328,12 @@ of its own.
   failure, not a refused seat read (the server turning the seat's subscription
   down). While older frames remain, a `Load
   earlier` button above the timeline asks for the page above by the server's
-  `u:<uuid>` cursor; it is disabled with a `role="status"` line reading
-  `Loading earlier...` while that ask is out, and an empty answer to an
-  earlier-page ask leaves the timeline drawn and the control gone. A failed
+  `u:<uuid>` cursor; while that ask is out it stays focusable and is marked
+  `aria-disabled` (a press while a page is in flight is ignored) with a
+  `role="status"` line reading `Loading earlier...` beside it, and an empty
+  answer to an earlier-page ask leaves the timeline drawn and the control
+  gone. When the last earlier page lands and the control goes, focus moves to
+  the row's summary. A failed
   earlier-page ask keeps the drawn timeline and its cursor, clears the
   in-flight ask, and draws its error beside `Load earlier` with a retry
   control rather than replacing the entry; a seat `dispatch` error also
