@@ -187,9 +187,10 @@ const GOTIFY_BOARD = {
  * **The drawn value is the point, not the wire field**: a case that only
  * asserted the record moved would pass for a field nothing on the page reads.
  * A field of the home that this page does not read is not a case here -
- * `dictate` is the home band's, and `service_status` is the report line -
- * because the store publishes on the whole record, so their news reaches the
- * page wherever it is drawn.
+ * `dictate`, `vault` and `biometric` are the home band's and the vault
+ * page's, and `service_status` is the report line - because the store
+ * publishes on the whole record, so their news reaches the page wherever it
+ * is drawn.
  */
 const DRAWN_FIELDS: {
   field: string;
@@ -549,6 +550,8 @@ function fakeConnection() {
     onAsk: () => () => {},
     dispatch: () => Promise.resolve(null),
     more: () => false,
+    dispatchPage: () => false,
+    watchDispatch: () => false,
     commitDiff: () => false,
     fileContent: () => false,
     readDocument: () => false,
@@ -1173,13 +1176,13 @@ describe('the home over a connection', () => {
     stop();
   });
 
-  /** The service report is a field its frame carries whole, so the band
-   * redraws without a read. */
-  it("folds the core's service report", async () => {
+  /** The service report, the vault lock and the enrolment list are fields
+   * the frames carry whole, so the band redraws without a read. */
+  it("folds the core's service report, a vault lock and the enrolments", async () => {
     const forge = fakeConnection();
     const seen: HomeRead[] = [];
     const stop = watchHome(forge.connection).subscribe((read) => seen.push(read));
-    answer(forge, idleHome());
+    answer(forge, { ...idleHome(), vault: { locked: true, idle_minutes: 5 } });
 
     forge.arrive({
       kind: 'update',
@@ -1188,6 +1191,30 @@ describe('the home over a connection', () => {
     await settle();
     expect(seen.at(-1)?.report?.message).toBe('the core is down');
 
+    forge.arrive({ kind: 'update', update: { vault_lock_changed: { locked: false } } });
+    await settle();
+    expect(seen.at(-1)?.wire?.vault, 'the lock did not land').toEqual({
+      locked: false,
+      idle_minutes: 5,
+    });
+
+    forge.arrive({
+      kind: 'update',
+      update: {
+        biometric_enrolments_changed: {
+          enrolments: [
+            {
+              id: 'd1',
+              device: 'Mac Studio',
+              created_at: { secs_since_epoch: 1, nanos_since_epoch: 0 },
+              purposes: [],
+            },
+          ],
+        },
+      },
+    });
+    await settle();
+    expect(seen.at(-1)?.wire?.biometric.value).toHaveLength(1);
     expect(forge.refreshed, 'a fold asked for a whole read').toEqual([]);
     stop();
   });

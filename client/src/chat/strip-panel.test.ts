@@ -1,13 +1,8 @@
 // @vitest-environment jsdom
-import { readFileSync } from 'node:fs';
-
 import { describe, expect, it } from 'vitest';
 
+import { sheetRuleBodies } from '../testing/sheet';
 import { panelStyle } from './strip-panel';
-
-// Relative to the client root, which is where vitest runs: under jsdom the
-// module's own URL is not a file one.
-const SHEET = readFileSync('src/assets/web.css', 'utf8');
 
 /**
  * Every rule block for one selector, from any depth.
@@ -19,9 +14,7 @@ const SHEET = readFileSync('src/assets/web.css', 'utf8');
  * not answer for the rule.
  */
 const rules = (selector: string): string[] => {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const pattern = new RegExp(`(?:^|\\n)[\\t ]*${escaped} \\{([^}]*)\\}`, 'g');
-  const found = [...SHEET.matchAll(pattern)].map((match) => match[1] ?? '');
+  const found = sheetRuleBodies(selector);
   if (found.length === 0) throw new Error(`no ${selector} rule in the sheet`);
   return found;
 };

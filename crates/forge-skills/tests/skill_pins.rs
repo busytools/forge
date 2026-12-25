@@ -183,7 +183,7 @@ fn the_board_sweep_skill_holds_a_hand_over_wait() {
         "Give a user ask carrying no `due` one with `tasks__update`",
         "The seat holding the row puts the question to the user directly with `AskUserQuestion`",
         "records the answer on the row itself with `tasks__answer`",
-        "you record nothing for a row a thread holds",
+        "you record nothing for an ask on a row a thread holds",
         "A parked user ask stays exempt only until its `due` passes, never past it; past it, \
          the ask's default runs like any other wait. A parked look stays exempt past its due \
          and never runs a default; an unparked look's due default still runs \
@@ -229,21 +229,48 @@ fn the_board_sweep_skill_holds_a_hand_over_wait() {
         !body.contains("until it is answered, withdrawn, parked or snoozed"),
         "the retired re-surface-until-cleared rule must not come back: {body}",
     );
+    let step2 = step_section(body, "Step 2").expect("the board sweep has a Step 2 section");
+    assert!(
+        step2.contains(
+            "A look is the orchestrator's to attest: the seat holding a look shows the proof \
+             in the chat as screenshots or measured evidence - never a `documents__hand_off` \
+             reviewable card or a `browser_hand_off` - and puts it to the user directly \
+             with `AskUserQuestion` (approve or send back). A thread holding a look does so \
+             itself in its own chat, then messages the outcome to its orchestrator, which \
+             records the user's approve with `tasks__approve` (a send-back updates the row \
+             as before); the orchestrator holding a look shows the proof and asks the user \
+             directly itself. The orchestrator never re-asks a question a thread is putting \
+             or has put to the user."
+        ),
+        "the board sweep's Step 2 carries the direct look routing: {step2}",
+    );
 }
 
 /// **The board sweep's Thread caller rule.** A thread may advance its own
-/// row's waits through the sweep by messaging the orchestrator for an
-/// orchestrator wait or a look, and for a needed-now ask its orchestrator
-/// minted on its row and told it to ask, or a user ask past its waiting
-/// period whose default initiates the direct ask, it asks the user directly
-/// and records the answer; it acts only on rows it owns, never attests a
-/// user look, never closes an epic, and stops at the Thread caller rule
-/// while the orchestrator runs the full sweep.
+/// row's waits through the sweep: it messages the orchestrator for an
+/// orchestrator wait, and a thread holding a look shows the proof in the chat
+/// as screenshots or measured evidence (never a hand-off) and asks
+/// the user directly, then messages its orchestrator; for a needed-now ask
+/// its orchestrator minted on its row and told it to ask, or a user ask past
+/// its waiting period whose default initiates the direct ask, it asks the
+/// user directly and records the answer; it acts only on rows it owns, never
+/// attests a user look, never closes an epic, and stops at the Thread caller
+/// rule while the orchestrator runs the full sweep.
 #[test]
 fn the_board_sweep_skill_holds_a_thread_to_its_own_rows() {
     let body = body("forge-board-sweep").expect("the board sweep ships SKILL.md");
     for clause in [
-        "Threads also use it to advance their own row's waits by messaging the orchestrator.",
+        "Threads also use it to advance their own row's waits: a thread holding a look \
+         shows the proof in the chat as screenshots or measured evidence (never a document or \
+         browser hand-off) and asks the user directly with \
+         `AskUserQuestion` (approve or send back), then messages the outcome to its \
+         orchestrator; for an orchestrator wait it messages the orchestrator.",
+        "it advances its own row's waits - for an orchestrator wait it messages its \
+         orchestrator; for a look it shows the proof in the chat as screenshots or measured \
+         evidence - never a `documents__hand_off` reviewable card or a `browser_hand_off` - \
+         and puts the look to the user directly with \
+         `AskUserQuestion` (approve or send back), then messages the outcome to its \
+         orchestrator;",
         "For a needed-now ask its orchestrator minted on its row and told it to ask, or a user \
          ask past its waiting period whose default initiates the direct ask (or when the drive \
          names an acknowledgement as forgotten), a thread asks the user directly and records \
@@ -1226,9 +1253,15 @@ fn the_review_loop_skill_reviews_before_the_push() {
             "the push-and-merge class is named, defined and carries the reviewed SHA",
         ),
         (
-            "where it carries none, the cut stays local: the orchestrator puts the reviewed \
-             head and its evidence to the user - the cut's board row, or the look door where \
-             the cut has one - and the push waits on that answer",
+            "where it carries none, the cut stays local: the reviewed head and its evidence \
+             go to the user - on the cut's board row, or in a preview the user looks at \
+             directly where the cut has one - and the push waits on that answer; a look's \
+             holder shows the proof in the chat as screenshots or measured evidence - never \
+             a `documents__hand_off` reviewable card or a `browser_hand_off` - and puts the \
+             look to the user directly - a thread holding a look asks the user directly with \
+             `AskUserQuestion` (approve or send back), then messages the outcome to its \
+             orchestrator, which records the approve with `tasks__approve`; an orchestrator \
+             holding a look asks the user directly and records the approve itself",
             "the no-override class puts the reviewed head to the user",
         ),
         (
@@ -1283,11 +1316,17 @@ fn the_review_loop_skill_reviews_before_the_push() {
         ),
         (
             "where it carries none, the loop ends clean at the local head and the push, the \
-             PR and CI wait for the user's review or word - the orchestrator puts the \
-             reviewed head and its evidence to the user, the cut's board row or the look door \
-             where the cut has one, and for a feature cut that answer is the one its \
-             `verify: user` look takes - the look is a gate, and one user answer clears \
-             it and the push together",
+             PR and CI wait for the user's review or word - the reviewed head and its \
+             evidence go to the user, the cut's board row or a preview the user looks at \
+             directly where the cut has one, and a look's holder shows the proof in the chat \
+             as screenshots or measured evidence - never a `documents__hand_off` reviewable \
+             card or a `browser_hand_off` - and puts the look to the user directly - a \
+             thread holding a look asks the user directly with `AskUserQuestion` (approve or \
+             send back), then messages the outcome to its orchestrator, which records the \
+             approve with `tasks__approve`; an orchestrator holding a look asks the user \
+             directly and records the approve itself; for a feature cut that answer is the \
+             one its `verify: user` look takes - the look is a gate, and one user answer \
+             clears it and the push together",
             "the Verify section states the no-override class and its user round",
         ),
         (
@@ -1469,7 +1508,7 @@ fn the_review_loop_skill_keeps_the_direct_channel_cases() {
     for (clause, why) in [
         (
             "The user is reached through the thread's direct channel for the four direct \
-             cases - non-convergence, a look door (a preview the user looks at directly, not \
+             cases - non-convergence, a look (a preview the user looks at directly, or \
              the board's `verify: user` look), a fact only the user has, and the brainstorm \
              the thread owns - and for a user ask on a row the thread holds that is needed \
              now (the orchestrator minted it and told the thread to ask), is past its waiting \
@@ -1478,7 +1517,14 @@ fn the_review_loop_skill_keeps_the_direct_channel_cases() {
             "the four direct cases and the held user ask's three triggers",
         ),
         (
-            "An ask-changing disposition from the review goes to the orchestrator, which puts \
+            "for a look, show the proof in the chat as screenshots or measured evidence - \
+             never a `documents__hand_off` reviewable card or a `browser_hand_off` - and ask \
+             the user directly with `AskUserQuestion` (approve or send back), then message \
+             the outcome to your orchestrator;",
+            "a thread holding a look shows the proof in the chat and asks the user directly",
+        ),
+        (
+            "an ask-changing disposition from the review goes to the orchestrator, which puts \
              it to the user",
             "an ask-changing disposition routes through the orchestrator",
         ),

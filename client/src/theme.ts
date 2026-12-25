@@ -37,7 +37,9 @@ const SYSTEM_FONT = {
  * `--del-bg`, `--add-word` and `--del-word` - are deliberately NOT here: they
  * colour code and a diff, and colouring is the client's, from a maintained
  * highlighter module that brings its own theme. `web.css`'s `.k` / `.s` /
- * `.f` / `.dif` rules go with it when the chat's code rendering lands.
+ * `.f` rules went with the Rust renderer that emitted them, and the diff's
+ * four background tokens (`--add-bg`, `--del-bg`, `--add-word`, `--del-word`)
+ * are declared on `.dif` itself.
  */
 const DARK: Record<string, string> = {
   '--bg': '#04050a',

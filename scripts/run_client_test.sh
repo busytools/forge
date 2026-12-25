@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Run the client vitest suite with an exact-input result gate (used only if
-# the client-test gate is approved).
+# Run the client vitest suite with an exact-input result gate; the justfile's
+# client-test recipe runs this script.
 #
 # A green run is reused only while every input the suite can read is
 # byte-identical: the whole working tree (content fingerprint), git HEAD

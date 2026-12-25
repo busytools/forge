@@ -55,14 +55,16 @@ export interface Platform {
   onMicAwake(cb: () => void): () => void;
   copyText(text: string): Promise<void>;
   onForeground(cb: () => void): () => void;
-  looking(): boolean;
   biometricAvailability(): Promise<Availability>;
   biometricRelease(purpose: string): Promise<Release>;
   biometricRemove(purpose: string): Promise<void>;
+  /** Store `purpose`'s wrapped blob, replacing any blob already there. */
+  biometricStore(purpose: string, blob: string): Promise<void>;
+  /** The name this device enrols under: the app family in the shell, the browser on the web. */
+  biometricDeviceName(enrolment: string): string;
   shareTake(): Promise<Shared | null>;
   onShare(cb: (shared: Shared) => void): () => void;
   shareReady(): Promise<void>;
-  shareAck(seq: number): Promise<void>;
   shareRead(path: string, offset: number, length: number): Promise<{ data: string; size: number }>;
   checkUpdate(): Promise<string | null>;
   installUpdate(): Promise<'restart' | 'browser'>;

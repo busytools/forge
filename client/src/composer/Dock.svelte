@@ -29,7 +29,7 @@
     noteFiledReview,
     filedReviewFor,
   } from '../doc/comments';
-  import { fileDocumentDrafts, type FiledDocumentReview } from '../doc/filing';
+  import { fileDocumentDrafts, uncoveredDrafts, type FiledDocumentReview } from '../doc/filing';
   import DictateControl from './DictateControl.svelte';
   import type { Dictation, RowPhase } from './dictate.svelte';
   import type { Command } from '../protocol';
@@ -1448,21 +1448,20 @@
   }
 
   /**
-   * The hand-off's own header line, built here rather than in the markup: a
-   * `{' · '}` interpolation beside an `{#if}` keeps its spacing - Svelte
-   * trims the block's own edges - and is a literal a lint (rightly) calls
-   * useless; one template string says it once.
+   * The hand-off's own header line, the shared `handoffTitle` doing the
+   * formatting: the folded bar and the card both read it, so one place owns
+   * the subject it names.
    */
-  const handOffTitle = $derived.by((): string => {
-    if (ask.kind === 'terminal_hand_off') {
-      return ask.request.terminal === null
-        ? 'terminal hand-off'
-        : `terminal hand-off · terminal ${ask.request.terminal}`;
-    }
-    return ask.kind === 'browser_hand_off' && ask.request.tab !== null
-      ? `browser hand-off · tab ${ask.request.tab}`
-      : 'browser hand-off';
-  });
+  const handOffTitle = $derived(
+    ask.kind === 'terminal_hand_off'
+      ? handoffTitle(
+          'terminal',
+          ask.request.terminal === null ? null : `terminal ${ask.request.terminal}`,
+        )
+      : ask.kind === 'browser_hand_off' && ask.request.tab !== null
+        ? handoffTitle('browser', `tab ${ask.request.tab}`)
+        : handoffTitle('browser', null),
+  );
   /**
    * What a folded bar says: the kind's mark and its subject. **Every kind
    * folds**, not only the question - the body is one slot, so any ask can give
@@ -1482,11 +1481,6 @@
     if (ask.kind === 'document_hand_off') return ask.request.path;
     if (ask.kind === 'settings_write') {
       return ask.request.edits.map((edit) => edit.key).join(', ');
-    }
-    if (ask.kind === 'terminal_hand_off') {
-      return ask.request.terminal === null
-        ? 'terminal hand-off'
-        : `terminal hand-off · terminal ${ask.request.terminal}`;
     }
     if (ask.kind === 'vault' || ask.kind === 'vault_batch') return ask.request.summary;
     return handOffTitle;
@@ -1691,8 +1685,13 @@
       if (sent) onanswer(id);
       else documentRefusal = 'the answer was not sent';
     };
-    if (scope === null || drafts.length === 0) {
-      direct(filedDocumentReview?.reviewId ?? filedReviewFor(id)?.reviewId ?? null);
+    const known = filedDocumentReview?.reviewId ?? filedReviewFor(id)?.reviewId ?? null;
+    if (
+      scope === null ||
+      drafts.length === 0 ||
+      (known !== null && uncoveredDrafts(scope, drafts).length === 0)
+    ) {
+      direct(known);
       return;
     }
     documentFiling = true;
@@ -1969,7 +1968,7 @@
       {#if take !== null && tookFrom !== 'palette'}
         <!-- A take the dock watches is one the record already has: its own
              phase is all there is to say about it here. -->
-        <TakeCard {take} phase={take.phase} {wire} oncancel={onabandon} {silent} spread />
+        <TakeCard {take} phase={take.phase} {wire} oncancel={onabandon} {silent} />
       {:else}
         <Field
           editor="dock"
@@ -2311,10 +2310,7 @@
     {:else if ask.kind === 'terminal_hand_off'}
       <HandoffCard
         kind="terminal"
-        title={handoffTitle(
-          'terminal',
-          ask.request.terminal === null ? null : `terminal ${ask.request.terminal}`,
-        )}
+        title={handOffTitle}
         reason={ask.request.reason}
         description={raiseFailed ??
           "Open terminal raises the seat's terminal, exactly as it stands; take control there to type. The session waits, with no timeout, for your answer, and cannot read or write the terminal while it does."}
@@ -2462,7 +2458,7 @@
     {:else}
       <HandoffCard
         kind="browser"
-        title={handoffTitle('browser', ask.request.tab === null ? null : `tab ${ask.request.tab}`)}
+        title={handOffTitle}
         reason={ask.request.reason}
         description={raiseFailed ??
           'Open browser shows the page the session prepared, exactly as it stands. The session waits, with no timeout, for your answer.'}

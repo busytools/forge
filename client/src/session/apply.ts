@@ -29,38 +29,31 @@ import { promptStateFrom } from '../wire/lifecycle';
 import { METER_CELLS } from '../wire/limits';
 import { terminalSummaryFrom } from '../wire/terminal';
 import {
+  EFFORTS,
+  MODES,
   backgroundTaskFrom,
   gitFrom,
   issuesFrom,
+  list,
+  machineTurn,
+  mcpServersFrom,
   monitorFrom,
+  number,
   prFrom,
   processesFrom,
-  machineTurn,
+  record,
   subagentCardFrom,
+  text,
   workFrom,
   type ComposerState,
   type Conversation,
   type Effort,
-  type McpConnection,
   type McpServers,
   type ModelFacts,
   type PermissionMode,
   type SessionHeader,
   type SessionRecord,
 } from './wire';
-
-/** `EffortLevel`, as the core's own enum serialises. */
-const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
-
-/** `PermissionMode`, as its own serde writes it: camelCase, not snake. */
-const MODES: PermissionMode[] = [
-  'default',
-  'acceptEdits',
-  'plan',
-  'dontAsk',
-  'auto',
-  'bypassPermissions',
-];
 
 /** What an update does to the record: a patch, or the record unchanged. */
 type Apply = (held: SessionRecord, payload: Record<string, unknown>) => SessionRecord;
@@ -342,7 +335,7 @@ export const HANDLERS: Record<string, Apply> = {
     // opening question (the maintainer's live find; #1717). A frame naming no round is
     // an older core, and the id is all it can mean there; a permission's
     // frames never name one.
-    const index = numberOrNull(payload['question_index']);
+    const index = number(payload['question_index']);
     const named = (ask: unknown): boolean => {
       if (askToolId(ask) !== toolId) return false;
       const parked = askIndex(ask);
@@ -357,42 +350,15 @@ export const HANDLERS: Record<string, Apply> = {
 
   settings_write_pending: (held, payload) => parked(held, 'settings_write', payload['ask']),
 
-  settings_write_resolved: (held, payload) => {
-    // The write left the core's registry - answered in another view, or its
-    // session gone. A write is answered by its own id, so this is the only
-    // thing on the stream that clears a parked one this view never sent.
-    const id = text(payload['id']);
-    if (id === null) return held;
-    const pending_asks = held.pending_asks.filter((ask) => askKey(ask) !== `settings:${id}`);
-    if (pending_asks.length === held.pending_asks.length) return held;
-    return { ...held, pending_asks };
-  },
+  settings_write_resolved: (held, payload) => resolved(held, payload, 'settings'),
 
   vault_ask_pending: (held, payload) => parked(held, 'vault', payload['draft']),
 
   vault_batch_ask_pending: (held, payload) => parked(held, 'vault_batch', payload['draft']),
 
-  vault_ask_resolved: (held, payload) => {
-    // The call left the core's registry - answered in another view, or its
-    // asking session gone - which is the only thing on the stream that clears
-    // a parked one this view never sent.
-    const id = text(payload['id']);
-    if (id === null) return held;
-    const pending_asks = held.pending_asks.filter((ask) => askKey(ask) !== `vault:${id}`);
-    if (pending_asks.length === held.pending_asks.length) return held;
-    return { ...held, pending_asks };
-  },
+  vault_ask_resolved: (held, payload) => resolved(held, payload, 'vault'),
 
-  slack_draft_resolved: (held, payload) => {
-    // The draft left the core's registry - answered in another view, or its
-    // session gone. A draft is answered by its own id, so this is the only
-    // thing on the stream that clears a parked one this view never sent.
-    const id = text(payload['id']);
-    if (id === null) return held;
-    const pending_asks = held.pending_asks.filter((ask) => askKey(ask) !== `slack:${id}`);
-    if (pending_asks.length === held.pending_asks.length) return held;
-    return { ...held, pending_asks };
-  },
+  slack_draft_resolved: (held, payload) => resolved(held, payload, 'slack'),
 
   browser_hand_off_pending: (held, payload) => parked(held, 'browser_hand_off', payload['handoff']),
 
@@ -405,44 +371,15 @@ export const HANDLERS: Record<string, Apply> = {
     return { ...held, terminal: terminalSummaryFrom(payload['terminal']) };
   },
 
-  terminal_hand_off_resolved: (held, payload) => {
-    // Same shape as the browser hand-off's: the ask left the core's registry
-    // and its own id is what clears a parked one this view never answered.
-    const id = text(payload['id']);
-    if (id === null) return held;
-    const pending_asks = held.pending_asks.filter((ask) => askKey(ask) !== `terminal:${id}`);
-    if (pending_asks.length === held.pending_asks.length) return held;
-    return { ...held, pending_asks };
-  },
+  terminal_hand_off_resolved: (held, payload) => resolved(held, payload, 'terminal'),
 
   document_hand_off_pending: (held, payload) => parked(held, 'document_hand_off', payload),
 
-  document_hand_off_resolved: (held, payload) => {
-    // Same shape as the browser hand-off's: the ask left the core's registry
-    // - finished in whichever view, declined, or its asking session gone -
-    // and its own id is what clears a parked one this view never answered.
-    // The review filed for it is remembered page-wide, so it is forgotten
-    // here whether or not a viewer is mounted, and whether or not the ask is
-    // still in this record's pending list.
-    const id = text(payload['id']);
-    if (id === null) return held;
-    forgetFiledReview(id);
-    const pending_asks = held.pending_asks.filter((ask) => askKey(ask) !== `doc:${id}`);
-    if (pending_asks.length === held.pending_asks.length) return held;
-    return { ...held, pending_asks };
-  },
+  // The review filed for the hand-off is remembered page-wide, so it is
+  // forgotten here whether or not a viewer is mounted, or the ask is still parked.
+  document_hand_off_resolved: (held, payload) => resolved(held, payload, 'doc', forgetFiledReview),
 
-  browser_hand_off_resolved: (held, payload) => {
-    // Same shape as the draft's: the hand-off left the core's registry -
-    // answered in whichever view, or its asking session gone - and its own id
-    // is the only thing on the stream that clears a parked one this view
-    // never answered.
-    const id = text(payload['id']);
-    if (id === null) return held;
-    const pending_asks = held.pending_asks.filter((ask) => askKey(ask) !== `handoff:${id}`);
-    if (pending_asks.length === held.pending_asks.length) return held;
-    return { ...held, pending_asks };
-  },
+  browser_hand_off_resolved: (held, payload) => resolved(held, payload, 'handoff'),
 
   // The turn's own end, for whichever of the three ways the core says it. All
   // three settle the turn; only `turn_error` reaches the wire today.
@@ -480,6 +417,12 @@ export const IGNORED: readonly string[] = [
   // replaced; this client holds its axes itself, so the echo reaches nothing
   // here.
   'dictate_overrides',
+  // The numbered placeholder a seat subscriber receives in place of a
+  // parented frame: the frame's seq and span with no subagent content, so
+  // the seat's numbering stays contiguous while the real frame feeds the
+  // dispatch store. The seat record has no field for it and Chat draws
+  // nothing from it; `session/live` still advances its count over the frame.
+  'dispatch_elided',
   'forge_account_identity',
   'gotify_notification_appended',
   // The swap signal: the successor's own `session_replaced` is what a view
@@ -524,14 +467,14 @@ export const IGNORED: readonly string[] = [
   'cron_schedules_changed',
   'connector_subscriptions_changed',
   'thread_status_changed',
-  // The device enrolment set is the vault consumer's, which listens on its
-  // own; this record has no field for it.
+  // The device enrolment set is the home read's and the vault consumer's;
+  // this seat record has no field for it.
   'biometric_enrolments_changed',
   // The vault's rotated token is the vault consumer's, which listens on its
   // own; a seat record keeps no vault state.
   'vault_rotated',
-  // The vault's lock state is the vault consumer's and the vault card's;
-  // this record has no field for it.
+  // The vault's lock state is the home read's and the vault consumer's and
+  // the vault card's; this seat record has no field for it.
   'vault_lock_changed',
 ];
 
@@ -743,10 +686,6 @@ export function variantOf(update: SessionUpdate): [string | null, Record<string,
   return [name, record(update[name])];
 }
 
-function record(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {};
-}
-
 /**
  * A finished take's outcome, keyed.
  *
@@ -758,43 +697,9 @@ function outcomeOf(value: unknown): Record<string, unknown> {
   return typeof value === 'string' ? { [value]: null } : record(value);
 }
 
-function text(value: unknown): string | null {
-  return typeof value === 'string' ? value : null;
-}
-
-function number(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
-}
-
-function list(value: unknown): unknown[] {
-  return Array.isArray(value) ? value : [];
-}
-
-/** `McpServerConnectionStatus`, kebab-case on the wire. */
-const CONNECTIONS: McpConnection[] = ['connected', 'failed', 'needs-auth', 'pending', 'disabled'];
-
-/** The MCP read, narrowed the way the record's own reader narrows the server's. `null` when the payload carries no set at all. */
+/** The MCP refresh a snapshot carries: a payload naming no server list names no set at all. */
 function mcpFrom(payload: Record<string, unknown>): McpServers | null {
-  if (!Array.isArray(payload['servers'])) return null;
-  return {
-    servers: list(payload['servers']).map((entry) => {
-      const server = record(entry);
-      return {
-        name: text(server['name']) ?? '',
-        status: narrow(text(server['status']), CONNECTIONS, 'pending'),
-        error: text(server['error']) ?? undefined,
-        scope: text(server['scope']) ?? undefined,
-        config: server['config'],
-        tools: Array.isArray(server['tools']) ? (server['tools'] as unknown[]) : undefined,
-      };
-    }),
-    error: text(payload['error']),
-  };
-}
-
-/** One of `known`, or `fallback` when the value is one this client is older than. */
-function narrow<T extends string>(value: unknown, known: T[], fallback: T): T {
-  return typeof value === 'string' && (known as string[]).includes(value) ? (value as T) : fallback;
+  return Array.isArray(payload['servers']) ? mcpServersFrom(payload) : null;
 }
 
 /**
@@ -889,6 +794,28 @@ function askKey(ask: unknown): string | null {
   return kind === 'question' ? `question:${id}:${String(askIndex(ask))}` : `permission:${id}`;
 }
 
+/**
+ * A resolution frame clears the parked ask its own id names.
+ *
+ * The registry that emptied in the core is the only thing on the stream that
+ * drops a parked ask this view never sent, so a frame naming another id
+ * leaves the ask as it was. `also` is the document hand-off's page-wide
+ * review forget, which runs whether or not the ask is still parked.
+ */
+function resolved(
+  held: SessionRecord,
+  payload: Record<string, unknown>,
+  prefix: string,
+  also?: (id: string) => void,
+): SessionRecord {
+  const id = text(payload['id']);
+  if (id === null) return held;
+  also?.(id);
+  const pending_asks = held.pending_asks.filter((ask) => askKey(ask) !== `${prefix}:${id}`);
+  if (pending_asks.length === held.pending_asks.length) return held;
+  return { ...held, pending_asks };
+}
+
 /** The tool call a parked ask waits on, which is what a resolution names. */
 function askToolId(ask: unknown): string | null {
   const request = record(record(ask)['request']);
@@ -898,12 +825,7 @@ function askToolId(ask: unknown): string | null {
 /** The round a parked question asks, in the wire's own name, or null. */
 function askIndex(ask: unknown): number | null {
   const request = record(record(ask)['request']);
-  return numberOrNull(request['question_index']);
-}
-
-/** A finite number, or null for anything else. */
-function numberOrNull(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+  return number(request['question_index']);
 }
 
 /** The record with the turn settled, or unchanged when it already was. */
@@ -992,7 +914,7 @@ function windowed(conversation: Conversation, was: TaskJoin): Conversation {
 }
 
 /** Whether a frame is a `system` frame, which is a report about a turn rather than part of one. */
-function isSystem(message: unknown): boolean {
+export function isSystem(message: unknown): boolean {
   return record(message)['type'] === 'system';
 }
 
@@ -1002,8 +924,24 @@ function isCompactBoundary(message: unknown): boolean {
   return frame['type'] === 'system' && frame['subtype'] === 'compact_boundary';
 }
 
-/** Whether a frame opens a turn of its own rather than joining the live one: what a person said. */
-function opensATurn(message: unknown): boolean {
+/**
+ * Whether a frame opens a turn of its own rather than joining the live one:
+ * what a person said.
+ *
+ * **A user row is the ordinary opener**, matching the transcript fold
+ * (`TurnScan::opens` answers false for every Assistant frame): an assistant
+ * frame above a settled turn joins it, and a user frame above a running one
+ * joins it too. `last === undefined` is the one arm beside it - a seat with no
+ * turn at all opens one at the first frame that draws, pre-existing and
+ * pinned by its own test. **And a frame the fold draws nothing out of is not
+ * a row at all**, whichever branch it takes - a call's own result arrives in
+ * a user frame and draws nothing on its own, which is what holds a call and
+ * the frames that update it in one turn.
+ *
+ * The exception is the chat's `completesTask`: a background completion is a turn
+ * the CLI ran, and its live carrier is a system frame rather than a user row.
+ */
+export function opensATurn(message: unknown): boolean {
   return record(message)['type'] === 'user';
 }
 

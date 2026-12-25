@@ -188,6 +188,21 @@ fn title(seat: &SessionSlot) -> String {
     }
 }
 
+/// The route payload a click opens: the seat's own fields, with whether the
+/// click opens the board rather than the seat's chat.
+fn route_payload(mut seat: Value, board: bool) -> Value {
+    seat[BOARD_EXTRA] = serde_json::json!(board);
+    seat
+}
+
+/// Bring the main window forward for a click on a notification.
+fn focus_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
 /// What to do about one ask, given the permission and whether the person is
 /// looking.
 ///
@@ -437,17 +452,13 @@ fn register(app: &AppHandle) {
         if action.action_id() != TAP {
             return;
         }
-        let Some(mut seat) = seat_of(action) else {
+        let Some(seat) = seat_of(action) else {
             return;
         };
-        if let Some(window) = handle.get_webview_window("main") {
-            let _ = window.show();
-            let _ = window.set_focus();
-        }
+        focus_window(&handle);
         // The page owns the route, so the seat and where it opens cross as the
         // event's own payload rather than being opened here.
-        seat[BOARD_EXTRA] = serde_json::json!(board_of(action));
-        let _ = handle.emit(NOTIFICATION_EVENT, seat);
+        let _ = handle.emit(NOTIFICATION_EVENT, route_payload(seat, board_of(action)));
     });
     if let Err(why) = registered {
         tauri_plugin_log::log::warn!("the notification click listener was not registered: {why}");
@@ -466,15 +477,11 @@ fn open_tap(app: &AppHandle, id: i32) {
     let Some(target) = crate::launch::seat(app, id) else {
         return;
     };
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.set_focus();
-    }
-    let Ok(mut seat) = serde_json::to_value(&target.seat) else {
+    focus_window(app);
+    let Ok(seat) = serde_json::to_value(&target.seat) else {
         return;
     };
-    seat[BOARD_EXTRA] = serde_json::json!(target.board);
-    let _ = app.emit(NOTIFICATION_EVENT, seat);
+    let _ = app.emit(NOTIFICATION_EVENT, route_payload(seat, target.board));
 }
 
 /// Hand a tap the app was already running for to the notification thread.

@@ -1,4 +1,4 @@
-//! The desktop's own microphone.
+//! The shell's own microphone, on desktop and Android alike.
 //!
 //! The page does not capture here. This half opens the device through
 //! `forge-capture`, frames what it delivers into the 20 ms mono i16 frames

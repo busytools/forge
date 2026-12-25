@@ -24,7 +24,7 @@ import type { ClientSettings, SessionSlot } from './wire/types';
  * rail footer carries both halves' build and socket numbers, and a mismatch
  * raises the notice beside it. Nothing refuses a connection over it.
  */
-export const PROTOCOL_VERSION = 64;
+export const PROTOCOL_VERSION = 65;
 
 /**
  * The server's bookkeeping error for a read cancelled by an unsubscribe,
@@ -191,26 +191,9 @@ export function seatOfSubject(subject: Subject): SessionSlot | null {
   return typeof subject === 'object' && 'session' in subject ? subject.session : null;
 }
 
-/** The subjects whose key is the subject itself, which is what the wire sends. */
-const NAMED_SUBJECTS: readonly string[] = ['home', 'archived', 'dictate_models', 'dictate'];
-
-/**
- * The subject a store key names, or `null` for a key this client does not
- * know. The inverse of [`subjectKey`], used where the wire names no subject
- * and the side that attributed a refusal has to say which one it was.
- */
-export function subjectFromKey(key: string): Subject | null {
-  if (NAMED_SUBJECTS.includes(key)) return key as Subject;
-  if (key.startsWith('board:')) {
-    const [org, name] = key.slice('board:'.length).split('\u0000');
-    if (org === undefined || name === undefined) return null;
-    return { board: { org, name } };
-  }
-  const seat = key.startsWith('session:') ? key.slice('session:'.length) : null;
-  if (seat === null) return null;
-  const [org, project, label] = seat.split('\u0000');
-  if (org === undefined || project === undefined || label === undefined) return null;
-  return { session: { org, project, label } };
+/** Whether two slots name the same seat; the session id names the occupant, not the address. */
+export function sameSlot(a: SessionSlot, b: SessionSlot): boolean {
+  return a.org === b.org && a.project === b.project && a.label === b.label;
 }
 
 /**
@@ -301,7 +284,8 @@ export function slotOfPayload(payload: unknown): SessionSlot | null {
   return isSlot(key) ? key : null;
 }
 
-function isSlot(value: unknown): value is SessionSlot {
+/** Whether a value is a slot: all three fields strings. */
+export function isSlot(value: unknown): value is SessionSlot {
   if (value === null || typeof value !== 'object') return false;
   const fields = value as Record<string, unknown>;
   return (
@@ -393,10 +377,12 @@ export type ClientMessage =
        *
        * Off unless the client says otherwise. Every prompt reaches every
        * subscriber and a permission, question or tool ask parks for the
-       * person whoever is attached, so declaring nothing only means this
-       * client is not handed the browser or terminal hand-offs that need a
-       * view to draw them. It is declared on the FIRST subscribe and stands
-       * for the connection.
+       * person whoever is attached; declaring nothing only means this client
+       * does not count as an answerer - every update still reaches it, and
+       * with no answering subscriber attached a browser or terminal hand-off
+       * fails closed instead of parking a tab or keyboard nobody can take.
+       * It rides every subscribe; the server raises the connection's
+       * answering role once any subscribe declares it.
        */
       answering: boolean;
       /**
@@ -596,7 +582,43 @@ export type ClientMessage =
    * A state assertion, not a request: set semantics per `(connection,
    * session, call_id)`. Nothing answers it.
    */
-  | { kind: 'call_output_watch'; session: SessionSlot; call_id: string; watch: boolean };
+  | { kind: 'call_output_watch'; session: SessionSlot; call_id: string; watch: boolean }
+  /**
+   * Ask for one dispatch's own transcript, newest page or the page above a
+   * cursor, for an agent row that is open.
+   *
+   * `before` is the cursor a page answered with (`u:<uuid>`), or `null` for
+   * the newest page. `turns` is clamped to `1..=SUBSCRIBE_TURNS` like a `more`
+   * ask; it sizes the sidecar row read (`turns * 150` rows), and both the store
+   * and the sidecar pages are cut under `[server] more_page_cap_kb`.
+   */
+  | {
+      kind: 'dispatch';
+      conversation: SessionSlot;
+      dispatch: string;
+      before: string | null;
+      turns: number;
+    }
+  /**
+   * Start or stop tailing one dispatch's new frames on this connection.
+   *
+   * A state assertion, not a request: set semantics per `(connection, seat,
+   * dispatch)`. Nothing answers it; new frames arrive as `dispatch_frame`.
+   */
+  | { kind: 'watch_dispatch'; conversation: SessionSlot; dispatch: string; watch: boolean };
+
+/**
+ * What a `dispatch_page` read found: the frames it carries, no frames at all,
+ * or a dispatch that could not be read.
+ *
+ * `empty` means the answer carries no frames: a dispatch the server knows with
+ * none yet (a sidecar meta exists for it with no frames; a store entry with no
+ * frames is treated as absent and falls through), or an older-page ask that
+ * reached the start of what the store or sidecar kept. On an earlier `empty`
+ * answer the client keeps its drawn timeline and drops its Load earlier
+ * control.
+ */
+export type DispatchPageState = 'frames' | 'empty' | 'unavailable';
 
 /** What the server sends. */
 export type ServerMessage =
@@ -691,6 +713,40 @@ export type ServerMessage =
    * a client stitching half a turn to the other half.
    */
   | { kind: 'page'; conversation: SessionSlot; turns: unknown[]; cursor: string | null }
+  /**
+   * A page of one dispatch's transcript, in answer to `dispatch`.
+   *
+   * `messages` carry the dispatch's own frames first - the `Task`/`Agent` call
+   * frame plus the own task lifecycle frames the store kept (`task_started`,
+   * `task_progress` coalesced to the newest or dropped, `task_notification`; a
+   * sidecar page prepends the call frame alone) - then the page slice of its
+   * parented frames, oldest first within the page. The own frames count
+   * against the page budget (`more_page_cap_kb`) and sit outside the cursor
+   * and cut arithmetic. `cursor` is the `u:<uuid>` ask for the page above when
+   * the server holds older frames, else `null`. `state` says what the read
+   * found: `frames` when messages are carried, `empty` when the answer carries
+   * no frames (a dispatch the server knows with none yet (a sidecar meta exists
+   * for it with no frames; a store entry with no frames is treated as absent
+   * and falls through), or an older-page ask that reached the start of what
+   * the store or sidecar kept), `unavailable` when the dispatch could not be
+   * read.
+   */
+  | {
+      kind: 'dispatch_page';
+      conversation: SessionSlot;
+      dispatch: string;
+      messages: unknown[];
+      cursor: string | null;
+      state: DispatchPageState;
+    }
+  /**
+   * One new frame of an open, watched dispatch, pushed while its row is open.
+   *
+   * `msg` is one of the CLI's frames, the same shape a turn's `messages` hold:
+   * the dispatch's parented frames and its own task lifecycle frames minted
+   * live (never the call frame).
+   */
+  | { kind: 'dispatch_frame'; conversation: SessionSlot; dispatch: string; msg: unknown }
   /**
    * The turns a turn end settled, in the server's own fold: the delta that
    * replaced the newest-page `more` a `turn_complete` or `turn_cancelled`
@@ -850,17 +906,9 @@ export type ServerMessage =
    * A page's download finished on the server: the client opens its save door
    * and writes the bytes, or says `error` and writes nothing. The wire omits
    * `tab` for a profile-level drop and `dropped`/`lost` when absent; the
-   * client reads each as the `null`/`false` below.
+   * client reads each as the `null`/`false` on BrowserDownloadWire.
    */
-  | {
-      kind: 'browser_download';
-      tab: number | null;
-      name: string;
-      data: string | null;
-      error: string | null;
-      dropped: boolean;
-      lost: number | null;
-    }
+  | ({ kind: 'browser_download' } & BrowserDownloadWire)
   /**
    * One terminal's screen, as a VT stream a client can draw, and where the
    * byte stream continues from. `seq` is the last sequence the repaint

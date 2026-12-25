@@ -36,88 +36,113 @@
     -webkit-font-smoothing: antialiased;
   }
 
-  .wrap { padding: 30px 40px 64px; }
+  main.wrap { padding: 30px 40px 64px; }
+  @media (max-width: 760px) {
+    main.wrap { padding: 18px 16px 56px; }
+  }
 
-  /* ---------- the door: one column, four rows, nothing that moves ---------- */
+  /* One focus treatment, on every control the sheet can reach. */
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  /* The demo switch's checkbox stays in the tab order while drawn by its label. */
+  .sr {
+    position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+    overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
+  }
 
-  .door { max-width: 30rem; margin: 12vh auto 0; }
+  /* ---------- the door: what Connect.svelte draws ---------- */
 
   .brand { display: flex; align-items: center; gap: 10px; }
-  .brand .mark { width: 30px; height: 30px; flex: 0 0 30px; color: var(--accent); }
+  .brand .mark { width: 30px; height: 30px; flex: 0 0 30px; color: var(--accent);
+    position: relative; top: -1px; }
   .brand .mark svg { display: block; width: 100%; height: 100%; }
   .brand .word { font-size: 22px; font-weight: 500; letter-spacing: -.02em; }
 
-  /* The address is the headline. No box: a border here would read as
-     paperwork, and an address is what this screen is about. */
-  .addr { margin-top: 40px; }
-  .addr input {
-    display: block; width: 100%;
-    background: none; border: 0; padding: 0 0 10px;
+  .door {
+    max-width: 30rem;
+    margin: 12vh auto 0;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  .lede { color: var(--muted); font-size: var(--fs-base); }
+
+  form { display: flex; flex-direction: column; gap: 8px; }
+
+  /* Scoped to the form so the demo switch's own label keeps its layout. */
+  form label {
+    font-size: var(--fs-label);
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: var(--dim);
+  }
+
+  .field { display: flex; gap: 8px; }
+
+  /* The box is the shared Field: 14px mono, the control border --ctl, and the
+     --r radius with 10px 12px padding the `.field input` rule below gives it
+     (in the app, Connect.svelte's `.field :global(input)` rule). */
+  .field input {
+    flex: 1 1 auto;
+    min-width: 0;
+    background: var(--s1);
+    border: 1px solid var(--ctl);
+    border-radius: var(--r);
+    padding: 10px 12px;
     color: var(--text);
-    /* The size the wordmark already uses, so no new step in the scale is
-       invented: mono at this size reads heavier than the sans beside it,
-       which is what puts the address above the brand rather than level
-       with it. */
-    font-family: var(--mono); font-size: 22px; font-weight: 500;
-    letter-spacing: -.01em;
+    font-family: var(--mono);
+    font-size: var(--fs-data);
   }
-  /* The input has no box, so the focus indicator is the rule beneath it, and
-     the inner input drops its outline because the rule carries it. */
-  .addr input:focus { outline: none; }
-  .addr:focus-within .rule { background: var(--accent); }
-  .addr input::selection { background: rgba(244,118,0,.3); }
+  .field input:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .field input[aria-invalid='true'] { border-color: var(--bad); }
 
-  /* One element doing two jobs: the address's underline, and the
-     connection's progress while it is being asked. */
-  .rule { position: relative; height: 1px; background: var(--line); overflow: hidden; }
-  .rule::after { content: ""; position: absolute; inset: 0; opacity: 0; }
-  .door[data-state="connecting"] .rule { background: rgba(244,118,0,.22); }
-  .door[data-state="connecting"] .rule::after {
-    opacity: 1; width: 38%; background: var(--accent);
-    animation: ask 1.15s cubic-bezier(.5,0,.5,1) infinite;
-  }
-  .door[data-state="failed"] .rule { background: var(--bad); }
-
-  @keyframes ask {
-    from { transform: translateX(-100%); }
-    to   { transform: translateX(264%); }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .door[data-state="connecting"] .rule::after { animation: none; width: 100%; }
+  /* iOS Safari zooms the whole viewport for a field under 16px; at the phone
+     step every control takes the 44px a finger needs, as web.css does. */
+  @media (max-width: 560px) {
+    button, input, select, textarea, details > summary { min-height: 44px; }
+    .field input { font-size: 16px; }
   }
 
-  /* The quiet lines read in `--muted` (7.01:1 on `--bg`) and are made quiet
-     by position and size instead. That is the drawing's choice rather than
-     the floor's: `--dim` measures 5.26:1 here and clears AA's 4.5:1, where
-     the value it used to carry measured 3.51:1 and did not. */
-  .say { margin-top: 12px; color: var(--muted); font-size: var(--fs-data); }
-  .door[data-state="failed"] .say { color: var(--bad); }
-  .door[data-state="connecting"] .say { color: var(--muted); }
-  .say code { font-family: var(--mono); color: var(--text); }
-
-  /* The failure block's shape with the alarm taken out: a forge one step
-     back is being READ, so the rail stays `--line` and the sentence is
-     `--muted` rather than `--bad`. It sits above the address, because it is
-     about the forge the door is already holding rather than the attempt. */
-  .note {
-    border: 1px solid var(--line); border-left: 3px solid var(--line);
-    border-radius: var(--r); background: var(--s1);
-    padding: 10px 14px; margin-bottom: 22px;
-    color: var(--muted); font-size: var(--fs-data);
-  }
-  .note code { font-family: var(--mono); color: var(--text); }
-
-  .act { margin-top: 26px; }
-  .act button {
-    background: var(--s2); border: 1px solid var(--ctl); border-radius: var(--r);
-    padding: 11px 20px; color: var(--text);
-    font-family: var(--ui); font-size: var(--fs-base); font-weight: 500;
+  button {
+    flex: 0 0 auto;
+    background: var(--s2);
+    border: 1px solid var(--ctl);
+    border-radius: var(--r);
+    padding: 10px 16px;
+    color: var(--text);
+    font-family: var(--ui);
+    font-size: var(--fs-base);
+    font-weight: 500;
     cursor: pointer;
   }
-  .act button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
-  .act button:disabled { color: var(--dim); cursor: default; }
+  button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+  button:disabled { color: var(--dim); cursor: default; }
 
-  .lede { margin-top: 34px; color: var(--muted); font-size: var(--fs-data); }
+  .no {
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--bad);
+    border-radius: var(--r);
+    background: var(--s1);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .no .r { color: var(--bad); font-size: var(--fs-base); }
+  .no .h { color: var(--muted); font-size: var(--fs-data); }
+
+  /* The failure block's shape, with the alarm taken out: a skew the client
+     is reading is news, and the same block in --bad would read as a fault. */
+  .note {
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--line);
+    border-radius: var(--r);
+    background: var(--s1);
+    padding: 10px 14px;
+  }
+  .note .r { color: var(--muted); font-size: var(--fs-data); }
+
+  code { font-family: var(--mono); color: var(--text); }
 
   /* ---------- the mock's own scaffolding, dropped before any comparison ---------- */
 
@@ -129,6 +154,7 @@
     width: 13px; height: 13px; border-radius: 3px;
     border: 1px solid var(--muted); flex: 0 0 13px;
   }
+  #demo:focus-visible ~ .wrap .demo-switch { outline: 2px solid var(--accent); outline-offset: 2px; }
   #demo:checked ~ .wrap .demo-switch .box { background: var(--accent); border-color: var(--accent); }
   .demo-panel { display: none; margin-top: 34px; border-top: 1px solid var(--line); padding-top: 22px; }
   #demo:checked ~ .wrap .demo-panel { display: block; }
@@ -144,31 +170,31 @@
      app's sheet carries the same rule. */
   @media (pointer: coarse) {
     button, input, select, textarea, details > summary { min-height: 44px; }
+    .demo-switch { min-height: 44px; }
   }
 </style>
 </head>
 <body>
 
-<input type="checkbox" id="demo" hidden checked>
+<input type="checkbox" id="demo" class="sr" checked>
 
-<div class="wrap">
+<main class="wrap">
 
-  <div class="door" data-state="idle">
-    <div class="brand">
+  <div class="door">
+    <header class="brand">
       <span class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.4"><rect x="3.2" y="3.2" width="17.6" height="17.6" rx="4"/><path d="M13.6 3.2V20.8"/></g><path fill="currentColor" d="M4.4 6.4a2 2 0 0 1 2-2h4v15.2h-4a2 2 0 0 1-2-2Z"/></svg></span>
       <span class="word">forge</span>
-    </div>
+    </header>
 
-    <div class="addr">
-      <input id="address" name="address" type="text" value="127.0.0.1:8790"
-             autocomplete="off" autocapitalize="off" spellcheck="false">
-      <div class="rule"></div>
-    </div>
-    <p class="say">the port forge serves on by default</p>
+    <p class="lede">This app connects to a forge that is already running. Point it at one, and it draws the projects, the seats and their conversations.</p>
 
-    <div class="act"><button type="submit">Connect</button></div>
-
-    <p class="lede">Draws a forge that is already running.</p>
+    <form onsubmit="return false" novalidate>
+      <label for="address">The address forge is serving on</label>
+      <div class="field">
+        <input id="address" name="address" type="text" value="127.0.0.1:8790" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <button type="submit">Connect</button>
+      </div>
+    </form>
   </div>
 
   <label class="demo-switch" for="demo" data-mock-ignore>
@@ -176,83 +202,95 @@
   </label>
 
   <div class="demo-panel" data-mock-ignore>
-    <h3>states reference &middot; the whole vocabulary, none of it live</h3>
+    <h3>states reference &middot; idle, connecting, the failures and the skew notice, none of it live</h3>
 
     <div class="cat">
       <h4>idle <span class="why">the default is right almost always, so nothing asks for anything</span></h4>
       <div class="stage">
-        <div class="door" data-state="idle">
-          <div class="addr">
-            <input type="text" value="127.0.0.1:8790" readonly>
-            <div class="rule"></div>
-          </div>
-          <p class="say">the port forge serves on by default</p>
-          <div class="act"><button type="button">Connect</button></div>
+        <div class="door">
+          <form onsubmit="return false" novalidate>
+            <label for="idle-address">The address forge is serving on</label>
+            <div class="field">
+              <input id="idle-address" type="text" value="127.0.0.1:8790" readonly>
+              <button type="button">Connect</button>
+            </div>
+          </form>
         </div>
       </div>
     </div>
 
     <div class="cat">
-      <h4>connecting <span class="why">the underline it already has becomes the progress, so no second graphic is added</span></h4>
+      <h4>connecting <span class="why">the one button says so and stands disabled; the field keeps its box and narrows by the wider label's width</span></h4>
       <div class="stage">
-        <div class="door" data-state="connecting">
-          <div class="addr">
-            <input type="text" value="127.0.0.1:8790" readonly>
-            <div class="rule"></div>
-          </div>
-          <p class="say">asking this address for its projects</p>
-          <div class="act"><button type="button" disabled>Connecting</button></div>
+        <div class="door">
+          <form onsubmit="return false" novalidate>
+            <label for="connecting-address">The address forge is serving on</label>
+            <div class="field">
+              <input id="connecting-address" type="text" value="127.0.0.1:8790" readonly>
+              <button type="button" disabled>Connecting</button>
+            </div>
+          </form>
         </div>
       </div>
     </div>
 
     <div class="cat">
-      <h4>failed <span class="why">the reason sits where the reassurance was, so the eye does not travel</span></h4>
+      <h4>failed, address not usable <span class="why">the reason sits in a block below the form and the field's border turns bad</span></h4>
       <div class="stage">
-        <div class="door" data-state="failed">
-          <div class="addr">
-            <input type="text" value="127.0.0.1:8790" readonly>
-            <div class="rule"></div>
+        <div class="door">
+          <form onsubmit="return false" novalidate>
+            <label for="bad-address">The address forge is serving on</label>
+            <div class="field">
+              <input id="bad-address" type="text" value="::::" aria-invalid="true" aria-describedby="bad-why" readonly>
+              <button type="button">Connect</button>
+            </div>
+          </form>
+          <div class="no" id="bad-why" role="alert">
+            <p class="r">:::: is not an address. It wants a host and a port, like 127.0.0.1:8790.</p>
           </div>
-          <p class="say">nothing answered there. If forge is running, check that <code>[server] enabled</code> is not set to <code>false</code> in <code>forge.toml</code>.</p>
-          <div class="act"><button type="button">Try again</button></div>
         </div>
       </div>
     </div>
 
     <div class="cat">
-      <h4>failed, address not usable <span class="why">a typo is a different answer from silence, so it says so</span></h4>
+      <h4>failed, nothing answered <span class="why">the reason names what it tried and points at the server key; the hint sits beneath it in muted</span></h4>
       <div class="stage">
-        <div class="door" data-state="failed">
-          <div class="addr">
-            <input type="text" value="::::" readonly>
-            <div class="rule"></div>
+        <div class="door">
+          <form onsubmit="return false" novalidate>
+            <label for="none-address">The address forge is serving on</label>
+            <div class="field">
+              <input id="none-address" type="text" value="127.0.0.1:8790" aria-invalid="true" aria-describedby="none-why" readonly>
+              <button type="button">Connect</button>
+            </div>
+          </form>
+          <div class="no" id="none-why" role="alert">
+            <p class="r">Nothing answered at 127.0.0.1:8790: nothing greeted us within 5s</p>
+            <p class="h">Nothing answered there. If forge is running, check that <code>[server] enabled</code> is not set to <code>false</code> in <code>forge.toml</code> - a forge whose owner turned the socket off refuses in silence, with nothing wrong at either end.</p>
           </div>
-          <p class="say">:::: is not an address. It wants a host and a port, like 127.0.0.1:8790.</p>
-          <div class="act"><button type="button">Try again</button></div>
         </div>
       </div>
     </div>
 
     <div class="cat">
-      <h4>a forge on another protocol <span class="why">the connection is live and nothing is refused, so this is a notice rather than a failure: the failure block's shape with the alarm taken out, above the address it is about</span></h4>
+      <h4>a forge on another protocol <span class="why">the connection is live and nothing is refused, so this is a notice rather than a failure: the failure block's shape with the alarm taken out, above the form it is about</span></h4>
       <div class="stage">
-        <div class="door" data-state="idle">
-          <div class="note">
-            <p>this forge server is v1.1.6+6d6a71b55 (protocol 7); this client is v1.1.8+2fed5f872 (protocol 8). In the forge checkout run <code>just install</code> and restart forge.</p>
+        <div class="door">
+          <div class="note" role="status">
+            <p class="r">this forge server is v1.1.6+6d6a71b55 (protocol 7); this client is v1.1.8+2fed5f872 (protocol 8). In the forge checkout run `just install` and restart forge.</p>
           </div>
-          <div class="addr">
-            <input type="text" value="127.0.0.1:8790" readonly>
-            <div class="rule"></div>
-          </div>
-          <p class="say">the port forge serves on by default</p>
-          <div class="act"><button type="button">Connect</button></div>
+          <form onsubmit="return false" novalidate>
+            <label for="skew-address">The address forge is serving on</label>
+            <div class="field">
+              <input id="skew-address" type="text" value="127.0.0.1:8790" readonly>
+              <button type="button">Connect</button>
+            </div>
+          </form>
         </div>
       </div>
     </div>
   </div>
 
-</div>
+</main>
 
 </body>
 </html>

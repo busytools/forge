@@ -1,7 +1,6 @@
 import { get, writable } from 'svelte/store';
 
 import { platform } from '../platform';
-import { checkForUpdate, installUpdate, restartApp } from './check';
 
 /**
  * What the client's own update is doing, as the home header draws it: one
@@ -38,7 +37,7 @@ export const updateState = writable<UpdateState>({ stage: 'checking' });
 export async function watchUpdate(): Promise<void> {
   if (platform().hasNativeUpdater()) {
     try {
-      const version = await checkForUpdate();
+      const version = await platform().checkUpdate();
       updateState.set(version === null ? { stage: 'current' } : { stage: 'available', version });
     } catch (err) {
       updateState.set({
@@ -51,7 +50,7 @@ export async function watchUpdate(): Promise<void> {
   // A browser installs nothing: what it can say is which build it is - the
   // line draws that from the build itself - and which release the app beside
   // it names, when that one is newer. The next load carries it.
-  updateState.set({ stage: 'web', latest: await checkForUpdate() });
+  updateState.set({ stage: 'web', latest: await platform().checkUpdate() });
 }
 
 /**
@@ -68,7 +67,7 @@ export async function install(): Promise<void> {
   const { version } = held;
   updateState.set({ stage: 'installing', version });
   try {
-    const stage = await installUpdate();
+    const stage = await platform().installUpdate();
     updateState.set(stage === 'browser' ? { stage: 'available', version } : { stage, version });
   } catch (err) {
     updateState.set({
@@ -81,5 +80,5 @@ export async function install(): Promise<void> {
 
 /** Restart into the installed update. */
 export async function restart(): Promise<void> {
-  await restartApp();
+  await platform().restartApp();
 }

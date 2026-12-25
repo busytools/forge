@@ -93,10 +93,11 @@ serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 # The picker and the share chunk read hand file bytes to the page as base64.
 base64 = "0.22"
-# The desktop's own microphone: the server workspace's capture leaf, so a
-# take opens the device natively instead of through the webview's audio
-# pipeline. Deliberately NOT `forge-dictate`: that crate carries the speech
-# models, which this shell has no use for and Android cannot build.
+# The shell's own microphone, on desktop and Android alike: the root forge
+# workspace's capture leaf (`crates/forge-capture`), so a take opens the
+# device natively instead of through the webview's audio pipeline.
+# Deliberately NOT `forge-dictate`: that crate carries the speech models,
+# which this shell has no use for.
 forge-capture = { path = "../../crates/forge-capture" }
 # The shared wire types: the browser upload caps and a seat's `SessionSlot`.
 forge-primitives = { path = "../../crates/forge-primitives" }
@@ -130,9 +131,7 @@ objc2-foundation = { version = "0.3", features = [
     "NSDictionary",
     "NSNotification",
     "NSProcessInfo",
-    "NSRunLoop",
     "NSString",
-    "NSTimer",
     "NSUserNotification",
     "NSValue",
     "NSURL",
@@ -143,7 +142,6 @@ objc2-app-kit = { version = "0.3", features = [
     "NSApplication",
     "NSBitmapImageRep",
     "NSEvent",
-    "NSGraphicsContext",
     "NSImage",
     "NSPasteboard",
     "NSSavePanel",

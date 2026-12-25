@@ -122,11 +122,6 @@ export function fakePlatform(overrides: Partial<Platform> = {}): FakePlatform {
       return overrides.onForeground?.(cb) ?? (() => {});
     },
 
-    looking(): boolean {
-      record('looking');
-      return overrides.looking?.() ?? true;
-    },
-
     async biometricAvailability(): Promise<Availability> {
       record('biometricAvailability');
       return (await overrides.biometricAvailability?.()) ?? { available: false, biometric: false };
@@ -142,6 +137,16 @@ export function fakePlatform(overrides: Partial<Platform> = {}): FakePlatform {
       await overrides.biometricRemove?.(purpose);
     },
 
+    async biometricStore(purpose: string, blob: string): Promise<void> {
+      record('biometricStore', purpose, blob);
+      await overrides.biometricStore?.(purpose, blob);
+    },
+
+    biometricDeviceName(enrolment: string): string {
+      record('biometricDeviceName', enrolment);
+      return overrides.biometricDeviceName?.(enrolment) ?? `this device (${enrolment.slice(0, 8)})`;
+    },
+
     async shareTake(): Promise<Shared | null> {
       record('shareTake');
       return (await overrides.shareTake?.()) ?? null;
@@ -155,11 +160,6 @@ export function fakePlatform(overrides: Partial<Platform> = {}): FakePlatform {
     async shareReady(): Promise<void> {
       record('shareReady');
       await overrides.shareReady?.();
-    },
-
-    async shareAck(seq: number): Promise<void> {
-      record('shareAck', seq);
-      await overrides.shareAck?.(seq);
     },
 
     async shareRead(

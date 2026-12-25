@@ -918,6 +918,65 @@
   /* A muted line a row draws where there is no output to show. */
   .sg-pr { color: var(--muted); font-size: var(--fs-base); padding: 3px 0;
     max-width: 72ch; }
+  /* The dispatch row's own fields, the sheet's `.sg-` names: the agent type,
+     the background chip and the figures at the right, the load-earlier control
+     above the expansion's timeline, and the brief the timeline opens with. */
+  details.leaf > summary .sg-fields { display: contents; }
+  details.leaf > summary .sg-ty { color: var(--dim); font-size: var(--fs-data);
+    flex: none; }
+  details.leaf > summary .sg-ty::before { content: '\00b7'; color: var(--line);
+    margin-right: 6px; }
+  details.leaf > summary .sg-chip { font-family: var(--mono); font-size: var(--fs-label);
+    color: var(--warn); border: 1px solid rgba(201,161,59,.4); border-radius: 99px;
+    padding: 0 7px; flex: none; }
+  details.leaf > summary .sg-fig { margin-left: auto; color: var(--dim); flex: none;
+    font-family: var(--mono); font-size: var(--fs-data); }
+  details.leaf > summary .sg-fields:has(.sg-fig) + .arw { margin-left: 8px; }
+  /* A narrow agent row keeps its name on the first line and wraps its fields
+     onto a second line under it, so every field stays drawn at phone width. */
+  @media (max-width: 560px) {
+    details.leaf > summary:has(.sg-fields) { flex-wrap: wrap; row-gap: 2px; }
+    details.leaf > summary:has(.sg-fields) .tn { flex: 1 1 0; min-width: 0; }
+    details.leaf > summary .sg-fields { display: flex; flex: 1 1 100%;
+      order: 1; min-width: 0; flex-wrap: wrap; align-items: center;
+      gap: 2px 8px; padding-left: 22px; }
+    details.leaf > summary .sg-fields .sg-ty,
+    details.leaf > summary .sg-fields .sg-chip,
+    details.leaf > summary .sg-fields .sg-fig { flex: 0 1 auto; margin-left: 0;
+      min-width: 0; }
+    details.leaf > summary .sg-fields .sg-ty { overflow: hidden;
+      text-overflow: ellipsis; white-space: nowrap; }
+    details.leaf > summary .sg-fields .sg-ty::before { content: none; }
+  }
+  .sg-older-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .sg-older { display: inline-flex; align-items: center; padding: 2px 0; border: 0;
+    background: none; color: var(--accent); font: inherit; font-size: var(--fs-data);
+    cursor: pointer; }
+  .sg-older:hover { color: var(--text); }
+  .sg-older[aria-disabled='true'] { color: var(--dim); cursor: default; }
+  .sg-older-err { color: var(--bad); font-size: var(--fs-data); }
+  .sg-retry { display: inline-flex; align-items: center; padding: 2px 0; border: 0;
+    background: none; color: var(--accent); font: inherit; font-size: var(--fs-data);
+    cursor: pointer; }
+  .sg-retry:hover { color: var(--text); }
+  .sg-brief { color: var(--dim); font-size: var(--fs-base); padding: 2px 0 6px; }
+  .sg-brief .sg-lb { color: var(--warn); font-family: var(--mono);
+    font-size: var(--fs-label); letter-spacing: .06em; text-transform: uppercase; }
+  .sg-tl { padding-top: 4px; }
+  /* The task facts and the result below the expansion's timeline: the meta line
+     a label and value pair each, and the result's report as a railed prose
+     block under its output label. */
+  .sg-meta { font-family: var(--mono); font-size: var(--fs-label);
+    color: var(--dim); border-top: 1px solid rgba(34,42,60,.55);
+    margin-top: 7px; padding-top: 6px; overflow-wrap: anywhere; }
+  .sg-meta span { color: var(--muted); }
+  .sg-result { margin-top: 6px; border-left: 2px solid var(--line);
+    padding-left: 10px; }
+  .sg-result .sg-lb { display: block; color: var(--warn);
+    font-family: var(--mono); font-size: var(--fs-label);
+    text-transform: uppercase; letter-spacing: .08em; padding-bottom: 3px; }
+  .sg-result .prose { font-size: var(--fs-data); color: var(--dim); }
+  @media (pointer: coarse) { .sg-older, .sg-retry { min-height: 44px; min-width: 44px; } }
   /* A stopped task wears the warning tone, and one that ended badly the bad one. */
   .term .warn, .bodytext .warn { color: var(--warn); }
   .term .fail, .bodytext .fail { color: var(--bad); }
@@ -4044,7 +4103,18 @@ branch main, nothing to commit</div>
   Reopening the seat when nothing is in flight asks again too, and a reconnect
   re-subscribes the shown seat itself. The control keeps the 44px target on a coarse
   pointer. It is reachable from the keyboard: up from an empty composer lands on it when no
-  queue stop is drawn, Tab leaves it, and Escape or down returns to the box.</p>
+  queue stop is drawn, Tab leaves it, and Escape or down returns to the box.
+  <b>Outside a refusal, a zero-row tail asks the page above while a cursor remains</b> -
+  until a trim drops the cursor the fill would ask, or a newest-page cut stands: the
+  zero-row fill then stops and the column rests on its
+  <span class="mono">Nothing to show here</span> hold line, while the reader's own pull
+  or scroll-back still re-fetches the trimmed stretch. A zero-row tail is a newest
+  page whose held turns fold to no rows while a cursor for older history remains, and
+  the zero-row fill is the automatic ask for the page above that starts on it; a trim
+  drops the oldest held rows when the held set passes its 8 MiB window, and a
+  newest-page cut is the trim cutting inside the newest page. The
+  <a href="./session.html#the-run-of-rows" style="color:var(--dim)">session.md</a>
+  page defines the tail window, the trim and the automatic fill's guard.</p>
   <div class="stage">
     <div class="row">
       <div class="col">
@@ -4067,7 +4137,235 @@ branch main, nothing to commit</div>
         </div></div>
       </div>
     </div>
+    <div class="row">
+      <div class="col">
+        <div class="lab">zero-row tail, fill stopped after a trim</div>
+        <div class="readwait"><div class="conv">
+          <div class="hold">Nothing to show here <span class="sub">this conversation's turns draw no chat rows</span></div>
+        </div></div>
+      </div>
+    </div>
   </div>
+</div>
+
+<!-- ============ THE EXPANDED AGENT ROW ============ -->
+<div class="piece">
+  <h2>The expanded agent row</h2>
+  <p class="note"><b>An agent call's row draws its card live, and expanding it
+  fetches that dispatch's own transcript.</b> A dispatch is the sub-agent run its
+  <span class="mono">Task</span>/<span class="mono">Agent</span> call started, keyed by
+  the call's tool-use id. The collapsed row carries the card's liveness, call count
+  and figures; the expansion registers its watch first (<span class="mono">watch_dispatch</span>
+  with <span class="mono">watch: true</span>) and asks for the dispatch's newest page
+  (the <span class="mono">dispatch</span> read), the page cut under the page budget
+  <span class="mono">[server] more_page_cap_kb</span> sets in forge.toml: a call and
+  its result stay on one page (the cut steps back up to 8 frames past the budget for
+  the call, which may exceed the budget, and a call further than 8 frames back leaves
+  the result served alone), and a page that serves frames carries at least one while
+  an empty answer carries none. The page carries the dispatch's own frames first - the
+  <span class="mono">Task</span>/<span class="mono">Agent</span> call frame and the own
+  task lifecycle frames the store kept (<span class="mono">task_started</span> and
+  <span class="mono">task_notification</span>, repeated
+  <span class="mono">task_progress</span> coalesced to the newest or dropped, capped
+  and charged to <span class="mono">[server] conversation_memory_budget_bytes</span>
+  like the rest of the store) - then the page slice of its parented
+  frames (the frames the sub-agent ran under, each carrying the dispatch's call id in
+  <span class="mono">parent_tool_use_id</span>); the own frames count against the page
+  budget and sit outside the cursor. A sidecar page prepends the call frame alone when
+  the main transcript carries it. The sidecar read spends one aggregate 8 MiB byte
+  budget across every selected sidecar body of the dispatch's tree; every selected body
+  must be given its full first read window (its newest 1 MiB, or the whole body when
+  smaller) up front, or the read refuses and the page answers unavailable rather than a
+  partial tree. Growth of the loaded windows stops when the budget is spent: once every
+  nested sidecar's rows are placed and every selected body with unread bytes holds a
+  loaded row, a tree whose first windows fit but whose bodies exceed the budget serves
+  pages cut under the page budget, each carrying a cursor, until the pagination reaches
+  an unread window that cannot be loaded, where the page answers unavailable; a tree that
+  cannot place a nested sidecar's rows while another selected body still holds unread
+  bytes, or grow a body with no loaded row, within the budget answers unavailable
+  before any page; a nested sidecar that no loaded row names is emitted after the
+  root sidecars once every other selected body has reached its start and its own
+  body has reached its start or holds a loaded row, its own unread rows remaining
+  a frontier, and it stays there once every body is read. Every selected
+  sidecar body is a body whose
+  <span class="mono">.meta.json</span> <span class="mono">toolUseId</span> names the
+  dispatch (a root sidecar), or a descendant of one through
+  <span class="mono">parentAgentId</span> (a nested sidecar).
+  <b>A nested sidecar's rows are placed after the row naming its dispatch</b> - directly
+  after it when the row names one, otherwise in that row's tool-use order (a second
+  child of the same row follows the first child's block); a nested sidecar no loaded
+  row names yet is unplaced until growth reaches its naming row, and one that no loaded
+  row names is emitted after the root sidecars once every other selected body has
+  reached its start and its own body has reached its start or holds a loaded row,
+  its own unread rows remaining a frontier, and it stays there once every body is
+  read. A body's read window doubles from 1 MiB up to a maximum of 64 MiB.
+  A body's
+  frontier is the row in the combined dispatch timeline where its loaded rows meet its
+  unread older rows, and a page never spans a frontier - the read never steps past a
+  frontier into its unread older rows; a page's top boundary is the row it stops
+  before: its <span class="mono">before</span> row when that row resolves, or the newest
+  end when <span class="mono">before</span> is absent or cannot be resolved; and a row
+  is cursor-bearing when the fold keeps it and its uuid fits the
+  <span class="mono">u:&lt;uuid&gt;</span> cursor.
+  The brief, the prompt the
+  call carried, draws from
+  the own frames. A frame the fetched page and the watch both carry joins by identity
+  - its top-level <span class="mono">uuid</span>, or its serialised shape where it has
+  none - so one line draws once. The page read and the watch see one boundary: the
+  boundary is the seat stream position (the newest numbered seat frame) recorded when
+  the server registers the watch when one is held, else where the stream stood when
+  the ask arrived; the read waits, bounded (250 ms), for the server's frame fold (its
+  in-order handling of the seat's frames) to consume the seat's frames up to it, and
+  serves the store page only when the fold has consumed to that boundary at snapshot
+  time. With no copy held yet, a store rebuilding (after a restart, an eviction, a
+  reseed, or a copy that fell behind its window), or the fold behind the boundary -
+  the bounded wait expired before it reached - the read falls through to the
+  sidecar. The watch carries the dispatch's own task lifecycle frames minted live
+  (never the call frame) and its parented frames. Each open row holds one entry in
+  the page's entry store - the connection's record of an opened dispatch, keyed by
+  seat and dispatch id - shared by any two rows naming the same tool-use id:
+  collapsing sends the watch false and drops the fetched frames only when the last of
+  them closes; reopening asks for the newest page again, and a reconnect re-arms the
+  watch and refetches every open row. The expanded row's states are drawn below: a
+  first-page empty answer - a dispatch the server knows with none yet (a sidecar meta
+  exists for it with no frames; a store entry with no frames is treated as absent and
+  falls through) - draws
+  <span class="mono">No agent transcript yet</span>, a ready row whose timeline has no
+  lines (its own call frame alone) draws the brief and
+  <span class="mono">No agent transcript yet</span> under it, and an unavailable
+  answer draws <span class="mono">Agent transcript not available</span> for an
+  unknown dispatch (neither a store entry nor a sidecar meta knows it; a cold seat -
+  the server holds no copy of the seat's conversation - with no sidecar meta naming
+  it), a store entry the page cannot serve (unwitnessed with no call row, trimmed,
+  or behind the boundary) whose sidecar meta is absent, a sidecar tree whose selected
+  bodies cannot each be given a first read window under the sidecar read's aggregate
+  8 MiB byte budget, a sidecar tree the sidecar read cannot grow before serving: a
+  nested sidecar's rows unplaced while another selected body holds unread bytes, or a
+  body with unread bytes holding no loaded row, and the budget is spent or a window
+  reached its cap, a page whose top boundary reaches an unread frontier that cannot
+  grow, older rows remaining with no cursor-bearing row
+  reachable without stepping past a frontier into its unread older rows within
+  the loaded windows and the aggregate byte budget, an unreadable sidecar, a
+  malformed dispatch or cursor, or a read that did not finish.
+  A dispatch error for
+  the seat on a page still loading, or a send the connection could not take, draws
+  <span class="mono">Could not load the agent transcript</span>. An empty answer to an
+  earlier-page ask keeps the timeline and drops
+  <span class="mono">Load earlier</span>. While an earlier-page ask is in flight the
+  control stays focusable and is marked
+  <span class="mono">aria-disabled</span> (a press is ignored), with the
+  <span class="mono">Loading earlier...</span> status line beside it; a failed
+  earlier-page ask keeps the drawn timeline and its cursor, clears the in-flight ask,
+  and draws <span class="mono">Could not load earlier frames</span> beside
+  <span class="mono">Load earlier</span> with a
+  <span class="mono">Retry</span> control; when the last
+  earlier page lands and the control goes, focus moves to the row's summary. Below the
+  timeline the row draws the task facts (its meta line: the model, the task type, the
+  agent id, the depth, the isolation and, for a foreground instance, the output file)
+  and the result (the Task call's result report, under an
+  <span class="mono">output</span> label). The
+  <a href="./session.html" style="color:var(--dim)">session.md</a> page defines the
+  dispatch store, the sidecar and its meta, and the earlier-page failure.</p>
+  <div class="stage">
+    <div class="row">
+      <div class="col">
+        <div class="lab">collapsed</div>
+        <div class="readwait"><div class="conv">
+          <details class="leaf">
+            <summary><svg class="ic gl"><use href="#i-subagents"/></svg><span class="tn">review the fold</span><span class="sg-fields"><span class="sg-ty">code-reviewer</span><span class="sg-fig">3 calls &#183; 12.4k tokens &#183; 1m 12s</span></span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+          </details>
+        </div></div>
+      </div>
+      <div class="col">
+        <div class="lab">loading</div>
+        <div class="readwait"><div class="conv">
+          <details class="leaf" open>
+            <summary><svg class="ic gl"><use href="#i-subagents"/></svg><span class="tn">review the fold</span><span class="sg-fields"><span class="sg-ty">code-reviewer</span><span class="sg-fig">3 calls &#183; 12.4k tokens &#183; 1m 12s</span></span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body"><div class="sg-pr" role="status">Loading agent transcript...</div></div>
+          </details>
+        </div></div>
+      </div>
+    </div>
+    <div class="row">
+      <div class="col">
+        <div class="lab">loaded timeline, earlier frames available</div>
+        <div class="readwait"><div class="conv">
+          <details class="leaf" open>
+            <summary><svg class="ic gl"><use href="#i-subagents"/></svg><span class="tn">review the fold</span><span class="sg-fields"><span class="sg-ty">code-reviewer</span><span class="sg-fig">3 calls &#183; 12.4k tokens &#183; 1m 12s</span></span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body">
+              <div class="sg-older-row"><button class="sg-older" type="button">Load earlier</button></div>
+              <div class="sg-brief"><span class="sg-lb">brief</span><div class="prose"><p>Review the fold against the trim contract.</p></div></div>
+              <div class="sg-tl">
+                <details class="leaf">
+                  <summary><svg class="ic gl ok"><use href="#i-read"/></svg><span class="tn">/Users/you/Projects/forge/client/src/chat/conversation.ts</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+                </details>
+                <div class="sg-pr">The instance's calls draw as the session's own tool rows, with its thoughts, prose, hook batches and notices between them.</div>
+              </div>
+              <div class="sg-meta"><span>model</span>claude-opus-4-5 &#183; <span>task</span>local_agent &#183; <span>agent</span>aaa1bf285bdbc4479 &#183; <span>depth</span>1 &#183; <span>isolation</span>worktree<br /><span>output file</span>/tmp/forge/claude-501/forge/tasks/t1.output</div>
+              <div class="sg-result"><span class="sg-lb">output</span><div class="prose"><p>The fold holds; two rows wait on the earlier page.</p></div></div>
+            </div>
+          </details>
+        </div></div>
+      </div>
+      <div class="col">
+        <div class="lab">loading earlier</div>
+        <div class="readwait"><div class="conv">
+          <details class="leaf" open>
+            <summary><svg class="ic gl"><use href="#i-subagents"/></svg><span class="tn">review the fold</span><span class="sg-fields"><span class="sg-ty">code-reviewer</span><span class="sg-fig">3 calls &#183; 12.4k tokens &#183; 1m 12s</span></span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body">
+              <div class="sg-older-row"><button class="sg-older" type="button" aria-disabled="true">Load earlier</button><span class="sg-pr" role="status">Loading earlier...</span></div>
+              <div class="sg-tl"><div class="prose"><p>The timeline already held stays drawn while the older page is fetched.</p></div></div>
+            </div>
+          </details>
+        </div></div>
+      </div>
+      <div class="col">
+        <div class="lab">earlier page failed</div>
+        <div class="readwait"><div class="conv">
+          <details class="leaf" open>
+            <summary><svg class="ic gl"><use href="#i-subagents"/></svg><span class="tn">review the fold</span><span class="sg-fields"><span class="sg-ty">code-reviewer</span><span class="sg-fig">3 calls &#183; 12.4k tokens &#183; 1m 12s</span></span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body">
+              <div class="sg-older-row"><button class="sg-older" type="button">Load earlier</button><span class="sg-older-err" role="alert">Could not load earlier frames</span><button class="sg-retry" type="button">Retry</button></div>
+              <div class="sg-tl"><div class="prose"><p>The timeline already held stays drawn; Retry asks again for the failed earlier page.</p></div></div>
+            </div>
+          </details>
+        </div></div>
+      </div>
+    </div>
+    <div class="row">
+      <div class="col">
+        <div class="lab">empty</div>
+        <div class="readwait"><div class="conv">
+          <details class="leaf" open>
+            <summary><svg class="ic gl"><use href="#i-subagents"/></svg><span class="tn">review the fold</span><span class="sg-fields"><span class="sg-ty">code-reviewer</span><span class="sg-fig">3 calls &#183; 12.4k tokens &#183; 1m 12s</span></span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body">
+              <div class="sg-brief"><span class="sg-lb">brief</span><div class="prose"><p>Review the fold against the trim contract.</p></div></div>
+              <div class="sg-pr">No agent transcript yet</div>
+            </div>
+          </details>
+        </div></div>
+      </div>
+      <div class="col">
+        <div class="lab">unavailable</div>
+        <div class="readwait"><div class="conv">
+          <details class="leaf" open>
+            <summary><svg class="ic gl"><use href="#i-subagents"/></svg><span class="tn">review the fold</span><span class="sg-fields"><span class="sg-ty">code-reviewer</span><span class="sg-fig">3 calls &#183; 12.4k tokens &#183; 1m 12s</span></span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body"><div class="sg-pr">Agent transcript not available</div></div>
+          </details>
+        </div></div>
+      </div>
+      <div class="col">
+        <div class="lab">failed</div>
+        <div class="readwait"><div class="conv">
+          <details class="leaf" open>
+            <summary><svg class="ic gl"><use href="#i-subagents"/></svg><span class="tn">review the fold</span><span class="sg-fields"><span class="sg-ty">code-reviewer</span><span class="sg-fig">3 calls &#183; 12.4k tokens &#183; 1m 12s</span></span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body"><div class="sg-pr">Could not load the agent transcript</div></div>
+          </details>
+        </div></div>
+      </div>
+    </div>
+  </div>
+  <div class="annot"><span class="dim">the load-earlier and Retry controls are native buttons, reachable by keyboard, and take a 44px target under a coarse pointer</span></div>
 </div>
 
 <!-- ============ THE COMMAND PALETTE (Cmd+K) ============ -->

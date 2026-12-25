@@ -16,7 +16,7 @@
     --bg:#04050a; --s1:#0d111a; --s2:#141926; --s3:#1b2130; --line:#222a3c;
     --text:#c9d1d9; --muted:#8f98a8; --dim:#788294;
     --accent:#f47600; --ok:#82c76b; --bad:#e0683e; --warn:#c9a13b;
-    --blue:#61a0e0; --hot:#ffb058; --sel:#20140a;
+    --blue:#61a0e0; --hot:#ffb058; --sel:#20140a; --ctl:#516590;
     /* The window's own bands, as the sheet declares them; zero anywhere the
        host is not edge-to-edge, which is every reader of this drawing. */
     --safe-top: env(safe-area-inset-top, 0px); --safe-right: env(safe-area-inset-right, 0px);
@@ -433,6 +433,29 @@
   .dr-hist .what b { color: var(--text); font-weight: 500; }
   .dr-last { color: var(--muted); font-family: var(--mono); font-size: 11.5px; }
   .dr-last .dr-ses { margin: 0 0 0 10px; }
+  .pick-stage { position: relative; width: min(430px, 100%); height: 560px; overflow: hidden;
+    border: 1px solid var(--line); border-radius: var(--r); background: var(--bg); }
+  .pick-stage .ghost { padding: 18px 18px 0; display: flex; flex-direction: column; gap: 10px; }
+  .pick-stage .b-card { width: 100%; }
+  .pick-veil { position: absolute; inset: 0; z-index: 30;
+    background: color-mix(in srgb, var(--bg) 62%, transparent); }
+  .pick-sheet { position: absolute; left: 0; right: 0; bottom: 0; z-index: 31;
+    display: flex; flex-direction: column; max-height: 78%;
+    background: var(--s2); border-top: 1px solid var(--ctl); border-radius: 18px 18px 0 0;
+    padding: 10px 0 16px; box-shadow: 0 -18px 50px rgba(0, 0, 0, 0.55); }
+  .pick-grab { flex: none; width: 42px; height: 4px; border-radius: 2px; background: var(--ctl);
+    margin: 0 auto 10px; }
+  .pick-sheet h2 { flex: none; margin: 0; padding: 4px 18px 10px; font-size: 13px; font-weight: 500;
+    color: var(--muted); font-family: var(--mono); letter-spacing: 0.06em; text-transform: uppercase; }
+  .pick-opts { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
+  .pickopt { display: flex; flex: none; align-items: center; gap: 12px; min-height: 48px;
+    padding: 0 18px; border: 0; background: transparent; color: var(--text); font: inherit;
+    text-align: left; cursor: pointer; }
+  .pickopt.current { background: var(--sel); }
+  .pickopt .who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pick-tick { flex: none; color: var(--accent); font-family: var(--mono); font-size: 13px; }
+  .pick-sheet .cancel { flex: none; min-height: 44px; margin: 10px 18px 0; border: 1px solid var(--line);
+    border-radius: 9px; background: transparent; color: var(--text); font: inherit; cursor: pointer; }
 </style>
 </head>
 <body>
@@ -1032,6 +1055,33 @@
     <input class="b-in" placeholder="a new row">
     <button class="b-pick">no epic &#9662;</button>
     <button class="b-btn b-add">+ add</button>
+  </div>
+
+  <div class="face-cap">the owner picker's sheet, open over the board: the same bottom sheet
+    the share page's seat picker opens (the epic picker and the snooze control open it under their
+    own headings, "the epic" and "snooze")</div>
+  <div class="pick-stage" aria-label="the picker's sheet open over the board">
+    <div class="ghost" aria-hidden="true">
+      <div class="b-card">
+        <div class="b-row1"><span class="b-mark"></span><span class="b-sub"><span class="b-line">book pages for the new surface</span></span></div>
+        <div class="b-meta"><span class="b-owner"><span class="b-ava">O</span>orchestrator</span></div>
+        <div class="b-last"><span class="b-prog"><span class="b-time">worked 0s</span></span>
+          <span class="b-acts"><button class="b-pick">orchestrator &#9662;</button></span></div>
+      </div>
+    </div>
+    <div class="pick-veil"></div>
+    <div class="pick-sheet" role="dialog" aria-modal="true" aria-label="the owner">
+      <div class="pick-grab" aria-hidden="true"></div>
+      <h2>the owner</h2>
+      <div class="pick-opts">
+        <button class="pickopt" type="button"><span class="who">unclaimed</span></button>
+        <button class="pickopt current" type="button" aria-current="true">
+          <span class="who">orchestrator</span><span class="pick-tick" aria-hidden="true">&#10003;</span>
+        </button>
+        <button class="pickopt" type="button"><span class="who">growth</span></button>
+      </div>
+      <button class="cancel" type="button">cancel</button>
+    </div>
   </div>
 
   <div class="face-cap">the archive, one toggle away</div>

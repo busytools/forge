@@ -759,6 +759,7 @@ function seededStore(data: unknown, state: 'ready' | 'refused' | 'loading' = 're
   return () => ({
     snapshot: () => (state === 'ready' ? data : null),
     dropped: () => 0,
+    compacted: () => false,
     updates: () => [],
     state: () => ({ kind: state }),
   });
@@ -775,17 +776,30 @@ const handoffBrief = (): unknown => ({
   },
 });
 
+/** The successor brief frame the 25 Dec transcript recorded, stamped at the swap. */
+const handoffBriefFrame = (): unknown => ({
+  type: 'user',
+  uuid: 'forge_nudge_handoff_701_90169579',
+  timestamp: '2026-12-25T07:26:19.503Z',
+  message: {
+    role: 'user',
+    content: [{ type: 'text', text: 'HANDOFF - eab88816 -> fab4799b\n\nPART 1: GROUND TRUTH' }],
+  },
+});
+
 /** The successor brief as the one turn an evicted-return seed carries. */
 const handoffBriefTurn = (): PageTurn => ({ key: null, messages: [handoffBrief()] });
 
 /**
  * An evicted return seeded with `turns` and any `tail` frames replayed over
  * the seed's store, started and shown (the caller hides it if it asks its
- * pages itself).
+ * pages itself). The store reports production's compacted state by default
+ * (`compacted: true`), so a `tail` replays only when a case passes
+ * `compacted: false`; a dropped tail never replays.
  */
 function evictedReturn(
   turns: PageTurn[],
-  options: { tail?: SessionUpdate[]; inFlight?: boolean } = {},
+  options: { tail?: SessionUpdate[]; inFlight?: boolean; compacted?: boolean } = {},
 ): { server: ReturnType<typeof fakeConnection>; chat: Chat; stop: () => void } {
   const pushedData = {
     header: { session_id: 'new-id', seq: 1, turn_in_flight: options.inFlight ?? true },
@@ -798,6 +812,7 @@ function evictedReturn(
   const store = () => ({
     snapshot: () => pushedData,
     dropped: () => 0,
+    compacted: () => options.compacted ?? true,
     updates: () => options.tail ?? [],
     state: () => ({ kind: 'ready' as const }),
   });
@@ -1075,6 +1090,7 @@ describe('the conversation the chat draws', () => {
         },
       }),
       dropped: () => 0,
+      compacted: () => false,
       updates: () => [
         { chat_appended: { key: ORCHESTRATOR, msg: said(late) } },
         {
@@ -1122,6 +1138,7 @@ describe('the conversation the chat draws', () => {
         },
       }),
       dropped: () => 0,
+      compacted: () => false,
       updates: () => [heldSend],
     }));
     const { chat, stop } = startedChat(server);
@@ -2263,7 +2280,7 @@ describe('the conversation the chat draws', () => {
       't1',
       't0',
     ]);
-    expect(held.cursor, 'the oldest kept turn names the page above it').toBe('cursor-0');
+    expect(held.cursor, 'the oldest kept turn names the page above it').toBe('cursor-1');
     // **A trim moves the head, and the list has to be told.** The row list
     // keys its measured heights by position, so rows dropped from the front
     // would otherwise leave every kept row on its dropped neighbour's size.
@@ -2308,9 +2325,9 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **A trimmed stretch is still reachable.** The oldest kept turn carries the
-   * cursor its page was asked with, so the next `more` asks for the page above
-   * it and the trimmed rows come back.
+   * **A trimmed stretch is still reachable.** The oldest kept turn carries its
+   * landing page's own response cursor - the ask for the page above it - so the
+   * next `more` asks for the trimmed page and the trimmed rows come back.
    */
   it('re-fetches the trimmed rows from the kept cursor', () => {
     const { server, chat, stop } = startedChat();
@@ -2328,34 +2345,146 @@ describe('the conversation the chat draws', () => {
     chat.following(false);
     const kept = get(chat.value);
     const cursor = kept.cursor;
-    // The kept top turn came from the page asked with the cursor one below
-    // its own: asking for it is the ask that walks back into the trimmed
-    // stretch rather than one that skips it.
+    // The kept top turn's own response cursor names the page above it: the
+    // first trimmed page, not the ask that fetched the kept top page itself.
     const top = Number((kept.turns[0]?.key ?? 't0').slice(1));
-    expect(cursor, 'the cursor points at the page above the kept top turn').toBe(
-      `cursor-${Math.max(0, top - 1)}`,
-    );
+    expect(cursor, 'the cursor points at the page above the kept top turn').toBe(`cursor-${top}`);
 
+    const asked = server.more().length;
     expect(chat.older(), 'the trimmed stretch is askable').toBe(true);
+    expect(server.more().length - asked, 'the pull sends one ask').toBe(1);
     expect(server.more().at(-1), 'from the cursor the oldest kept turn carries').toEqual({
       kind: 'more',
       conversation: ORCHESTRATOR,
-      before: cursor,
+      before: `cursor-${top}`,
       turns: 20,
     });
-    server.send(
-      page([turn('t0', big('t0', 1)), turn('restored', big('restored', 1))], 'older-than-t0'),
-    );
+    expect(
+      server.more().at(-1)?.before,
+      'the ask names the trimmed page, not the kept top page that fetched it',
+    ).not.toBe(`cursor-${top - 1}`);
+    // The page that cursor names carries the first trimmed row; the kept top
+    // page is not repeated.
+    server.send(page([turn(`t${top + 1}`, big(`trimmed-${top + 1}`, 1))], `cursor-${top + 1}`));
 
-    expect(
-      get(chat.value).turns.map((row) => row.key),
-      'the trimmed rows land back above the kept ones',
-    ).toContain('restored');
-    expect(
-      get(chat.value).turns.map((row) => row.key),
-      'and the held window stays',
-    ).toContain(kept.turns[0]?.key);
+    const restored = get(chat.value).turns.map((row) => row.key);
+    expect(restored, 'the trimmed rows land back above the kept ones').toContain(`t${top + 1}`);
+    expect(restored, 'and the held window stays').toContain(kept.turns[0]?.key);
     stop();
+  });
+
+  /** A chat whose only trim guard is the trimmed cursor (no page cut). */
+  function trimmedCursorArmed(): ReturnType<typeof startedChat> {
+    const started = startedChat();
+    const { server, chat } = started;
+    server.send(page([turn('seed', big('seed', 2))], 'c1'));
+    server.send(page([turn('older', big('older', 5))], 'c2'));
+    expect(chat.refresh(), 'precondition: the newest page is asked again').toBe(true);
+    server.send(page([turn('n1', big('n1', 0.5)), turn('n2', big('n2', 0.5))], 'c0'));
+    // The held tail sits above the new page, so the landing may arm a walk
+    // step; answering it with the same cursor ends the walk and leaves no ask
+    // in flight for the seam to resolve.
+    server.send(page([turn('t0', big('t0', 0.1))], 'c0'));
+    chat.trim();
+    expect(chat.automaticOlder(), 'precondition: the trim guard stops the fill').toBe(false);
+    return started;
+  }
+
+  it('clears the trimmed cursor when the seat is shown again', () => {
+    const { chat, stop } = trimmedCursorArmed();
+    try {
+      chat.leaving();
+      chat.showing();
+      expect(chat.automaticOlder(), 'showing the seat re-enables the automatic fill').toBe(true);
+    } finally {
+      stop();
+    }
+  });
+
+  it('clears the trimmed cursor on a reconnect', () => {
+    const { server, chat, stop } = trimmedCursorArmed();
+    try {
+      server.reach('closed');
+      server.reach('open');
+      server.send(page([turn('n1', big('n1', 0.5)), turn('n2', big('n2', 0.5))], 'c0'));
+      expect(chat.automaticOlder(), 'the reconnect re-enables the automatic fill').toBe(true);
+    } finally {
+      stop();
+    }
+  });
+
+  it('clears the trimmed cursor on a refresh', () => {
+    const { server, chat, stop } = trimmedCursorArmed();
+    try {
+      expect(chat.refresh(), 'the refresh asks the newest page').toBe(true);
+      server.send(page([turn('n1', big('n1', 0.5)), turn('n2', big('n2', 0.5))], 'c0'));
+      expect(chat.automaticOlder(), 'the refresh re-enables the automatic fill').toBe(true);
+    } finally {
+      stop();
+    }
+  });
+
+  it('clears the trimmed cursor when the occupant is replaced', () => {
+    const { server, chat, stop } = trimmedCursorArmed();
+    try {
+      server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
+      // The new occupant's page names the same cursor the trimmed window did,
+      // so only the replacement's own clear retires the guard.
+      server.send(recordOf('next', [turn('x', 'fresh'), turn('y', 'fresh-two')], 'c1'));
+      expect(chat.automaticOlder(), 'the replacement re-enables the automatic fill').toBe(true);
+    } finally {
+      stop();
+    }
+  });
+
+  it('clears the trimmed cursor on an older landing with a different cursor', () => {
+    const { server, chat, stop } = trimmedCursorArmed();
+    try {
+      expect(chat.older(), 'the reader pulls the older page').toBe(true);
+      server.send(page([turn('old', big('old', 0.1))], 'c9'));
+      expect(chat.automaticOlder(), 'the older landing re-enables the automatic fill').toBe(true);
+      server.send(page([turn('back', big('back', 0.1))], 'c1'));
+      expect(chat.automaticOlder(), 'and a later landing on the old cursor keeps it enabled').toBe(
+        true,
+      );
+    } finally {
+      stop();
+    }
+  });
+
+  it('keeps the trim guard when a landing answers with the trimmed cursor', () => {
+    const { server, chat, stop } = trimmedCursorArmed();
+    try {
+      const guard = get(chat.value).cursor;
+      expect(guard, 'precondition: the trimmed cursor is held').not.toBeNull();
+      const asked = server.more().length;
+      expect(chat.older(), 'the reader pulls the trimmed page').toBe(true);
+      expect(server.more().length, 'the pull asks from the guard cursor').toBe(asked + 1);
+      server.send(page([turn('same', big('same', 0.1))], guard ?? null));
+      expect(chat.automaticOlder(), 'a landing on the trimmed cursor keeps the fill stopped').toBe(
+        false,
+      );
+      expect(server.more().length, 'and asks nothing').toBe(asked + 1);
+    } finally {
+      stop();
+    }
+  });
+
+  /**
+   * **A null cursor is not a trim guard match.** With no trim cursor and no
+   * history above, the fill still consults `older` rather than short-circuiting
+   * on a null comparison.
+   */
+  it('consults the older ask when both trim cursors are null', () => {
+    const { chat, stop } = startedChat();
+    const older = vi.spyOn(chat, 'older').mockReturnValue(true);
+    try {
+      expect(chat.automaticOlder(), 'the fill asks when both cursors are null').toBe(true);
+      expect(older, 'through older rather than the null guard').toHaveBeenCalledTimes(1);
+    } finally {
+      older.mockRestore();
+      stop();
+    }
   });
 
   /**
@@ -5932,8 +6061,8 @@ describe('the conversation the chat draws', () => {
     expect(get(chat.value).cursor, 'the late older answer took its handle').toBe('c1');
     expect(
       get(chat.value).turns.find((row) => row.key === 't1')?.before,
-      'the crossing older row carries the superseded ask cursor',
-    ).toBe('c2');
+      "the crossing older row carries its landing page's response cursor",
+    ).toBe('c1');
 
     // The newer ask's own answer pairs with its own token and folds normally.
     server.send(page([turn('t0', 'newer older')], 'c2'));
@@ -9491,7 +9620,10 @@ describe('the conversation the chat draws', () => {
     ];
 
     for (const [name, tail, running] of EVICTED_RETURN_VARIANTS) {
-      const { server, chat, stop } = evictedReturn([handoffBriefTurn()], { tail });
+      const { server, chat, stop } = evictedReturn([handoffBriefTurn()], {
+        tail,
+        compacted: false,
+      });
       // Hidden so the newest landing arms no walk of its own over the seeded
       // turn and the test drives every older ask.
       chat.leaving();
@@ -9520,9 +9652,161 @@ describe('the conversation the chat draws', () => {
     }
   });
 
+  it('compacted evicted-return seed keeps the brief turn first', () => {
+    const promptFrame = (uuid: string, at: string, text: string) => ({
+      type: 'user',
+      uuid,
+      timestamp: at,
+      message: { role: 'user', content: [{ type: 'text', text }] },
+    });
+    const replyFrame = (uuid: string, at: string, text: string) => ({
+      type: 'assistant',
+      uuid,
+      timestamp: at,
+      message: {
+        id: `m-${uuid}`,
+        role: 'assistant',
+        model: 'claude-opus-5',
+        content: [{ type: 'text', text }],
+      },
+    });
+    const briefFrame = handoffBriefFrame();
+    const t0955: PageTurn = {
+      key: 't0955',
+      messages: [
+        promptFrame('forge_prompt_1481_38d1e716', '2026-12-25T09:55:11.857Z', 'round 28 queue'),
+        endedAs('r-0955'),
+      ],
+    };
+    const t0956: PageTurn = {
+      key: 't0956',
+      messages: [
+        promptFrame('forge_prompt_1485_7473b5bd', '2026-12-25T09:56:05.512Z', 'F600 newline-lead'),
+        replyFrame(
+          'ba7e4d07-6d8a-492d-801d-75587877f1b2',
+          '2026-12-25T09:56:22.632Z',
+          'Orchestrator directs',
+        ),
+        endedAs('r-0956'),
+      ],
+    };
+    const t1000: PageTurn = {
+      key: 't1000',
+      messages: [
+        promptFrame('forge_prompt_1508_fe0ac71d', '2026-12-25T10:00:20.998Z', 'TRIM LOOP TICK'),
+        replyFrame(
+          '403c1232-1552-4c4e-974e-3defa0b9cbed',
+          '2026-12-25T10:00:55.211Z',
+          'Tick: still running',
+        ),
+        endedAs('r-1000'),
+      ],
+    };
+    const t1002: PageTurn = {
+      key: 't1002',
+      messages: [
+        promptFrame(
+          '30b76d2e-8a05-493a-a87d-600228c5af85',
+          '2026-12-25T10:02:10.619Z',
+          '<task-notification>',
+        ),
+        replyFrame(
+          '3979a1c8-4415-43bb-8eba-d8d1c6619822',
+          '2026-12-25T10:02:24.988Z',
+          'Adapter baseline build finished clean',
+        ),
+        endedAs('r-1002'),
+      ],
+    };
+    const { server, chat, stop } = evictedReturn([{ key: null, messages: [briefFrame] }], {
+      compacted: true,
+      tail: [{ chat_appended: { key: ORCHESTRATOR, msg: endedAs('r-1002') } }],
+    });
+    expect(server.more(), 'the seed asks the newest page').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+    server.send(page([t0955, t0956, t1000, t1002], '400'));
+
+    const turns = get(chat.value).turns;
+    expect(
+      turns.map((turn) => turn.key),
+      'the brief stays first above the page',
+    ).toEqual(['turn-forge_nudge_handoff_701_90169579', 't0955', 't0956', 't1000', 't1002']);
+    expect(turns[0]?.messages, 'the brief turn carries only the brief').toHaveLength(1);
+    expect(
+      turns.at(-1)?.messages.filter((message) => (message as { type?: string }).type === 'result'),
+      'the 10:02 turn carries its own one result',
+    ).toHaveLength(1);
+    expect(
+      (turns.at(-1)?.messages.at(-1) as { uuid?: string } | undefined)?.uuid,
+      'the result is r-1002',
+    ).toBe('r-1002');
+    stop();
+  });
+
+  it('non-compacted seed still replays the store tail', () => {
+    const briefFrame = handoffBriefFrame();
+    const { chat, stop } = evictedReturn([{ key: null, messages: [briefFrame] }], {
+      compacted: false,
+      tail: [{ chat_appended: { key: ORCHESTRATOR, msg: said('tail words') } }],
+    });
+    const turns = get(chat.value).turns;
+    expect(
+      turns.map((turn) => turn.key),
+      'the brief turn stays the one seeded turn',
+    ).toEqual(['turn-forge_nudge_handoff_701_90169579']);
+    expect(JSON.stringify(turns[0]?.messages), 'the tail frame replays').toContain('tail words');
+    stop();
+  });
+
+  it('a non-evicted compacted seed owes the newest-page read', () => {
+    const prompt = {
+      type: 'user',
+      uuid: 'u-1',
+      timestamp: '2026-12-25T09:00:00.000Z',
+      message: { role: 'user', content: [{ type: 'text', text: 'first' }] },
+    };
+    const row: PageTurn = { key: 't1', messages: [prompt] };
+    const server = fakeConnection(() => ({
+      snapshot: () => ({
+        header: { session_id: 's', seq: 1, turn_in_flight: true },
+        conversation: { turns: [row], cursor: null, compaction_count: 0 },
+      }),
+      dropped: () => 0,
+      compacted: () => true,
+      updates: () => [{ chat_appended: { key: ORCHESTRATOR, msg: endedAs('r-1') } }],
+      state: () => ({ kind: 'ready' as const }),
+    }));
+    const { chat, stop } = startedChat(server, false);
+    expect(server.more(), 'the compacted seed owes the newest page').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+    const seeded = get(chat.value).turns;
+    expect(
+      seeded.map((turn) => turn.key),
+      'the tail edge is not replayed',
+    ).toEqual(['t1']);
+    expect(seeded[0]?.messages, 'the seeded turn carries no edge').toHaveLength(1);
+    server.send(page([{ key: 't1', messages: [prompt, endedAs('r-1')] }], null));
+    const landed = get(chat.value).turns;
+    expect(
+      landed.map((turn) => turn.key),
+      'the page keeps the one turn',
+    ).toEqual(['t1']);
+    expect(
+      landed[0]?.messages.filter((message) => (message as { type?: string }).type === 'result'),
+      'the page lands the result edge',
+    ).toHaveLength(1);
+    expect(landed[0]?.messages.length, 'the turn carries prompt and result').toBe(2);
+    stop();
+  });
+
   it('the evicted return clears an empty newest tail onto the floor and keeps the brief first', () => {
     for (const [name, tail, running] of EVICTED_RETURN_VARIANTS) {
-      const { server, chat, stop } = evictedReturn([handoffBriefTurn()], { tail });
+      const { server, chat, stop } = evictedReturn([handoffBriefTurn()], {
+        tail,
+        compacted: false,
+      });
       expect(server.more(), `${name}: the seed's newest ask`).toEqual([
         { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
       ]);
@@ -11077,6 +11361,34 @@ describe('the conversation the chat draws', () => {
     });
 
     expect(words(chat), 'the repaired notice did not fold').toContain('missed tally');
+    stop();
+  });
+
+  it('folds a repaired dispatch_elided placeholder into no row and no ask', () => {
+    const { server, chat, stop } = startedChat();
+    server.send(recordOf('occ', [turn('t1', 'first')], 'c1', false, 3));
+    const before = server.more().length;
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        { seq: 4, update: { dispatch_elided: { key: ORCHESTRATOR } } },
+        {
+          seq: 5,
+          update: {
+            chat_appended: { key: ORCHESTRATOR, msg: said('after the placeholder') },
+          },
+        },
+      ],
+    });
+
+    const text = words(chat);
+    expect(text, 'the placeholder draws no row').not.toContain('dispatch_elided');
+    expect(text, 'the frame numbered after it still folds').toContain('after the placeholder');
+    expect(text, 'the page it held stays').toContain('first');
+    expect(server.more().length, 'and the placeholder asks no page').toBe(before);
     stop();
   });
 

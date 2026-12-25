@@ -23,6 +23,8 @@ pub mod android;
 #[cfg(target_os = "macos")]
 pub mod macos;
 
+use base64::Engine as _;
+
 /// The gate's log target, kept at [`crate::DEBUG_LEVEL`]: what the platform
 /// answered is per card rather than forge's health, and it is the first place
 /// a gesture that could not land is visible.
@@ -60,11 +62,17 @@ pub enum Release {
 ///
 /// Crate-private rather than public: the page reaches the gate through the
 /// commands below, and the trait exists so every platform answers the same
-/// three questions. The write went with the vault enrol path (2026-12-09);
-/// an enrol door brings `store` back with it.
+/// four questions.
 pub(crate) trait Gate: Send + Sync {
     /// Whether this platform can release at all, and with what gesture.
     fn availability(&self) -> impl std::future::Future<Output = Availability> + Send;
+    /// Store `blob` under `purpose`, replacing any blob already there. The
+    /// blob is wrapped by the consumer; this half never reads inside it.
+    fn store(
+        &self,
+        purpose: &str,
+        blob: &[u8],
+    ) -> impl std::future::Future<Output = Result<(), String>> + Send;
     /// Ask the platform authenticator for the blob behind `purpose`.
     fn release(&self, purpose: &str) -> impl std::future::Future<Output = Release> + Send;
     /// Drop the blob behind `purpose`.
@@ -112,6 +120,14 @@ impl Gate for Unsupported {
         })
     }
 
+    fn store(
+        &self,
+        _purpose: &str,
+        _blob: &[u8],
+    ) -> impl std::future::Future<Output = Result<(), String>> + Send {
+        std::future::ready(Err("this platform has no biometric gate yet".to_owned()))
+    }
+
     fn release(&self, _purpose: &str) -> impl std::future::Future<Output = Release> + Send {
         std::future::ready(Release::Refused {
             reason: "this platform has no biometric gate yet".to_owned(),
@@ -126,12 +142,29 @@ impl Gate for Unsupported {
     }
 }
 
+/// The blob's base64, as the page and the socket both carry it, decoded for a
+/// gate that wants bytes.
+fn decode(blob: &str) -> Result<Vec<u8>, String> {
+    base64::engine::general_purpose::STANDARD
+        .decode(blob.as_bytes())
+        .map_err(|error| format!("the wrapped blob is not base64: {error}"))
+}
+
 /// The page's door to the gate: what this device can do, and with what.
 #[tauri::command]
 pub async fn biometric_availability() -> Availability {
     let answer = platform().availability().await;
     log_availability(&answer);
     answer
+}
+
+/// Register one purpose's wrapped blob. **Async**, because the store may ask
+/// the platform authenticator behind the scene on some platforms, and the
+/// window must not wait on it.
+#[tauri::command]
+pub async fn biometric_store(purpose: String, blob: String) -> Result<(), String> {
+    let blob = decode(&blob)?;
+    platform().store(&purpose, &blob).await
 }
 
 /// Release one purpose's blob, asking the platform authenticator first.
@@ -290,6 +323,19 @@ mod tests {
                 .any(|line| line.message.contains("event_name=biometric_availability_answered")
                     && line.message.contains(&format!("available={}", availability.available))),
             "the availability command leaves its answer: {lines:?}",
+        );
+    }
+
+    /// **A blob that is not base64 never reaches the platform gate**: the
+    /// command refuses it by name before any store call can run.
+    #[tokio::test]
+    async fn a_blob_that_is_not_base64_is_refused() {
+        let refusal = biometric_store("vault".to_owned(), "not a wrapped blob".to_owned())
+            .await
+            .expect_err("a non-base64 blob is refused");
+        assert!(
+            refusal.starts_with("the wrapped blob is not base64: "),
+            "the refusal names what failed: {refusal}",
         );
     }
 

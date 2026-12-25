@@ -84,6 +84,8 @@ function fakeConnection() {
     onAsk: () => () => {},
     dispatch: () => Promise.resolve(null),
     more: () => false,
+    dispatchPage: () => false,
+    watchDispatch: () => false,
     commitDiff: () => false,
     fileContent: () => false,
     readDocument: () => false,

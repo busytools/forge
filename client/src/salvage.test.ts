@@ -135,7 +135,11 @@ describe('the salvage copies', () => {
     // the sixteen palette tokens it declared with it. 250 after the hand-off
     // family drawings landed: the rewritten document drawing declares `--teal`
     // and `--violet` beside its `--doc-*` mappings, both in the app palette.
-    expect(compared, 'the sweep no longer reaches the same tokens').toBe(250);
+    // 251 once the board drawing declared the `--ctl` its drawer rules already
+    // used and the shared picker sheet's border and grab now draw too. 269
+    // after the vault page's drawing landed, which declares the palette's
+    // eighteen.
+    expect(compared, 'the sweep no longer reaches the same tokens').toBe(269);
   });
 
   /**
@@ -223,8 +227,9 @@ describe('the salvage copies', () => {
     // the share sheet's drawing declaring both. 34 again with the settings
     // page gone: its drawing left the sweep with the page. 32 with the
     // extensions page gone: its drawing left the sweep with the page and took
-    // both stacks it declared with it.
-    expect(compared, 'the sweep no longer reaches every stack').toBe(32);
+    // both stacks it declared with it. 34 after the vault page's drawing
+    // landed, which declares both stacks.
+    expect(compared, 'the sweep no longer reaches every stack').toBe(34);
   });
 });
 

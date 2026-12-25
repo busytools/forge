@@ -78,11 +78,11 @@ PDF opens read-only, with no comment affordance anywhere.
 | Could not be placed   | for markdown and text, a thread whose captured line is past this version's last line and whose anchored identity line matches no row by content score (or a top tie past the last line); for HTML and SVG, every thread or draft the client could not place - a thread's quote or captured lines and its turns, a draft's quote, and the reason in words (`text not found`, `matches N places`, `no HTML anchor on this thread`) | the client's re-anchor against the document's line count, or for HTML/SVG the client's placement against the rendered DOM           |
 | Editing and deleting  | `edit` on a user turn - filed or migrated with its thread - opens the page's own box over its words, mic and all, and `save` rewrites it; `delete` takes the thread or the draft away, asking first. Either way the document is re-read, so the card draws what the store now holds | `upsert_review_thread` and `delete_review_thread`; the reply, then the `document_read` re-ask                                                                 |
 | Resolved              | every open thread carries `resolve` beside its `delete`, writing the same status command the review page rides; the agent's reply never resolves. A resolved comment collapses to its marker line like every other surface's, opened by a press, where `reopen` and `collapse` sit | the thread's status, and the page's own opened set                                                                          |
-| The bottom slot       | one slot in the shell: while a hand-off is parked, the docked ask deck - the reason under the `ask` tag; its status line above the row - `opening the microphone...`, the take line (the take's own status line; a take is one dictation pass), the refusal sentence; the row holding the feedback box (`feedback on the document...`, two rows; the take's card replaces it while a take runs), its mic and the **Approve**, **send feedback** and **Not now** answers; the hint under the row and the dictation settings panel when open; after an answer, the finish line; on a deep link with drafts waiting, the feedback box (`feedback on the document...`, two rows; the take's card replaces it while a take runs) stacked above the one `done` row naming the drafts it would file, with the mic at the far end of that row and the done button disabled while a take owns the box (as it does while sending) | the parked ask, the page's finish state and the drafts |
+| The bottom slot       | one slot in the shell: while a hand-off is parked, the docked ask deck - the reason under the `ask` tag; its status line above the row - `opening the microphone...`, the take line (the take's own status line; a take is one dictation pass), a refused answer's sentence, a refused mic press's sentence (refused while another take already holds the microphone, on this or another seat), a landed take's truncation warning (`this is what fitted · part of the take is missing`); the row holding the feedback box (`feedback on the document...`, two rows; the take's card replaces it while a take runs), its mic and the **Approve**, **send feedback** and **Not now** answers; the hint under the row and the dictation settings panel when open; after an answer, the finish line; on a deep link with drafts waiting, the feedback box (`feedback on the document...`, two rows; the take's card replaces it while a take runs) with its status line above the row - `opening the microphone...`, a failed take's or a refused mic press's sentence (refused while another take already holds the microphone, on this or another seat), a landed take's truncation warning (`this is what fitted · part of the take is missing`, drawn when a landed take came back truncated: it hit the configured recording cap ([`[dictate] max_capture_minutes`](../../configuration.md#dictate)), part of the take ran out of decode budget or stopped on a repetition loop, or the engine failed after some of the take's words had landed) - stacked above the one `done` row naming the drafts it would file, with the mic at the far end of that row and the done button disabled while a take owns the box (as it does while sending); a refused `done` filing draws its `.doc-said` sentence above the box instead | the parked ask, the page's finish state and the drafts |
 | The answer            | **Approve** and **send feedback**, with the one feedback box beside them in the row. Approve is the one signal the agent may proceed on; send feedback needs words and sends it back to revise and hand off again, and the row says so under the box. The box's words are the answer's note and, when the drafts file a round, the round's summary; approve or send feedback files the drafts as one round and answers the parked call. **Not now** answers the decline, and words in the box go as a prompt under that answer so nothing typed is dropped. An empty feedback press turns the hint into the warning and sends nothing | `submit_review`'s reply, then `answer_document_hand_off` with the chosen ending, the review id and the note                    |
 | The done              | a deep link has no call to answer, so it keeps one `done (n)` that files the drafts with the feedback box's words as the round's summary, pushes the review-ready line and returns; the button stands disabled while a take owns the box (as it does while sending) | `submit_review`'s reply                                                                                                      |
 | The chat line         | `Review #N ready on the document - scope doc:<path>. Read it back under that scope`, the page's own nudge                                                                               | the page's own dispatch after the round is filed                                                                             |
-| A refusal             | the server's sentence as its own line - missing, unreadable, over the `[documents] max_size_mib` ceiling, outside the session's tree, a commentable kind (markdown, text, HTML, SVG or a commentable code extension such as `.rs` or `.toml`) that is not UTF-8 - or a standalone `.svg` whose markup does not parse or has no `<svg>` root drawing its own refusal; the parked deck still draws for a parked call | the `error` naming `document_read`, or the sanitizer's refusal                                                               |
+| A refusal             | the server's sentence as its own line - missing, unreadable, over the `[documents] max_size_mib` ceiling, outside the session's tree, a commentable kind (markdown, text, HTML, SVG or a commentable code extension such as `.rs` or `.toml`) that is not UTF-8 - or a standalone `.svg` whose markup does not parse or has no `<svg>` root drawing its own refusal; the parked deck still draws for a parked call; a refused deep-link read whose route's `doc:<path>` scope holds drafts still draws the feedback box and `done (n)` row, and done files those drafts under that scope; a refused deep-link read with no drafts still draws the `done` row with no count, and done sends no command and returns to the session | the `error` naming `document_read`, or the sanitizer's refusal                                                               |
 | Opening               | `Opening <path>...` while the read is out                                                                                                                                                                                                                   | the page's own state                                                                                                         |
 | Empty                 | its own line, before any kind is drawn                                                                                                                                                                                                                      | an answer with zero bytes                                                                                                    |
 
@@ -579,8 +579,26 @@ answer files them.
 does.** The comment box wears the composer's own mic control, and the
 feedback box does too: a press starts or ends a take; a hold (or Shift+Enter
 on the focused mic) opens the dictation settings panel for that box; and the
-take's bar takes the box's own line while the take runs. When the take
-settles, the words are appended to the end of the box that began it, read
+take's bar takes the box's own line while the take runs. A line a take
+leaves draws in the box that began it and never in another box: the
+feedback boxes draw their opening line and a take's line in the status line
+above their row - a failed take's sentence, a refused mic press's sentence
+(a press is refused while another take already holds the microphone, on
+this or another seat - the busy sentence) or a landed take's truncation
+warning (`this is what fitted · part of the take is missing`, when it hit
+the configured recording cap
+([`[dictate] max_capture_minutes`](../../configuration.md#dictate)), part of
+the take ran out of decode budget or stopped on a repetition loop, or the
+engine failed after some of the take's words had landed); while any box's
+failed or refused line stands it takes the page's one status slot and hides
+a record notice (a landed warning or a take's line) in the other boxes until
+it clears; the block composer
+draws its line in its own `.doc-dictateline` and an edit take's in its
+`.rv-dictateline`, both below their acts; the opening line is the feedback
+boxes' only and wins while that box's own microphone opens (a repeat take in
+the same box shows the opening line, not the standing warning). A refused
+`done` filing draws its `.doc-said` sentence above the box instead.
+When the take settles, the words are appended to the end of the box that began it, read
 off the seat's record. A dictation take whose comment box closed or moved
 before its words landed - a take the reader submitted, finished with the
 mic; an unsubmitted take is cancelled when its box closes or moves - reopens
@@ -606,8 +624,9 @@ the same press and release the composer's box reads.
 hand-off is parked - the docked deck, the shared `HandoffAsk`, with the reason
 row above the box - or when a deep link has a review to file: on a deep link
 the box (its take card replacing it while a take runs) stacks above the
-`done (n)` row once a draft waits, and the mic sits at the far end of the
-done row, with no hint line (there is no send feedback to require words);
+`done (n)` row once a draft waits, with its status line above the box's
+row, and the mic sits at the far end of the done row, with no hint line
+(there is no send feedback to require words);
 the done button stands disabled while a take owns the box. On a parked
 hand-off its words ride the submit, when the drafts file a round, as the
 round's summary (`submit_review`'s `summary`), and the
@@ -640,6 +659,10 @@ conversation and the agent hears it. The line names no review tool and
 promises no answer that follows. A refusal files nothing and answers nothing: a deep link has
 no call to leave parked, the refusal's words are what the page draws, the
 drafts stay where they were, and the `done (n)` row stays to press again.
+A refused deep-link read whose route's `doc:<path>` scope holds drafts still
+draws the feedback box and `done (n)` row, and done files those drafts under
+that scope; a refused deep-link read with no drafts still draws the `done`
+row with no count, and done sends no command and returns to the session.
 
 ## The states the page can be in
 
@@ -852,7 +875,29 @@ drafts stay where they were, and the `done (n)` row stays to press again.
   deep link with drafts, the same box (with its take card replacing it while
   a take runs) stacks above the `done (n)` row, with the mic at the far end
   of the done row, no hint line and no answer buttons; the done button stands
-  disabled while a take owns the box.
+  disabled while a take owns the box. The feedback box draws its status line
+  above the row - the opening line, a failed take's sentence, a refused mic
+  press's sentence (refused while another take already holds the microphone,
+  on this or another seat), or a landed take's truncation warning
+  (`this is what fitted · part of the take is missing`); a refused `done`
+  filing draws its `.doc-said` sentence above the box instead; the block
+  composer and the edit box draw a take's line in their own `.doc-dictateline`
+  and `.rv-dictateline` below their acts, and a line a take leaves is drawn
+  only in the box that began it. A take's failed or refused line clears when
+  its box closes, when a new take starts, or when the ask or document it
+  belonged to resets (a parked deck's line stays with the deck across a
+  document change); a landed take's truncation warning draws in the box that
+  received the landing while the seat's record still carries that notice: a
+  later take starting clears the record notice (so a started repeat take
+  that is cancelled leaves the box's words without the warning), a later
+  take's own landing replaces it, that box closing clears it, an ask reset
+  clears a feedback box's warning (the composer and edit boxes belong to the
+  document and keep theirs across an ask change), and a document reset
+  clears a deep-link feedback box's warning and the composer's and edit
+  box's, while a parked deck keeps its warning across a document change.
+  While any box's failed or refused line stands it takes
+  the page's one status slot and hides a record notice (a landed warning or
+  a take's line) in the other boxes until it clears.
 - **Any other kind**: named as itself - `This is a .rs document; the viewer
   draws HTML, SVG, markdown, PDFs and text.` - and a name with no extension
   says `This document has no extension, and the viewer draws HTML, SVG,
@@ -860,7 +905,11 @@ drafts stay where they were, and the `done (n)` row stays to press again.
 - **No bytes**: `The document is empty.`, before any kind is drawn.
 - **A refusal**: each its own line, straight from the server's sentence -
   and the parked deck still draws for a parked call, so a refused read
-  returns like any other state.
+  returns like any other state; a refused deep-link read whose route's
+  `doc:<path>` scope holds drafts still draws the feedback box and `done (n)`
+  row, and done files those drafts under that scope; a refused deep-link read
+  with no drafts still draws the `done` row with no count, and done sends no
+  command and returns to the session.
 - **A read that could not be sent**: the connection is down, in the page's
   own words - a silence that reads as still loading is worse.
 - **A connection that dropped mid-read**: the reopen asks again rather than

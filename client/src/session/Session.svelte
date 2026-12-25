@@ -15,10 +15,9 @@
     closeTerminal,
     lowerForOtherSeat,
     openTerminal,
-    sameSeat,
     surface as terminalSurface,
   } from '../terminal/surface.svelte';
-  import { subjectKey } from '../protocol';
+  import { sameSlot, subjectKey } from '../protocol';
   import { report, type Connection } from '../socket';
   import type { BoardRead } from '../wire/board';
   import type { HomeWire } from '../wire/home';
@@ -819,7 +818,7 @@
     <BrowserSurface {connection} />
   {/if}
 
-  {#if terminalSurface.phase !== 'closed' && terminalSurface.seat !== null && sameSeat(terminalSurface.seat, slot)}
+  {#if terminalSurface.phase !== 'closed' && terminalSurface.seat !== null && sameSlot(terminalSurface.seat, slot)}
     <!-- The terminal's own surface, the browser takeover's sibling: a
          full-window layer with the terminal under a slim bar. It is hidden by
          default and raised by the strip row or a hand-off's Open.

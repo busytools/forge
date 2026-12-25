@@ -1,8 +1,8 @@
 # Connect
 
-The client's first screen and the only one without a drawing behind it,
-so it is also the only one where a choice is a decision rather than a
-port. The drawing beside this page is
+The client's first screen, and the one whose look was picked from four drawn
+directions rather than carried over from the terminal UI this client replaced.
+The drawing beside this page is
 [web-connect.html](./web-connect.html), and the home it leads to is
 [Home](./home.md).
 
@@ -28,12 +28,12 @@ press when the default is right, which is almost always, and to give a
 legible reason when it is not.
 
 **The common case is not reaching it at all.** The app keeps the last
-address it held a connection on and opens on it, so this screen is what a
+address it connected on and opens on it, so this screen is what a
 first launch meets and what the launch meets when the remembered address
-does not answer - and in that second case it opens with that address
-already in the field and the failure already on it, rather than blank. A
-failed launch is not forgotten, either: the address stays remembered,
-because that is the one the reader is about to correct.
+does not answer - and in that second case it opens with that address in the
+field and the failure already on it, not blank. A failed launch is not
+forgotten, either: the address stays remembered, because that is the one
+the reader is about to correct.
 
 **A launch may also name a server outright.** `?server=<address>` - a bare
 `host:port`, or a full `ws://` URL - pre-fills the field and is tried at
@@ -47,13 +47,13 @@ it.
 **A launch moves the page only from the root**, so a deep link is the one
 place it takes the connection and leaves the route alone. That makes this
 screen reachable three ways: a first launch, a launch that did not answer,
-and navigating here. On its own `/connect` the door is already drawn when
-the attempt lands, so the reason arrives on it rather than opening it.
-**A submit wins over a launch, whichever of the two lands first.** A launch
-that lands after a submit has taken a connection yields rather than closing
-the socket that submit opened, and a launch that lands before it is replaced
-by the submit when it takes. Either way the page draws the forge the reader
-asked for and not the one the app was guessing at.
+and navigating here. On `/connect` itself the door is already drawn when the
+attempt lands, so the reason arrives on it rather than opening it.
+**A submit wins over a launch, whichever lands first.** A launch that lands
+after a submit has taken a connection yields rather than closing the socket
+that submit opened, and a launch that lands before it is replaced by the
+submit when it takes. Either way the page draws the forge the reader asked
+for, not the one the app guessed at.
 
 ## The design plan
 
@@ -65,86 +65,85 @@ than a constraint worked around: a first screen is exactly where an identity
 is usually invented, and here the identity is already the mark and the
 palette every later page draws with.
 
-**Type.** Fira Code throughout. The address is data, and this house sets
-data in the mono face; with one face shipped, prose and data read the
-same.
+**Type.** Fira Code throughout. The address is data; the text box sets it
+in the mono face at 14px (`--fs-data`), 16px under 560px so iOS Safari does
+not zoom. The label above it is the 12.5px uppercase `--fs-label` step.
 
-**Layout.** One centred column, four rows, all left-aligned to the
-column's edge.
+**Layout.** One centred column: brand, lede, the notice above the form when
+present, labelled address row, and the failure block below when present.
 
 ```
   |  mark forge
   |
-  |  127.0.0.1:8790                          mono, 18px, editable in place
-  |  ----------------------------------      hairline: accent on focus, bad on failure
-  |  the port forge serves on by default      dim, one line
+  |  This app connects to a forge that is already running.   lede, --muted
   |
-  |  [ Connect ]
+  |  THE ADDRESS FORGE IS SERVING ON          label, uppercase, --dim
+  |  [ 127.0.0.1:8790           ] [ Connect ]  boxed Field, mono 14px + button
   |
-  |  this app draws a forge running elsewhere  dimmest
+  |  the reason nothing answered               failure block, --bad rail
 ```
 
 **Principles.**
 
-1. **The address is the headline, not a form field.** An address is what
-   this screen is about. Set as the largest thing in the mono face and
-   edited in place, it reads as the subject; a bordered input would read
-   as paperwork.
-2. **Nothing moves between states.** Only the hairline's colour, the line
-   under it, and the button's label change. The reader's eye stays where
-   it already was, which is what a screen with three states needs.
-3. **One action.** Editing the address in place is the whole of the
-   uncommon case, so there is no second control.
-4. **No decoration that is not the theme's.** The mark is the only
-   graphic, and it is the same one every page draws.
+1. **The address is a boxed field, the shared `Field`.** The composer, dock,
+   share, document, handoff and review surfaces draw it; here it carries a
+   label above, the `--ctl` border, and the mono data face.
+2. **One action.** A single button beside the field reads `Connect` and, in
+   flight, `Connecting` (disabled). There is no second control or retry
+   verb: the button returns to `Connect` when the attempt ends, and the
+   reason stands below the form.
+3. **Only the button's width moves between states.** The wider `Connecting`
+   label widens the button and narrows the field; a failure turns the
+   field's border `--bad` and puts the reason below the form.
+4. **No decoration that is not the theme's.** The mark is the only graphic,
+   the brand mark the home, session, models and connect screens draw.
 
-## The three states
+## The states it draws
 
-| State | The underline | The line under it | Button |
+| State | The field | The block below it | Button |
 |---|---|---|---|
-| Idle | `--line` | the port forge serves on by default | Connect |
-| Connecting | an accent segment running its length | asking this address for its projects | Connecting, disabled |
-| Failed | `--bad` | why nothing answered, and what to check | Try again |
+| Idle | boxed, `--ctl` border | none | Connect |
+| Connecting | boxed, narrower beside `Connecting` | the failed launch's block, if still showing | Connecting, disabled |
+| Failed | border `--bad` | the reason, and the `forge.toml` hint for an unreachable address | Connect |
 
-**The underline is one element doing two jobs**, which is why no
-second graphic appears in the connecting state: it is already the line
-under the address, so it carries the progress rather than a spinner
-being added beside it. Under `prefers-reduced-motion` it stops moving
-and goes solid, which says the same thing without motion.
-
-**The failed line names the address it tried**, and when nothing answered
-it points at `[server] enabled` in `forge.toml`: a forge whose owner turned
-the socket off refuses in silence, with nothing wrong at either end, and
-a generic "could not connect" sends the reader off to look at their
-network.
+**Two failures, two reasons.** An address this client cannot use says what
+is wrong with it (`:::: is not an address...`); a well-formed address nothing
+answered names the address it tried and that nothing greeted it, and points
+at `[server] enabled` in `forge.toml`:
+a forge whose owner turned the socket off refuses in silence, with nothing
+wrong at either end. The reason is `--bad`, the hint `--muted`.
 
 **A forge that answers and speaks a different protocol raises the notice,
 not a failure.** The connection is live, so the unreachable hint would send
-the reader to look at their network and their `forge.toml` for a problem
-that is neither. The line is the skew sentence itself: the command that
+the reader to their network and their `forge.toml` for a problem that is
+neither. The line is the skew sentence itself: the command that
 updates the stale half, this client's build, and the answering build where
-the greeting carried it - a server ahead carries it, and an older one may
-predate it.
+the server sent it in its greeting - a newer server includes it, and an
+older server may predate the greeting's release fields
+(`forge_version`, `forge_version_short`).
 
-**The connect presses through to the home either way, and the door says
-so while it is up.** Nothing is refused over a version, so a connect to
-another protocol lands on the home; and while `/connect` is up over a
-connection that is skewed - the reader went back to the door - it draws a
-one-line notice above the field naming what the wire carries: the command
-that updates the stale half and this client's build. It is a notice rather
-than a failure, so it takes the failure block's shape with the alarm taken
-out rather than the `--bad` rail: nothing has to be fixed for the page to
-keep working.
+**The connect presses through to the home either way, and the door keeps
+the skew notice up.** Nothing is refused over a version, so a connect to
+another protocol lands on the home; while `/connect` is up over a skewed
+connection it draws a one-line notice above the form: the skew sentence
+described above. The same block draws a settings frame this client could
+not read. It takes the failure block's shape with the alarm taken out
+rather than the `--bad` rail: nothing has to be fixed for the page to keep
+working.
 
 ## What the first pass got wrong
 
 The first attempt drew the mark large and centred with the address in a
 boxed field below it, and a "use a different address" link that revealed
-the field on demand. Both parts are the landing-page reflex: a big logo,
-then progressive disclosure of a form. The subject is a one-field
-utility, not a landing page, so the address took the hero slot and the
-field stayed visible. The mark shrank back to the size it is on every
-other page.
+the field on demand: the landing-page reflex of a big logo and progressive
+disclosure. The mark shrank back to its every-page size and the field
+stayed visible.
+
+The earlier version of this page's drawing made the address borderless
+with a hairline carrying the states, and this page described that shape.
+The app has boxed the field since the screen landed; it draws the shared
+`Field` with the label above, one `Connect` button beside it and the `--ctl`
+border, and page and drawing follow the app.
 
 ## What the audit found
 
@@ -198,4 +197,4 @@ constraints meet at this value.
 
 The keyboard and touch checks were clean on all four directions once the
 ring and the target size were in, and every direction used the theme's own
-tokens, so none of them needed a palette of its own.
+tokens, so none needed a palette of its own.

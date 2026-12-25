@@ -295,7 +295,6 @@
             phase={takeCard.phase}
             silent={takeCard.silent}
             oncancel={takeCard.cancel}
-            spread
           />
         {:else}
           <input

@@ -8,6 +8,7 @@
  */
 
 import { reasonOf } from '../biometric/reason';
+import { deviceName } from '../biometric/name';
 import * as webBiometric from '../biometric/web';
 import { Microphone } from '../composer/mic';
 import { askWords, waitWords } from '../notify/format';
@@ -232,14 +233,6 @@ export const webPlatform: Platform = {
     return () => {};
   },
 
-  looking(): boolean {
-    return (
-      typeof document !== 'undefined' &&
-      document.visibilityState === 'visible' &&
-      document.hasFocus()
-    );
-  },
-
   biometricAvailability(): Promise<Availability> {
     return webBiometric.availability();
   },
@@ -260,6 +253,16 @@ export const webPlatform: Platform = {
     return Promise.resolve();
   },
 
+  async biometricStore(purpose: string, blob: string): Promise<void> {
+    // **The gate's refusals are thrown, not mapped**: a focus refusal keeps
+    // its name so the lifecycle can tell it from a dismissal.
+    await webBiometric.store(purpose, blob);
+  },
+
+  biometricDeviceName(enrolment: string): string {
+    return deviceName(enrolment, false);
+  },
+
   shareTake(): Promise<Shared | null> {
     return Promise.resolve(null);
   },
@@ -269,10 +272,6 @@ export const webPlatform: Platform = {
   },
 
   shareReady(): Promise<void> {
-    return Promise.resolve();
-  },
-
-  shareAck(): Promise<void> {
     return Promise.resolve();
   },
 

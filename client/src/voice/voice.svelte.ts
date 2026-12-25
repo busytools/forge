@@ -53,12 +53,6 @@ export class Voice {
     return this.on ? 'listening' : 'off';
   }
 
-  /** Clips this seat has begun sounding, ever. A preview press records it;
-   * only a later start marks the new press as playing. */
-  get started(): number {
-    return this.playback.started;
-  }
-
   turnOn(): void {
     if (this.on) return;
     this.#wanted = true;
@@ -88,15 +82,6 @@ export class Voice {
    */
   unlock(): void {
     void this.playback.unlock();
-  }
-
-  /**
-   * Stop the clip sounding now and drop what queued behind it. A preview press
-   * takes this first, so the pressed voice is heard as its first chunk arrives
-   * rather than behind the clip already playing.
-   */
-  stop(): void {
-    this.playback.drop();
   }
 
   /**

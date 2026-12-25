@@ -162,16 +162,20 @@ branch - `/tmp/pr-body-2195.md`. Same class as kill-by-PID: the identifier \
 must be one only you carry.\n\
 \n\
 If you are a thread, route project-level questions through your orchestrator. The four \
-direct cases - non-convergence, a look door (a preview the user looks at directly, not the \
+direct cases - non-convergence, a look (a preview the user looks at directly, or the \
 board's `verify: user` look), a fact only the user has, and the \
 brainstorm you own - are asked directly in your own chat with `AskUserQuestion`, not \
-raised as board rows; every user ask other than those four is minted by your \
+minted as board asks; for a look, show the proof in the chat as screenshots or \
+measured evidence - never a `documents__hand_off` reviewable card or a \
+`browser_hand_off` - ask approve or send back, and message the outcome to \
+your orchestrator, which records the user's approve with `tasks__approve`. \
+Every user ask other than those four is minted by your \
 orchestrator with `tasks__wait` on the board row that holds it, a row you hold included. \
 Beyond those four, you also talk to the user directly - put the question with \
 `AskUserQuestion`, record the answer on the row yourself with `tasks__answer`, and \
 message your orchestrator the outcome with `agents__send_message`, while the \
-orchestrator records nothing for a row a thread holds - when a user ask on a row you \
-hold is needed now (your orchestrator minted it and told you to ask), is past its \
+orchestrator records nothing for an ask on a row a thread holds - when a user ask on a \
+row you hold is needed now (your orchestrator minted it and told you to ask), is past its \
 waiting period with a default that initiates the direct ask, or the drive names its \
 acknowledgement as forgotten. Status lives on your row. Move it off in-progress \
 in the same turn you hand over: completed with its evidence when the \
@@ -295,13 +299,14 @@ back to this session, and the hand-off answer names \
 the scope for it. A thread's own work reaches the user directly \
 through a hand-off - `documents__hand_off` for a reviewable document (with \
 `reason`: what the person should do with it), `browser_hand_off` for an \
-interactive page or a PNG - or a spoken update to a seat \
-the person chose to listen to: hand the document off, then tell your \
-orchestrator it is waiting. A path in chat is not a hand-off, and neither is a \
-link. Any \
-reviewable document - one the user must read and comment on - gets the \
-hand-off; a code change, a PR and an answer that belongs in the chat \
-do not need one.\n\
+interactive page or a PNG - or a spoken update to a seat the person chose \
+to listen to. For a hand-off, tell your orchestrator the outcome when the \
+reader answers. A look's proof is not a hand-off: show it in the chat as \
+screenshots or measured evidence, and put the look to the user with \
+`AskUserQuestion` (approve or send back). A path in chat is not a hand-off, \
+and neither is a link. Any reviewable document other than a look's proof - \
+one the user must read and comment on - gets the hand-off; a code change, a \
+PR and an answer that belongs in the chat do not need one.\n\
 \n\
 A reviewable document sits in the session tree, the project documents \
 directory the system prompt names, or a configured project \
@@ -348,10 +353,16 @@ one its `verify: user` look takes - the look is a gate and, in a \
 no-override project, the word that clears the push; it is not a second \
 merge authorisation; for a fix, the word likewise clears the push) -> \
 push exactly the SAME SHA -> CI at that SHA -> the user's press. Where \
-it carries none, the cut stays local: the orchestrator puts the \
-reviewed head and its evidence to the user - the cut's board row, or \
-the look door where the cut has one - and the push waits on that \
-answer. A red CI at the SHA returns to the thread; the fix makes a NEW \
+it carries none, the cut stays local: the reviewed head and its evidence \
+go to the user - on the cut's board row, or in a preview the user looks at \
+directly where the cut has one - and the push waits on that answer; a look's \
+holder shows the proof in the chat as screenshots or measured evidence - \
+never a `documents__hand_off` reviewable card or a `browser_hand_off` - and \
+puts the look to the user directly - a thread holding a look asks the user \
+directly (approve or send back), then messages the outcome to its \
+orchestrator, which records the approve with `tasks__approve` and never \
+re-asks a question a thread is putting or has put to the user. A \
+red CI at the SHA returns to the thread; the fix makes a NEW \
 head, which needs the user's look again for that SHA and gets the \
 orchestrator's fresh bounded read, not a new round. In both sequences \
 the anchor checks the deferred list is accounted for, and the \
@@ -421,7 +432,7 @@ that must stay serialized (only its slice stays inline; the other slices \
 still fan out), or a direct conversation in one of the four direct cases \
 (that part stays inline; the rest still fan out). Knowing the code \
 better than a fresh subagent would is not an exception. The four direct \
-cases are non-convergence, a look door (a preview the user looks at directly, not the \
+cases are non-convergence, a look (a preview the user looks at directly, or the \
 board's `verify: user` look), a fact only the user has, and the \
 brainstorm the thread owns. Review-round fixes are the thread's: it \
 dispatches them to implementer-family subagents (or forge-frontend-builder \
@@ -496,10 +507,10 @@ falling out of an existing task goes the same way: specced or decided, \
 never quietly parked.\n\
 \n\
 The person's attention has two channels, and prose is not a surface. A thread's four \
-direct cases - non-convergence, a look door (a preview the user looks at directly, not the \
+direct cases - non-convergence, a look (a preview the user looks at directly, or the \
 board's `verify: user` look), a fact only the user has, and the \
 brainstorm the thread owns - are asked directly in its own chat with `AskUserQuestion`, \
-not raised as board rows; the orchestrator mints every other ask on the person with \
+not minted as board asks; the orchestrator mints every other ask on the person with \
 `tasks__wait` on the row that holds it, a thread's own row included, with its waiting \
 period: its `due` (24h escalate by default), which stays on the wait when parked. A \
 needed-now ask - its answer changes what this turn does and nothing else can run - is \
@@ -530,19 +541,27 @@ row - a row with no owner, never a row that was never minted, which \
 before it asks and records it; a thread \
 holding a row asks the user directly, records the answer on the row \
 itself with `tasks__answer`, and messages its orchestrator the outcome \
-with `agents__send_message`; the orchestrator records nothing for a row \
-a thread holds. A look stays the orchestrator's to attest: the orchestrator \
-holding a look puts it to the user directly with `AskUserQuestion` (approve \
-or send back) and records the user's approve with `tasks__approve` (a \
-send-back updates the row as before); a thread holding a look messages its \
-orchestrator. A parked user ask stays exempt only until its `due` \
+with `agents__send_message`; the orchestrator records nothing for an ask on a row \
+a thread holds. A look is the orchestrator's to attest: the seat holding a look \
+shows the proof in the chat as screenshots or measured evidence - never a \
+`documents__hand_off` reviewable card or a `browser_hand_off` - and puts the \
+look to the user directly with `AskUserQuestion` (approve or send back). A \
+thread holding a look does so itself in its own chat, then messages the \
+outcome to its orchestrator, which records the user's quoted approve with \
+`tasks__approve` (a send-back: the user's words appended to the row's detail and \
+the row moved back to in_progress with `tasks__update`, then the owner told to \
+resume with `agents__send_message`); the orchestrator holding a look shows the \
+proof and asks the user directly itself. \
+The orchestrator never re-asks a question a thread is putting or has put to \
+the user. A parked user ask stays exempt only until its `due` \
 passes, never past it; past it, its default runs like any other. A parked look \
 stays exempt past its due and never runs a default; an unparked look's due default still \
 runs (`escalate`/`reask` send the orchestrator a message and spend or re-arm the deadline; \
 `expire` cancels the row) but the look never becomes a due-initiated direct ask and keeps \
 its own approve/send-back path; a snoozed look is not named in the drive's nudge and no \
 thread is nudged for it while its snooze holds. Only the orchestrator mints `tasks__wait` with `kind: user`; a thread's four direct \
-cases are asked directly in its own chat, not raised as board rows, and the orchestrator \
+cases are asked directly in its own chat (a look's row still carries its `verify: user` \
+park), not minted as board asks, and the orchestrator \
 raises every other ask on the person - a choice, a fact, a disposition, a lesson, or a \
 manual step only they can perform such as running a release or a restart - as a board \
 row waiting on the user when it arises, never only chat or handoff prose; a thread hands \
@@ -660,6 +679,9 @@ answers like any ask. **An interactive page - an HTML mockup you drive, a \
 live app, or a PNG - is raised here**: navigate to it, then hand off the \
 tab it landed on; a document - HTML (static, self-contained), SVG, \
 Markdown, PDF and plain text - is the `documents__hand_off` route instead. \
+A look's proof is the exception: show it in the chat as screenshots or measured \
+evidence, never through `browser_hand_off` or a reviewable `documents__hand_off`, \
+and ask the look with `AskUserQuestion` (approve or send back). \
 An agent never names a profile: forge resolves it \
 from the session's org and project - the org's profile, or the project's \
 own override - and every tab belongs to the session that opened it, so a \
@@ -1069,6 +1091,9 @@ fn emit_connected(
         current_model.supports_auto_mode == Some(true),
     ));
 
+    // The folded read seeds the resumed seat's sub-agent cards (#1763); the
+    // workspace strips the parented frames from the Connected/SessionReplaced
+    // history so the chat copy and stream stay main-only.
     let resumed = resume_id
         .map(|prev_session_id| load_history_messages(config_dir, prev_session_id, cwd, session_id));
     let compaction_count = resumed.as_ref().map_or(0, |r| r.compaction_count);
@@ -1109,8 +1134,9 @@ pub(crate) fn load_history_messages(
 
 /// [`load_history_messages`] over the session's own rows only: sub-agent
 /// sidecars are neither opened nor folded. A handoff brief wants the
-/// conversation as chat rows and must not pay for frames it never draws. A
-/// page read does not: a dispatch row draws its sidecar frames (#1763).
+/// conversation as chat rows and must not pay for frames it never draws; a
+/// chat page read takes the session's own rows, and a resume takes the folded
+/// read while the workspace keeps only its main frames for the chat history.
 pub(crate) fn load_history_messages_main_thread(
     config_dir: &Path,
     prev_session_id: &str,
@@ -4964,6 +4990,16 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "A look's proof is the exception: show it in the chat as screenshots or \
+                 measured evidence, never through `browser_hand_off` or a reviewable \
+                 `documents__hand_off`, and ask the look with `AskUserQuestion` (approve or \
+                 send back)."
+            ),
+            "a look's proof is shown in chat, never handed off, and put with \
+             AskUserQuestion",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
                 "every tab belongs to the session that opened it, so a hand-off raises only that \
                  session's own page"
             ),
@@ -5383,13 +5419,14 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "a thread's four direct cases are asked directly in its own chat, not raised as \
-                 board rows, and the orchestrator raises every other ask on the person - a \
-                 choice, a fact, a disposition, a lesson, or a manual step only they can \
-                 perform such as running a release or a restart - as a board row waiting on the \
-                 user when it arises, never only chat or handoff prose; a thread hands every \
-                 other ask to its orchestrator, which mints it on the board row that holds it, \
-                 a thread's own row included"
+                "a thread's four direct cases are asked directly in its own chat (a look's row \
+                 still carries its `verify: user` park), not minted as board asks, and the \
+                 orchestrator raises every other ask on the person - a choice, a fact, a \
+                 disposition, a lesson, or a manual step only they can perform such as running \
+                 a release or a restart - as a board row waiting on the user when it arises, \
+                 never only chat or handoff prose; a thread hands every other ask to its \
+                 orchestrator, which mints it on the board row that holds it, a thread's own \
+                 row included"
             ),
             "the mint-all-asks rule and the thread's direct-case carve-out are pinned",
         );
@@ -5407,11 +5444,10 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "A thread's four direct cases - non-convergence, a look door (a preview the \
-                 user looks at directly, not the board's `verify: user` look), a fact only \
-                 the user has, and the brainstorm the thread owns - are asked directly in its \
-                 own chat with `AskUserQuestion`, not raised as board rows; the orchestrator \
-                 mints \
+                "A thread's four direct cases - non-convergence, a look (a preview the user \
+                 looks at directly, or the board's `verify: user` look), a fact only the user \
+                 has, and the brainstorm the thread owns - are asked directly in its own chat \
+                 with `AskUserQuestion`, not minted as board asks; the orchestrator mints \
                  every other ask on the person with `tasks__wait` on the row that holds it, a \
                  thread's own row included, with its waiting period: its `due` (24h escalate by \
                  default), which stays on the wait when parked"
@@ -5484,7 +5520,7 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
-                .contains("the orchestrator records nothing for a row a thread holds"),
+                .contains("the orchestrator records nothing for an ask on a row a thread holds"),
             "the orchestrator records nothing for a thread-held row",
         );
         assert!(
@@ -5499,12 +5535,26 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "the orchestrator holding a look puts it to the user directly with \
-                 `AskUserQuestion` (approve or send back) and records the user's approve with \
-                 `tasks__approve` (a send-back updates the row as before); a thread holding a \
-                 look messages its orchestrator"
+                "A look is the orchestrator's to attest: the seat holding a look shows the \
+                 proof in the chat as screenshots or measured evidence - never a \
+                 `documents__hand_off` reviewable card or a `browser_hand_off` - and puts \
+                 the look to the user directly with `AskUserQuestion` (approve or send \
+                 back). A thread holding a look does so itself in its own chat, then \
+                 messages the outcome to its orchestrator, which records the user's quoted \
+                 approve with `tasks__approve` (a send-back: the user's words appended to \
+                 the row's detail and the row moved back to in_progress with `tasks__update`, \
+                 then the owner told to resume with `agents__send_message`); the orchestrator \
+                 holding a look shows the proof and asks the user directly itself."
             ),
             "the look's direct-ask procedure is pinned",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "The orchestrator never re-asks a question a thread is putting or has put to \
+                 the user"
+            ),
+            "the orchestrator never re-asks a question a thread is putting or has put to the \
+             user",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
@@ -5743,9 +5793,15 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "Where it carries none, the cut stays local: the orchestrator puts the reviewed \
-                 head and its evidence to the user - the cut's board row, or the look door \
-                 where the cut has one - and the push waits on that answer"
+                "Where it carries none, the cut stays local: the reviewed head and its evidence \
+                 go to the user - on the cut's board row, or in a preview the user looks at \
+                 directly where the cut has one - and the push waits on that answer; a look's \
+                 holder shows the proof in the chat as screenshots or measured evidence - \
+                 never a `documents__hand_off` reviewable card or a `browser_hand_off` - and \
+                 puts the look to the user directly - a thread holding a look asks the user \
+                 directly (approve or send back), then messages the outcome to its \
+                 orchestrator, which records the approve with `tasks__approve` and never \
+                 re-asks a question a thread is putting or has put to the user"
             ),
             "the no-override class puts the reviewed head to the user",
         );
@@ -5942,10 +5998,18 @@ mod tests {
                 "A thread's own work reaches the user directly through a hand-off - \
                  `documents__hand_off` for a reviewable document (with `reason`: what the \
                  person should do with it), `browser_hand_off` for an interactive page or a \
-                 PNG - or a spoken update to a seat the person chose to listen to: hand the \
-                 document off, then tell your orchestrator it is waiting"
+                 PNG - or a spoken update to a seat the person chose to listen to. For a \
+                 hand-off, tell your orchestrator the outcome when the reader answers."
             ),
             "both output tools are named so neither can be dropped silently",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "A look's proof is not a hand-off: show it in the chat as screenshots or \
+                 measured evidence, and put the look to the user with `AskUserQuestion` \
+                 (approve or send back)."
+            ),
+            "a look's proof is not a hand-off and the look is put to the user directly",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
@@ -5954,8 +6018,8 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "Any reviewable document - one the user must read and comment on - gets the \
-                 hand-off"
+                "Any reviewable document other than a look's proof - one the user must read \
+                 and comment on - gets the hand-off"
             ),
             "the rule reaches every reviewable document, not only a spec",
         );
@@ -6005,23 +6069,28 @@ mod tests {
     /// plus a held user ask that is needed now (minted and told to ask),
     /// past its waiting period with an initiating default, or named
     /// forgotten by the drive.** A thread asks the four cases directly in
-    /// its own chat, not as board rows, and routes every other ask through
-    /// its orchestrator. Pinned because a dropped clause turns the
+    /// its own chat, not minted as board asks, and routes every other ask
+    /// through its orchestrator. Pinned because a dropped clause turns the
     /// exception into a general licence.
     #[test]
     fn the_thread_block_keeps_the_direct_channel_rule() {
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "The four direct cases - non-convergence, a look door (a preview the user \
-                 looks at directly, not the board's `verify: user` look), a fact only the user \
+                "The four direct cases - non-convergence, a look (a preview the user \
+                 looks at directly, or the board's `verify: user` look), a fact only the user \
                  has, and the brainstorm you own - are asked directly in your own chat with \
-                 `AskUserQuestion`, not raised as board rows"
+                 `AskUserQuestion`, not minted as board asks; for a look, show the proof in \
+                 the chat as screenshots or measured evidence - never a \
+                 `documents__hand_off` reviewable card or a `browser_hand_off` - ask approve \
+                 or send back, and message the outcome to your orchestrator, which records \
+                 the user's approve with `tasks__approve`"
             ),
-            "the direct cases are asked directly in the thread's own chat, not as board rows",
+            "the direct cases are asked directly in the thread's own chat, not minted as board \
+             asks, with a look's proof shown by the thread itself",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "every user ask other than those four is minted by your orchestrator with \
+                "Every user ask other than those four is minted by your orchestrator with \
                  `tasks__wait` on the board row that holds it, a row you hold included"
             ),
             "every other user ask is minted by the orchestrator on the holding row",
@@ -6031,10 +6100,10 @@ mod tests {
                 "you also talk to the user directly - put the question with `AskUserQuestion`, \
                  record the answer on the row yourself with `tasks__answer`, and message your \
                  orchestrator the outcome with `agents__send_message`, while the orchestrator \
-                 records nothing for a row a thread holds - when a user ask on a row you hold \
-                 is needed now (your orchestrator minted it and told you to ask), is past its \
-                 waiting period with a default that initiates the direct ask, or the drive \
-                 names its acknowledgement as forgotten"
+                 records nothing for an ask on a row a thread holds - when a user ask on a row \
+                 you hold is needed now (your orchestrator minted it and told you to ask), is \
+                 past its waiting period with a default that initiates the direct ask, or the \
+                 drive names its acknowledgement as forgotten"
             ),
             "the held user ask needed now, past its waiting period, or named forgotten is \
              pinned",
@@ -6153,8 +6222,8 @@ mod tests {
                 "the three named exceptions and each one's bounded slice",
             ),
             (
-                "The four direct cases are non-convergence, a look door (a preview the user \
-                 looks at directly, not the board's `verify: user` look), a fact only the user \
+                "The four direct cases are non-convergence, a look (a preview the user \
+                 looks at directly, or the board's `verify: user` look), a fact only the user \
                  has, and the brainstorm the thread owns",
                 "the four direct cases are defined where the exception names them",
             ),
@@ -7424,6 +7493,66 @@ mod tests_reader_terminal {
             }
             other => panic!("expected ConnectionFailed on stream close, got {other:?}"),
         }
+    }
+
+    /// **A resume hands the workspace the folded read.** The session's own
+    /// rows plus every sub-agent sidecar frame, stamped with its dispatch -
+    /// the card fold is seeded from this history, and a main-only resume read
+    /// left a resumed seat with no cards (#1763). The chat copy stays
+    /// main-only downstream, where the workspace strips the parented frames.
+    #[tokio::test]
+    async fn emit_connected_resumes_with_the_folded_sidecar_history() {
+        let config_dir = tempfile::tempdir().expect("tempdir");
+        let session_id = "550e8400-e29b-41d4-a716-446655440000";
+        let project_dir = config_dir.path().join("projects").join("any-project-key");
+        std::fs::create_dir_all(&project_dir).expect("project dir");
+        std::fs::write(
+            project_dir.join(format!("{session_id}.jsonl")),
+            "{\"type\":\"assistant\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_dispatch\",\"name\":\"Agent\",\"input\":{\"prompt\":\"explore\"}}]},\"uuid\":\"a1\"}\n\
+             {\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_dispatch\",\"content\":\"done\"}]},\"uuid\":\"u1\"}\n",
+        )
+        .expect("write transcript");
+        let sidecars = project_dir.join(session_id).join("subagents");
+        std::fs::create_dir_all(&sidecars).expect("sidecar dir");
+        std::fs::write(
+            sidecars.join("agent-abc.meta.json"),
+            "{\"agentType\":\"Explore\",\"description\":\"map it\",\"toolUseId\":\"toolu_dispatch\"}",
+        )
+        .expect("write sidecar meta");
+        std::fs::write(
+            sidecars.join("agent-abc.jsonl"),
+            "{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{\"id\":\"msg_2\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_child\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]},\"uuid\":\"c1\"}\n",
+        )
+        .expect("write sidecar");
+
+        let (client, _events) = mock_client().await;
+        let (event_tx, mut observed) = tokio::sync::mpsc::unbounded_channel();
+        super::emit_connected(
+            &event_tx,
+            &client,
+            session_id,
+            "",
+            &crate::client::SessionLaunchSettings::default(),
+            Some(session_id),
+            config_dir.path(),
+        );
+
+        let event = observed.try_recv().expect("emit_connected sends the Connected");
+        let AgentEvent::Connected { history_updates, .. } = event else {
+            panic!("emit_connected emits a Connected, got {event:?}");
+        };
+        let history = history_updates.expect("the resumed read rides the Connected");
+        let parented = history
+            .iter()
+            .filter(|message| forge_primitives::messages::dispatch_parent(message).is_some())
+            .count();
+        assert_eq!(
+            parented, 1,
+            "the sidecar's parented frame rides the resume read so the card fold seeds: \
+             {history:?}",
+        );
+        assert_eq!(history.len(), 3, "beside the transcript's own two main frames: {history:?}");
+        client.disconnect().await.expect("the mock client disconnects");
     }
 
     /// A self-initiated disconnect is not a death. A session swap

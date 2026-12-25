@@ -84,7 +84,7 @@
 
 <div class="sendback" class:on={phase !== null}>
   {#if phase !== null}
-    <TakeCard {take} {wire} {phase} oncancel={onabandon} {silent} spread />
+    <TakeCard {take} {wire} {phase} oncancel={onabandon} {silent} />
   {:else}
     <Field
       editor="feedback"

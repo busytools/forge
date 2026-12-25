@@ -1,10 +1,9 @@
 // @vitest-environment jsdom
-import { readFileSync } from 'node:fs';
-
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { stubDictation } from '../session/testing/palette-voice.svelte';
+import { RAW_SHEET as SHEET, sheetRuleSlice as rule } from '../testing/sheet';
 import DictateControl from './DictateControl.svelte';
 import TakeCard from './TakeCard.svelte';
 
@@ -19,11 +18,6 @@ import TakeCard from './TakeCard.svelte';
  * were measured in the app at 390x844 with `pointer: coarse`, and the pull
  * request carries those numbers.
  */
-
-// A path rather than `new URL(..., import.meta.url)`: jsdom hands a test an
-// http URL, which `readFileSync` refuses. The runner runs from the client
-// root, and a wrong directory fails this loudly rather than silently.
-const SHEET = readFileSync('src/assets/web.css', 'utf8');
 
 let app: Record<string, unknown> | null = null;
 
@@ -43,13 +37,6 @@ const PHONES = [390, 320];
 const FLOOR = 44;
 /** The controls on the row while a turn runs: mic, voice, stop, and the send a draft adds. */
 const CONTROL_COUNTS = [3, 4];
-
-/** One rule's declarations, from its selector to the brace that closes it. */
-function rule(selector: string): string {
-  const at = SHEET.indexOf(`${selector} {`);
-  expect(at, `the sheet has no rule for ${selector}`).toBeGreaterThan(-1);
-  return SHEET.slice(at, SHEET.indexOf('}', at));
-}
 
 /** A declaration's length in pixels, from the rule's own text. */
 function pixels(declared: string, property: string): number {
@@ -286,7 +273,6 @@ describe('the silent take card', () => {
         wire: { frames: 12, bytes: 4096, rate: 2048, dbfs: [-12, -6], elapsedMs: 3200 },
         phase: 'recording',
         oncancel: () => {},
-        spread: true,
         silent:
           'the capture is open and nothing is coming through it \u{b7} check the microphone is not muted, or held by another app',
       },

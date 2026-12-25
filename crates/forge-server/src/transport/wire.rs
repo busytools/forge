@@ -44,7 +44,7 @@ use crate::file_index::FileIndex;
 use crate::surface::{AgentRow, PendingAsk, ViewSurface};
 use crate::transcript::{Rendered, TaskEnding, TurnSpan};
 use crate::transport::TransportState;
-use crate::transport::conversation::{Conversation, Conversations, Held, apply_frame_to};
+use crate::transport::conversation::{Conversation, Conversations, Held};
 use crate::transport::envelope::Subject;
 use crate::work::{WorkCache, WorkState, git_work_view, work_from_scan};
 
@@ -98,10 +98,10 @@ impl<T> From<std::result::Result<T, String>> for ReadWire<T> {
 
 /// The home, as a client sees it: every read a home-scoped view makes.
 ///
-/// The last two are the App-level state that reaches a home subscriber as
-/// an update and nothing else - a subject's snapshot has to cover every
-/// update that subject receives, or a late subscriber sees a smaller world
-/// than one that attached at boot.
+/// **The snapshot carries every field a home update can move**, or a late
+/// subscriber sees a smaller world than one that attached at boot: the
+/// account pool, the service status, the device enrolment list and the
+/// vault's lock state each arrive as an update and ride the read beside it.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct HomeWire {
@@ -163,6 +163,26 @@ pub struct HomeWire {
     /// by it, so no two runs can be confused.
     pub boot_id: String,
     pub service_status: Option<Value>,
+    /// The device enrolments the home read carries. **No wrapped blob is
+    /// here**: the list names which purposes a device holds and when each was
+    /// last used, and the bytes stay behind a release. The vault page draws
+    /// it.
+    pub biometric: ReadWire<Vec<forge_primitives::biometric::BiometricEnrolment>>,
+    /// The shared vault session's lock state and idle bound, carried on the
+    /// home read. **No token or key is here**: it says whether the vault is
+    /// open and when it locks itself.
+    pub vault: Option<VaultWire>,
+}
+
+/// The shared vault session's lock state and idle bound, carried on the home
+/// read.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct VaultWire {
+    /// Whether the session holds its keys open right now.
+    pub locked: bool,
+    /// The idle bound the config set, or `null` for no idle lock.
+    pub idle_minutes: Option<u64>,
 }
 
 /// One project on the home wire.
@@ -3036,11 +3056,14 @@ pub(crate) async fn page_conversation(
 /// The conversation the seat's transcript holds, for a seat this transport
 /// holds nothing for.
 ///
-/// **This is the read a resume performs** (`session_history`), so what it
-/// seeds is what a `Connected` would bring - only sooner, because the file
-/// is already written. `None` when the seat records no session at all, or
-/// its file holds nothing yet: a seat that has never run has no history, and
-/// an empty conversation would claim exactly that.
+/// **This is the cold seed read and it is main-thread only**
+/// (`session_history_main_thread`): the copy it seeds carries no parented
+/// frames, the same rows a cold page read serves. A resume reads the folded
+/// `session_history` so the agent cards seed, and the workspace strips the
+/// parented frames from the history the chat copy takes; the repair read is
+/// folded too. `None` when the seat records no session at all, or its file
+/// holds nothing yet: a seat that has never run has no history, and an empty
+/// conversation would claim exactly that.
 async fn seed_from_transcript(
     state: &TransportState,
     slot: &SessionSlot,
@@ -3089,6 +3112,9 @@ async fn seed_from_transcript(
     if let Some(held) = state.conversations.get(slot) {
         return Some(held);
     }
+    // **A cold seed starts a fresh dispatch store.** The copy is new, so any
+    // store left from a previous run of the seat must not answer beside it.
+    state.conversations.dispatch_clear(slot);
     let held = state.conversations.insert(slot, conversation);
     state.conversations.advance_consumed(slot, cover);
     Some(held)
@@ -3709,6 +3735,10 @@ async fn home(state: &TransportState, surface: &ViewSurface) -> HomeWire {
         forge_version_short: crate::FORGE_VERSION_SHORT.to_owned(),
         boot_id: boot_id().to_owned(),
         service_status: surface.service_status().and_then(|issue| serde_json::to_value(issue).ok()),
+        biometric: surface.biometric_enrolments().into(),
+        vault: surface
+            .vault_state()
+            .map(|state| VaultWire { locked: state.locked, idle_minutes: state.idle_minutes }),
         agents: agent_rows,
         unseen: agents
             .all()
@@ -4249,6 +4279,15 @@ fn fill_seat(
         return Err(NotReady::AwaitsSeal);
     }
     if existing.is_none() || rebuild {
+        // **A rebuilt copy's dispatch store is rebuilt with it.** The store
+        // belongs to the copy the replay replaces: leaving it standing would
+        // mix pre-gap frames with the replayed tail and let a dispatch whose
+        // own call frame was trimmed out claim a complete store. The replayed
+        // frames refill it, and an entry whose call frame is not among them
+        // stays unwitnessed - unknown coverage - so a read past its oldest
+        // frame falls through to the sidecar.
+        conversations.dispatch_clear(slot);
+        conversations.begin_dispatch_rebuild(slot);
         // **A front past the seat's first frame is claimed as a cut.** The
         // ring starts above it, so the rebuilt copy is a tail whose pages must
         // carry a cursor that crosses into the transcript rather than the
@@ -4275,7 +4314,9 @@ fn fill_seat(
                 // in**, even when the fold thread has not applied one of them
                 // yet: the cache epoch moves with it under `replace`.
                 conversations.note_frame_epoch(slot, frame.epoch);
-                apply_frame_to(&mut conversation, &frame.update, frame.seq, slot);
+                conversations.fold_rebuilt_frame(slot, &mut conversation, frame);
+                #[cfg(any(test, feature = "testing"))]
+                conversations.pass_the_rebuild_hold(slot);
             }
         }));
         if let Err(payload) = replayed {
@@ -4296,6 +4337,7 @@ fn fill_seat(
             );
         }
         conversations.replace(slot, conversation);
+        conversations.finish_dispatch_rebuild(slot);
         conversations.consumed(slot, want);
         return Ok(());
     }
@@ -5243,6 +5285,10 @@ pub struct HomePatch {
     pub boot_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_status: Option<Option<Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub biometric: Option<ReadWire<Vec<forge_primitives::biometric::BiometricEnrolment>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vault: Option<Option<VaultWire>>,
 }
 
 /// One board change: only the projects whose detail moved.
@@ -5802,6 +5848,8 @@ mod patches {
             forge_version_short,
             boot_id,
             service_status,
+            biometric,
+            vault,
         } = record;
         HomePatch {
             projects: Some(
@@ -5838,6 +5886,8 @@ mod patches {
             forge_version_short: Some(forge_version_short),
             boot_id: Some(boot_id),
             service_status: Some(service_status),
+            biometric: Some(biometric),
+            vault: Some(vault),
         }
     }
 
@@ -6158,6 +6208,8 @@ mod patches {
             "forge_version_short": "abc",
             "boot_id": "boot",
             "service_status": null,
+            "biometric": { "outcome": "read", "value": [] },
+            "vault": null,
         })
     }
 
@@ -6256,6 +6308,47 @@ mod patches {
                 "forge_version": "2.0.0",
             }),
             "the removed project is named and the whole field is replaced",
+        );
+    }
+
+    /// **The vault fields cross the home patch when they move**: the
+    /// enrolment list is replaced whole, and the vault state crosses both a
+    /// set and a clear as `null`.
+    #[test]
+    fn a_home_patch_carries_the_biometric_and_vault_fields_when_they_move() {
+        let old = a_home();
+        let mut new = old.clone();
+        new["biometric"] = serde_json::json!({
+            "outcome": "read",
+            "value": [{
+                "id": "00000000-0000-0000-0000-000000000001",
+                "device": "this device",
+                "created_at": { "secs_since_epoch": 1, "nanos_since_epoch": 0 },
+                "purposes": [{
+                    "purpose": "vault",
+                    "created_at": { "secs_since_epoch": 1, "nanos_since_epoch": 0 },
+                }],
+            }],
+        });
+        new["vault"] = serde_json::json!({ "locked": true, "idle_minutes": 15 });
+        let patch = patch_for_record(&Subject::Home, &old, &new).expect("a patch");
+        assert_eq!(
+            patch,
+            serde_json::json!({
+                "biometric": new["biometric"],
+                "vault": new["vault"],
+            }),
+            "only the two moved vault fields cross",
+        );
+
+        let cleared = patch_for_record(&Subject::Home, &new, &old).expect("a patch");
+        assert_eq!(
+            cleared,
+            serde_json::json!({
+                "biometric": old["biometric"],
+                "vault": null,
+            }),
+            "clearing the vault is a present null, not an absent key",
         );
     }
 
@@ -7373,6 +7466,13 @@ mod tests {
     /// A wire frame as a page carries it.
     fn a_frame(text: &str) -> Message {
         serde_json::from_str(text).expect("a wire frame decodes")
+    }
+
+    /// A parented user frame under `dispatch`, carrying a uuid of its own.
+    fn a_parented_frame(dispatch: &str, uuid: &str) -> Message {
+        a_frame(&format!(
+            r#"{{"type":"user","uuid":"{uuid}","session_id":"s","parent_tool_use_id":"{dispatch}","message":{{"role":"user","content":"child {uuid}"}}}}"#
+        ))
     }
 
     /// A prompt, which is what opens a turn.
@@ -9272,6 +9372,51 @@ provider = "anthropic"
         for row in seeded["projects"].as_array().expect("projects") {
             assert!(row["project"].get("sessions").is_none(), "a catalog crossed: {row}");
         }
+    }
+
+    /// **The home read carries the enrolment list and the vault state**, the
+    /// two fields the vault page draws, with no wrapped blob in the list.
+    #[tokio::test]
+    async fn a_home_snapshot_carries_biometric_and_vault() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let workspace = fleet.workspace();
+        let id = uuid::Uuid::new_v4();
+        workspace
+            .dispatch(forge_workspace::Command::BiometricEnrol {
+                enrolment: id,
+                device: "this device".to_owned(),
+                purpose: "vault".to_owned(),
+                blob: forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
+                respond: None,
+            })
+            .expect("the enrolment lands");
+        let config = forge_tools::vault::VaultConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            email: "vault@example.com".to_owned(),
+            idle_minutes: Some(15),
+        };
+        let session = Arc::new(
+            forge_tools::vault::session::test_session(&config, None, "test").expect("a session"),
+        );
+        workspace.test_install_vault_session(session);
+        let state = state_for(&fleet);
+
+        let encoded = encode_subject(&state, &Subject::Home).await.expect("encode");
+        assert_eq!(encoded["biometric"]["outcome"], "read", "the list read succeeded");
+        let row = &encoded["biometric"]["value"][0];
+        assert_eq!(row["id"], id.to_string());
+        assert_eq!(row["device"], "this device");
+        assert_eq!(row["purposes"][0]["purpose"], "vault");
+        assert!(
+            row.get("blob").is_none() && row["purposes"][0].get("blob").is_none(),
+            "the home list carries no wrapped blob: {row}",
+        );
+        assert_eq!(
+            encoded["vault"],
+            serde_json::json!({ "locked": true, "idle_minutes": 15 }),
+            "the vault state crosses with its lock and idle bound",
+        );
     }
 
     /// A seat between heal attempts crosses the home with its state and its
@@ -13093,6 +13238,30 @@ mode = \"toggle\"
     }
 
     /// A transport over `fleet` whose conversation budget is `budget`.
+    /// Write one sidecar's meta and body under the seat's session
+    /// `subagents/` directory, the way the CLI leaves them on disk.
+    fn seed_sidecar(
+        dir: &std::path::Path,
+        fleet: &crate::testing::Fleet,
+        seat: &SessionSlot,
+        agent: &str,
+        dispatch: &str,
+        body: &[&str],
+    ) {
+        let cwd = fleet.workspace().cwd_for_session(seat).expect("the seat's cwd");
+        let key = forge_workspace::userdata::catalog::scan::project_key_for_directory(Some(&cwd));
+        let session = fleet.workspace().running_session_id_for(seat).expect("the seeded session");
+        let subagents = dir.join("projects").join(key).join(&session).join("subagents");
+        std::fs::create_dir_all(&subagents).expect("subagents dir");
+        std::fs::write(
+            subagents.join(format!("agent-{agent}.meta.json")),
+            format!(r#"{{"agentType":"Explore","toolUseId":"{dispatch}"}}"#),
+        )
+        .expect("meta");
+        std::fs::write(subagents.join(format!("agent-{agent}.jsonl")), body.join("\n"))
+            .expect("body");
+    }
+
     fn a_budgeted_transport(
         fleet: &crate::testing::Fleet,
         budget: usize,
@@ -13340,6 +13509,310 @@ mode = \"toggle\"
             state.conversations.consumed_for(&seat),
             want,
             "and a later fill does not apply the same rows again",
+        );
+    }
+
+    /// **A cold chat seed carries main-thread rows only.** The transcript
+    /// read no longer folds a dispatch's sidecar in: an expanded agent row
+    /// reads that on demand, and a parented frame in the copy would spend the
+    /// chat window's budget on a row no page draws.
+    #[tokio::test]
+    async fn seed_from_transcript_carries_no_parented_frame() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let rows = [
+            r#"{"type":"user","uuid":"u1","session_id":"s","message":{"role":"user","content":"main question"}}"#,
+            r#"{"type":"assistant","uuid":"a1","session_id":"s","message":{"id":"m1","role":"assistant","model":"claude-opus-5","content":[{"type":"text","text":"main answer"}]}}"#,
+        ];
+        fleet.seed_transcript("TestOrg", "proj", "orchestrator", &rows).expect("the transcript");
+        seed_sidecar(
+            dir.path(),
+            &fleet,
+            &seat,
+            "abc",
+            "toolu_dispatch",
+            &[
+                r#"{"type":"assistant","isSidechain":true,"message":{"id":"m2","type":"message","role":"assistant","model":"claude-opus-5","content":[{"type":"text","text":"child"}]},"uuid":"c1"}"#,
+            ],
+        );
+        let state = crate::transport::TransportState::for_workspace(&fleet.workspace());
+        let held = super::seed_from_transcript(
+            &state,
+            &seat,
+            &mut crate::transport::wire::OpenTimings::default(),
+            0,
+        )
+        .await
+        .expect("the cold seat seeds from its transcript");
+        let messages = held.lock().messages().to_vec();
+        assert_eq!(messages.len(), 2, "the transcript's own rows only");
+        assert!(
+            messages
+                .iter()
+                .all(|message| forge_primitives::messages::dispatch_parent(message).is_none()),
+            "no frame names a dispatch, so the copy is main-thread only",
+        );
+        let text = serde_json::to_string(&messages).expect("the seed encodes");
+        assert!(!text.contains("child"), "no sidecar frame crossed into the seed: {text}");
+    }
+
+    /// **A copy rebuilt from the ring routes a parented frame to the dispatch
+    /// store, leaves it out of the copy, and covers its number.**
+    #[tokio::test]
+    async fn a_rebuilt_copy_stores_a_parented_ring_frame_and_covers_its_seq() {
+        use crate::transport::{Heartbeat, TransportState, WorkCache};
+
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let other = SessionSlot::orchestrator("TestOrg", "other");
+        let weight = Conversation::new(vec![opens_turn_at(1)], 0, 0).bytes();
+        assert!(weight > 0, "precondition: the copy weighs something");
+
+        // The ring holds one parented frame, minted on the fan-out and never
+        // folded into a copy.
+        fleet.emit(a_chat(&seat, a_parented_frame("toolu_dispatch", "d-1")));
+        assert_eq!(state_seq(&fleet, &seat), 2, "precondition: one numbered frame was minted");
+        let state = TransportState {
+            surface: fleet.surface(),
+            work: Arc::new(WorkCache::new()),
+            conversations: Arc::new(Conversations::with_budget(weight, None)),
+            live: std::sync::Mutex::new(crate::live::Live::new()),
+            conversation_reads: TransportState::reads_for(fleet.workspace()),
+            uploads: TransportState::no_uploads(),
+            settings: crate::transport::settings_channel(),
+            browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
+            heartbeat: Heartbeat::default(),
+        };
+        state.conversations.insert(&seat, Conversation::new(vec![opens_turn_at(1)], 0, 0));
+        state.conversations.insert(&other, Conversation::new(vec![opens_turn_at(2)], 0, 0));
+        assert!(
+            state.conversations.get(&seat).is_none(),
+            "precondition: the budget evicted the seat",
+        );
+        // A store entry from before the rebuild, and the replayed tail's own
+        // dispatch: both must come out of the replay alone.
+        state.conversations.dispatch_append(
+            &seat,
+            "dispatch-before-the-gap",
+            &a_parented_frame("dispatch-before-the-gap", "pre-1"),
+        );
+        assert!(
+            state.conversations.dispatch_snapshot(&seat, "dispatch-before-the-gap").is_some(),
+            "precondition: a pre-gap dispatch was stored",
+        );
+        super::catch_up(&state, &seat, 1, None)
+            .await
+            .expect("the fill rebuilds the copy from the ring");
+        let rebuilt = state.conversations.get(&seat).expect("the fill rebuilt the seat's copy");
+        {
+            let copy = rebuilt.lock();
+            assert!(
+                copy.messages()
+                    .iter()
+                    .all(|message| forge_primitives::messages::dispatch_parent(message).is_none()),
+                "the rebuilt copy holds no parented frame",
+            );
+            assert!(copy.messages().is_empty(), "only the parented frame was replayed");
+            assert_eq!(copy.watermark(), 1, "and covers the replayed frame's seq");
+        }
+        assert!(
+            state.conversations.dispatch_snapshot(&seat, "dispatch-before-the-gap").is_none(),
+            "the rebuild dropped the store the old copy was fed beside",
+        );
+        let stored = state
+            .conversations
+            .dispatch_snapshot(&seat, "toolu_dispatch")
+            .expect("the replayed parented frame landed in the dispatch store");
+        assert_eq!(stored.messages.len(), 1);
+        assert_eq!(
+            forge_primitives::messages::dispatch_parent(&stored.messages[0]),
+            Some("toolu_dispatch"),
+        );
+        assert_eq!(serde_json::to_value(&stored.messages[0]).expect("encodes")["uuid"], "d-1",);
+        assert!(
+            !stored.witnessed_start,
+            "a tail replay that starts past the dispatch's own call frame leaves coverage unknown",
+        );
+    }
+
+    /// **A cross-occupant fill keeps the dispatch frames it replayed.** The
+    /// fill clears the old occupant's store before replaying the new
+    /// occupant's ring frames into it; a clear after the replay (the old
+    /// `replace` did) would wipe the new run's own call frame and parented
+    /// rows, losing the brief and task facts until the sidecar answered.
+    #[tokio::test]
+    async fn a_cross_occupant_fill_keeps_the_dispatch_frames_it_replayed() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let domain = fleet.workspace().domain_session_for(&seat).expect("the seat is registered");
+        let old = forge_primitives::SessionId::new("0f3a5c6d-7e8f-4a9b-8c0d-1e2f3a4b5c6d");
+        let new = forge_primitives::SessionId::new("1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d");
+        domain.lock().session_id = Some(old.clone());
+        let state = a_budgeted_transport(&fleet, usize::MAX);
+        let mut old_copy =
+            crate::transport::conversation::Conversation::new(vec![opens_turn_at(0)], 0, 0);
+        old_copy.set_occupant(Some(old));
+        state.conversations.insert(&seat, old_copy);
+        state.conversations.dispatch_append(
+            &seat,
+            "toolu_old",
+            &a_parented_frame("toolu_old", "old-1"),
+        );
+        assert!(
+            state.conversations.dispatch_snapshot(&seat, "toolu_old").is_some(),
+            "precondition: the old occupant's store is held",
+        );
+
+        domain.lock().session_id = Some(new);
+        let call: Message = serde_json::from_value(serde_json::json!({
+            "type": "assistant",
+            "session_id": "s1",
+            "uuid": "new-call",
+            "message": {
+                "id": "m-new-call",
+                "role": "assistant",
+                "model": "claude-opus-5",
+                "content": [{
+                    "type": "tool_use",
+                    "id": "toolu_new",
+                    "name": "Agent",
+                    "input": {"prompt": "new run"},
+                }],
+            },
+        }))
+        .expect("the new occupant's call frame");
+        fleet.emit(a_chat(&seat, call));
+        fleet.emit(a_chat(&seat, a_parented_frame("toolu_new", "new-1")));
+        let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
+        assert_eq!(want, 2, "precondition: the two ring frames are numbered");
+
+        super::catch_up(&state, &seat, want, None)
+            .await
+            .expect("the cross-occupant fill rebuilds the copy from the ring");
+        assert!(
+            state.conversations.dispatch_snapshot(&seat, "toolu_old").is_none(),
+            "the fill cleared the previous occupant's dispatch store",
+        );
+        let stored = state
+            .conversations
+            .dispatch_snapshot(&seat, "toolu_new")
+            .expect("the new occupant's replayed dispatch survives the replacement");
+        assert!(stored.witnessed_start, "the replayed call frame witnesses its start");
+        assert_eq!(stored.own.len(), 1, "the replayed own call frame is in the new store");
+        assert_eq!(
+            serde_json::to_value(&*stored.own[0]).expect("encodes")["uuid"],
+            "new-call",
+            "the own call frame is the new occupant's Agent call",
+        );
+        assert_eq!(stored.messages.len(), 1, "the replayed parented row is in the new store");
+        assert_eq!(serde_json::to_value(&*stored.messages[0]).expect("encodes")["uuid"], "new-1",);
+    }
+
+    /// **A snapshot racing a fill rebuild sees no half-rebuilt store.** The
+    /// rebuild clears and replays the dispatch store frame by frame; while it
+    /// runs, `dispatch_snapshot` answers `None` so the read falls through to
+    /// the sidecar instead of serving whichever frames happened to land.
+    #[tokio::test]
+    async fn a_dispatch_snapshot_during_a_fill_rebuild_answers_none() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let other = SessionSlot::orchestrator("TestOrg", "other");
+        let weight = Conversation::new(vec![opens_turn_at(1)], 0, 0).bytes();
+        assert!(weight > 0, "precondition: the copy weighs something");
+        let call: Message = serde_json::from_value(serde_json::json!({
+            "type": "assistant",
+            "session_id": "s1",
+            "uuid": "rebuild-call",
+            "message": {
+                "id": "m-rebuild-call",
+                "role": "assistant",
+                "model": "claude-opus-5",
+                "content": [{
+                    "type": "tool_use",
+                    "id": "toolu_rebuild",
+                    "name": "Agent",
+                    "input": {"prompt": "rebuild"},
+                }],
+            },
+        }))
+        .expect("the call frame");
+        fleet.emit(a_chat(&seat, call));
+        fleet.emit(a_chat(&seat, a_parented_frame("toolu_rebuild", "d-1")));
+        assert_eq!(state_seq(&fleet, &seat), 3, "precondition: two frames were minted");
+
+        let state = {
+            use crate::transport::{Heartbeat, TransportState, WorkCache};
+            Arc::new(TransportState {
+                surface: fleet.surface(),
+                work: Arc::new(WorkCache::new()),
+                conversations: Arc::new(
+                    crate::transport::conversation::Conversations::with_budget(weight, None),
+                ),
+                live: std::sync::Mutex::new(crate::live::Live::new()),
+                conversation_reads: TransportState::reads_for(fleet.workspace()),
+                uploads: TransportState::no_uploads(),
+                settings: crate::transport::settings_channel(),
+                browser_host: None,
+                branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
+                heartbeat: Heartbeat::default(),
+            })
+        };
+        state.conversations.insert(&seat, Conversation::new(vec![opens_turn_at(1)], 0, 0));
+        state.conversations.insert(&other, Conversation::new(vec![opens_turn_at(2)], 0, 0));
+        assert!(state.conversations.get(&seat).is_none(), "precondition: the seat was evicted");
+        state.conversations.dispatch_append(
+            &seat,
+            "toolu_old",
+            &a_parented_frame("toolu_old", "old-1"),
+        );
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let (release, release_rx) = std::sync::mpsc::channel();
+        state.conversations.hold_the_rebuild(
+            &seat,
+            crate::transport::conversation::RebuildHold {
+                entered: Arc::clone(&entered),
+                release: release_rx,
+            },
+        );
+        let fill_state = Arc::clone(&state);
+        let fill_seat = seat.clone();
+        let mut fill =
+            tokio::spawn(async move { super::catch_up(&fill_state, &fill_seat, 2, None).await });
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::select! {
+                () = entered.notified() => {}
+                result = &mut fill => panic!("the fill ended before the rebuild hold: {result:?}"),
+            }
+        })
+        .await
+        .expect("the rebuild replayed its first frame");
+        assert!(
+            state.conversations.dispatch_snapshot(&seat, "toolu_rebuild").is_none(),
+            "a snapshot mid-rebuild falls through rather than serving the half-rebuilt store",
+        );
+        release.send(()).expect("release the rebuild");
+        fill.await.expect("the fill task joins").expect("the fill completes");
+
+        let stored = state
+            .conversations
+            .dispatch_snapshot(&seat, "toolu_rebuild")
+            .expect("the finished rebuild's store is visible again");
+        assert!(stored.witnessed_start, "the replayed call frame witnessed the start");
+        assert_eq!(stored.own.len(), 1, "and is the dispatch's own call frame");
+        assert_eq!(stored.messages.len(), 1, "the replayed parented frame landed after it");
+        assert!(
+            state.conversations.dispatch_snapshot(&seat, "toolu_old").is_none(),
+            "the pre-rebuild store was cleared",
         );
     }
 
@@ -13604,7 +14077,7 @@ mode = \"toggle\"
     }
 
     /// **A rebuilt copy records the turn-end spans it replays.** The fill's
-    /// rebuild path folds ring frames through `apply_frame_to`, so a turn end
+    /// rebuild path folds ring frames through `fold_rebuilt_frame`, so a turn end
     /// in the replayed window must record its span and move the next span's
     /// start exactly as the fold's apply does.
     #[tokio::test]

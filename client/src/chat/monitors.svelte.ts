@@ -15,11 +15,6 @@ class Monitors {
     this.#rows = [...(rows ?? [])];
   }
 
-  /** How many monitors the session holds. */
-  count(): number {
-    return this.#rows.length;
-  }
-
   anything(): boolean {
     return this.#rows.length > 0;
   }

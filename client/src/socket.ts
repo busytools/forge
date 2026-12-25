@@ -19,6 +19,7 @@ import {
   MORE_TURNS,
   RELEASED_BEFORE_ANSWER,
   isSnapshotPush,
+  sameSlot,
   seatOfSubject,
   skewOf,
   slotOf,
@@ -75,8 +76,11 @@ export interface Connection {
    * whoever is attached - a client that attaches later reads it from the
    * seat's `pending_asks`. The role decides only the browser and terminal
    * hand-offs, which raise only where a view can draw them. **The role
-   * belongs to the CONNECTION, not to the subject**, and a client that can
-   * answer states it once, usually on the first subscribe it makes.
+   * belongs to the CONNECTION, not to the subject**, and the server raises it
+   * once any subscribe declares it. This client keeps each subject's held
+   * declaration (the role only rises) and sends it on every subscribe; a
+   * reconnect replays the subjects still held, while session/live.ts
+   * re-attaches the shown seat.
    *
    * A page that cannot prompt - a probe, a headless observer - must not
    * declare the role: it would be handed a browser or terminal hand-off
@@ -216,6 +220,22 @@ export interface Connection {
    * apart, and asking twice at once is ordinary rather than a mistake.
    */
   more(conversation: SessionSlot, before?: string | null, turns?: number): boolean;
+  /**
+   * Ask for one dispatch's own transcript, newest page or the page above a
+   * cursor, answering whether the ask went.
+   *
+   * `false` means the socket was not open and no page is coming. The answer is
+   * a `dispatch_page` message read off `onMessage`, naming the conversation
+   * and dispatch back so several open rows route their own pages.
+   */
+  dispatchPage(conversation: SessionSlot, dispatch: string, before: string | null): boolean;
+  /**
+   * Start or stop tailing one dispatch's new frames on this connection.
+   *
+   * A state assertion, not a request: set semantics on the server, and
+   * nothing answers it. `false` means the socket was not open.
+   */
+  watchDispatch(conversation: SessionSlot, dispatch: string, watch: boolean): boolean;
   /**
    * Ask for one commit's own diff, for a review page's commit scopes.
    *
@@ -423,11 +443,19 @@ export const ANSWERS_THROUGH_A_REPLY: ReadonlySet<string> = new Set([
   'upsert_review_thread',
   'delete_review_thread',
   'submit_review',
-  // A biometric release's blob rides the reply, which the web gate fetches
-  // before it unwraps. The rotation's update-only rewrite answers
-  // `true`/`false`, which decides whether the vault locks.
+  // The vault's enrolment material rides the reply; so does a biometric
+  // release's blob, which the web gate fetches before it wraps or unwraps,
+  // and the enrol write's own `true`/`false`, which a rotation rewrite reads.
   'biometric_release',
+  'biometric_enrol',
+  // The rotation's update-only rewrite, whose `true`/`false` decides whether
+  // the vault locks.
   'biometric_rewrite',
+  'vault_enrolment_material',
+  // The client's direct unlock: the answer is the success signal its caller
+  // needs, and a refusal is its own ending to draw. The vault page's unlock
+  // form sends it.
+  'vault_unlock',
   // The three share-upload commands: the transport answers them from its
   // own inbox registry, and the reply carries the upload id, the offsets or
   // the written paths.
@@ -447,6 +475,14 @@ export const ANSWERS_THROUGH_A_REPLY: ReadonlySet<string> = new Set([
 export const REPLY_BOUND_MS = 10_000;
 
 /**
+ * The bound on the client's vault unlock. **It must equal the Rust
+ * `forge_tools::vault::UNLOCK_BOUND`**: three vault requests - prelogin,
+ * login and sync - at the client's five-minute request bound. A shorter
+ * bound would report a failure the session then contradicts.
+ */
+export const VAULT_UNLOCK_BOUND_MS = 900_000;
+
+/**
  * The bound on a browser attach, which is longer than a command's.
  *
  * **A cold profile starts a host and a driver before it can answer**, and a
@@ -458,6 +494,11 @@ const ATTACH_BOUND_MS = 30_000;
 /** The bound this command gets, or `null` for a despawn. */
 export function replyBoundFor(variant: string, bound: number): number | null {
   if (variant === 'despawn_thread') return null;
+  // **The vault unlock is network work** - prelogin, login and sync against
+  // the user's Vaultwarden - so the command bound would report a failure
+  // while the session unlocked anyway. The server task carries the same
+  // bound, so neither half gives up on the other.
+  if (variant === 'vault_unlock') return VAULT_UNLOCK_BOUND_MS;
   return bound;
 }
 
@@ -543,11 +584,6 @@ function variantOf(command: Command): string {
 /** One range ask's identity: the seat, epoch and both bounds it names. */
 function rangeKey(slot: SessionSlot, epoch: string | null, from: number, to: number): string {
   return JSON.stringify([slot.org, slot.project, slot.label, epoch, from, to]);
-}
-
-/** Whether two slots name the same seat. */
-function sameSeat(a: SessionSlot, b: SessionSlot): boolean {
-  return a.org === b.org && a.project === b.project && a.label === b.label;
 }
 
 /** The kind tag a browser frame carries, which is the wire's own. */
@@ -840,8 +876,6 @@ export { report } from './report';
 
 export function connect(
   url: string,
-  /** Ignored: the subscription promise needs no read timer. Kept until callers stop passing it. */
-  _boundMs?: number,
   replyBoundMs: number = REPLY_BOUND_MS,
 ): Connection & BrowserWire & TerminalWire {
   const stores = new Stores();
@@ -1120,10 +1154,8 @@ export function connect(
     if (!isOpen()) throw new Error('the socket is not open');
     socket?.send(JSON.stringify(message));
     // **The write's own mark (#2513).** Taken after the send, so the gap a
-    // switch pays is measured to the frame leaving this side. A held
-    // subscription is not the browser role's declare - this client has no
-    // such role - so the flag is false.
-    if (message.kind === 'subscribe') noteSubscribe(message.what, false);
+    // switch pays is measured to the frame leaving this side.
+    if (message.kind === 'subscribe') noteSubscribe(message.what);
   }
 
   function failPending(why: string): void {
@@ -1282,7 +1314,7 @@ export function connect(
     const ask = typeof message.ask === 'number' && message.ask > 0 ? message.ask : null;
     const seat = message.seat ?? null;
     for (const [key, entry] of [...rangeAsks]) {
-      if (ask !== null ? entry.ask === ask : seat === null || sameSeat(entry.slot, seat)) {
+      if (ask !== null ? entry.ask === ask : seat === null || sameSlot(entry.slot, seat)) {
         rangeAsks.delete(key);
       }
     }
@@ -1432,8 +1464,11 @@ export function connect(
         return;
       // `page` is the conversation's and `settled_turns` its turn-end delta;
       // `commit_diff` the review canvas': a surface that draws one reads it
-      // from `onMessage`.
+      // from `onMessage`. `dispatch_page` and `dispatch_frame` are the
+      // dispatch store's, the same way.
       case 'page':
+      case 'dispatch_page':
+      case 'dispatch_frame':
       case 'settled_turns':
       case 'commit_diff':
       case 'file_content':
@@ -1755,14 +1790,7 @@ export function connect(
           // wire frame here**: this transport has no stored record to hand
           // over (#aa9ff6bf). This branch runs only for a kind-'snapshot'
           // message, and says so (#193d9eac).
-          noteSnapshot(
-            message.subject,
-            raw.length,
-            performance.now() - at,
-            'wire',
-            'snapshot',
-            hasPush,
-          );
+          noteSnapshot(message.subject, raw.length, performance.now() - at, hasPush);
         }
       } catch (why) {
         report('the server sent a frame this client could not read', why);
@@ -2221,6 +2249,18 @@ export function connect(
       if (!isOpen()) return false;
       sendNow({ kind: 'more', conversation, before, turns });
       return true;
+    },
+    dispatchPage(conversation, dispatch, before) {
+      return sendClient({
+        kind: 'dispatch',
+        conversation,
+        dispatch,
+        before,
+        turns: MORE_TURNS,
+      });
+    },
+    watchDispatch(conversation, dispatch, watch) {
+      return sendClient({ kind: 'watch_dispatch', conversation, dispatch, watch });
     },
     commitDiff(session, sha) {
       if (!isOpen()) return false;

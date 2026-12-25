@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { cssRules } from '../testing/css';
 import { fenceLanguage, renderCode } from './code';
 import { doorTakesFocus, renderInlineProse, renderProse, renderReport } from './prose';
 import { SHEET } from './testing/book';
@@ -22,47 +23,13 @@ interface SheetRule {
   guards: string[];
 }
 
-/**
- * Every style rule of `sheet`, each with the `@`-rule preludes around it.
- *
- * **The guard is the question**, and a regex over the raw text cannot answer
- * it: whether a rule sits inside a container query is a fact about nesting,
- * not about the rule's own text. The scan tracks the block stack, so a rule
- * carries the at-rules it is written inside and the test can refuse an
- * unguarded copy.
- */
+/** Every style rule of `sheet`: the shared parser records the enclosing at-rules as preludes. */
 function rulesOf(sheet: string): SheetRule[] {
-  const rules: SheetRule[] = [];
-  type Open = { kind: 'at'; text: string } | { kind: 'rule'; rule: SheetRule };
-  const stack: Open[] = [];
-  let text = '';
-  for (const char of sheet) {
-    const current = stack[stack.length - 1];
-    if (current?.kind === 'rule') {
-      if (char === '}') {
-        current.rule.body = text;
-        stack.pop();
-        text = '';
-      } else text += char;
-      continue;
-    }
-    if (char === '{') {
-      const selector = text.trim();
-      text = '';
-      if (selector.startsWith('@')) {
-        stack.push({ kind: 'at', text: selector.replace(/\s+/g, ' ') });
-      } else {
-        const guards = stack.flatMap((entry) => (entry.kind === 'at' ? [entry.text] : []));
-        const rule: SheetRule = { selector, body: '', guards };
-        rules.push(rule);
-        stack.push({ kind: 'rule', rule });
-      }
-    } else if (char === '}') {
-      if (current?.kind === 'at') stack.pop();
-      text = '';
-    } else text += char;
-  }
-  return rules;
+  return cssRules(sheet).map((rule) => ({
+    selector: rule.selector,
+    body: rule.body,
+    guards: rule.preludes,
+  }));
 }
 
 describe('the markdown a message carries, as the sheet draws it', () => {
@@ -163,7 +130,7 @@ describe('the markdown a message carries, as the sheet draws it', () => {
    * takeover's fixed rect.
    */
   it('declares the container on the guarded surfaces and not on the chat pane', () => {
-    const rules = rulesOf(SHEET.replace(/\/\*[\s\S]*?\*\//g, ''));
+    const rules = rulesOf(SHEET);
     const isContainer = (fragment: string): boolean =>
       rules.some(
         (rule) =>
@@ -181,7 +148,7 @@ describe('the markdown a message carries, as the sheet draws it', () => {
   });
 
   it('stacks a table only inside a container-width guard, and keeps a header-only one', () => {
-    const rules = rulesOf(SHEET.replace(/\/\*[\s\S]*?\*\//g, ''));
+    const rules = rulesOf(SHEET);
     // **Any table part set to a block**, not just the selector this change
     // wrote: a bare `table { display: block }` outside the guard would stack
     // a table at every width and pass a filter keyed on this branch's own

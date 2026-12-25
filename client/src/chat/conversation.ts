@@ -25,11 +25,18 @@ import { writable, type Readable } from 'svelte/store';
 
 import { abandonAsks, dropAsks, forgetAsks, forgetAsk, noteAsk, retireFor } from '../ask-ledger';
 import { JOURNAL_CAP, pushCapped, takeJournal, type EvictedCarry } from '../eviction-journal';
-import { MORE_TURNS, RELEASED_BEFORE_ANSWER, seatOfSubject, slotOf, subjectKey } from '../protocol';
+import {
+  MORE_TURNS,
+  RELEASED_BEFORE_ANSWER,
+  sameSlot,
+  seatOfSubject,
+  slotOf,
+  subjectKey,
+} from '../protocol';
 import type { ServerMessage, SessionUpdate } from '../protocol';
 import { cannotPaint } from '../paint';
 import { report } from '../report';
-import { inFlightOf, RECORD_BACKED } from '../session/apply';
+import { inFlightOf, isSystem, opensATurn, RECORD_BACKED, variantOf } from '../session/apply';
 import type { Connection } from '../socket';
 import type { SessionSlot } from '../wire/types';
 import { places } from './conversations';
@@ -108,7 +115,8 @@ export interface Turn {
    */
   held?: boolean;
   /**
-   * The `more` cursor that fetched the page this turn arrived on.
+   * The `more` cursor the page this turn arrived on answered with - the ask
+   * for the page above it.
    *
    * **What makes a trimmed history reachable again**: the held window drops its
    * oldest turns as the reader returns to the latest, and the first turn left
@@ -1359,28 +1367,6 @@ function liveHookId(message: unknown): string | null {
 }
 
 /**
- * Whether a frame opens a turn of its own rather than joining the live one:
- * what a person said.
- *
- * **A user row is the ordinary opener**, matching the transcript fold
- * (`TurnScan::opens` answers false for every Assistant frame): an assistant
- * frame above a settled turn joins it, and a user frame above a running one
- * joins it too. `last === undefined` is the one arm beside it - a seat with no
- * turn at all opens one at the first frame that draws, pre-existing and
- * pinned by its own test. **And a frame the fold draws nothing out of is not
- * a row at all**, whichever branch it takes - a call's own result arrives in
- * a user frame and draws nothing on its own, which is what holds a call and
- * the frames that update it in one turn.
- *
- * The exception is {@link completesTask}: a background completion is a turn
- * the CLI ran, and its live carrier is a system frame rather than a user row.
- */
-function opensATurn(message: unknown): boolean {
-  const type = (message as { type?: unknown } | null)?.type;
-  return type === 'user';
-}
-
-/**
  * Whether a frame is the live carrier of a background completion.
  *
  * **One event, two carriers.** The CLI persists a completion as a user row
@@ -1459,11 +1445,6 @@ function isInterruptMarker(message: unknown): boolean {
     const held = block as { type?: unknown; text?: unknown } | null;
     return held?.type === 'text' && typeof held.text === 'string' && isInterruptText(held.text);
   });
-}
-
-/** Whether a frame is a `system` frame, which is a report about a turn rather than part of one. */
-function isSystem(message: unknown): boolean {
-  return (message as { type?: unknown } | null)?.type === 'system';
 }
 
 /** Every content block of a frame, when it carries any. */
@@ -1666,13 +1647,6 @@ function carriable(message: unknown): boolean {
   return !isForgeNotice(message) && !isForgeMinted(message);
 }
 
-/** The update's variant name, for the ones the chat acts on. */
-function variantOf(update: SessionUpdate): string | null {
-  if (typeof update === 'string') return update;
-  const [name] = Object.keys(update);
-  return name ?? null;
-}
-
 /**
  * Record-backed variants Chat still folds below the answered record's coverage.
  *
@@ -1816,9 +1790,11 @@ export class Chat {
   private readonly connection: Connection;
   private readonly slot: SessionSlot;
   /**
-   * Whether this conversation starts on a seat the held set evicted, so it
-   * owes exactly one newest-page read after seeding to catch up what arrived
-   * while nothing folded the seat's frames.
+   * Whether this conversation owes exactly one newest-page read after seeding
+   * to catch up what arrived while nothing folded the seat's frames: it starts
+   * on a seat the held set evicted, or it seeds from a seat store whose
+   * compacted tail is not replayed (a seat first opened after a non-Chat page
+   * compacted its store).
    *
    * Cleared once that read commits, or when a path hands the debt on to
    * `deferredAsk` or `missed`, so no later landing asks a second time.
@@ -2370,6 +2346,19 @@ export class Chat {
    */
   private pageCut: string | null = null;
   /**
+   * The cursor a trim just dropped a page for, or `null`.
+   *
+   * **The one cursor an automatic fill would re-ask.** When a trim drops rows
+   * under the kept top, the kept top's `before` names the page the trim just
+   * dropped; the zero-row and fitting-room fills would ask it straight back,
+   * land that page, trim it again and spin. The automatic fill stops while the
+   * held cursor still equals this one (see [`automaticOlder`]); a landing whose
+   * new held cursor differs, `showing()`, the reconnect's open branch,
+   * `replaced()` and `refresh()` clear it because each proves the window moved
+   * on. A standing `pageCut` stops the automatic fill on its own.
+   */
+  private trimmedCursor: string | null = null;
+  /**
    * The newest page's own handle, kept from the landing that placed it.
    *
    * **The floor row's `before` is not the floor's cursor.** A newest page
@@ -2744,16 +2733,35 @@ export class Chat {
       this.askedBySeed();
       return;
     }
+    // **A compacted tail is complete for its two readers and is not a frame
+    // sequence for the chat.** `compact()` keeps only the newest chat edge
+    // that moves the in-flight state and the newest voice state, and resets
+    // `dropped` to 0 because `runningAt` and the voice control fold those two
+    // frames - but replaying the one chat frame left attaches a later turn's
+    // result to the seed's last turn (the handoff brief): a full tail carries
+    // the frames that open its later turns, so its result frame closes its own
+    // turn, while the compacted edge has no opening frame and can only attach
+    // to the brief. `takePage` then matches the brief to the page row carrying
+    // that frame and draws it last, merged. So a compacted tail is not
+    // replayed, and this seed owes the newest-page read instead - setting
+    // `evictedReturn` is what makes `takePage`'s closing `evictedReturnRead`
+    // send that read, and a hidden seed defers it to `showing()`. The read is
+    // owed on every fresh Chat seeded from a compacted store, not only an
+    // evicted return: a non-Chat page (Board, Review, Files, Document, Share,
+    // Terminal) can open a seat's store and compact it on leaving before the
+    // seat's first Chat mounts.
+    const compacted = store.compacted();
+    if (compacted) this.evictedReturn = true;
     // The store's record is the seat's own answer, so its page may steer the
     // walk even with no ask in flight (see takePage's `asked`).
     this.takePage(rows, cursor, 'newest', true, 'seed', named);
-    // **A tail the store dropped the head of is not replayed**, the rule
-    // `runningAt` reads too: the frames left are not the whole story, and only
-    // a page is. The frames the page already carries are dropped by the same
-    // identity every other replay is.
-    if (store.dropped() === 0) {
+    // **A full tail replays; a tail the store dropped the head of does not**,
+    // the rule `runningAt` reads too: the frames left are not the whole story,
+    // and only a page is. The frames the page already carries are dropped by
+    // the same identity every other replay is.
+    if (store.dropped() === 0 && !compacted) {
       for (const update of store.updates()) {
-        if (variantOf(update) !== 'chat_appended') continue;
+        if (variantOf(update)[0] !== 'chat_appended') continue;
         // **Not the reader's own send**: these were written before this column
         // existed, so they must not carry the reader to the foot.
         this.takeUpdate(update, true);
@@ -3010,6 +3018,9 @@ export class Chat {
         // already idle has nothing to forget.
         if (held) this.forgot();
       } else {
+        // The reconnect is a new read of the seat: the trim guard goes with
+        // the window the dead socket left behind.
+        this.trimmedCursor = null;
         // **The reconnect reseeds through a page ask** (#2420): the subscribe's
         // snapshot cannot be the answer to an older ask that may be in flight
         // when it lands, so the newest page is asked for as it was before this
@@ -3169,6 +3180,23 @@ export class Chat {
   }
 
   /**
+   * Ask for the turns above from the automatic fill, answering whether it
+   * asked.
+   *
+   * **The fill stops where the trim just cut.** A standing `pageCut` is the
+   * newest page re-fetched whole by the reader's own pull, not by a fill that
+   * would pay the cut and arm another one; and a cursor a trim just dropped
+   * would land the same page back over the window to be dropped again. A
+   * reader's pull still calls [`older`], which pays a cut and walks the
+   * trimmed cursor; only the automatic fill is gated here.
+   */
+  automaticOlder(turns: number = MORE_TURNS): boolean {
+    if (this.pageCut !== null) return false;
+    if (this.trimmedCursor !== null && this.held.cursor === this.trimmedCursor) return false;
+    return this.older(turns);
+  }
+
+  /**
    * Ask again for a cut page whose re-fetch came back empty, answering
    * whether the ask went.
    *
@@ -3195,7 +3223,9 @@ export class Chat {
    */
   refresh(): boolean {
     if (!this.held.loaded) return false;
-    return this.ask(null);
+    if (!this.ask(null)) return false;
+    this.trimmedCursor = null;
+    return true;
   }
 
   /**
@@ -3328,6 +3358,7 @@ export class Chat {
    * for that snapshot instead (`snapshotExpected`).
    */
   showing(): void {
+    this.trimmedCursor = null;
     if (this.shown) return;
     this.shown = true;
     const owed = this.deferredAsk;
@@ -3642,6 +3673,10 @@ export class Chat {
         top !== undefined && top.key === this.pageFloor && this.pageCursor !== null
           ? this.pageCursor
           : (top?.before ?? held.cursor);
+      // **The cursor an automatic fill must not ask straight back.** The trim
+      // just dropped the page it names; the fill stays stopped while the held
+      // cursor still equals it (see `automaticOlder`).
+      if (dropped) this.trimmedCursor = cursor;
       // **The trim is written as it happens.** A window that keeps cutting
       // while a walk keeps feeding it is the 2026-12-06 storm, and without
       // this line the client half of it is only inferable from the server's
@@ -4244,7 +4279,7 @@ export class Chat {
         const seq = ours && typeof message.seq === 'number' ? message.seq : null;
         const span = typeof message.span === 'number' && message.span > 0 ? message.span : 1;
         if (seq !== null) {
-          const variant = variantOf(message.update);
+          const [variant] = variantOf(message.update);
           if (variant === 'connected' || variant === 'session_replaced') {
             // **A numbered seal restarts the seat's count at 1.** Its own
             // number closes the old run and is not folded into the new one.
@@ -4312,7 +4347,7 @@ export class Chat {
           // for the seat store, but Chat draws it into client-only state no
           // snapshot page restores.
           if (frameSeq !== null && this.recordSeq !== null && frameSeq <= this.recordSeq) {
-            const variant = variantOf(frame.update);
+            const [variant] = variantOf(frame.update);
             if (variant === null || (RECORD_BACKED.has(variant) && !CHAT_FROM_FRAME.has(variant))) {
               this.noteFoldedFrame(frameSeq, frameSeq + frameSpan - 1);
               continue;
@@ -4989,16 +5024,16 @@ export class Chat {
         }
       }
       // **Every row this page carried names the page above it, and the landing
-      // it came from.** `before` is what re-fetches a trimmed stretch - for a
-      // page the walk asked for it is the ask's own cursor, which returns that
-      // page again, and for the newest page it is the page's handle, which
-      // names the place above it - and `page` makes the block a run a trim can
+      // it came from.** `before` is the landing page's own response cursor -
+      // the ask that returns the page above this one - for both directions, so
+      // a trimmed stretch re-fetches from its first kept row without repeating
+      // the page that row came from. `page` makes the block a run a trim can
       // drop whole (#2532 review). A turn already stamped keeps the first page
       // that fetched it: asking for the page that held it re-reads a turn or
       // two already held, which the merge reconciles by key, and never skips
       // the stretch between. The block is re-labelled as this landing's because
       // the rows are placed as one contiguous run.
-      const above = direction === 'older' ? askedBefore : cursor;
+      const above = cursor;
       const block = (this.landing += 1);
       for (let at = 0; at < drawn.length; at += 1) {
         const row = drawn[at];
@@ -5335,7 +5370,7 @@ export class Chat {
         direction === 'newest' &&
         pageRows.length === 0 &&
         (held.cursor !== null || held.turns.length === 0);
-      return this.answered({
+      const landed = this.answered({
         ...healed,
         loaded: true,
         turns,
@@ -5408,6 +5443,14 @@ export class Chat {
         newestAskInFlight:
           this.inFlight !== null && (this.inFlight === 'newest' || held.refused !== null),
       });
+      // **A landing that moves the window on retires the trim guard.** While
+      // the held cursor still names the page the trim dropped, the automatic
+      // fill stays stopped (see `automaticOlder`); any other cursor is a
+      // different window.
+      if (this.trimmedCursor !== null && landed.cursor !== this.trimmedCursor) {
+        this.trimmedCursor = null;
+      }
+      return landed;
     });
     // The below-floor read is the evicted return's catch-up read: once it
     // lands while the window was floor-waiting, the newest-page debt is spent.
@@ -6086,6 +6129,7 @@ export class Chat {
     this.pageFloor = null;
     this.pageCursor = null;
     this.pageCut = null;
+    this.trimmedCursor = null;
     this.seedFloor = null;
     // **A swap opens a new chat.** The successor's transcript is its own, so
     // nothing the previous occupant drew is carried across. The settlement and
@@ -6103,14 +6147,6 @@ export class Chat {
     // the column's count: it bumps `dropped` to reset the whole debt and
     // advances `settledAsks` once when a column ask was still held.
     if (held) this.forgot();
-    // **And the empty-page beat goes with it.** The backoff belonged to the
-    // walk over the occupant that left, and the new one decides its own pacing
-    // from its own first page. Defensive rather than load-bearing today: every
-    // landing re-stamps `emptyAt`, and `older()` cannot run before one,
-    // because the swap leaves `loaded` false - so no test can tell this line
-    // from its absence, and it stays for the path that would.
-    this.emptyAt = 0;
-    this.emptyBeats = 0;
     // **A swap asks no page of its own.** A numbered `session_replaced`
     // arrives on the subscription the client already holds and the server
     // pushes the new occupant's full record on it; that record's conversation
@@ -6157,7 +6193,7 @@ export class Chat {
     // it draws here.
     const at = slotOf(update);
     if (at !== null && !sameSlot(at, this.slot)) return;
-    const variant = variantOf(update);
+    const [variant] = variantOf(update);
     if (variant === 'prompt_queued') {
       const uuid = textIn(update, 'prompt_queued', 'uuid');
       const words = textIn(update, 'prompt_queued', 'text');
@@ -7245,10 +7281,4 @@ function pageTurns(rows: unknown): PageTurn[] {
     out.push({ key: typeof key === 'string' ? key : null, messages });
   }
   return out;
-}
-
-/** Whether an update or a page belongs to one seat. */
-function sameSlot(one: SessionSlot | null, other: SessionSlot): boolean {
-  if (one === null) return false;
-  return one.org === other.org && one.project === other.project && one.label === other.label;
 }

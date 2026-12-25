@@ -54,7 +54,7 @@
      *  page that keeps a landing arm may name its own take-abandon beside the
      *  shared voice, so a box a child mounts over the voice still drops the
      *  arm before it cancels. */
-    voice: Voice & { onabandon?: () => void };
+    voice: Voice;
     onsend: (text: string) => void;
     oncancel: () => void;
     /** Abandon the take from the card's own way out, dropping the page's
@@ -80,9 +80,9 @@
   /** **The card's way out abandons the take, and a page's landing arm goes
    *  with it**: a cancelled take never lands, so an arm left standing would
    *  ride whatever notice arrives next. A page names its own abandon on the
-   *  prop, or on the voice it hands boxes a child mounts. */
+   *  prop, or on the voice it hands boxes a child mounts (`voice.abandon`). */
   function abandon(): void {
-    const handed = onabandon ?? voice.onabandon;
+    const handed = onabandon ?? voice.abandon;
     if (handed !== undefined) handed();
     else voice.dictate.act('cancel');
   }
@@ -120,7 +120,6 @@
         phase={box.phase}
         silent={box.silent}
         oncancel={abandon}
-        spread
       />
     {:else}
       <Field

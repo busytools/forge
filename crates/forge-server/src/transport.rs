@@ -641,19 +641,63 @@ pub mod wire;
 /// `dictate_deactivate`, `dictate_uninstall`, `dictate_bench`,
 /// `dictate_bench_stop`, `dictate_bench_delete`, `voice_bench_start`,
 /// `voice_bench_stop`, `dictate_read_aloud_start`,
-/// `dictate_read_aloud_stop`, `dictate_read_aloud_delete`) and the
-/// runtime-pick record are gone, and `in_use[].from` carries the config key
+/// `dictate_read_aloud_stop`, `dictate_read_aloud_delete`) are gone, and
+/// `in_use[].from` carries the config key
 /// (`[dictate]`/`[tts]`) and the model variant the key names, or the
-/// compiled default (the compiled pin) - the runtime-pick value (`installed`
-/// with its `variant`) is gone alongside `at`. A v63 client reading the v64
-/// record draws the removed fields as absent, and its lifecycle frames are
-/// refused as unknown commands.
+/// compiled default (the compiled pin) - the runtime-pick value
+/// (`from: "installed"` with its `variant`) is gone alongside `at`. A v63
+/// client reading the v64 record fails on the removed required `installed`
+/// field, the installed-model list: its `modelsFrom`
+/// (`client/src/wire/models.ts`) defaults every removed top-level field
+/// except `installed`, so the v1.2.40 client's `benchTargets` and
+/// `roleModels` (`client/src/models/view.ts`) throw a `TypeError` on the
+/// absent list (V8 words it `installed is not iterable`) when the Models
+/// page or the dictation panel reads the record. Its lifecycle command
+/// frames are refused as `dispatch` errors, whose refusal names the
+/// restart. A new client defaults every field its `modelsFrom` reader takes -
+/// the v64 reader reads only `enabled`, `models_dir`, `speaking` and
+/// `in_use`, and ignores the removed fields - so a server at a skew in
+/// either direction never makes it throw; the shipped v1.2.40 client cannot
+/// be changed retroactively.
 /// `baselines/socket/64/` is the record a v64 server emits.
+///
+/// **v65 routes subagent frames to a dispatch store and serves them on
+/// demand.** A chat page, snapshot, settled delta and seat update stream now
+/// carry main-thread frames only: a `ChatAppended` whose frame names a
+/// dispatch parent crosses a seat subscriber as the numbered
+/// `dispatch_elided` placeholder (same seq and span, no content), while the
+/// ring, the seat copy's watermark and a rebuilt copy's cover advance past
+/// it. The real frame feeds a per-seat, per-dispatch store charged in the
+/// conversation budget and evicted with the seat copy; an expanded agent row
+/// reads it with the new `dispatch {conversation, dispatch, before, turns}`
+/// message, answered by `dispatch_page {conversation, dispatch, messages,
+/// cursor, state}` (state `frames`, `empty` or `unavailable`) and pages
+/// older frames through a `u:<uuid>` cursor, falling back to the dispatch's
+/// sidecar on a cold seat. `watch_dispatch {conversation, dispatch, watch}`
+/// starts or stops a connection's live watch (set semantics, at most 32),
+/// and a watched dispatch's new frames - its parented frames and its own
+/// task lifecycle frames - arrive as
+/// `dispatch_frame {conversation, dispatch, msg}`. A cold chat read (the
+/// cold-seat seed) carries the session's own rows only. A resume folds the
+/// sidecars so the agent cards seed, and the workspace strips the parented
+/// frames from the history it hands on, so the `Connected` history and the
+/// chat copy stay main-only. `baselines/socket/65/` is the record a v65
+/// server emits.
+///
+/// **v65 restores the vault biometric enrolment and revoke commands.** The
+/// app-level `biometric_enrol`, `biometric_revoke`, `vault_enrolment_material`
+/// and `vault_unlock` commands are back, and the home read carries `biometric`
+/// (the enrolment list) and `vault` (the shared session's lock state and idle
+/// bound) again. A v64 server refuses the four commands as unknown, and a v64
+/// client reading the v65 snapshot draws neither field. The two updates
+/// `biometric_enrolments_changed` and `vault_lock_changed` move those home
+/// fields again, so a home subscriber is sent the patch when either moves.
+/// `baselines/socket/65/` is the record a v65 server emits.
 ///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 64;
+pub const PROTOCOL_VERSION: u32 = 65;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long

@@ -51,11 +51,10 @@
  * vocabulary does not list draws in whatever tone it likes until someone adds
  * it to `TONES` - the drawing's `.file .st.a` is the tree's example.
  */
-import { readFileSync } from 'node:fs';
-
 import { describe, expect, it } from 'vitest';
 
-import { repoPath } from './repo';
+import { cssRules } from './testing/css';
+import { AT_RULE_BLOCK, SHEET, drawingSheet } from './testing/sheet';
 
 /**
  * The state classes the sheet writes, and the tone each one MEANS.
@@ -130,55 +129,13 @@ function selectorParts(selector: string): string[] {
   return parts.map((part) => part.trim());
 }
 
-/**
- * Every `selector { declarations }` block in a sheet.
- *
- * Neither side of the pattern can cross a brace, so a rule nested inside an
- * at-rule is read and the at-rule's own header is not - which is the half the
- * census below counts.
- */
-const RULE = /([^{}]+)\{([^{}]*)\}/g;
-
-/** The at-rules whose body holds other blocks, so their `{` opens no rule. */
-const AT_RULE_BLOCK = /@(media|keyframes|supports|container|layer|scope)\b[^{;]*\{/g;
-
 function rules(sheet: string): { selector: string; body: string }[] {
-  return [...sheet.matchAll(RULE)].map(([, selector = '', body = '']) => ({
-    selector: selector.trim().replace(/\s+/g, ' '),
-    body,
-  }));
+  return cssRules(sheet).map((rule) => ({ selector: rule.selector, body: rule.body }));
 }
 
-/** A sheet as these checks read it. */
-function sheetText(raw: string): string {
-  // A brace inside a comment is not a block, and a comment sitting above a
-  // rule would otherwise be glued onto the selector the rule parse reads.
-  return raw.replace(/\/\*[\s\S]*?\*\//g, '');
-}
-
-/** The sheet the app ships. */
-const SHEET = sheetText(readFileSync(new URL('./assets/web.css', import.meta.url), 'utf8'));
-
-const PAGE = readFileSync(repoPath('docs/book/src/ui/client/web-session.html'), 'utf8');
-
-/** The board drawing carries state classes too (the board's own marks). */
-const BOARD_PAGE = readFileSync(repoPath('docs/book/src/ui/client/web-board.html'), 'utf8');
-
-/** The document drawing copies the prose rules for its note and draft rows. */
-const DOCUMENT_PAGE = readFileSync(repoPath('docs/book/src/ui/client/web-document.html'), 'utf8');
-
-/**
- * Every `<style>` block in a drawing, joined rather than the first taken: a
- * second block is where a rule escapes a read that asked for one.
- */
-const sheetOf = (page: string): string =>
-  sheetText(
-    [...page.matchAll(/<style>([\s\S]*?)<\/style>/g)].map(([, css = '']) => css).join('\n'),
-  );
-
-const BOOK = sheetOf(PAGE);
-const BOARD_BOOK = sheetOf(BOARD_PAGE);
-const DOC_BOOK = sheetOf(DOCUMENT_PAGE);
+const BOOK = drawingSheet('web-session.html');
+const BOARD_BOOK = drawingSheet('web-board.html');
+const DOC_BOOK = drawingSheet('web-document.html');
 
 const SHEETS: [string, string][] = [
   ['assets/web.css', SHEET],

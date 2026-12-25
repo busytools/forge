@@ -4,7 +4,10 @@
  * (a choice, Escape, and the hardware Back that pops its history entry).
  */
 
+import { readFileSync } from 'node:fs';
+
 import { flushSync, mount, unmount } from 'svelte';
+import { compile } from 'svelte/compiler';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { violationsOf } from '../testing/axe';
@@ -57,6 +60,11 @@ function trigger(): HTMLButtonElement {
   return button;
 }
 
+/** The trigger's authored classes, without Svelte's scoping hash. */
+function classesOf(element: Element): string[] {
+  return [...element.classList].filter((name) => !name.startsWith('svelte-'));
+}
+
 function sheet(): HTMLElement | null {
   return document.querySelector<HTMLElement>('.sheet');
 }
@@ -104,6 +112,11 @@ describe('the picker', () => {
   it('draws the current choice on its trigger, and names it too', () => {
     mountPicker();
     expect(trigger().textContent).toContain('busymail \u{b7} growth');
+    expect(classesOf(trigger()), 'a field trigger carries the base class alone').toEqual(['pick']);
+    expect(
+      document.querySelector('.picker .lab')?.textContent?.trim(),
+      'the field trigger draws its label beside it',
+    ).toBe('to');
     expect(
       trigger().getAttribute('aria-label'),
       'the name carries the field and the seat, not the field alone',
@@ -120,6 +133,11 @@ describe('the picker', () => {
     expect(dialog, 'the sheet opened').not.toBeNull();
     expect(dialog?.getAttribute('aria-modal')).toBe('true');
     expect(dialog?.textContent).toContain('choose a seat');
+    const overlay = dialog?.parentElement;
+    expect(overlay?.classList.contains('overlay'), 'the sheet sits in the overlay wrapper').toBe(
+      true,
+    );
+    expect(overlay?.parentElement, 'the overlay renders under document.body').toBe(document.body);
 
     const marked = dialog?.querySelector('.pickopt[aria-current="true"]');
     expect(marked?.textContent, 'the current seat is the marked row').toContain(
@@ -181,6 +199,8 @@ describe('the picker', () => {
   /** The cancel row is the sheet's own door, beside Escape and the veil. */
   it('closes from the cancel row, and hands the keyboard back', async () => {
     mountPicker();
+    const host = document.querySelector('main');
+    const before = host?.childNodes.length ?? -1;
     press(trigger());
 
     const cancel = document.querySelector<HTMLButtonElement>('.cancel');
@@ -189,6 +209,11 @@ describe('the picker', () => {
 
     await until(() => sheet() === null, 'cancel to close the sheet');
     expect(sheet(), 'cancel closed the sheet').toBeNull();
+    expect(host?.childNodes.length, 'the closed overlay left a node in the host').toBe(before);
+    expect(
+      document.querySelector('.overlay'),
+      'the closed overlay leaked under document.body',
+    ).toBeNull();
     expect(document.activeElement, 'and the keyboard went back to the trigger').toBe(trigger());
     // **The entry is consumed, not stranded.** A close that only set the
     // state would leave the entry on top and swallow the reader's next Back.
@@ -415,5 +440,208 @@ describe('the picker', () => {
     expect(trigger().disabled).toBe(true);
     press(trigger());
     expect(sheet(), 'a frozen picker draws no sheet').toBeNull();
+  });
+
+  /** **A compact trigger names itself in its aria-label alone**: the board's
+   *  inline owner and epic pickers draw no visible label, and the sheet opens
+   *  under their own heading. */
+  it('draws an inline trigger with no label, its aria-label sentence, and its own heading', () => {
+    mountPicker({
+      variant: 'inline',
+      label: 'the seat holding a row',
+      title: 'the owner',
+      options: [
+        { value: '', label: 'unclaimed' },
+        { value: 'orchestrator', label: 'orchestrator' },
+      ],
+      value: 'orchestrator',
+    });
+    expect(document.querySelector('.lab'), 'a compact trigger drew the field label').toBeNull();
+    expect(classesOf(trigger()), 'an inline trigger carries its compact class').toEqual([
+      'pick',
+      'inline',
+    ]);
+    expect(
+      trigger().closest('.picker'),
+      'an inline trigger sits inside the boxed field wrapper',
+    ).toBeNull();
+    expect(trigger().textContent).toContain('orchestrator');
+    expect(trigger().getAttribute('aria-label')).toBe('the seat holding a row');
+
+    press(trigger());
+    const dialog = sheet();
+    expect(dialog?.querySelector('h2')?.textContent, 'the sheet heading').toBe('the owner');
+    const marked = dialog?.querySelector('.pickopt[aria-current="true"]');
+    expect(marked?.textContent, 'the current row is marked').toContain('orchestrator');
+  });
+
+  /** **A pill trigger draws its mapped state word and the pressed fill**, while
+   *  the sheet offers the real options and reports the chosen option's value. */
+  it('draws a pill trigger with its shown word, pressed class and option value', async () => {
+    const { chosen } = mountPicker({
+      variant: 'pill',
+      label: 'snooze this ask',
+      title: 'snooze',
+      options: [
+        { value: '1h', label: '1h' },
+        { value: 'activity', label: 'until it moves' },
+      ],
+      value: null,
+      shown: 'snoozed',
+      pressed: true,
+    });
+    expect(classesOf(trigger()), 'a pressed pill carries the pressed class').toEqual([
+      'pick',
+      'pill',
+      'on',
+    ]);
+    expect(trigger().closest('.picker'), 'a pill sits inside the boxed field wrapper').toBeNull();
+    expect(trigger().textContent).toContain('snoozed');
+    expect(trigger().classList.contains('on'), 'a pressed pill draws pressed').toBe(true);
+    expect(trigger().getAttribute('aria-label')).toBe('snooze this ask');
+
+    press(trigger());
+    const dialog = sheet();
+    expect(dialog?.querySelector('h2')?.textContent, 'the sheet heading').toBe('snooze');
+    expect(
+      dialog?.querySelector('.pickopt[aria-current="true"]'),
+      'the non-option state word marks no row current',
+    ).toBeNull();
+    const row = [...(dialog?.querySelectorAll<HTMLElement>('.pickopt') ?? [])].find(
+      (entry) => entry.textContent?.trim() === 'until it moves',
+    );
+    expect(row, 'the deferral is offered').not.toBeUndefined();
+    press(row ?? null);
+    expect(chosen).toEqual(['activity']);
+    await until(() => sheet() === null, 'the sheet to close');
+  });
+
+  /**
+   * **A pill carries `on` only when pressed.** The same snooze pill on an
+   * unsnoozed card reads its unpressed state word and draws no pressed fill.
+   */
+  it('draws a pill without the pressed class until the card is snoozed', async () => {
+    const props = {
+      variant: 'pill' as const,
+      label: 'snooze this ask',
+      title: 'snooze',
+      options: [
+        { value: '1h', label: '1h' },
+        { value: 'activity', label: 'until it moves' },
+      ],
+      value: null,
+      shown: 'snooze',
+    };
+    mountPicker({ ...props, pressed: false });
+    expect(classesOf(trigger()), 'an unpressed pill carries no pressed class').toEqual([
+      'pick',
+      'pill',
+    ]);
+    expect(trigger().textContent?.trim()).toBe('snooze');
+    expect(trigger().closest('.picker'), 'a pill sits inside the boxed field wrapper').toBeNull();
+    if (app === null) throw new Error('nothing mounted');
+    await unmount(app);
+    app = null;
+    document.body.innerHTML = '';
+
+    mountPicker({ ...props, shown: 'snoozed', pressed: true });
+    expect(classesOf(trigger()), 'a pressed pill carries the pressed class').toEqual([
+      'pick',
+      'pill',
+      'on',
+    ]);
+  });
+
+  /** **A value that matches no option still reads as itself**, as the retired
+   *  board picker fell back to the raw value rather than `none`. */
+  it('draws the raw value on an inline trigger when no option matches', () => {
+    mountPicker({
+      variant: 'inline',
+      label: 'the seat holding a row',
+      title: 'the owner',
+      options: [{ value: '', label: 'unclaimed' }],
+      value: 'vanished',
+    });
+    expect(trigger().textContent).toContain('vanished');
+  });
+
+  /**
+   * **A value matching no option opens on the first row.** No row is marked
+   * current, and the keyboard falls to the first row rather than the sheet.
+   */
+  it('opens on the first row when the value matches no option', () => {
+    mountPicker({
+      options: [
+        { value: 'a', label: 'seat a' },
+        { value: 'b', label: 'seat b' },
+      ],
+      value: 'vanished',
+    });
+    press(trigger());
+    const rows = [...document.querySelectorAll<HTMLElement>('.sheet .pickopt')];
+    expect(rows.length, 'the roster is drawn').toBe(2);
+    expect(
+      document.querySelector('.sheet .pickopt[aria-current="true"]'),
+      'a value matching no option marked a row current',
+    ).toBeNull();
+    expect(document.activeElement, 'the keyboard did not fall to the first row').toBe(rows[0]);
+  });
+
+  /**
+   * **The compact triggers keep a 44px finger target under a coarse pointer**,
+   * the way the file prompt's buttons do. The check reads the compiled
+   * cascade, not the component's source text, so moving the media block ahead
+   * of the base rule or adding a later equal-specificity rule fails it.
+   */
+  it('gives the compact triggers a 44px target under a coarse pointer', () => {
+    const source = readFileSync('src/components/Picker.svelte', 'utf8');
+    const compiled = compile(source, { filename: 'Picker.svelte', generate: 'client' });
+    const css = compiled.css?.code ?? '';
+    const code = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    const recorded = new Map<string, { coarse: boolean; value: string }>();
+    const stack: string[] = [];
+    let at = 0;
+    let headStart = 0;
+    while (at < code.length) {
+      const ch = code[at];
+      if (ch === '{') {
+        const head = code.slice(headStart, at).trim();
+        at += 1;
+        headStart = at;
+        if (head.startsWith('@')) {
+          stack.push(head);
+          continue;
+        }
+        const close = code.indexOf('}', at);
+        if (close === -1) break;
+        const body = code.slice(at, close);
+        const selectors = head.split(',').map((part) => part.trim());
+        for (const name of ['.pick.inline', '.pick.pill']) {
+          if (!selectors.some((selector) => selector.startsWith(`${name}.svelte-`))) continue;
+          const match = /\bmin-height\s*:\s*([^;]+)/.exec(body);
+          if (match === null) continue;
+          recorded.set(name, {
+            coarse: stack.some((frame) => frame.includes('pointer: coarse')),
+            value: (match[1] ?? '').trim(),
+          });
+        }
+        at = close + 1;
+        headStart = at;
+        continue;
+      }
+      if (ch === '}') {
+        stack.pop();
+        at += 1;
+        headStart = at;
+        continue;
+      }
+      at += 1;
+    }
+    for (const name of ['.pick.inline', '.pick.pill']) {
+      const rule = recorded.get(name);
+      expect(rule, `${name} has no min-height rule in the compiled cascade`).toBeDefined();
+      expect(rule?.coarse, `${name} loses its 44px target under a coarse pointer`).toBe(true);
+      expect(rule?.value, `${name} has no 44px target under a coarse pointer`).toBe('44px');
+    }
   });
 });
