@@ -2876,32 +2876,28 @@ impl Conversations {
     ///
     /// **What a copy built from a ring stretch needs**: `insert` keeps what is
     /// there, and the stretch replaces it so the frames after it apply to the
-    /// copy the read is served from. **A replacement for a different occupant
-    /// clears the seat's dispatch store**: the store was fed beside the
-    /// previous run's copy and must not answer for the new occupant.
+    /// copy the read is served from. **The dispatch store is cleared by the
+    /// seam that rebuilds, not here**: `fill_seat` clears it before replaying
+    /// the ring's frames into it, so a clear after the replay would wipe the
+    /// frames the rebuilt copy was just fed. `reseed`, `discard_held` and
+    /// eviction clear at their own seams, and the cold seed clears before its
+    /// insert.
     pub fn replace(&self, slot: &SessionSlot, mut conversation: Conversation) -> Arc<Held> {
-        let next_occupant = conversation.occupant().cloned();
         let (epoch, generation) = self.fresh_copy_state(slot);
         conversation.set_copy_state(epoch, generation);
-        let (held, delta, previous_occupant) = {
+        let (held, delta) = {
             let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
             let fresh = Arc::new(Held::new(conversation));
             let fresh_bytes = fresh.bytes();
             let old = held.insert(slot.clone(), Arc::clone(&fresh));
             let old_bytes = old.as_ref().map_or(0, |held| held.bytes());
-            let previous_occupant = old.as_ref().and_then(|held| {
-                held.occupant.read().unwrap_or_else(PoisonError::into_inner).clone()
-            });
             // **A seat just replaced is the LRU's youngest**, the same as a
             // seat just inserted: the replacement is being served now.
             let seq = self.touch_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             fresh.touch(seq);
             self.evicted.lock().unwrap_or_else(PoisonError::into_inner).remove(slot);
-            (fresh, fresh_bytes.cast_signed() - old_bytes.cast_signed(), previous_occupant)
+            (fresh, fresh_bytes.cast_signed() - old_bytes.cast_signed())
         };
-        if previous_occupant.is_some() && previous_occupant != next_occupant {
-            self.dispatch_clear(slot);
-        }
         self.adjust_total(delta);
         self.seeded.notify_waiters();
         self.evict_over_budget(slot);
@@ -7092,7 +7088,7 @@ mod tests {
     /// **Replacing a seat's copy for a different occupant clears its dispatch
     /// store**, while a same-occupant replacement leaves the store standing.
     #[test]
-    fn replace_for_a_different_occupant_clears_the_dispatch_store() {
+    fn replace_leaves_the_dispatch_store_to_the_rebuilding_seam() {
         let held = Conversations::new();
         let seat = a_seat();
         let old = SessionId::from("5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45");
@@ -7114,13 +7110,25 @@ mod tests {
         next.set_occupant(Some(new));
         held.replace(&seat, next);
         assert!(
-            held.dispatch_snapshot(&seat, "dispatch-a").is_none(),
-            "a different occupant's copy leaves no store from the previous run",
+            held.dispatch_snapshot(&seat, "dispatch-a").is_some(),
+            "replace never clears the store: the rebuilding seam clears before its replay",
         );
         assert_eq!(
             held.total_bytes(),
+            held.get(&seat).expect("held").lock().bytes()
+                + crate::transport::conversation::dispatch_frame_charge(&a_parented_frame(
+                    "dispatch-a",
+                    "a-1",
+                    "child"
+                )),
+            "and the store's charge stays in the total beside the copy",
+        );
+        held.dispatch_clear(&seat);
+        assert!(held.dispatch_snapshot(&seat, "dispatch-a").is_none());
+        assert_eq!(
+            held.total_bytes(),
             held.get(&seat).expect("held").lock().bytes(),
-            "and the cleared store's charge leaves the total",
+            "the clearing seam takes the store's charge off the total",
         );
     }
 }

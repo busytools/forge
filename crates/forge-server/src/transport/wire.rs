@@ -3089,6 +3089,9 @@ async fn seed_from_transcript(
     if let Some(held) = state.conversations.get(slot) {
         return Some(held);
     }
+    // **A cold seed starts a fresh dispatch store.** The copy is new, so any
+    // store left from a previous run of the seat must not answer beside it.
+    state.conversations.dispatch_clear(slot);
     let held = state.conversations.insert(slot, conversation);
     state.conversations.advance_consumed(slot, cover);
     Some(held)
@@ -13508,6 +13511,82 @@ mode = \"toggle\"
             !stored.witnessed_start,
             "a tail replay that starts past the dispatch's own call frame leaves coverage unknown",
         );
+    }
+
+    /// **A cross-occupant fill keeps the dispatch frames it replayed.** The
+    /// fill clears the old occupant's store before replaying the new
+    /// occupant's ring frames into it; a clear after the replay (the old
+    /// `replace` did) would wipe the new run's own call frame and parented
+    /// rows, losing the brief and task facts until the sidecar answered.
+    #[tokio::test]
+    async fn a_cross_occupant_fill_keeps_the_dispatch_frames_it_replayed() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let domain = fleet.workspace().domain_session_for(&seat).expect("the seat is registered");
+        let old = forge_primitives::SessionId::new("0f3a5c6d-7e8f-4a9b-8c0d-1e2f3a4b5c6d");
+        let new = forge_primitives::SessionId::new("1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d");
+        domain.lock().session_id = Some(old.clone());
+        let state = a_budgeted_transport(&fleet, usize::MAX);
+        let mut old_copy =
+            crate::transport::conversation::Conversation::new(vec![opens_turn_at(0)], 0, 0);
+        old_copy.set_occupant(Some(old));
+        state.conversations.insert(&seat, old_copy);
+        state.conversations.dispatch_append(
+            &seat,
+            "toolu_old",
+            &a_parented_frame("toolu_old", "old-1"),
+        );
+        assert!(
+            state.conversations.dispatch_snapshot(&seat, "toolu_old").is_some(),
+            "precondition: the old occupant's store is held",
+        );
+
+        domain.lock().session_id = Some(new);
+        let call: Message = serde_json::from_value(serde_json::json!({
+            "type": "assistant",
+            "session_id": "s1",
+            "uuid": "new-call",
+            "message": {
+                "id": "m-new-call",
+                "role": "assistant",
+                "model": "claude-opus-5",
+                "content": [{
+                    "type": "tool_use",
+                    "id": "toolu_new",
+                    "name": "Agent",
+                    "input": {"prompt": "new run"},
+                }],
+            },
+        }))
+        .expect("the new occupant's call frame");
+        fleet.emit(a_chat(&seat, call));
+        fleet.emit(a_chat(&seat, a_parented_frame("toolu_new", "new-1")));
+        let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
+        assert_eq!(want, 2, "precondition: the two ring frames are numbered");
+
+        super::catch_up(&state, &seat, want, None)
+            .await
+            .expect("the cross-occupant fill rebuilds the copy from the ring");
+        assert!(
+            state.conversations.dispatch_snapshot(&seat, "toolu_old").is_none(),
+            "the fill cleared the previous occupant's dispatch store",
+        );
+        let stored = state
+            .conversations
+            .dispatch_snapshot(&seat, "toolu_new")
+            .expect("the new occupant's replayed dispatch survives the replacement");
+        assert!(stored.witnessed_start, "the replayed call frame witnesses its start");
+        assert_eq!(stored.own.len(), 1, "the replayed own call frame is in the new store",);
+        assert_eq!(
+            serde_json::to_value(&*stored.own[0]).expect("encodes")["uuid"],
+            "new-call",
+            "the own call frame is the new occupant's Agent call",
+        );
+        assert_eq!(stored.messages.len(), 1, "the replayed parented row is in the new store");
+        assert_eq!(serde_json::to_value(&*stored.messages[0]).expect("encodes")["uuid"], "new-1",);
     }
 
     /// **A stale consumed watermark with no held copy does not pass the
