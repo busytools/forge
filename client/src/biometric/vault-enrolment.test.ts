@@ -372,12 +372,17 @@ describe('enrolling this device', () => {
 
   /// **A core write that THROWS leaves no record either.** A closed socket
   /// returns failed, and a record kept there would be an orphan the next
-  /// release spends a gesture on.
-  it('drops the gate record when the core write throws', async () => {
+  /// release spends a gesture on. The id the failed write minted goes too:
+  /// the gate no longer holds an item for it to name.
+  it('drops the gate record and minted id when the core write throws', async () => {
+    let idDuringWrite: string | null = null;
     const connection = aConnection((command) => {
       const name = commandName(command);
       if (name === 'vault_enrolment_material') return MATERIAL;
-      if (name === 'biometric_enrol') throw new Error('the socket closed');
+      if (name === 'biometric_enrol') {
+        idDuringWrite = enrolmentIdIfMinted();
+        throw new Error('the socket closed');
+      }
       return true;
     });
 
@@ -385,6 +390,24 @@ describe('enrolling this device', () => {
 
     expect(answer).toMatchObject({ outcome: 'failed' });
     expect(gateRemove, 'the record goes with the failed write').toHaveBeenCalledWith('vault');
+    expect(idDuringWrite, 'the write named a minted id').not.toBeNull();
+    expect(enrolmentIdIfMinted(), 'and the dropped record forgets that id').toBeNull();
+  });
+
+  /// **A failed enrol before the write forgets an existing id too.** The
+  /// record was stored and then dropped, so the gate no longer holds an item
+  /// and a reload must read ready rather than enrolled.
+  it('forgets an existing id when a failed enrol drops the record before the write', async () => {
+    expect(enrolmentId()).not.toBeNull();
+    const connection = aConnection((command) =>
+      commandName(command) === 'vault_enrolment_material' ? null : true,
+    );
+
+    const answer = await enrolVault(connection);
+
+    expect(answer).toEqual({ outcome: 'no_material' });
+    expect(gateRemove, 'the stored record goes with the missing row').toHaveBeenCalledWith('vault');
+    expect(enrolmentIdIfMinted(), 'the dropped record takes its id with it').toBeNull();
   });
 
   /// **A locked session costs the press its ceremony, not a row.** The page
@@ -792,6 +815,7 @@ describe('a rotation', () => {
       gateRemove,
       'a gate record with no row is an orphan, so it goes with the failed write',
     ).toHaveBeenCalledWith('vault');
+    expect(enrolmentIdIfMinted(), 'and so does the id the refused write minted').toBeNull();
 
     const before = connection.calls.length;
     watchVaultEnrolment(connection);

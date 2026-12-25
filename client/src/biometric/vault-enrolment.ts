@@ -169,14 +169,18 @@ function forgetEnrolmentId(): void {
 }
 
 /**
- * Drop the gate's record without letting a failed drop outlive the answer.
+ * Drop the gate's record and the id that names it, without letting a failed
+ * drop outlive the answer.
  *
  * **Every failed enrol and every release that proves the row gone ends here**,
  * so "nothing is stored" is true whether the core refused the write, the
  * socket threw while it was in flight, or the row was already gone: a record
- * with no row is an orphan the next release would spend a gesture on.
+ * with no row is an orphan the next release would spend a gesture on, and an
+ * id naming a record the gate no longer holds keeps the card offering a
+ * gesture that silently falls to the password.
  */
 function dropRecord(): Promise<void> {
+  forgetEnrolmentId();
   return remove(VAULT_PURPOSE).catch(() => {});
 }
 
@@ -288,7 +292,6 @@ export async function releaseVaultMaterial(connection: VaultConnection): Promise
     await dropRecord();
     forgetVaultMaterial();
     forgetVaultRotation();
-    forgetEnrolmentId();
     return { outcome: 'not_enrolled' };
   }
   const released = await release(VAULT_PURPOSE);
@@ -301,7 +304,6 @@ export async function releaseVaultMaterial(connection: VaultConnection): Promise
     await dropRecord();
     forgetVaultMaterial();
     forgetVaultRotation();
-    forgetEnrolmentId();
     return released;
   }
   if (released.outcome !== 'released') return released;
