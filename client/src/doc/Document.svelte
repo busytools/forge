@@ -54,10 +54,10 @@
   import DictateControl from '../composer/DictateControl.svelte';
   import DictationPanel from '../composer/DictationPanel.svelte';
   import Field from '../composer/Field.svelte';
-  import { Landing } from '../composer/landing';
+  import { Landing, noticeIdentity } from '../composer/landing';
   import TakeCard from '../composer/TakeCard.svelte';
   import { joined, noticeLine } from '../composer/view';
-  import { askFrom, composerFrom } from '../composer/wire';
+  import { askFrom, composerFrom, type Notice } from '../composer/wire';
   import HandoffAsk from '../handoff/HandoffAsk.svelte';
   import HandoffBar from '../handoff/HandoffBar.svelte';
   import { REFUSED_ANSWER, handoffTitle, type HandoffLine } from '../handoff/ask';
@@ -1171,10 +1171,35 @@
    *  notice's line (a truncated take's warning) draws only in that box while
    *  it is drawn, independent of the next take's binding. */
   let noticeIn = $state<'composing' | 'feedback' | 'edit' | null>(null);
+  /** The identity of the notice `noticeIn` owns: the box draws this notice
+   *  and no other, so a re-read cannot move a different notice into it. */
+  let noticeFor = $state<string | null>(null);
+  /** The identity of a record notice dismissed with its owner box, so a
+   *  record that still carries it cannot fall through to another box. */
+  let noticeCleared = $state<string | null>(null);
+  /** Hand the record's notice to `box`: it owns this notice until another
+   *  box's take places one or the box closes. */
+  function ownNotice(box: 'composing' | 'feedback' | 'edit', notice: Notice): void {
+    noticeIn = box;
+    noticeFor = noticeIdentity(notice);
+    noticeCleared = null;
+  }
+  /** Clear `box`'s (or any box's) ownership of the record's notice. A notice
+   *  the closed box owned is marked dismissed so it cannot fall through to
+   *  another box still drawing the same record. */
+  function clearNotice(box?: 'composing' | 'feedback' | 'edit'): void {
+    if (box !== undefined && box !== noticeIn) return;
+    const notice = composer.notice;
+    if (noticeIn !== null && notice !== null && noticeIdentity(notice) === noticeFor) {
+      noticeCleared = noticeFor;
+    }
+    noticeIn = null;
+    noticeFor = null;
+  }
   /** Clear the composer's ownership of the record's notice: closing or moving
    *  the box takes its landed warning with it. */
   function clearComposerState(): void {
-    if (noticeIn === 'composing') noticeIn = null;
+    clearNotice('composing');
   }
   /** Whether the take being attempted began at the feedback box's mic. */
   let pressedFeedback = $state(false);
@@ -1557,7 +1582,7 @@
       dictateLine = null;
       lineIn = null;
     }
-    if (noticeIn === 'edit') noticeIn = null;
+    clearNotice('edit');
   }
 
   /** **Composer state belongs to one document.** A route address change
@@ -1629,7 +1654,7 @@
     }
     // The parked deck keeps its landed warning across a document change; a
     // composed or edit notice belongs to the document that reset drops it.
-    if (!(deckHere && noticeIn === 'feedback')) noticeIn = null;
+    if (!(deckHere && noticeIn === 'feedback')) clearNotice();
     if (!deckLineHome) {
       dictateLine = null;
       lineIn = null;
@@ -1711,20 +1736,31 @@
     // **Whether this page's own take produced the words**, read before
     // placing: the placement spends the arm, and the guard below is about a
     // record re-hand this page has no claim on (#3193 review).
+    const notice = composer.notice;
     const armedHere = landing.armed;
-    const words = landing.place(boxKey(slot), composer.notice, composer.take?.generation ?? null);
-    if (words === null) return;
+    const words = landing.place(boxKey(slot), notice, composer.take?.generation ?? null);
+    if (words === null) {
+      // **A record line notice is the take's own end.** The landing memory
+      // spends this take's arm on it and places no words, so the box that
+      // began the take is the box that draws the line.
+      if (armedHere && !landing.armed && notice !== null && notice.kind === 'line') {
+        const box = ownedTakeBox();
+        if (box !== null) ownNotice(box, notice);
+      }
+      return;
+    }
+    if (notice === null) return;
     if (
       !armedHere &&
       composer.take === null &&
-      composer.notice?.kind === 'landed' &&
-      composer.notice.carried === true
+      notice.kind === 'landed' &&
+      notice.carried === true
     ) {
       return;
     }
     // Whose words these are is settled now, open box or not: the record hands
     // the same notice over on every write.
-    landing.placed(composer.notice);
+    landing.placed(notice);
     if (takeIn === null) return;
     if (takeIn === 'edit') {
       edit.draft = joined(edit.draft, words);
@@ -1736,7 +1772,7 @@
       // in `edit.draft` and drops its binding so no stale edit box owns the
       // page's notices.
       if (editBoxOpen) {
-        noticeIn = 'edit';
+        ownNotice('edit', notice);
         return;
       }
       forgetTake();
@@ -1744,7 +1780,7 @@
         dictateLine = null;
         lineIn = null;
       }
-      noticeIn = null;
+      clearNotice();
       return;
     }
     if (takeIn === 'feedback') {
@@ -1755,10 +1791,10 @@
       // moved on, the binding is dropped without filling the new box, and
       // the feedback box loses the owner it had.
       if (!sameAsk) {
-        if (noticeIn === 'feedback') noticeIn = null;
+        clearNotice('feedback');
         return;
       }
-      noticeIn = 'feedback';
+      ownNotice('feedback', notice);
       feedbackText = joined(feedbackText, words);
       feedbackField?.focus();
       // The landing is the take's end: nothing is left on its way back, so
@@ -1782,7 +1818,7 @@
     if (at !== null) {
       const found = resolveComposingTarget(at, takeAnchor, htmlTargets);
       if (found.kind !== 'matched') {
-        noticeIn = null;
+        clearNotice();
         forgetTake();
         return;
       }
@@ -1809,7 +1845,7 @@
     } else {
       const row = findTakeRow(takeLine ?? takeIn, takeLineText);
       if (row === null) {
-        noticeIn = null;
+        clearNotice();
         forgetTake();
         return;
       }
@@ -1830,7 +1866,7 @@
       }
     }
     commentText = joined(commentText, words);
-    noticeIn = 'composing';
+    ownNotice('composing', notice);
     field?.focus();
   });
 
@@ -1892,20 +1928,32 @@
           : null,
   );
 
+  /** The box whose own take is bound right now, or null when none is. A
+   *  feedback take counts only for the ask it was spoken into. */
+  function ownedTakeBox(): 'composing' | 'feedback' | 'edit' | null {
+    if (takeIn === 'feedback' && takeAsk === handoff) return 'feedback';
+    if (takeIn === 'edit' && editBoxOpen) return 'edit';
+    if (composerOwnsTake()) return 'composing';
+    return null;
+  }
+
   /**
-   * The box that owns the record's notice line. A record line notice follows
-   * the take that is running, falling back to the box that received the
-   * landing; a landed notice - a truncation warning - draws only in the box
-   * whose take placed it (`noticeIn`), and only while that box is drawn. The
-   * owner is independent of the next take's binding.
+   * The box that owns the record's notice. A notice draws in the box whose
+   * take placed it (`noticeIn`) and no other; a notice dismissed with its
+   * box draws nowhere. Only a line notice never owned falls to the running
+   * take's box; a landed notice never falls through to another box.
    */
-  const noticeBox = $derived<'composing' | 'feedback' | 'edit' | null>(
-    composer.notice?.kind === 'line'
-      ? (activeNoticeBox ?? (noticeIn !== null && noticeDrawn(noticeIn) ? noticeIn : null))
-      : noticeIn !== null && noticeDrawn(noticeIn)
-        ? noticeIn
-        : null,
-  );
+  const noticeBox = $derived.by((): 'composing' | 'feedback' | 'edit' | null => {
+    const notice = composer.notice;
+    if (notice === null) return null;
+    const identity = noticeIdentity(notice);
+    if (noticeCleared === identity) return null;
+    if (noticeIn !== null && noticeFor === identity) {
+      return noticeDrawn(noticeIn) ? noticeIn : null;
+    }
+    if (notice.kind === 'line' && noticeIn === null) return activeNoticeBox;
+    return null;
+  });
   const noticeTakeLine = $derived(noticeLine(composer.notice, landing.holds(composer.notice)));
 
   /** Whether a box's own line is drawn on the page: the composer open, the
@@ -2246,7 +2294,7 @@
         dictateLine = null;
         lineIn = null;
       }
-      if (noticeIn === 'feedback') noticeIn = null;
+      clearNotice('feedback');
       if (pressedFeedback) {
         pressedFeedback = false;
         dictate.panel = false;
@@ -2342,7 +2390,7 @@
         // A comment or edit panel is not the deck's to close.
         if (deckPanel) dictate.panel = false;
         deckLine = null;
-        if (noticeIn === 'feedback') noticeIn = null;
+        clearNotice('feedback');
         // A refused seat read is not the ask leaving, and an ask the seat
         // still lists is not gone either: its filed review stays on record.
         if (session.refused === null && !docAskPending(previous)) forgetFiledReview(previous);
@@ -2365,7 +2413,7 @@
     feedbackText = '';
     feedbackHint = false;
     deckLine = null;
-    if (noticeIn === 'feedback') noticeIn = null;
+    clearNotice('feedback');
     finishState = { kind: 'idle' };
     pendingAnswer = null;
     filedReview = null;

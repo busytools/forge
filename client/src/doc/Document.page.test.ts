@@ -5675,6 +5675,147 @@ describe("the block's own take", () => {
     ).not.toContain(TRUNCATED);
   });
 
+  /** **A record line notice belongs to the box whose take spent the arm.**
+   *  An empty feedback take draws its line in the feedback box, and starting
+   *  a composer take leaves the line there rather than moving it. */
+  it('keeps a record line notice in the feedback box when a composer take starts', async () => {
+    drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the deep-link feedback box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-bottom .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+    const line = { kind: 'line', tone: 'q', text: 'nothing above -60 dBFS in 4s' };
+    push(dictateSeat({ ...DICTATE_IDLE, notice: line }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-bottom .hf-line')?.textContent,
+      'precondition: the empty feedback take draws its line in the feedback box',
+    ).toContain(line.text);
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.doc-bottom .mic')?.getAttribute('aria-label'),
+          'the feedback take has ended',
+        ).toBe('dictate');
+      },
+      { timeout: 2000 },
+    );
+
+    blockTarget('line two').click();
+    flushSync();
+    composeMic().click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-compose .takeline'), "the take's bar").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat({ ...DICTATE_TAKE, notice: line }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline'),
+      'starting the composer take does not move the feedback line into it',
+    ).toBeNull();
+    expect(
+      document.querySelector('.doc-bottom .hf-line')?.textContent,
+      'the feedback line stays in the feedback box',
+    ).toContain(line.text);
+  });
+
+  /** **A composer take owns the record line that spent its arm.** A line
+   *  notice arriving while the composer take is bound draws in the composer
+   *  and not in the feedback box beside it. */
+  it('gives a composer take its record line notice', async () => {
+    drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+    await landTruncatedFeedback();
+    blockTarget('line two').click();
+    flushSync();
+    composeMic().click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-compose .takeline'), "the take's bar").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    const filler = { kind: 'line', tone: 'q', text: 'that was all filler · nothing to insert' };
+    push(dictateSeat({ ...DICTATE_TAKE, notice: filler }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline')?.textContent,
+      'the line draws in the composer that began the take',
+    ).toContain(filler.text);
+    expect(
+      document.querySelector('.doc-bottom .hf-line')?.textContent ?? '',
+      'the feedback box does not draw the composer line',
+    ).not.toContain(filler.text);
+  });
+
+  /** **An edit take's record line belongs to the edit box.** It draws there
+   *  and closing the box drops it instead of showing it in the feedback box. */
+  it('gives an edit take its record line notice', async () => {
+    addDraft(docScope(PATH), {
+      id: 'd-edit-line-notice',
+      line: 2,
+      text: 'a note to fix',
+      context: ['line two'],
+    });
+    drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    await landTruncatedFeedback();
+    const edit = [...document.querySelectorAll<HTMLButtonElement>('.doc-draft .rv-a')].find(
+      (button) => button.textContent?.trim() === 'edit',
+    );
+    if (edit === undefined) throw new Error('the draft drew no edit act');
+    edit.click();
+    flushSync();
+    const editMic = document.querySelector<HTMLButtonElement>('.doc-editbox .mic');
+    if (editMic === null) throw new Error('the edit box drew no mic');
+    editMic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-editbox .takeline'), "the take's bar").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    const filler = { kind: 'line', tone: 'q', text: 'that was all filler · nothing to insert' };
+    push(dictateSeat({ ...DICTATE_TAKE, notice: filler }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-editbox .rv-dictateline')?.textContent,
+      'the line draws in the edit box that began the take',
+    ).toContain(filler.text);
+    expect(
+      document.querySelector('.doc-bottom .hf-line')?.textContent ?? '',
+      'the feedback box does not draw the edit take line',
+    ).not.toContain(filler.text);
+
+    const cancel = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-editbox .rv-acts button'),
+    ].find((button) => button.textContent?.trim() === 'cancel');
+    if (cancel === undefined) throw new Error('the edit box drew no cancel');
+    cancel.click();
+    flushSync();
+    expect(document.querySelector('.doc-editbox'), 'precondition: the edit box closed').toBeNull();
+    expect(
+      document.querySelector('.doc-bottom .hf-line')?.textContent ?? '',
+      'the closed edit box drops its line instead of showing it in the feedback box',
+    ).not.toContain(filler.text);
+  });
+
   /** **Deleting the draft whose edit box is open clears the box's state.**
    *  The unmounted editor leaves no stale edit binding hiding the feedback
    *  box's landed warning. */
