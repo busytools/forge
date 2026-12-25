@@ -815,8 +815,9 @@ status view and offers no install or activation for any role.
 
 **Upgrading from v1.2.40 or earlier drops three retired tables.** The first
 boot of v1.2.41 or later permanently removes the `dictate_active`,
-`bench_results` and
-`speaking_bench_results` store tables and copies nothing out.
+`bench_results` and `speaking_bench_results` tables from forge's state store
+- the machine-local redb database described under
+[Config versus state](#config-versus-state) - and copies nothing out.
 `dictate_active` held each role's last runtime pick: the model last
 activated for a role no config key pins, from v1.2.40's models page or the
 dictation panel (a config key already won over the pick in v1.2.40), and
