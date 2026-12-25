@@ -2138,16 +2138,23 @@ fn sidecar_meta_path(body: &Path) -> Option<PathBuf> {
 
 /// The sidecar bodies one dispatch owns: every meta whose `toolUseId` equals
 /// `dispatch` (duplicates are possible and all are kept) plus every
-/// descendant reached through `parentAgentId` chains.
+/// descendant reached through `parentAgentId` chains. **The parsed metas ride
+/// along** so a nested dispatch's call-row read resolves its parent chain
+/// from the same metas without rescanning the directory.
 ///
 /// Root files are ordered as [`subagent_sidecars_with_budget`] orders its
 /// metas - newest mtime first, then path - and descendants follow in the
 /// chain walk. `None` when no meta names `dispatch`.
+struct DispatchSidecarSelection {
+    bodies: Vec<PathBuf>,
+    metas: Vec<DispatchSidecarMeta>,
+}
+
 fn dispatch_sidecar_files(
     transcript: &Path,
     session_id: &str,
     dispatch: &str,
-) -> Option<Vec<PathBuf>> {
+) -> Option<DispatchSidecarSelection> {
     let sidecar_dir = transcript.parent()?.join(session_id).join("subagents");
     let entries = match fs::read_dir(&sidecar_dir) {
         Ok(entries) => entries,
@@ -2233,7 +2240,8 @@ fn dispatch_sidecar_files(
             }
         }
     }
-    Some(selected.into_iter().map(|at| parsed[at].body.clone()).collect())
+    let bodies = selected.into_iter().map(|at| parsed[at].body.clone()).collect();
+    Some(DispatchSidecarSelection { bodies, metas: parsed })
 }
 
 /// The aggregate byte budget one dispatch sidecar read spends across every
@@ -2564,19 +2572,22 @@ pub fn dispatch_call_frame(
         return None;
     }
     let transcript = session_transcript(config_dir, session_id, directory)?;
-    dispatch_own_call_frame(&transcript, session_id, dispatch)
+    dispatch_own_call_frame(&transcript, session_id, dispatch, None)
 }
 
 /// The dispatch's own Task/Agent call frame: the main transcript first, then
 /// the parent chain's sidecar rows for a nested dispatch whose call the main
-/// transcript does not carry.
+/// transcript does not carry. `metas` are the sidecar metas a caller already
+/// parsed (the sidecar read's selection), so a nested resolution does not
+/// rescan the meta directory.
 fn dispatch_own_call_frame(
     transcript: &Path,
     session_id: &str,
     dispatch: &str,
+    metas: Option<&[DispatchSidecarMeta]>,
 ) -> Option<forge_primitives::Message> {
     dispatch_call_row(transcript, session_id, dispatch)
-        .or_else(|| dispatch_parent_chain_call_row(transcript, session_id, dispatch))
+        .or_else(|| dispatch_parent_chain_call_row(transcript, session_id, dispatch, metas))
 }
 
 /// The dispatch's own Task/Agent call frame in a file, when the file carries
@@ -2629,23 +2640,34 @@ fn dispatch_call_row(
 /// call is written by the parent agent into its own sidecar, not to the
 /// session's transcript. Walks from each sidecar meta naming `dispatch` up
 /// through `parentAgentId` and reads each ancestor body for the call row.
+/// **A sidecar read passes the metas it already parsed**, so the meta
+/// directory is not rescanned per nested page; the body lookup itself is
+/// memoised by [`dispatch_call_row`].
 fn dispatch_parent_chain_call_row(
     transcript: &Path,
     session_id: &str,
     dispatch: &str,
+    parsed_metas: Option<&[DispatchSidecarMeta]>,
 ) -> Option<forge_primitives::Message> {
-    let sidecar_dir = transcript.parent()?.join(session_id).join("subagents");
-    let entries = fs::read_dir(&sidecar_dir).ok()?;
-    let metas: Vec<DispatchSidecarMeta> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.ends_with(".meta.json"))
-        })
-        .filter_map(|meta| parse_dispatch_sidecar_meta(&meta, session_id))
-        .collect();
+    let owned;
+    let metas: &[DispatchSidecarMeta] = match parsed_metas {
+        Some(metas) => metas,
+        None => {
+            let sidecar_dir = transcript.parent()?.join(session_id).join("subagents");
+            let entries = fs::read_dir(&sidecar_dir).ok()?;
+            owned = entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.ends_with(".meta.json"))
+                })
+                .filter_map(|meta| parse_dispatch_sidecar_meta(&meta, session_id))
+                .collect::<Vec<_>>();
+            &owned
+        }
+    };
     let roots: Vec<&DispatchSidecarMeta> =
         metas.iter().filter(|meta| meta.link.dispatch == dispatch).collect();
     for root in roots {
@@ -2777,8 +2799,10 @@ fn dispatch_sidecar_rows_with_budget(
         return None;
     }
     let transcript = session_transcript(config_dir, session_id, directory)?;
-    let files = dispatch_sidecar_files(&transcript, session_id, dispatch)?;
-    let own_frame = dispatch_own_call_frame(&transcript, session_id, dispatch);
+    let selection = dispatch_sidecar_files(&transcript, session_id, dispatch)?;
+    let files = selection.bodies;
+    let own_frame =
+        dispatch_own_call_frame(&transcript, session_id, dispatch, Some(&selection.metas));
     let mut budget = DispatchSidecarBudget::new(budget_bytes);
     let mut selection_truncated = false;
     let mut sources: Vec<DispatchSidecarSource> = Vec::with_capacity(files.len());
@@ -6012,6 +6036,81 @@ mod tests {
         let uuids: Vec<_> = rows.messages[1..].iter().filter_map(served_uuid).collect();
         assert_eq!(uuids, vec!["n1"], "the nested sidecar's rows follow the call frame");
         assert_eq!(rows.cursor, None);
+    }
+
+    /// **A repeated nested sidecar read resolves its call row from the memo**
+    /// rather than walking the parent sidecar body again.
+    #[test]
+    fn a_repeated_nested_dispatch_call_row_read_hits_the_memo() {
+        let session_id = "550e8400-e29b-41d4-a716-446655440024";
+        let directory = "/Users/me/Projects/playground";
+        let (config_dir, sidecars) = dispatch_sidecar_fixture(session_id, directory);
+        dispatch_call_row_cache().lock().expect("the call-row memo").clear();
+        fs::write(
+            sidecars.join("agent-outer.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_dispatch\"}",
+        )
+        .unwrap();
+        let outer_body = sidecars.join("agent-outer.jsonl");
+        fs::write(
+            &outer_body,
+            "{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{\"id\":\"msg_call\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_nested\",\"name\":\"Agent\",\"input\":{\"prompt\":\"nested\"}}]},\"uuid\":\"o0\"}\n\
+             {\"type\":\"user\",\"isSidechain\":true,\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_nested\",\"content\":\"done\"}]},\"uuid\":\"o1\"}\n",
+        )
+        .unwrap();
+        fs::write(
+            sidecars.join("agent-nested.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_nested\",\"parentAgentId\":\"outer\"}",
+        )
+        .unwrap();
+        fs::write(
+            sidecars.join("agent-nested.jsonl"),
+            "{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{\"id\":\"msg_n1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"text\",\"text\":\"inner\"}]},\"uuid\":\"n1\"}\n",
+        )
+        .unwrap();
+
+        let read = || {
+            dispatch_sidecar_rows(
+                config_dir.path(),
+                session_id,
+                Some(directory),
+                "toolu_nested",
+                None,
+                50,
+            )
+            .expect("the nested dispatch's sidecar")
+        };
+        let first = read();
+        assert_eq!(
+            served_uuid(&first.messages[0]),
+            Some("o0"),
+            "the nested call row opens the page"
+        );
+        let original = fs::metadata(&outer_body).unwrap();
+        let original_modified = original.modified().unwrap();
+        let swapped =
+            fs::read_to_string(&outer_body).unwrap().replace("\"uuid\":\"o0\"", "\"uuid\":\"o9\"");
+        assert_eq!(
+            swapped.len(),
+            usize::try_from(original.len()).expect("the length fits"),
+            "precondition: same length",
+        );
+        fs::write(&outer_body, &swapped).unwrap();
+        let handle = fs::OpenOptions::new().write(true).open(&outer_body).unwrap();
+        handle.set_modified(original_modified).unwrap();
+        let unchanged = fs::metadata(&outer_body).unwrap();
+        assert_eq!(unchanged.len(), original.len(), "precondition: the length still matches");
+        assert_eq!(
+            unchanged.modified().unwrap(),
+            original_modified,
+            "precondition: the mtime was restored",
+        );
+        let cached = read();
+        assert_eq!(
+            served_uuid(&cached.messages[0]),
+            Some("o0"),
+            "a repeated nested read answers its parent call row from the memo",
+        );
     }
 
     /// **Two metas sharing one dispatch both answer.** The CLI can write two
