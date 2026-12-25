@@ -11345,6 +11345,9 @@ fn carries_tool_call(message: &forge_primitives::Message, call: &str) -> bool {
 struct DispatchCut {
     /// The served frames, oldest first, capped like every client frame.
     messages: Vec<serde_json::Value>,
+    /// The wire bytes of `messages`, measured once as each frame was
+    /// serialised for the cut, so the page fit never re-serialises them.
+    bytes: usize,
     /// The index in the input of the oldest served frame.
     start: usize,
 }
@@ -11369,7 +11372,7 @@ fn page_dispatch_frames<M: std::borrow::Borrow<forge_primitives::Message>>(
 ) -> DispatchCut {
     let end = max_index.min(frames.len());
     if end == 0 {
-        return DispatchCut { messages: Vec::new(), start: 0 };
+        return DispatchCut { messages: Vec::new(), bytes: 0, start: 0 };
     }
     // Newest first while they are measured, reversed at the end.
     let mut newest_first: Vec<serde_json::Value> = Vec::new();
@@ -11402,14 +11405,15 @@ fn page_dispatch_frames<M: std::borrow::Borrow<forge_primitives::Message>>(
             for at in (call_at..s).rev() {
                 let mut message = frames[at].borrow().clone();
                 cap_message_record(&mut message, cap, seat);
-                newest_first
-                    .push(serde_json::to_value(&message).unwrap_or(serde_json::Value::Null));
+                let value = serde_json::to_value(&message).unwrap_or(serde_json::Value::Null);
+                total = total.saturating_add(json_wire_bytes(&value));
+                newest_first.push(value);
             }
             s = call_at;
         }
     }
     newest_first.reverse();
-    DispatchCut { messages: newest_first, start: s }
+    DispatchCut { messages: newest_first, bytes: total, start: s }
 }
 
 /// Widen a budget-cut dispatch page backward until its oldest served frame
@@ -11431,6 +11435,7 @@ fn ensure_dispatch_cut_cursor<M: std::borrow::Borrow<forge_primitives::Message>>
         let mut message = frames[cut.start].borrow().clone();
         cap_message_record(&mut message, cap, seat);
         let value = serde_json::to_value(&message).unwrap_or(serde_json::Value::Null);
+        cut.bytes = cut.bytes.saturating_add(json_wire_bytes(&value));
         cut.messages.insert(0, value);
     }
     cut
@@ -11518,7 +11523,7 @@ fn dispatch_store_page(
         if covered && before_uuid.is_none() && !own_frames.is_empty() {
             let (own, _) = dispatch_own_values(own_frames, cap, seat);
             return DispatchStoreRead::Frames {
-                messages: fit_dispatch_page(own, Vec::new(), budget),
+                messages: fit_dispatch_page(own, Vec::new(), 0, budget),
                 cursor: None,
             };
         }
@@ -11548,7 +11553,7 @@ fn dispatch_store_page(
     if older_exists && cursor.is_none() {
         return DispatchStoreRead::FallThrough;
     }
-    let served = fit_dispatch_page(own, cut.messages, budget);
+    let served = fit_dispatch_page(own, cut.messages, cut.bytes, budget);
     DispatchStoreRead::Frames { messages: served, cursor }
 }
 
@@ -11560,9 +11565,12 @@ static OWN_SERIALIZED_PROBE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::n
 /// One serialised own frame and whether it is the dispatch's call-frame
 /// witness. **The witness is identified by the frame itself**, never by a
 /// fixed position, so a transcript-fetched call frame and a stored one drop
-/// the same task frames and keep the witness first.
+/// the same task frames and keep the witness first. The wire bytes are
+/// measured once here, so a page fit subtracts a dropped frame's own size
+/// rather than re-serialising it.
 struct DispatchOwnValue {
     value: serde_json::Value,
+    bytes: usize,
     witness: bool,
 }
 
@@ -11589,34 +11597,34 @@ fn dispatch_own_values(
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(uuid.to_owned());
         }
-        used = used.saturating_add(json_wire_bytes(&value));
-        values.push(DispatchOwnValue { value, witness });
+        let bytes = json_wire_bytes(&value);
+        used = used.saturating_add(bytes);
+        values.push(DispatchOwnValue { value, bytes, witness });
     }
     (values, used)
 }
 
 /// Assemble a dispatch page's own frames ahead of the parented cut within the
 /// page budget. Non-witness own frames drop oldest-first (keeping the newest)
-/// while the page is over budget; the call-frame witness is never dropped
-/// from the page, nor is the parented cut's at-least-one-frame floor. **The
-/// witness is chosen by kind, not position**: a transcript-fetched call frame
-/// is inserted at index 0 ahead of any stored task frames.
+/// while the page is over budget, subtracting their stored wire bytes; the
+/// call-frame witness is never dropped from the page, nor is the parented
+/// cut's at-least-one-frame floor. **The witness is chosen by kind, not
+/// position**: a transcript-fetched call frame is inserted at index 0 ahead
+/// of any stored task frames.
 fn fit_dispatch_page(
     mut own: Vec<DispatchOwnValue>,
     cut: Vec<serde_json::Value>,
+    cut_bytes: usize,
     budget: usize,
 ) -> Vec<serde_json::Value> {
-    let mut total: usize = own
-        .iter()
-        .map(|frame| json_wire_bytes(&frame.value))
-        .sum::<usize>()
-        .saturating_add(cut.iter().map(json_wire_bytes).sum::<usize>());
+    let mut total: usize =
+        own.iter().map(|frame| frame.bytes).sum::<usize>().saturating_add(cut_bytes);
     while total > budget {
         let Some(at) = own.iter().position(|frame| !frame.witness) else {
             break;
         };
         let dropped = own.remove(at);
-        total = total.saturating_sub(json_wire_bytes(&dropped.value));
+        total = total.saturating_sub(dropped.bytes);
     }
     let mut served: Vec<serde_json::Value> = own.into_iter().map(|frame| frame.value).collect();
     served.extend(cut);
@@ -11860,7 +11868,23 @@ async fn dispatch_page_watched(
             let cut = page_dispatch_frames(&messages, messages.len(), page_budget, cap, &seat);
             ensure_dispatch_cut_cursor(&messages, cut, cap, &seat)
         });
-        Some(DispatchSidecarCut { own, cut, scan_cursor: rows.cursor })
+        // **The page fit runs here too**, on the blocking pool with the read
+        // and the cut: own frames and the cut were measured as they were
+        // serialised, so fitting subtracts stored sizes and never
+        // re-serialises a served frame on the runtime worker.
+        Some(match cut {
+            Some(cut) => {
+                let cursor =
+                    if cut.start > 0 { dispatch_cursor_for(&cut.messages) } else { rows.cursor };
+                let served = fit_dispatch_page(own, cut.messages, cut.bytes, budget);
+                DispatchSidecarAnswer::Frames { messages: served, cursor }
+            }
+            None if first_page && !own.is_empty() => DispatchSidecarAnswer::Frames {
+                messages: fit_dispatch_page(own, Vec::new(), 0, budget),
+                cursor: rows.cursor,
+            },
+            None => DispatchSidecarAnswer::Empty,
+        })
     })
     .await;
     let rows = match rows {
@@ -11876,49 +11900,36 @@ async fn dispatch_page_watched(
             return unavailable(conversation, dispatch);
         }
     };
-    let Some(rows) = rows else {
+    let Some(answer) = rows else {
         return unavailable(conversation, dispatch);
     };
     // **Own frames ride ahead of the page and never through its cut**: the
     // sidecar read puts them first and counts them, so the page budget and
     // cursor arithmetic see only the parented sidecar rows.
-    let own = rows.own;
-    let Some(cut) = rows.cut else {
-        if first_page && !own.is_empty() {
-            return ServerMessage::DispatchPage {
-                conversation,
-                dispatch,
-                messages: fit_dispatch_page(own, Vec::new(), budget),
-                cursor: rows.scan_cursor,
-                state: DispatchPageState::Frames,
-            };
-        }
-        return ServerMessage::DispatchPage {
+    match answer {
+        DispatchSidecarAnswer::Frames { messages, cursor } => ServerMessage::DispatchPage {
+            conversation,
+            dispatch,
+            messages,
+            cursor,
+            state: DispatchPageState::Frames,
+        },
+        DispatchSidecarAnswer::Empty => ServerMessage::DispatchPage {
             conversation,
             dispatch,
             messages: Vec::new(),
             cursor: None,
             state: DispatchPageState::Empty,
-        };
-    };
-    let cursor = if cut.start > 0 { dispatch_cursor_for(&cut.messages) } else { rows.scan_cursor };
-    let served = fit_dispatch_page(own, cut.messages, budget);
-    ServerMessage::DispatchPage {
-        conversation,
-        dispatch,
-        messages: served,
-        cursor,
-        state: DispatchPageState::Frames,
+        },
     }
 }
 
-/// One dispatch sidecar read's page cut, computed on the blocking pool: the
-/// dispatch's own frames as served values, the parented page cut (`None`
-/// when the sidecar carried no parented row) and the scan's own cursor.
-struct DispatchSidecarCut {
-    own: Vec<DispatchOwnValue>,
-    cut: Option<DispatchCut>,
-    scan_cursor: Option<String>,
+/// One dispatch sidecar page, assembled on the blocking pool: the served
+/// frames and their cursor, or the empty answer when the read carried no own
+/// frames on a first page and no parented row.
+enum DispatchSidecarAnswer {
+    Frames { messages: Vec<serde_json::Value>, cursor: Option<String> },
+    Empty,
 }
 
 /// The most tail watches one connection may hold at once.
