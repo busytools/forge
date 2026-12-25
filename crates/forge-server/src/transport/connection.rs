@@ -6613,6 +6613,11 @@ where
             Ok(())
         }
         ClientMessage::Dispatch { conversation, dispatch, before, turns } => {
+            // **Clamped, because the count is the client's.** A `turns` of a
+            // hundred thousand would have the sidecar read pull that many
+            // rows; a `turns` of zero is a page that opens nowhere. The same
+            // bound `More` keeps.
+            let turns = turns.clamp(1, crate::transport::wire::SUBSCRIBE_TURNS);
             // **Off the loop**: the store read copies out frames and the cold
             // fallback opens sidecar files, so it answers through the lane
             // like every other core read.
@@ -11562,7 +11567,8 @@ async fn dispatch_page(
             return unavailable(conversation, dispatch);
         }
     }
-    let rows_wanted = (turns.max(1) as usize)
+    let turns = turns.clamp(1, crate::transport::wire::SUBSCRIBE_TURNS);
+    let rows_wanted = (turns as usize)
         .saturating_mul(forge_workspace::userdata::catalog::scan::SPAN_ROWS_PER_TURN);
     let surface = Arc::clone(&state.surface);
     let seat = conversation.clone();
@@ -37171,5 +37177,62 @@ mod tests {
         .await;
         drop(to_server);
         let _ = driven.await;
+    }
+
+    /// **`Dispatch.turns` is clamped like `More`**: a huge turns value serves
+    /// at most `SUBSCRIBE_TURNS * SPAN_ROWS_PER_TURN` sidecar rows, and a zero
+    /// value is a one-turn page rather than a page that opens nowhere.
+    #[tokio::test]
+    async fn dispatch_turns_is_clamped_to_subscribe_turns() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet = crate::testing::Fleet::in_dir_with_server(
+            dir.path(),
+            &[("TestOrg", &["proj"])],
+            "[server]\nmore_page_cap_kb = 0\n",
+        )
+        .expect("a fleet");
+        fleet
+            .seed_transcript(
+                "TestOrg",
+                "proj",
+                "orchestrator",
+                &[r#"{"type":"user","uuid":"m-1","session_id":"s1","message":{"role":"user","content":"main"}}"#],
+            )
+            .expect("the seat's transcript");
+        let seat = orchestrator();
+        let rows = 3005usize;
+        let sidecar: Vec<String> =
+            (0..rows).map(|at| a_sidecar_row(&format!("s{at}"), "x")).collect();
+        seed_dispatch_sidecar(dir.path(), &fleet, &seat, "root", "toolu_dispatch", &sidecar);
+        let state = Arc::new(a_transport(&fleet.workspace()));
+
+        let clamped = crate::transport::wire::SUBSCRIBE_TURNS as usize
+            * forge_workspace::userdata::catalog::scan::SPAN_ROWS_PER_TURN;
+        let answer =
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, u32::MAX, 0)
+                .await;
+        let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = answer else {
+            panic!("a dispatch read answers a dispatch_page: {answer:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Frames);
+        assert_eq!(messages.len(), clamped, "a huge turns value is clamped to SUBSCRIBE_TURNS");
+        let oldest_served = format!("s{}", rows - clamped);
+        assert_eq!(
+            messages[0]["uuid"].as_str(),
+            Some(oldest_served.as_str()),
+            "the newest clamped rows are served",
+        );
+        assert_eq!(cursor.as_deref(), Some(format!("u:{oldest_served}").as_str()));
+
+        let zero =
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 0, 0).await;
+        let ServerMessage::DispatchPage { messages, .. } = zero else {
+            panic!("a zero-turn dispatch read answers a dispatch_page");
+        };
+        assert_eq!(
+            messages.len(),
+            forge_workspace::userdata::catalog::scan::SPAN_ROWS_PER_TURN,
+            "turns zero is clamped to a one-turn page rather than opening nowhere",
+        );
     }
 }
