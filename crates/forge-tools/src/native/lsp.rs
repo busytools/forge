@@ -7,9 +7,10 @@
 //! scope, whether discovery is reduced (safe/simple mode), the host's
 //! `${NAME}` expansion and JS-compatible JSON parse, the published child
 //! environment and its program resolution. The connector keeps advertisement
-//! and ordering, the input-schema dispatch, the permission gate (`validate`
-//! hands it the resolved path spellings; `execute` runs after the gate
-//! allows), the write-sync hook and the engine dispatch.
+//! and ordering, the tool-name dispatch into [`validate_input`], the
+//! permission gate (`validate` hands it the resolved path spellings;
+//! `execute` runs after the gate allows), the write-sync hook and the engine
+//! dispatch.
 //!
 //! The interrupt scope travels with the tool because its waits are the
 //! tool's: the host creates one per turn, registers and fires it, and reads
@@ -2441,6 +2442,215 @@ fn wrap_tool_error(message: &str) -> String {
     format!("<tool_use_error>{message}</tool_use_error>")
 }
 
+/// The LSP tool's input schema: the nine-operation union, the file path, the
+/// 1-based positive safe integers and the optional query; unknown keys are
+/// refused. The messages and issue shapes are measured 2026-11-19 against
+/// the reference (a bad operation reports the bare union issue array; a
+/// fractional number reports `int`/`safeint`; a non-positive one is
+/// `too_small`; one past the safe-integer bound is `too_big` on the `int`
+/// origin; a non-object input is spread into an object first, so its
+/// characters or elements become unrecognized keys).
+pub fn validate_input(input: &Value) -> Option<NativeInvalid> {
+    const OPERATIONS: [&str; 9] = [
+        "goToDefinition",
+        "findReferences",
+        "hover",
+        "documentSymbol",
+        "workspaceSymbol",
+        "goToImplementation",
+        "prepareCallHierarchy",
+        "incomingCalls",
+        "outgoingCalls",
+    ];
+    /// Zod's safe-integer bound; the range is inclusive on both ends.
+    const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+    // The tool input arrives as an object; any other JSON value is spread into
+    // one first (a string's characters become indexed keys, an array's
+    // elements indexes, null and numbers no keys), so the schema sees the
+    // same shape for every input (measured 2026-11-19).
+    let spread: Map<String, Value>;
+    let fields: &Map<String, Value> = match input {
+        Value::Object(fields) => fields,
+        Value::String(text) => {
+            // JavaScript spreads UTF-16 code units, so an astral character
+            // becomes two keys (measured 2026-11-19).
+            spread = text
+                .encode_utf16()
+                .enumerate()
+                .map(|(index, unit)| {
+                    let character = String::from_utf16(&[unit]).unwrap_or_default();
+                    (index.to_string(), Value::String(character))
+                })
+                .collect();
+            &spread
+        }
+        Value::Array(items) => {
+            spread = items
+                .iter()
+                .enumerate()
+                .map(|(index, value)| (index.to_string(), value.clone()))
+                .collect();
+            &spread
+        }
+        _ => {
+            spread = Map::new();
+            &spread
+        }
+    };
+    let mut lines: Vec<String> = Vec::new();
+    let mut details: Vec<Value> = Vec::new();
+    // The reference's issue key order is `expected`, `format` (when present),
+    // `code`, `path`, `message`.
+    let type_issue = |field: &str, expected: &str, format: Option<&str>| match format {
+        Some(format) => json!({
+            "expected": expected,
+            "format": format,
+            "code": "invalid_type",
+            "path": [field],
+            "message": "Invalid input",
+        }),
+        None => json!({
+            "expected": expected,
+            "code": "invalid_type",
+            "path": [field],
+            "message": "Invalid input",
+        }),
+    };
+    // The operation enum reports one `invalid_value` issue for a missing, a
+    // wrong-typed or an unknown operation, and the other fields are still
+    // checked (measured 2026-11-19: an invalid operation beside a missing
+    // `line` reports both).
+    if !matches!(
+        fields.get("operation"),
+        Some(Value::String(text)) if OPERATIONS.contains(&text.as_str())
+    ) {
+        details.push(json!({
+            "code": "invalid_value",
+            "values": OPERATIONS,
+            "path": ["operation"],
+            "message": "Invalid input",
+        }));
+    }
+    if !matches!(fields.get("filePath"), Some(Value::String(_))) {
+        lines.push(
+            "The parameter `filePath` type is expected as `string` but provided as `unknown`"
+                .to_owned(),
+        );
+        details.push(type_issue("filePath", "string", None));
+    }
+    // `line` and `character` are required positive integers. Zod reports an
+    // absent value's base type as `number`, a fractional one as `int` with
+    // the `safeint` format, and a non-positive one as `too_small`.
+    for field in ["line", "character"] {
+        if let Some(Value::Number(number)) = fields.get(field) {
+            let value = number.as_f64().unwrap_or(0.0);
+            if value.fract() != 0.0 {
+                lines.push(format!(
+                    "The parameter `{field}` type is expected as `int` but provided as `unknown`"
+                ));
+                details.push(type_issue(field, "int", Some("safeint")));
+            } else if value.abs() > MAX_SAFE_INTEGER {
+                // Zod's `.safe()` bound is inclusive and reports a range
+                // issue on the int origin; a large negative value fails
+                // both bounds, safe first then positive (measured).
+                if value > 0.0 {
+                    details.push(json!({
+                        "code": "too_big",
+                        "maximum": 9_007_199_254_740_991_i64,
+                        "note": "Integers must be within the safe integer range.",
+                        "origin": "int",
+                        "inclusive": true,
+                        "path": [field],
+                        "message": "Invalid input",
+                    }));
+                } else {
+                    details.push(json!({
+                        "code": "too_small",
+                        "minimum": -9_007_199_254_740_991_i64,
+                        "note": "Integers must be within the safe integer range.",
+                        "origin": "int",
+                        "inclusive": true,
+                        "path": [field],
+                        "message": "Invalid input",
+                    }));
+                    details.push(json!({
+                        "origin": "number",
+                        "code": "too_small",
+                        "minimum": 0,
+                        "inclusive": false,
+                        "path": [field],
+                        "message": "Invalid input",
+                    }));
+                }
+            } else if value <= 0.0 {
+                details.push(json!({
+                    "origin": "number",
+                    "code": "too_small",
+                    "minimum": 0,
+                    "inclusive": false,
+                    "path": [field],
+                    "message": "Invalid input",
+                }));
+            }
+        } else {
+            lines.push(format!(
+                "The parameter `{field}` type is expected as `number` but provided as `unknown`"
+            ));
+            details.push(type_issue(field, "number", None));
+        }
+    }
+    if let Some(query) = fields.get("query")
+        && !query.is_string()
+    {
+        lines.push(
+            "The parameter `query` type is expected as `string` but provided as `unknown`"
+                .to_owned(),
+        );
+        details.push(type_issue("query", "string", None));
+    }
+    let allowed = ["operation", "filePath", "line", "character", "query"];
+    let unexpected: Vec<String> =
+        fields.keys().filter(|key| !allowed.contains(&key.as_str())).cloned().collect();
+    if !unexpected.is_empty() {
+        // The unexpected-parameter lines lead the message while their issue
+        // stays last in the array (measured on a spread non-object input).
+        let mut ordered: Vec<String> = unexpected
+            .iter()
+            .map(|key| format!("An unexpected parameter `{key}` was provided"))
+            .collect();
+        ordered.append(&mut lines);
+        lines = ordered;
+        details.push(json!({
+            "code": "unrecognized_keys",
+            "keys": unexpected,
+            "path": [],
+            "message": "Invalid input",
+        }));
+    }
+    if lines.is_empty() && details.is_empty() {
+        return None;
+    }
+    Some(render_lsp_validation(&lines, details))
+}
+
+/// The shared `InputValidationError` rendering: a bare issue array when no
+/// message line was produced, otherwise the tool's sentence over the lines.
+fn render_lsp_validation(lines: &[String], details: Vec<Value>) -> NativeInvalid {
+    let pretty =
+        serde_json::to_string_pretty(&Value::Array(details)).unwrap_or_else(|_| "[]".to_owned());
+    let tool_use_result = format!("InputValidationError: {pretty}");
+    let content = if lines.is_empty() {
+        format!("<tool_use_error>InputValidationError: {pretty}</tool_use_error>")
+    } else {
+        let plural = if lines.len() > 1 { "issues" } else { "issue" };
+        format!(
+            "<tool_use_error>InputValidationError: LSP failed due to the following {plural}:\n{}</tool_use_error>",
+            lines.join("\n")
+        )
+    };
+    NativeInvalid { content, tool_use_result }
+}
+
 /// `validateInput`: refuses a missing path, an unreadable one, or a
 /// directory. A refusal renders as a wrapped tool error with the `Error: `
 /// prefixed message as the event's `tool_use_result`. The connector runs its
@@ -4596,6 +4806,87 @@ process.stdin.on("data", (chunk) => {
             format_outgoing_calls(Some(&outgoing), Some(cwd)),
             "Found 1 outgoing call:\n\nout.rs:\n  helper (Function) - Line 2"
         );
+    }
+
+    /// Measured 2026-11-19: a non-object input is spread into an object
+    /// before the schema sees it, and a number past the safe-integer bound is
+    /// a range issue on the `int` origin rather than a type issue.
+    #[test]
+    fn the_lsp_schema_spreads_a_non_object_and_bounds_its_integers() {
+        let invalid = validate_input(&json!("hello")).expect("a string is refused");
+        assert!(
+            invalid.content.starts_with(
+                "<tool_use_error>InputValidationError: LSP failed due to the following issues:\nAn unexpected parameter `0` was provided\nAn unexpected parameter `1` was provided\n"
+            ),
+            "{}",
+            invalid.content
+        );
+        assert!(
+            invalid.content.contains(
+                "The parameter `filePath` type is expected as `string` but provided as `unknown`"
+            ),
+            "{}",
+            invalid.content
+        );
+        let issues: Value =
+            serde_json::from_str(&invalid.tool_use_result["InputValidationError: ".len()..])
+                .expect("the issue array parses");
+        let codes: Vec<&str> = issues
+            .as_array()
+            .expect("issues")
+            .iter()
+            .map(|issue| issue["code"].as_str().expect("code"))
+            .collect();
+        assert_eq!(
+            codes,
+            ["invalid_value", "invalid_type", "invalid_type", "invalid_type", "unrecognized_keys"],
+            "{issues}"
+        );
+        assert_eq!(issues[4]["keys"], json!(["0", "1", "2", "3", "4"]));
+        // JavaScript spreads UTF-16 code units: an astral character is two
+        // keys, not one.
+        let astral = validate_input(&json!("\u{1F600}")).expect("an astral input is refused");
+        let astral_issues: Value =
+            serde_json::from_str(&astral.tool_use_result["InputValidationError: ".len()..])
+                .expect("the issue array parses");
+        let astral_keys =
+            astral_issues.as_array().expect("issues").last().expect("an issue")["keys"].clone();
+        assert_eq!(astral_keys, json!(["0", "1"]));
+        let valid = |line: Value| {
+            validate_input(
+                &json!({"operation": "goToDefinition", "filePath": "a.rs", "line": line, "character": 1}),
+            )
+        };
+        // The bound is inclusive; one past it is too big.
+        assert!(valid(json!(9_007_199_254_740_991_u64)).is_none());
+        let too_big = valid(json!(9_007_199_254_740_992_u64)).expect("one past the bound");
+        assert!(
+            too_big.tool_use_result.contains("\"code\": \"too_big\""),
+            "{}",
+            too_big.tool_use_result
+        );
+        assert!(
+            too_big.tool_use_result.contains("\"maximum\": 9007199254740991"),
+            "{}",
+            too_big.tool_use_result
+        );
+        assert!(
+            too_big.tool_use_result.contains("\"origin\": \"int\",\n    \"inclusive\": true"),
+            "{}",
+            too_big.tool_use_result
+        );
+        // A large negative value fails the safe bound and the positive bound,
+        // in that order.
+        let negative = valid(json!(-1e20)).expect("a huge negative");
+        let issues: Value =
+            serde_json::from_str(&negative.tool_use_result["InputValidationError: ".len()..])
+                .expect("the issue array parses");
+        let issues = issues.as_array().expect("issues");
+        assert_eq!(issues.len(), 2, "{}", negative.tool_use_result);
+        assert_eq!(issues[0]["minimum"], json!(-9_007_199_254_740_991_i64));
+        assert_eq!(issues[0]["note"], json!("Integers must be within the safe integer range."));
+        assert_eq!(issues[1]["minimum"], json!(0));
+        assert_eq!(issues[1]["inclusive"], json!(false));
     }
 
     #[test]
