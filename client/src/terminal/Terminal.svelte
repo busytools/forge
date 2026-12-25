@@ -11,12 +11,13 @@
   import HandoffBar from '../handoff/HandoffBar.svelte';
   import { handoffTitle, type HandoffLine, type HandoffTone } from '../handoff/ask';
   import { boxKey } from '../composer/box.svelte';
-  import { axesFor, deviceFor, rememberAxes, rememberDevice } from '../composer/dictation';
+  import { axesFor, deviceFor } from '../composer/dictation';
   import {
     abandonOnDestroy,
     Dictation,
-    OPEN_DRAWN_MS,
     openCapture,
+    openingTimer,
+    seatDictation,
     takeCounts,
     takePhase,
     takeSilenceLine,
@@ -27,7 +28,6 @@
   import { joined } from '../composer/view';
   import { composerFrom } from '../composer/wire';
   import { watchSession, type SessionRead } from '../session/live';
-  import { DEFAULT_AXES, type DictateAxes } from '../session/wire';
   import type { Connection } from '../socket';
   import type { SessionSlot } from '../wire/types';
   import { terminalRecord } from './record.svelte';
@@ -184,24 +184,12 @@
 
   /**
    * The axes and input this seat dictates with, held the way the composer's
-   * page holds its own and written back to this machine's storage.
+   * page holds its own and remembered on this machine.
    */
-  let axesEdit = $state<DictateAxes | null>(null);
-  let deviceEdit = $state<string | null>(null);
-  const seatKey = $derived(boxKey(seat));
-  const defaults = $derived(connection.settings()?.dictate ?? DEFAULT_AXES);
-  const axes = $derived(axesEdit ?? axesFor(seatKey, defaults));
-  const device = $derived(deviceEdit ?? deviceFor(seatKey));
-
-  function setAxes(next: DictateAxes): void {
-    axesEdit = next;
-    rememberAxes(seatKey, next);
-  }
-
-  function setDevice(next: string | null): void {
-    deviceEdit = next;
-    rememberDevice(seatKey, next);
-  }
+  const dictationSettings = seatDictation({
+    seat: () => boxKey(seat),
+    configured: () => connection.settings()?.dictate,
+  });
 
   /** The take the deck's mic drives, over the composer's own modules. */
   const dictate = new Dictation({
@@ -209,7 +197,7 @@
     seat: () => seat,
     surface: 'terminal',
     shown: () => composer.take !== null,
-    options: () => axesFor(boxKey(seat), defaults),
+    options: () => axesFor(boxKey(seat), dictationSettings.defaults),
     device: () => deviceFor(boxKey(seat)),
     capture: openCapture,
     onStart: () => {
@@ -271,22 +259,8 @@
     return () => window.removeEventListener('keydown', onDown, true);
   });
 
-  /** Whether the microphone's open has outlasted {@link OPEN_DRAWN_MS}, the
-   *  composer's own delay: an open that lands inside it is the press itself,
-   *  so a quick press flashes nothing and the deck draws the wait after it. */
-  let openingShown = $state(false);
-  $effect(() => {
-    if (!dictate.opening) {
-      openingShown = false;
-      return;
-    }
-    const at = setTimeout(() => {
-      openingShown = true;
-    }, OPEN_DRAWN_MS);
-    return () => {
-      clearTimeout(at);
-    };
-  });
+  /** Whether the microphone's open has outlasted the drawn delay; the deck draws the wait only after it. */
+  const opening = openingTimer(() => dictate.opening);
 
   const rowPhase = $derived(takePhase(dictate, composer.take, seat));
   const rowWire = $derived(takeCounts(dictate, seat));
@@ -295,7 +269,7 @@
    *  this surface's own `phase` (which is never null). */
   const deckPhase = $derived(takeIn === 'notes' ? rowPhase : null);
   /** Whether the deck's own microphone open has outlasted the delay. */
-  const deckOpening = $derived(takeIn === 'notes' && openingShown);
+  const deckOpening = $derived(takeIn === 'notes' && opening.shown);
   /** Whether the deck may answer: no take, no open in flight and no answer
    *  already crossing. */
   const answers = $derived(
@@ -735,13 +709,13 @@
   {#if dictate.panel && pressedNotes}
     <DictationPanel
       {connection}
-      {axes}
-      {defaults}
+      axes={dictationSettings.axes}
+      defaults={dictationSettings.defaults}
       bind={composer.bind}
       mode={composer.mode}
-      {device}
-      onaxes={setAxes}
-      ondevice={setDevice}
+      device={dictationSettings.device}
+      onaxes={dictationSettings.setAxes}
+      ondevice={dictationSettings.setDevice}
       onclose={closeDictationPanel}
     />
   {/if}

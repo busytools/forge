@@ -16,7 +16,7 @@ import { onDestroy, untrack } from 'svelte';
 
 import { surface } from '../browser/surface.svelte';
 import { platform } from '../platform';
-import type { DictateAxes } from '../session/wire';
+import { DEFAULT_AXES, type DictateAxes } from '../session/wire';
 import { report } from '../socket';
 import type { SessionSlot } from '../wire/types';
 import { boxKey } from './box.svelte';
@@ -32,7 +32,13 @@ import {
   type Held,
   type Mode,
 } from './dictate-key';
-import { rememberDefaultDevice } from './dictation';
+import {
+  axesFor,
+  deviceFor,
+  rememberAxes,
+  rememberDefaultDevice,
+  rememberDevice,
+} from './dictation';
 import type { Surface } from './wire';
 import { micSilence, silenceCause, type MicSilence } from './mic';
 import { busyLine, LocalTake, type MicSource, type TakeConnection } from './take';
@@ -330,6 +336,111 @@ export function takeSilenceLine(dictate: Dictation, seat: SessionSlot): TakeLine
   if (!dictate.nothingHeard || live.wire.flowing) return null;
   const cause = silenceCause(dictate.silence);
   return { tone: 'q', text: `${SILENT_HEAD} \u{b7} ${cause ?? SILENT_HINT}` };
+}
+
+/**
+ * One seat's dictation settings: the axes and input in force, edited in
+ * memory and remembered per seat on this machine.
+ *
+ * **One copy, because six surfaces hold the same pair.** Each page keeps its
+ * own take wiring and panel - those differ per surface - and hands this only
+ * the seat and what `forge.toml` set; a page holding the run's edits itself
+ * (the composer's per-seat box) passes that as `held`, and a page that
+ * remembers only for a picked seat (Share) passes `remember`.
+ */
+export interface SeatDictationOptions {
+  /** The seat key the stored axes and input are read and written under. */
+  seat: () => string;
+  /** `[dictate]` from the greeting, or `undefined` before it arrives. */
+  configured: () => DictateAxes | undefined;
+  /** A surface's own edit store, instead of the helper's local state. */
+  held?: () => { axes: DictateAxes | null; device: string | null };
+  /** Whether an edit is written to storage; every edit is when omitted. */
+  remember?: () => boolean;
+}
+
+/** One seat's axes and input in force, and the writes the settings panel makes. */
+export interface SeatDictation {
+  /** The axes in force: the run's edit, else the stored ones, else the greeting. */
+  readonly axes: DictateAxes;
+  /** The input in force, or `null` for the system default. */
+  readonly device: string | null;
+  /** What `forge.toml` set, which a take with no pick of its own records under. */
+  readonly defaults: DictateAxes;
+  /** Remember new axes for the seat (a reset writes the defaults). */
+  setAxes: (next: DictateAxes) => void;
+  /** Remember a new input for the seat, or forget it (system default). */
+  setDevice: (next: string | null) => void;
+}
+
+export function seatDictation(options: SeatDictationOptions): SeatDictation {
+  let axesEdit = $state<DictateAxes | null>(null);
+  let deviceEdit = $state<string | null>(null);
+  const key = $derived(options.seat());
+  const defaults = $derived(options.configured() ?? DEFAULT_AXES);
+  const held = $derived(options.held !== undefined ? options.held() : null);
+  const axes = $derived((held !== null ? held.axes : axesEdit) ?? axesFor(key, defaults));
+  const device = $derived((held !== null ? held.device : deviceEdit) ?? deviceFor(key));
+  function remembers(): boolean {
+    return options.remember === undefined || options.remember();
+  }
+  function setAxes(next: DictateAxes): void {
+    if (held !== null) held.axes = next;
+    else axesEdit = next;
+    if (remembers()) rememberAxes(key, next);
+  }
+  function setDevice(next: string | null): void {
+    if (held !== null) held.device = next;
+    else deviceEdit = next;
+    if (remembers()) rememberDevice(key, next);
+  }
+  return {
+    get axes() {
+      return axes;
+    },
+    get device() {
+      return device;
+    },
+    get defaults() {
+      return defaults;
+    },
+    setAxes,
+    setDevice,
+  };
+}
+
+/**
+ * Whether a microphone open has lasted long enough to draw.
+ *
+ * **False for the first {@link OPEN_DRAWN_MS} and never true for an open that
+ * lands inside it**, so a quick press flashes nothing; shared by the surfaces
+ * that draw their own opening state. Which box or deck the open belongs to is
+ * the surface's own guard and stays with it.
+ */
+export interface OpeningTimer {
+  /** Whether the open passed the delay and draws as a state. */
+  readonly shown: boolean;
+}
+
+export function openingTimer(opening: () => boolean): OpeningTimer {
+  let shown = $state(false);
+  $effect(() => {
+    if (!opening()) {
+      shown = false;
+      return;
+    }
+    const at = setTimeout(() => {
+      shown = true;
+    }, OPEN_DRAWN_MS);
+    return () => {
+      clearTimeout(at);
+    };
+  });
+  return {
+    get shown() {
+      return shown;
+    },
+  };
 }
 
 interface DictationWiring {
