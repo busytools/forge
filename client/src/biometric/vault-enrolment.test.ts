@@ -472,7 +472,7 @@ describe('enrolling this device', () => {
         idDuringWrite = enrolmentIdIfMinted();
         throw new Error('the socket closed');
       }
-      if (name === 'biometric_revoke') throw new Error('the socket closed');
+      if (name === 'biometric_revoke') throw new Error('the revoke socket closed');
       return true;
     });
 
