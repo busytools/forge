@@ -2381,7 +2381,16 @@ impl SidecarWindowReader {
             }
             return Ok(());
         }
-        let mut fresh: Vec<SessionMessage> = rows.into_iter().map(|(row, _)| row).collect();
+        let mut seen = std::collections::HashSet::new();
+        let mut fresh: Vec<SessionMessage> = rows
+            .into_iter()
+            .map(|(row, _)| row)
+            .filter(|row| !already_kept(&mut seen, &row.uuid))
+            .collect();
+        // **A re-appended block is served once.** The window is the older
+        // copy, so any newer copy already loaded for a uuid it carries is
+        // dropped before the window's rows are prepended.
+        self.rows.retain(|row| row.uuid.is_empty() || !seen.contains(&row.uuid));
         fresh.append(&mut self.rows);
         self.rows = fresh;
         if self.reached_start || self.take >= SPAN_CAP_BYTES || budget.remaining() == 0 {
@@ -8063,6 +8072,108 @@ mod tests {
             vec!["c0"],
         );
         assert_eq!(control.cursor, None, "the whole body fits the page");
+    }
+
+    /// **A re-appended block is served once.** Two copies of the same rows
+    /// share their uuids, so the older copy is the one kept and any newer
+    /// copy already loaded is dropped; the walk serves each row once and
+    /// terminates. The larger duplicated block serves its 25 distinct rows
+    /// once.
+    #[test]
+    fn a_dispatch_sidecar_duplicate_block_serves_each_row_once() {
+        use std::fmt::Write as _;
+        let session_id = "550e8400-e29b-41d4-a716-446655440039";
+        let directory = "/Users/me/Projects/playground";
+        let (config_dir, sidecars) = dispatch_sidecar_fixture(session_id, directory);
+        fs::write(
+            sidecars.join("agent-abc.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_dispatch\"}",
+        )
+        .unwrap();
+        let row = |uuid: &str, text: &str| {
+            format!(
+                "{{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{{\"id\":\"msg_{uuid}\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{{\"type\":\"text\",\"text\":\"{text}\"}}]}},\"uuid\":\"{uuid}\"}}\n"
+            )
+        };
+        let body = [
+            row("r0", "row r0"),
+            row("r1", "row r1"),
+            row("d1", "first-copy"),
+            row("d2", "row d2"),
+            row("d1", "second-copy"),
+            row("d2", "row d2"),
+        ]
+        .concat();
+        fs::write(sidecars.join("agent-abc.jsonl"), body).unwrap();
+
+        let mut pages: Vec<(Vec<String>, Option<String>)> = Vec::new();
+        let mut serialized = String::new();
+        let mut before: Option<String> = None;
+        loop {
+            let page = dispatch_sidecar_rows(
+                config_dir.path(),
+                session_id,
+                Some(directory),
+                "toolu_dispatch",
+                before.as_deref(),
+                1,
+            )
+            .expect("every page of the walk answers");
+            let cursor = page.cursor.clone();
+            pages.push((
+                page.messages.iter().filter_map(served_uuid).map(str::to_owned).collect(),
+                cursor.clone(),
+            ));
+            serialized.push_str(&serde_json::to_string(&page.messages).expect("a page serializes"));
+            let Some(cursor) = cursor else { break };
+            let bare = cursor.strip_prefix("u:").expect("a u:<uuid> cursor");
+            before = Some(bare.to_owned());
+            assert!(pages.len() < 32, "the walk reaches a page with no cursor");
+        }
+        assert_eq!(
+            pages,
+            vec![
+                (vec!["d2".to_owned()], Some("u:d2".to_owned())),
+                (vec!["d1".to_owned()], Some("u:d1".to_owned())),
+                (vec!["r1".to_owned()], Some("u:r1".to_owned())),
+                (vec!["r0".to_owned()], None),
+            ],
+            "each row is served once, the oldest copy of a repeated uuid kept",
+        );
+        assert!(serialized.contains("first-copy"), "the d1 page carries the first copy");
+        assert!(
+            !serialized.contains("second-copy"),
+            "the re-appended copy is never served",
+        );
+
+        let bigger_session = "550e8400-e29b-41d4-a716-446655440040";
+        let (bigger_config, bigger_sidecars) = dispatch_sidecar_fixture(bigger_session, directory);
+        fs::write(
+            bigger_sidecars.join("agent-abc.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_dispatch\"}",
+        )
+        .unwrap();
+        let mut bigger = String::new();
+        for at in 0..5 {
+            let _ = write!(bigger, "{}", sidecar_text_row_line(&format!("r{at}"), 0));
+        }
+        for at in 1..=20 {
+            let _ = write!(bigger, "{}", sidecar_text_row_line(&format!("d{at}"), 0));
+        }
+        for at in 1..=20 {
+            let _ = write!(bigger, "{}", sidecar_text_row_line(&format!("d{at}"), 0));
+        }
+        fs::write(bigger_sidecars.join("agent-abc.jsonl"), bigger).unwrap();
+        let bigger_pages =
+            walk_dispatch_sidecar_pages(bigger_config.path(), bigger_session, directory, 10);
+        let mut served: Vec<String> =
+            bigger_pages.into_iter().flat_map(|(rows, _cursor)| rows).collect();
+        assert_eq!(served.len(), 25, "the walk serves each of the 25 rows once");
+        served.sort();
+        let mut expected: Vec<String> = (0..5).map(|at| format!("r{at}")).collect();
+        expected.extend((1..=20).map(|at| format!("d{at}")));
+        expected.sort();
+        assert_eq!(served, expected);
     }
 
     /// **A nested tree walk serves every row exactly once.** The walk follows
