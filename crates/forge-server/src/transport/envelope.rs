@@ -1002,8 +1002,10 @@ pub enum ServerMessage {
     /// `cursor` is the `u:<uuid>` ask for the page above when the server
     /// holds older frames, else `None`; `state` says what the read found:
     /// `frames` when messages are carried, `empty` when the answer carries
-    /// no frames (a dispatch with none at all, or an earlier page asked at
-    /// the start of the retained store or sidecar), `unavailable` when the
+    /// no frames (a dispatch the server knows with none yet (a sidecar meta
+    /// exists for it with no frames; a store entry with no frames is treated
+    /// as absent and falls through), or an older-page ask that reached the
+    /// start of what the store or sidecar kept), `unavailable` when the
     /// dispatch could not be read.
     DispatchPage {
         conversation: SessionSlot,
@@ -1026,17 +1028,20 @@ pub enum ServerMessage {
 /// What a `dispatch_page` read found: the frames it carries, no frames at
 /// all, or a dispatch that could not be read.
 ///
-/// `empty` means the answer carries no frames: a dispatch with none at all,
-/// or an earlier-page ask that reached the start of the retained store or
-/// sidecar. `unavailable` means the dispatch could not be read.
+/// `empty` means the answer carries no frames: a dispatch the server knows
+/// with none yet (a sidecar meta exists for it with no frames; a store entry
+/// with no frames is treated as absent and falls through), or an older-page
+/// ask that reached the start of what the store or sidecar kept.
+/// `unavailable` means the dispatch could not be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DispatchPageState {
     /// The answer carries `messages`.
     Frames,
-    /// The answer carries no frames: a dispatch with none at all, or an
-    /// earlier-page ask that reached the start of the retained store or
-    /// sidecar.
+    /// The answer carries no frames: a dispatch the server knows with none
+    /// yet (a sidecar meta exists for it with no frames; a store entry with
+    /// no frames is treated as absent and falls through), or an older-page
+    /// ask that reached the start of what the store or sidecar kept.
     Empty,
     /// The dispatch could not be read.
     Unavailable,

@@ -1447,8 +1447,8 @@ fn trim_dispatch_store(
     }
     if dropped > 0 {
         // **A trimmed-to-empty entry leaves the map.** An entry with no frames
-        // and no witness holds no charge or coverage, so a later trim sweeps
-        // it rather than letting it live for the store's lifetime.
+        // and no witness holds no charge or coverage, so this trim's sweep
+        // removes it rather than letting it live for the store's lifetime.
         store.by_dispatch.retain(|_, entry| !entry.messages.is_empty() || !entry.own.is_empty());
     }
     dropped

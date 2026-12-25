@@ -582,9 +582,13 @@ impl ViewSurface {
     /// stripped), and `rows` is a soft row budget the cursor extension may
     /// widen. `None` when the seat cannot be placed, the session id is not a
     /// valid uuid, `before` is empty, the transcript is missing, no meta
-    /// names the dispatch, a selected meta or body is unreadable, or older
-    /// rows remain with no cursor-bearing row reachable within the windows
-    /// and the aggregate byte budget.
+    /// names the dispatch, a selected meta or body is unreadable, the
+    /// aggregate byte budget cannot give every selected body its first read
+    /// window, the sidecar tree cannot place its nested blocks or grow a
+    /// body with no loaded row within the aggregate budget, a page's top
+    /// boundary lands on an unread frontier that cannot grow, or older rows
+    /// remain with no cursor-bearing row reachable without stepping below a
+    /// frontier within the loaded windows and the aggregate byte budget.
     pub fn dispatch_rows(
         &self,
         slot: &SessionSlot,
