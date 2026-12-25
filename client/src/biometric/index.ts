@@ -1,13 +1,12 @@
 /**
  * The platform authenticator, as the page uses it: a purpose's wrapped key
- * released or dropped, and whether this device can answer.
+ * stored, released or dropped, and whether this device can answer.
  *
  * **The gate is one door with a purpose key**, which is what makes a second
  * consumer a new purpose and its own blob shape rather than a new ceremony.
- * On the desktop and the phone the shell's gate answers through `invoke`; in
- * a browser `web.ts` answers behind these same functions, its passkey record
- * taking the place of the OS item. The write went with the vault enrol path
- * (2026-12-09); a future enrol door brings it back with that path.
+ * On the desktop and the phone the Platform seam's shell answers; in a
+ * browser `web.ts` answers behind those same members, its passkey record
+ * taking the place of the OS item.
  */
 
 import { platform } from '../platform';
@@ -35,6 +34,11 @@ export function availability(): Promise<Availability> {
   return platform().biometricAvailability();
 }
 
+/** Store `purpose`'s wrapped blob, replacing any blob already there. */
+export function store(purpose: string, blob: string): Promise<void> {
+  return platform().biometricStore(purpose, blob);
+}
+
 /** Release `purpose`'s blob, asking the platform authenticator first. */
 export function release(purpose: string): Promise<Release> {
   return platform().biometricRelease(purpose);
@@ -43,4 +47,16 @@ export function release(purpose: string): Promise<Release> {
 /** Drop `purpose`'s blob. */
 export function remove(purpose: string): Promise<void> {
   return platform().biometricRemove(purpose);
+}
+
+/**
+ * Whether a gate refusal is the browser's page-focus sentence.
+ *
+ * **A focus refusal is a no-op on this device's state.** Nothing was proven
+ * unusable and no record was replaced, so the record and the marker stay and
+ * the retry is one click. The web gate names its error for this check; the
+ * shell gates never raise it.
+ */
+export function isFocusRefusal(why: unknown): boolean {
+  return why instanceof Error && why.name === 'FocusRefused';
 }

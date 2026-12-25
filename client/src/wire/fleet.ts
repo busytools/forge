@@ -162,7 +162,7 @@ function chatNews(payload: Record<string, unknown>): FleetNews {
  * **Slot-less is not the same as home news.** A variant that names no seat
  * reaches only a home subscriber, so it has no other reader to lean on - but
  * the read it wakes has to be able to come back different. These are the
- * six where it can: each has a field on `HomeWire` that moves with it.
+ * eight where it can: each has a field on `HomeWire` that moves with it.
  *
  * A variant belongs here by what the home's ANSWER holds, not by what its
  * name suggests: `DictateModelsChanged` is here because the band's dictation
@@ -190,6 +190,11 @@ export const HOME_WAKES: ReadonlyMap<string, string> = new Map([
   ['dictate_availability', 'HomeWire.dictate, whose models are resident once it lands'],
   ['dictate_models_changed', 'HomeWire.dictate.snapshot.models, whose rows the preflight resolves'],
   ['service_status', 'HomeWire.service_status, the issue the core holds'],
+  [
+    'biometric_enrolments_changed',
+    'HomeWire.biometric, the device enrolments the home read carries',
+  ],
+  ['vault_lock_changed', 'HomeWire.vault, the lock state and idle bound the home read carries'],
 ]);
 
 /**
@@ -201,11 +206,7 @@ export const HOME_WAKES: ReadonlyMap<string, string> = new Map([
  * home's snapshot with the board (#2517). `reviews_changed` is here because a
  * review row draws on the seat record the server patches, and no home field
  * carries one. `vault_rotated` is here because the vault consumer listens on
- * its own. The two vault updates the enrol path left
- * (`biometric_enrolments_changed`, `vault_lock_changed`) are slot-less but
- * carry data no field of the snapshot holds any more - the vault consumer
- * follows both on its own - so a home read could not come back different for
- * them.
+ * its own; no HomeWire field carries a token.
  *
  * Naming them in a table keyed by home coverage, rather than by the server's
  * slot-less arm, is what keeps one decision in one place.
@@ -220,14 +221,6 @@ export const HOME_IGNORES: ReadonlyMap<string, string> = new Map([
   [
     'vault_rotated',
     'the vault consumer listens for it on its own; no HomeWire field carries a token',
-  ],
-  [
-    'biometric_enrolments_changed',
-    'the vault consumer follows a revocation on its own; no HomeWire field carries the list',
-  ],
-  [
-    'vault_lock_changed',
-    'the vault consumer follows the lock on its own; no HomeWire field carries the state',
   ],
 ]);
 

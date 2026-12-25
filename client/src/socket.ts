@@ -423,11 +423,19 @@ export const ANSWERS_THROUGH_A_REPLY: ReadonlySet<string> = new Set([
   'upsert_review_thread',
   'delete_review_thread',
   'submit_review',
-  // A biometric release's blob rides the reply, which the web gate fetches
-  // before it unwraps. The rotation's update-only rewrite answers
-  // `true`/`false`, which decides whether the vault locks.
+  // The vault's enrolment material rides the reply; so does a biometric
+  // release's blob, which the web gate fetches before it wraps or unwraps,
+  // and the enrol write's own `true`/`false`, which a rotation rewrite reads.
   'biometric_release',
+  'biometric_enrol',
+  // The rotation's update-only rewrite, whose `true`/`false` decides whether
+  // the vault locks.
   'biometric_rewrite',
+  'vault_enrolment_material',
+  // The client's direct unlock: the answer is the success signal its caller
+  // needs, and a refusal is its own ending to draw. The vault page's unlock
+  // form sends it.
+  'vault_unlock',
   // The three share-upload commands: the transport answers them from its
   // own inbox registry, and the reply carries the upload id, the offsets or
   // the written paths.

@@ -226,7 +226,16 @@ model-lifecycle commands (`dictate_catalogue_check`, `dictate_install`,
 `dictate_bench`, `dictate_bench_stop`, `dictate_bench_delete`,
 `voice_bench_start`, `voice_bench_stop`, `dictate_read_aloud_start`,
 `dictate_read_aloud_stop`, `dictate_read_aloud_delete`); nothing else
-changes shape.
+changes shape. From v65: the vault biometric enrolment and revoke commands
+are back - the app-level `biometric_enrol`, `biometric_revoke`,
+`vault_enrolment_material` and `vault_unlock` commands - and the home read
+carries `biometric` (the enrolment list) and `vault` (the shared session's
+lock state and idle bound) again; the two updates
+`biometric_enrolments_changed` and `vault_lock_changed` move those home
+fields again, so a home subscriber is sent the patch when either moves. A
+v64 server refuses the four commands as unknown, and a v64 client reading
+the v65 snapshot draws neither field. `baselines/socket/65/` is the record a
+v65 server emits.
 The shape changes move the number. It is fixed rather than
 negotiated, because the server changes far more slowly than a client's
 visuals do. **Nothing is refused over it**: the client records the server's
@@ -721,29 +730,54 @@ lock during or after the post-unlock refill) parks the destination
 confirmation card above naming the new destination before the batch runs;
 when no destination changed there is no second card.
 
-**A device's enrolment is kept current, not created, over the socket.** No
-command creates one: a client that already holds a sealed row keeps it
-current through the commands below, and one that never enrolled falls back
-to the password. The client's biometric gate holds the wrapping key under the
-platform authenticator and the core holds the bytes sealed under it:
-`biometric_release {enrolment, purpose}` answers through `reply_to` with the
-sealed blob, or `null` when that purpose is not enrolled - the state a client
-falls back to the password on. When the session's refresh token rotates - its
-own refresh, or a release that redeems it - the core pushes the slot-less
-`vault_rotated` with the new token to **claimed connections only**: a client
-that holds an enrolment sends `vault_enrolment_claim` with the device id and
-purpose it sealed, the core checks the row, marks the connection even while
-the vault is locked, and hands it the token the session holds now when it has
-one. A client holding this run's material rewrites its blob through the
-update-only `biometric_rewrite` (a row the person created, never a new one);
-one that restarted without material keeps the token for its next release,
-which seals the blob it opens; one that never releases falls back to the
-password once. **A rewrite that answers `false` could not bring the sealed
-blob current**, and the client sends `vault_lock` so the shared session
-locks rather than have a next start discover a stale blob. The claim is a
-routing signal inside the socket's trust boundary, not proof of possession:
-any peer that holds the id can name it, and the core's purpose-row check is
-what bounds what a claim earns.
+**A device's vault enrolment is created by a person's press and kept
+current over the socket.** Enrolment is never automatic: the
+[vault page](ui/client/vault.md) is its shipped door - the page at `/vault`
+draws the clients list and sends `biometric_enrol`, `biometric_revoke`,
+`vault_enrolment_material` and `vault_unlock` - and nothing enrols on a lock
+frame or a start. The client's biometric gate holds the wrapping key under
+the platform authenticator and the core holds the bytes sealed under it.
+`vault_enrolment_material` answers through `reply_to` with the shared
+session's current refresh token and the account's user key
+(`VaultReleased`), or `null` while the session is locked or no `[vault]` is
+configured - the state a device cannot enrol from. `biometric_enrol
+{enrolment, device, purpose, blob}` registers one purpose's wrapped blob
+under the device id the client minted, creating the enrolment when the id is
+new and replacing that purpose's bytes when it is not; its reply answers
+`true` when the blob was stored, and a store failure is a refusal rather
+than `false`. `biometric_revoke {enrolment, purpose}` drops one purpose's
+blob, or the device's whole enrolment when `purpose` is omitted; revoking
+the last purpose drops the device's row. **A rewrite is update-only**:
+`biometric_rewrite {enrolment, purpose, blob}` replaces an existing row's
+blob and answers `false` when the id or the purpose is gone, so a revoked
+device cannot re-register itself. `biometric_release {enrolment, purpose}`
+answers through `reply_to` with the sealed blob, or `null` when that purpose
+is not enrolled - the state a client falls back to the password on. A
+`vault_unlock {password, two_factor, released}` is a client's direct unlock
+of the shared session: the master password with its optional 2FA code, or
+the material a platform authenticator released; it answers through its
+reply with `VaultUnlockOutcome` (`unlocked`, or `refused` with a reason) and
+zeroizes the secrets. The home read carries `biometric` (the enrolment list:
+each device's id, name, creation time and each purpose with its creation
+and last-use stamps - never a wrapped blob) and `vault` (the session's
+`locked` state and `idle_minutes` bound, or `null` when no vault is
+configured), and the two updates `biometric_enrolments_changed` and
+`vault_lock_changed` move those home fields and dirty the home subject. When
+the session's refresh token rotates - its own refresh, or a release that
+redeems it - the core pushes the slot-less `vault_rotated` with the new
+token to **claimed connections only**: a client that holds an enrolment
+sends `vault_enrolment_claim` with the device id and purpose it sealed, the
+core checks the row, marks the connection even while the vault is locked,
+and hands it the token the session holds now when it has one. A client
+holding this run's material rewrites its blob through the update-only
+`biometric_rewrite`; one that restarted without material keeps the token for
+its next release, which seals the blob it opens; one that never releases
+falls back to the password once. **A rewrite that answers `false` could not
+bring the sealed blob current**, and the client sends `vault_lock` so the
+shared session locks rather than have a next start discover a stale blob.
+The claim is a routing signal inside the socket's trust boundary, not proof
+of possession: any peer that holds the id can name it, and the core's
+purpose-row check is what bounds what a claim earns.
 
 ## Subjects
 

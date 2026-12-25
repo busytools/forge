@@ -58,7 +58,7 @@ client, draws off it and reaches the core only through it. Its shared core
 is TypeScript - connection, stores, folds, browser canvas, terminal view,
 composer - with a no-defaults `Platform` seam for the capabilities that
 differ by client (`client/src/platform/index.ts`: `platform/web.ts` in a
-browser, `platform/tauri.ts` in the Tauri host). **The seam's 32 members -
+browser, `platform/tauri.ts` in the Tauri host). **The seam's 34 members -
 including `shellBrowserChords()` and a `setBrowserKeyboard()` returning a
 Promise - are all required and both clients implement each explicitly; there
 is no base implementation and no default method**, and a source sweep

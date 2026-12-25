@@ -524,14 +524,14 @@ export const IGNORED: readonly string[] = [
   'cron_schedules_changed',
   'connector_subscriptions_changed',
   'thread_status_changed',
-  // The device enrolment set is the vault consumer's, which listens on its
-  // own; this record has no field for it.
+  // The device enrolment set is the home read's and the vault consumer's;
+  // this seat record has no field for it.
   'biometric_enrolments_changed',
   // The vault's rotated token is the vault consumer's, which listens on its
   // own; a seat record keeps no vault state.
   'vault_rotated',
-  // The vault's lock state is the vault consumer's and the vault card's;
-  // this record has no field for it.
+  // The vault's lock state is the home read's and the vault consumer's and
+  // the vault card's; this seat record has no field for it.
   'vault_lock_changed',
 ];
 

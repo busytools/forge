@@ -111,6 +111,15 @@ impl Gate for KeychainGate {
         }
     }
 
+    async fn store(&self, purpose: &str, blob: &[u8]) -> Result<(), String> {
+        let purpose = purpose.to_owned();
+        let blob = blob.to_vec();
+        match tokio::task::spawn_blocking(move || Self::store_now(&purpose, &blob)).await {
+            Ok(result) => result,
+            Err(error) => Err(format!("the keychain task did not run: {error}")),
+        }
+    }
+
     async fn release(&self, purpose: &str) -> Release {
         let purpose = purpose.to_owned();
         // The prompt blocks this thread until the person answers, which is
@@ -137,9 +146,8 @@ impl KeychainGate {
         // **A data protection item with an access control needs a signed app
         // with an application identifier**, so an ad-hoc build or one run
         // from a checkout cannot enrol even though the sensor is there. The
-        // probe asks the same question an enrol's write would, and a failure
-        // is drawn as the reason rather than promising a gesture that cannot
-        // land.
+        // probe asks the same question `store` asks, and a failure is drawn
+        // as the reason rather than promising a gesture that cannot land.
         static PROBE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let purpose = format!(
             "availability-{}-{}",
@@ -165,10 +173,20 @@ impl KeychainGate {
         Availability { available: true, biometric: biometric_available(), reason: None }
     }
 
+    fn store_now(purpose: &str, blob: &[u8]) -> Result<(), String> {
+        // **Delete before add.** The policy is fixed when the item is created,
+        // so replacing a blob is a new item; a duplicate would keep the old
+        // bytes and the old policy.
+        Self::remove_now(purpose)?;
+        match Self::add_now(purpose, blob)? {
+            SEC_SUCCESS => Ok(()),
+            other => Err(message(other)),
+        }
+    }
+
     /// The item's add, answering the framework's status. Split out so the
-    /// tests' reachability probe asks exactly the question an enrol's write
-    /// asks: a probe that wrote a plainer item would pass where this one is
-    /// refused.
+    /// tests' reachability probe asks exactly the question the store asks:
+    /// a probe that wrote a plainer item would pass where this one is refused.
     fn add_now(purpose: &str, blob: &[u8]) -> Result<OSStatus, String> {
         // `biometric_available`, not `availability_now`: the latter probes by
         // calling this add, and asking it here would recurse.
@@ -372,9 +390,9 @@ mod tests {
     /// policy demands**, and an automated run has none: a skipped read of the
     /// protected item hides it and answers not-enrolled (measured against a
     /// Developer ID-signed probe on 2026-11-27). What this test can pin is the
-    /// policy itself and that the write lands. The enrol door that wrote
-    /// through the gate is gone (2026-12-09), so the item is written through
-    /// the same `add_now` an enrol would use.
+    /// policy itself and that every write lands - storing, replacing and
+    /// removing all succeed, and a replacement would answer a duplicate item
+    /// if the delete-then-add had not run.
     ///
     /// **A runner outside the graphical login skips with the platform's
     /// reason** rather than failing: a process launched from the system
@@ -389,14 +407,16 @@ mod tests {
         }
         let purpose = format!("test-{}", std::process::id());
 
-        let status = KeychainGate::add_now(&purpose, b"wrapped secret for the gate test")
-            .expect("the item is written");
-        assert_eq!(status, SEC_SUCCESS, "the protected item is added: {}", message(status));
+        KeychainGate::store_now(&purpose, b"wrapped secret for the gate test")
+            .expect("the item is stored");
         assert_eq!(
             KeychainGate::read(&purpose, true),
             Release::NotEnrolled,
             "a read that refuses to authenticate cannot see the blob",
         );
+
+        // A second store replaces the bytes rather than duplicating the item.
+        KeychainGate::store_now(&purpose, b"second").expect("the item is replaced");
 
         KeychainGate::remove_now(&purpose).expect("the item is removed");
         KeychainGate::remove_now(&purpose)
@@ -436,7 +456,7 @@ mod tests {
     /// when it cannot.
     ///
     /// **The probe asks the gate's own question**: an access-controlled data
-    /// protection item, the shape an enrol writes, under a purpose unique to
+    /// protection item, the shape `store` creates, under a purpose unique to
     /// the process so parallel test processes cannot race on one account. A
     /// plain login-keychain item answers a narrower question and succeeds on
     /// a runner whose binary is unsigned, which is how CI once failed here
