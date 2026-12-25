@@ -38057,7 +38057,8 @@ mod tests {
     /// **A no-copy fill completing between the boundary check and the store
     /// snapshot cannot make the store answer below its boundary.** The seat
     /// holds no copy when the read checks; a fill catches up to seq 1 while
-    /// the read is parked before its snapshot, with the watch boundary at 2.
+    /// the read is parked before its snapshot, with the page boundary at 2
+    /// (the ask's seat stream position).
     /// The read must fall through to the sidecar rather than serve the store
     /// that stopped below the boundary as a complete page, and a direct store
     /// page below the boundary must fall through too.
