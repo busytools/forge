@@ -99,6 +99,8 @@ Check candidate?
 
 Create DESIGN.md or the section if it's missing.
 
+When forge-design-direction wrote DESIGN.md, its YAML token tree stays at the top: append your sections under it and never rewrite the tokens.
+
 **Make sure it gets read.** A DESIGN.md that no agent loads changes nothing. If neither CLAUDE.md nor AGENTS.md points to it, propose adding this line to whichever one the project uses: `Before building or changing UI, read DESIGN.md.`
 
 Entry format:

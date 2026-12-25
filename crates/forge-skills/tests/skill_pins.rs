@@ -3639,3 +3639,95 @@ fn pptx_skill_names_lxml_only_for_the_shipped_validator() {
         }
     }
 }
+
+/// **The design-reference round and the project DESIGN.md ride the design
+/// skills.** forge-design-direction asks the design questions in rounds
+/// through AskUserQuestion, looks design references up online and offers
+/// them as options with swatch examples, lets the user mix and match, credits
+/// the source and writes the project DESIGN.md; the four sibling design
+/// skills point at that DESIGN.md. The lookup stays generic: no repository,
+/// commit, raw path, copyright line or embedded brand catalog is pinned.
+#[test]
+fn design_skills_carry_the_reference_round_and_design_md() {
+    let direction = body("forge-design-direction").expect("forge-design-direction ships SKILL.md");
+    let summary =
+        description("forge-design-direction").expect("forge-design-direction has a description");
+    for clause in ["design question round", "Not for "] {
+        assert!(summary.contains(clause), "forge-design-direction's description drops '{clause}'");
+    }
+    let flat = direction.split_whitespace().collect::<Vec<_>>().join(" ");
+    for clause in [
+        "AskUserQuestion",
+        "question tree in rounds",
+        "2-4 per call",
+        "recommended option first",
+        "(Recommended)",
+        "mood, audience, density, dark or light, references, colour, type, layout, motion, accessibility, content and copy",
+        "before any markup is written",
+        "no is a fine answer",
+        "Stop when no gap is left",
+        "look online for available design references",
+        "the question itself always goes through AskUserQuestion",
+        "one small self-contained HTML page",
+        "inline CSS only, no scripts, no external requests",
+        "HTML swatch block",
+        "browser_hand_off",
+        "option's preview",
+        "mix and match",
+        "4.5:1 for text, 3:1 for boundaries and focus",
+        "one spacing scale",
+        "ask the user to paste it",
+        "from the answers alone",
+        "naming the change and its ratio",
+        "44px targets under pointer: coarse",
+        "reduced motion",
+        "colors, typography, spacing, radius, components",
+        "Overview, Do's and Don'ts, Responsive behavior",
+        "or update the one that exists",
+        "the existing file leaves a failing pair or a gap",
+        "correct every failing pair",
+        "never replace it",
+        "provenance line",
+        "The YAML tokens are the normative values",
+        "takes a stated default",
+        "credit the source",
+        "licence notice",
+        "YAML token tree",
+        "forge-learn-taste",
+    ] {
+        assert!(flat.contains(clause), "forge-design-direction drops '{clause}'");
+    }
+    for absent in [
+        "http://",
+        "https://",
+        "VoltAgent",
+        "raw.githubusercontent.com",
+        "Copyright (c)",
+        "## Design reference catalog",
+    ] {
+        assert!(
+            !direction.contains(absent),
+            "forge-design-direction pins a source ('{absent}') instead of staying generic",
+        );
+    }
+    assert!(
+        direction.contains("## Motion and UI-quality family"),
+        "forge-design-direction drops the Motion and UI-quality family section",
+    );
+
+    for skill in ["forge-design-system", "forge-drawing-first", "forge-ui-build"] {
+        let text = body(skill).expect("the design skill ships SKILL.md");
+        assert!(
+            text.lines()
+                .any(|line| line.contains("DESIGN.md") && line.contains("forge-design-direction")),
+            "{skill} carries no DESIGN.md pointer to forge-design-direction",
+        );
+    }
+    let taste = body("forge-learn-taste").expect("forge-learn-taste ships SKILL.md");
+    assert!(
+        taste.lines().any(|line| line.contains("token tree")
+            && line.contains("DESIGN.md")
+            && line.contains("forge-design-direction")),
+        "forge-learn-taste carries no DESIGN.md token-tree pointer",
+    );
+}

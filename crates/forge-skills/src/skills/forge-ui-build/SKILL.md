@@ -13,6 +13,8 @@ Board: the build evidence on the row.
 
 Read the approved direction, the mock, the component library and the shipped text-input control. Every text box uses that control; a new component is the last resort.
 
+When the project has a DESIGN.md, its tokens and rules are the approved direction's values and bound every value (forge-design-direction writes it).
+
 writes: the component plan.
 
 ## Step 2

@@ -13,6 +13,8 @@ Board: the token change on the row.
 
 Read the `[client]` theme key and every existing token. The theme is the single palette and type source; no page carries its own.
 
+When the project has a DESIGN.md, read its YAML token tree first and build the three layers on it (forge-design-direction writes it).
+
 writes: the token inventory.
 
 ## Step 2

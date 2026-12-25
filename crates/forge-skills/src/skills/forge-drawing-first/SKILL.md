@@ -13,6 +13,8 @@ Board: the drawing or mock link on the row.
 
 Read the relevant book page, its web-*.html drawing and the current surface. The page and its drawing are the visual truth; the drawing follows the direction.
 
+When the project has a DESIGN.md, read its tokens and rules too; the drawing follows them (forge-design-direction writes it).
+
 writes: the page note.
 
 ## Step 2
