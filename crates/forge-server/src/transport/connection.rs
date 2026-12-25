@@ -38355,6 +38355,69 @@ mod tests {
         );
     }
 
+    /// **An unwitnessed store entry keeps the fetched call frame ahead of its
+    /// own task frame under the default page budget**, so the witness insert
+    /// at the front is pinned independently of the tight-budget trim.
+    #[tokio::test]
+    async fn an_unwitnessed_store_page_keeps_the_fetched_witness_ahead_of_the_task_frame() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir_with_server(dir.path(), &[("TestOrg", &["proj"])], "")
+                .expect("a fleet");
+        let seat = orchestrator();
+        fleet
+            .seed_transcript(
+                "TestOrg",
+                "proj",
+                "orchestrator",
+                &[r#"{"type":"user","uuid":"main-1","session_id":"s1","message":{"role":"user","content":"main"}}"#],
+            )
+            .expect("the seat's transcript");
+        seed_dispatch_call_row(dir.path(), &fleet, &seat, "toolu_dispatch");
+        let state = Arc::new(a_transport(&fleet.workspace()));
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        state.conversations.dispatch_append(
+            &seat,
+            "toolu_dispatch",
+            &a_parented_frame("toolu_dispatch", "floor-frame", "ok"),
+        );
+        let task: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": "t1",
+            "description": "explore",
+            "uuid": "task-own",
+            "session_id": "s1",
+            "tool_use_id": "toolu_dispatch",
+            "task_type": "Explore",
+        }))
+        .expect("a task_started frame");
+        state.conversations.apply(&a_chat_update(&seat, task), Some(2));
+        let snapshot =
+            state.conversations.dispatch_snapshot(&seat, "toolu_dispatch").expect("stored");
+        assert!(!snapshot.witnessed_start, "precondition: the entry is unwitnessed");
+        assert_eq!(snapshot.own.len(), 1, "precondition: the entry holds one own task frame");
+
+        let answer =
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1, 0).await;
+        let ServerMessage::DispatchPage { messages, state: state_word, .. } = answer else {
+            panic!("a dispatch read answers a dispatch_page: {answer:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Frames);
+        let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(
+            uuids,
+            vec!["call-own", "task-own", "floor-frame"],
+            "the fetched call frame leads the stored task frame and the parented slice",
+        );
+        assert_eq!(
+            messages[0]["message"]["content"][0]["id"], "toolu_dispatch",
+            "the witness is the transcript call frame inserted at the front",
+        );
+    }
+
     /// **Repeated `task_progress` own frames are coalesced and the page stays
     /// within its budget**: the store's own list is bounded and the page
     /// trims non-witness own frames before it can exceed `more_page_cap_kb`.
