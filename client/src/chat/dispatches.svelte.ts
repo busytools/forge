@@ -395,9 +395,13 @@ class Dispatches {
     for (const [key, entry] of [...this.#entries]) {
       if (entry.seat !== seat || entry.connection !== connection) continue;
       if (!entry.loaded) {
+        // **A refusal on an entry that already holds frames keeps drawing
+        // them.** A live frame buffered while the first page was in flight is
+        // still the transcript the reader is owed (rule 25); only an entry
+        // holding nothing has a failure to state.
         this.#entries.set(key, {
           ...entry,
-          state: 'failed',
+          state: entry.messages.length > 0 ? 'ready' : 'failed',
           earlierInFlight: false,
           earlierError: null,
         });

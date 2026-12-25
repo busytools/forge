@@ -1148,6 +1148,45 @@ describe('the dispatch row, mounted', () => {
     }
   });
 
+  it('keeps a buffered frame when the seat refusal lands before the first page', () => {
+    const m = mounted();
+    try {
+      m.open();
+      m.stub.send({
+        kind: 'dispatch_frame',
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        msg: prose('p-live', 'buffered-line'),
+      });
+      m.stub.send({
+        kind: 'error',
+        what: 'dispatch',
+        why: 'forge cannot place this seat',
+        seat: ORCHESTRATOR,
+      });
+      const text = m.row().textContent ?? '';
+      expect(text, 'the buffered frame still draws').toContain('buffered-line');
+      expect(text, 'and the failure words do not take the row').not.toContain(
+        'Could not load the agent transcript',
+      );
+      expect(dispatches.view(ORCHESTRATOR, 'toolu_task')?.state, 'the entry stays ready').toBe(
+        'ready',
+      );
+
+      m.stub.send({
+        kind: 'dispatch_frame',
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        msg: prose('p-later', 'later-line'),
+      });
+      const after = m.row().textContent ?? '';
+      expect(after, 'a later frame draws too').toContain('later-line');
+      expect(after, 'and the buffered frame stays').toContain('buffered-line');
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
   it('draws failed when the socket is closed and the page cannot be asked for', () => {
     const m = mounted();
     try {
