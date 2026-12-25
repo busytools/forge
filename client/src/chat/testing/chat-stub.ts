@@ -18,6 +18,10 @@ export interface WatchDispatchAsk {
   watch: boolean;
 }
 
+/** One dispatch ask or watch ask, in the order the connection received it. */
+export type DispatchAskOrder =
+  { kind: 'page'; before: string | null } | { kind: 'watch'; watch: boolean };
+
 /**
  * A connection a Chat mount test drives by hand, answering only what a mount
  * asks, and the page it can be handed.
@@ -27,13 +31,18 @@ export function chatStub(conversation: SessionSlot): {
   page: (turns: unknown[]) => void;
   send: (message: ServerMessage) => void;
   status: (next: ConnectionStatus) => void;
-  asks: { dispatchPage: DispatchPageAsk[]; watchDispatch: WatchDispatchAsk[] };
+  asks: {
+    dispatchPage: DispatchPageAsk[];
+    watchDispatch: WatchDispatchAsk[];
+    order: DispatchAskOrder[];
+  };
 } {
   const listeners = new Set<(message: ServerMessage) => void>();
   const watchers = new Set<(status: ConnectionStatus) => void>();
   const asks = {
     dispatchPage: [] as DispatchPageAsk[],
     watchDispatch: [] as WatchDispatchAsk[],
+    order: [] as DispatchAskOrder[],
   };
   let open = true;
   const connection = {
@@ -45,11 +54,13 @@ export function chatStub(conversation: SessionSlot): {
     dispatchPage: (at: SessionSlot, dispatch: string, before: string | null) => {
       if (!open) return false;
       asks.dispatchPage.push({ conversation: at, dispatch, before });
+      asks.order.push({ kind: 'page', before });
       return true;
     },
     watchDispatch: (at: SessionSlot, dispatch: string, watch: boolean) => {
       if (!open) return false;
       asks.watchDispatch.push({ conversation: at, dispatch, watch });
+      asks.order.push({ kind: 'watch', watch });
       return true;
     },
     onMessage: (fn: (message: ServerMessage) => void) => {

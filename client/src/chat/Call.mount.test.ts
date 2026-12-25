@@ -931,7 +931,7 @@ describe('the dispatch row, mounted', () => {
     }
   });
 
-  it('sends dispatch_page before null and watch_dispatch true on expand, and nothing while shut', () => {
+  it('sends dispatch_page and watch_dispatch true on expand, and nothing while shut', () => {
     const m = mounted();
     try {
       expect(m.stub.asks.dispatchPage, 'a shut row asks for nothing').toEqual([]);
@@ -945,6 +945,30 @@ describe('the dispatch row, mounted', () => {
       ]);
       expect(m.stub.asks.watchDispatch, 'and starts the watch').toEqual([
         { conversation: ORCHESTRATOR, dispatch: 'toolu_task', watch: true },
+      ]);
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('registers the watch before the page ask on expand and on reconnect', () => {
+    const m = mounted();
+    try {
+      m.open();
+      expect(m.stub.asks.order, 'the expand watches before it asks for the page').toEqual([
+        { kind: 'watch', watch: true },
+        { kind: 'page', before: null },
+      ]);
+      answer(m, [dispatchFrame()], 'u:c1');
+      m.stub.status('closed');
+      const beforeReconnect = m.stub.asks.order.length;
+      m.stub.status('open');
+      expect(
+        m.stub.asks.order.slice(beforeReconnect),
+        'the reconnect re-registers the watch before the refetch page',
+      ).toEqual([
+        { kind: 'watch', watch: true },
+        { kind: 'page', before: null },
       ]);
     } finally {
       void unmount(m.app);

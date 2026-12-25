@@ -235,11 +235,15 @@ class Dispatches {
       owners: 1,
     });
     this.#attach(connection);
+    // **The watch registers before the page is asked for.** The server takes
+    // the page boundary from the watch registration when it holds one, so a
+    // page asked first is a page whose boundary predates the watch and can
+    // miss a frame that lands between the two.
+    askWatch(connection, slot, dispatch, true);
     const sent = askPage(connection, slot, dispatch, null);
     if (sent) {
       this.#enqueue(connection, { slot, dispatch, before: null, generation });
     }
-    askWatch(connection, slot, dispatch, true);
     if (!sent) {
       const current = this.#entries.get(key);
       if (current !== undefined && current.connection === connection) {
@@ -459,6 +463,9 @@ class Dispatches {
         earlierError: null,
         cursor: null,
       });
+      // The watch first, as on the first open: the server's page boundary is
+      // the watch registration when one is held.
+      askWatch(connection, entry.slot, entry.dispatch, true);
       const sent = askPage(connection, entry.slot, entry.dispatch, null);
       if (sent) {
         this.#enqueue(connection, {
@@ -468,7 +475,6 @@ class Dispatches {
           generation,
         });
       }
-      askWatch(connection, entry.slot, entry.dispatch, true);
       if (!sent) {
         const current = this.#entries.get(key);
         if (current !== undefined && current.generation === generation) {
