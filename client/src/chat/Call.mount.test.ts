@@ -1391,10 +1391,23 @@ describe('the dispatch row, mounted', () => {
         dispatch: 'toolu_task',
         msg: prose('p-live', 'live-line'),
       });
+      m.stub.send({
+        kind: 'dispatch_frame',
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        msg: prose('p-buffered', 'buffered-only-line'),
+      });
+      expect(
+        m.row().textContent ?? '',
+        'the buffered frames draw before the page answers',
+      ).toContain('live-line');
       answer(m, [dispatchFrame(), prose('p-live', 'live-line'), prose('p-2', 'page-line')], null);
       const count = (text: string): number => (m.row().textContent ?? '').split(text).length - 1;
       expect(count('live-line'), 'the overlapping buffered frame draws once').toBe(1);
       expect(count('page-line'), 'the rest of the page draws').toBe(1);
+      expect(count('buffered-only-line'), 'a buffered frame the page omits still draws once').toBe(
+        1,
+      );
     } finally {
       void unmount(m.app);
     }
@@ -1427,12 +1440,14 @@ describe('the dispatch row, mounted', () => {
     }
   });
 
-  it('promotes an unavailable or failed row when a live frame arrives', () => {
-    for (const state of ['unavailable', 'failed'] as const) {
+  it('promotes an empty, unavailable or failed row when a live frame arrives', () => {
+    for (const state of ['empty', 'unavailable', 'failed'] as const) {
       const m = mounted();
       try {
         m.open();
-        if (state === 'unavailable') {
+        if (state === 'empty') {
+          answer(m, [], null, 'empty');
+        } else if (state === 'unavailable') {
           answer(m, [], null, 'unavailable');
         } else {
           m.stub.send({
@@ -1443,9 +1458,11 @@ describe('the dispatch row, mounted', () => {
           });
         }
         const before =
-          state === 'unavailable'
-            ? 'Agent transcript not available'
-            : 'Could not load the agent transcript';
+          state === 'empty'
+            ? 'No agent transcript yet'
+            : state === 'unavailable'
+              ? 'Agent transcript not available'
+              : 'Could not load the agent transcript';
         expect(m.row().textContent ?? '', `${state} draws its words`).toContain(before);
         m.stub.send({
           kind: 'dispatch_frame',
@@ -2014,7 +2031,7 @@ describe('the dispatch row, mounted', () => {
     }
   });
 
-  it('clears an old cursor while a reconnect refetch is in flight', () => {
+  it('clears the cursor and re-arms the watch on a reconnect refetch', () => {
     const m = mounted();
     try {
       m.open();
@@ -2023,9 +2040,35 @@ describe('the dispatch row, mounted', () => {
       if (!(button instanceof HTMLButtonElement)) throw new Error('no load-earlier button');
       button.click();
       flushSync();
+      expect(
+        m.stub.asks.dispatchPage.at(-1)?.before,
+        'precondition: the earlier page is in flight',
+      ).toBe('u:c1');
+      const beforeReconnect = m.stub.asks.order.length;
       m.stub.status('closed');
       m.stub.status('open');
 
+      expect(
+        m.stub.asks.order.slice(beforeReconnect),
+        'the reconnect watches and refetches the newest page',
+      ).toEqual([
+        { kind: 'watch', watch: true },
+        { kind: 'page', before: null },
+      ]);
+      expect(
+        m.stub.asks.dispatchPage.length,
+        'the first page, the earlier ask, and the reconnect refetch',
+      ).toBe(3);
+      expect(m.stub.asks.dispatchPage.at(-1), 'refetching the newest page').toEqual({
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        before: null,
+      });
+      expect(m.stub.asks.watchDispatch.at(-1), 'and re-arming the watch').toEqual({
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        watch: true,
+      });
       const view = dispatches.view(ORCHESTRATOR, 'toolu_task');
       expect(view?.cursor, 'no old cursor is active during the refetch').toBeNull();
       expect(view?.earlierInFlight, 'and nothing earlier is in flight').toBe(false);
@@ -2082,37 +2125,6 @@ describe('the dispatch row, mounted', () => {
     } finally {
       subagents.sync(null);
       document.body.innerHTML = '';
-    }
-  });
-
-  it('refetches a watched dispatch when the connection opens again', () => {
-    const m = mounted();
-    try {
-      m.open();
-      answer(m, [dispatchFrame(), prose('p1', 'old-line')], 'u:c1');
-      m.stub.status('closed');
-      m.stub.status('open');
-      expect(m.stub.asks.dispatchPage.length, 'the first page and the reconnect refetch').toBe(2);
-      expect(m.stub.asks.dispatchPage.at(-1), 'refetching the newest page').toEqual({
-        conversation: ORCHESTRATOR,
-        dispatch: 'toolu_task',
-        before: null,
-      });
-      expect(m.stub.asks.watchDispatch.at(-1), 'and re-arming the watch').toEqual({
-        conversation: ORCHESTRATOR,
-        dispatch: 'toolu_task',
-        watch: true,
-      });
-      expect(
-        dispatches.view(ORCHESTRATOR, 'toolu_task')?.loaded,
-        'the next page answers as the first',
-      ).toBe(false);
-      answer(m, [dispatchFrame(), prose('p2', 'new-line')], null);
-      const text = m.row().textContent ?? '';
-      expect(text, 'the fresh page draws').toContain('new-line');
-      expect(text, 'and replaces the old one rather than prepending').not.toContain('old-line');
-    } finally {
-      void unmount(m.app);
     }
   });
 });
