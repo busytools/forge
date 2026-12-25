@@ -160,7 +160,9 @@ describe('the web gate', () => {
     const released = await gate.release('vault');
 
     expect(released).toEqual({ outcome: 'released', blob: 'the-purpose-key' });
+    expect(asserted, 'one assertion asked for the gesture').toHaveLength(1);
     expect(saltOf(asserted[0]), 'the assertion uses the same salt').toEqual(pinned('vault'));
+    expect(holds('vault'), 'a release leaves the record').toBe(true);
   });
 
   it('salts each purpose with its own name', async () => {
@@ -173,6 +175,13 @@ describe('the web gate', () => {
     expect(sso, 'a second consumer gets its own').toEqual(pinned('sso'));
     expect(vault).not.toEqual(sso);
     expect(holds('vault') && holds('sso')).toBe(true);
+
+    const released = await gate.release('sso');
+
+    expect(released).toEqual({ outcome: 'released', blob: 'sso-key' });
+    expect(asserted, 'one assertion asked for the gesture').toHaveLength(1);
+    expect(saltOf(asserted[0]), "the assertion carries this purpose's salt").toEqual(pinned('sso'));
+    expect(holds('sso'), 'a release leaves the record').toBe(true);
   });
 
   it('refuses when the assertion carries a different PRF', async () => {
