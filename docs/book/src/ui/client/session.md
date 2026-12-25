@@ -306,34 +306,35 @@ of its own.
   first read window (its newest 1 MiB, or the whole body when smaller) up
   front, or the read refuses and the page answers `unavailable` rather than a
   partial tree. Growth of the loaded windows stops when the budget is spent:
-  once every nested block is placed and every source with unread bytes holds
-  a loaded row, a tree whose first windows fit but whose bodies exceed the
-  budget serves pages cut under the page budget, each carrying a cursor,
-  until the pagination reaches an unread window that cannot be loaded, where
-  the page answers `unavailable`; a tree that cannot place a nested block
-  while another source still holds unread bytes, or grow a body with no loaded
-  row, within the budget answers `unavailable` before any page; a nested
-  sidecar that no loaded row names is emitted after the root sidecars once
-  every other selected body has reached its start and its own body holds a
-  loaded row, its own unread rows remaining a frontier, and it stays there
-  once every body is read.
+  once every nested sidecar's rows are placed and every selected body with
+  unread bytes holds a loaded row, a tree whose first windows fit but whose
+  bodies exceed the budget serves pages cut under the page budget, each
+  carrying a cursor, until the pagination reaches an unread window that cannot
+  be loaded, where the page answers `unavailable`; a tree that cannot place a
+  nested sidecar's rows while another selected body still holds unread bytes,
+  or grow a body with no loaded row, within the budget answers `unavailable`
+  before any page; a nested sidecar that no loaded row names is emitted after
+  the root sidecars once every other selected body has reached its start and
+  its own body holds a loaded row, its own unread rows remaining a frontier,
+  and it stays there once every body is read.
   Every selected sidecar body is a body whose `.meta.json`
-  `toolUseId` names the dispatch, or a descendant of one through
-  `parentAgentId`. **A nested sidecar's rows are placed after the row naming
-  its dispatch** - directly after it when the row names one, otherwise in
-  that row's tool-use order (a second child of the same row follows the first
-  child's block); a nested sidecar no loaded row names yet is unplaced until
-  growth reaches its naming row, and one that no loaded row names is emitted
-  after the root sidecars once every other selected body has reached its
-  start and its own body holds a loaded row, its own unread rows remaining a
-  frontier, and it stays there once every body is read. A body's read window
-  doubles from 1 MiB up to a maximum of 64 MiB. A body's frontier is the row
-  in the combined dispatch timeline where its loaded rows meet its unread
-  older rows, and a page never spans a frontier - the read never steps past a
-  frontier into its unread older rows; a page's top boundary is the row it
-  stops before: its `before` row when that row resolves, or the newest end
-  when `before` is absent or cannot be resolved; and a row is cursor-bearing
-  when the fold keeps it and its uuid fits the `u:<uuid>` cursor.
+  `toolUseId` names the dispatch (a root sidecar), or a descendant of one
+  through `parentAgentId` (a nested sidecar). **A nested sidecar's rows are
+  placed after the row naming its dispatch** - directly after it when the row
+  names one, otherwise in that row's tool-use order (a second child of the
+  same row follows the first child's block); a nested sidecar no loaded row
+  names yet is unplaced until growth reaches its naming row, and one that no
+  loaded row names is emitted after the root sidecars once every other
+  selected body has reached its start and its own body holds a loaded row,
+  its own unread rows remaining a frontier, and it stays there once every
+  body is read. A body's read window doubles from 1 MiB up to a maximum of
+  64 MiB. A body's frontier is the row in the combined dispatch timeline
+  where its loaded rows meet its unread older rows, and a page never spans a
+  frontier - the read never steps past a frontier into its unread older
+  rows; a page's top boundary is the row it stops before: its `before` row
+  when that row resolves, or the newest end when `before` is absent or
+  cannot be resolved; and a row is cursor-bearing when the fold keeps it and
+  its uuid fits the `u:<uuid>` cursor.
   A store entry that never recorded the call frame resolves it through the
   same call-frame read whose frame the sidecar path prepends - the main
   transcript's call row, else the parent chain's sidecar rows for a nested
@@ -400,14 +401,14 @@ of its own.
   behind the boundary) whose sidecar meta is absent, a sidecar tree whose
   selected bodies cannot each be given a first read window under the sidecar
   read's aggregate 8 MiB byte budget, a sidecar tree the sidecar read cannot
-  grow before serving: a nested block unplaced while another source holds
-  unread bytes, or a body with unread bytes holding no loaded row, and the
-  budget is spent or a window reached its cap, a page whose top boundary
-  reaches an unread frontier that cannot grow, older rows remaining with no
-  cursor-bearing row reachable without stepping past a frontier into its
-  unread older rows within the loaded windows and the aggregate byte budget,
-  an unreadable sidecar, a malformed dispatch or cursor, or a read that did
-  not finish - draws
+  grow before serving: a nested sidecar's rows unplaced while another
+  selected body holds unread bytes, or a body with unread bytes holding no
+  loaded row, and the budget is spent or a window reached its cap, a page
+  whose top boundary reaches an unread frontier that cannot grow, older rows
+  remaining with no cursor-bearing row reachable without stepping past a frontier
+  into its unread older rows within the loaded windows and the aggregate byte
+  budget, an unreadable sidecar, a malformed dispatch or cursor, or a read
+  that did not finish - draws
   `Agent transcript not available`; a dispatch error for the
   seat on a loading entry (a seat forge holds no session for) or a send the
   connection could not take draws `Could not load the agent transcript`; that
