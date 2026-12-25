@@ -2556,6 +2556,73 @@ fn dispatch_call_row_cache()
         .get_or_init(|| std::sync::Mutex::new(std::collections::VecDeque::new()))
 }
 
+/// How many dispatch parent-chain lookups the bounded memo holds.
+const DISPATCH_PARENT_CHAIN_CACHE: usize = 64;
+
+/// The identity a body file carried when a parent-chain lookup read it, so a
+/// rewritten or appended body misses the memo.
+type BodyIdentity = Option<(u64, Option<std::time::SystemTime>)>;
+
+/// One memoised parent-chain call-row lookup: the sidecar directory identity
+/// it was read under, the ancestor bodies it consulted with the identity they
+/// carried then, and the frame it answered.
+struct DispatchParentChainEntry {
+    dir: PathBuf,
+    dir_modified: Option<std::time::SystemTime>,
+    session_id: String,
+    dispatch: String,
+    bodies: Vec<(PathBuf, BodyIdentity)>,
+    frame: Option<forge_primitives::Message>,
+}
+
+impl DispatchParentChainEntry {
+    fn matches(
+        &self,
+        dir: &Path,
+        dir_modified: Option<std::time::SystemTime>,
+        session_id: &str,
+        dispatch: &str,
+    ) -> bool {
+        self.dir == dir
+            && self.dir_modified == dir_modified
+            && self.session_id == session_id
+            && self.dispatch == dispatch
+            && self.bodies.iter().all(|(path, identity)| *identity == body_identity(path))
+    }
+}
+
+/// The bounded memo of dispatch parent-chain lookups.
+///
+/// **Store-path pages ask for the same nested call row on every page.** The
+/// sidecar directory's metas are re-read only when its mtime moves or a body
+/// the lookup consulted changes; a run of pages over one directory answers
+/// from here. Bounded to [`DISPATCH_PARENT_CHAIN_CACHE`] entries, oldest
+/// evicted first.
+static DISPATCH_PARENT_CHAIN_CACHE_ENTRIES: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::VecDeque<DispatchParentChainEntry>>,
+> = std::sync::OnceLock::new();
+
+fn dispatch_parent_chain_cache()
+-> &'static std::sync::Mutex<std::collections::VecDeque<DispatchParentChainEntry>> {
+    DISPATCH_PARENT_CHAIN_CACHE_ENTRIES
+        .get_or_init(|| std::sync::Mutex::new(std::collections::VecDeque::new()))
+}
+
+fn body_identity(path: &Path) -> BodyIdentity {
+    fs::metadata(path).ok().map(|metadata| (metadata.len(), metadata.modified().ok()))
+}
+
+/// How many times the parent-chain lookup read the sidecar meta directory, so
+/// a test can prove the memo skips the rescan.
+#[cfg(test)]
+static DISPATCH_PARENT_CHAIN_META_SCANS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+fn dispatch_parent_chain_meta_scans() -> usize {
+    DISPATCH_PARENT_CHAIN_META_SCANS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The dispatch's own Task/Agent call frame: the main transcript's call row,
 /// else the parent chain's sidecar rows for a nested dispatch, the same read
 /// the sidecar path prepends. A store page born without the call frame asks
@@ -2643,21 +2710,63 @@ fn dispatch_call_row(
 /// session's transcript. Walks from each sidecar meta naming `dispatch` up
 /// through `parentAgentId` and reads each ancestor body for the call row.
 /// **A sidecar read passes the metas it already parsed**, so the meta
-/// directory is not rescanned per nested page; the body lookup itself is
-/// memoised by [`dispatch_call_row`].
+/// directory is not rescanned per nested page; a store-path lookup memoises
+/// its answer under the directory's mtime and the consulted bodies'
+/// identities, and the body lookup itself is memoised by
+/// [`dispatch_call_row`].
 fn dispatch_parent_chain_call_row(
     transcript: &Path,
     session_id: &str,
     dispatch: &str,
     parsed_metas: Option<&[DispatchSidecarMeta]>,
 ) -> Option<forge_primitives::Message> {
-    let owned;
-    let metas: &[DispatchSidecarMeta] = if let Some(metas) = parsed_metas {
-        metas
-    } else {
-        let sidecar_dir = transcript.parent()?.join(session_id).join("subagents");
-        let entries = fs::read_dir(&sidecar_dir).ok()?;
-        owned = entries
+    if let Some(metas) = parsed_metas {
+        return resolve_parent_chain_call_row(metas, session_id, dispatch, None);
+    }
+    let sidecar_dir = transcript.parent()?.join(session_id).join("subagents");
+    let Ok(metadata) = fs::metadata(&sidecar_dir) else {
+        return None;
+    };
+    let dir_modified = metadata.modified().ok();
+    {
+        let cache =
+            dispatch_parent_chain_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = cache
+            .iter()
+            .find(|entry| entry.matches(&sidecar_dir, dir_modified, session_id, dispatch))
+        {
+            return entry.frame.clone();
+        }
+    }
+    let metas = read_dispatch_parent_chain_metas(&sidecar_dir, session_id)?;
+    let mut bodies = Vec::new();
+    let frame = resolve_parent_chain_call_row(&metas, session_id, dispatch, Some(&mut bodies));
+    let mut cache =
+        dispatch_parent_chain_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if cache.len() >= DISPATCH_PARENT_CHAIN_CACHE {
+        cache.pop_front();
+    }
+    cache.push_back(DispatchParentChainEntry {
+        dir: sidecar_dir,
+        dir_modified,
+        session_id: session_id.to_owned(),
+        dispatch: dispatch.to_owned(),
+        bodies,
+        frame: frame.clone(),
+    });
+    frame
+}
+
+/// Read and parse every sidecar meta in `sidecar_dir`.
+fn read_dispatch_parent_chain_metas(
+    sidecar_dir: &Path,
+    session_id: &str,
+) -> Option<Vec<DispatchSidecarMeta>> {
+    #[cfg(test)]
+    DISPATCH_PARENT_CHAIN_META_SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let entries = fs::read_dir(sidecar_dir).ok()?;
+    Some(
+        entries
             .flatten()
             .map(|entry| entry.path())
             .filter(|path| {
@@ -2666,9 +2775,19 @@ fn dispatch_parent_chain_call_row(
                     .is_some_and(|name| name.ends_with(".meta.json"))
             })
             .filter_map(|meta| parse_dispatch_sidecar_meta(&meta, session_id))
-            .collect::<Vec<_>>();
-        &owned
-    };
+            .collect(),
+    )
+}
+
+/// Walk a parsed meta set for the nested call row a dispatch's parent chain
+/// carries; `bodies`, when given, records each ancestor body consulted and the
+/// identity it carried at the read.
+fn resolve_parent_chain_call_row(
+    metas: &[DispatchSidecarMeta],
+    session_id: &str,
+    dispatch: &str,
+    mut bodies: Option<&mut Vec<(PathBuf, BodyIdentity)>>,
+) -> Option<forge_primitives::Message> {
     let roots: Vec<&DispatchSidecarMeta> =
         metas.iter().filter(|meta| meta.link.dispatch == dispatch).collect();
     for root in roots {
@@ -2681,6 +2800,9 @@ fn dispatch_parent_chain_call_row(
             let Some(meta) = metas.iter().find(|meta| meta.agent == agent) else {
                 break;
             };
+            if let Some(recorded) = bodies.as_deref_mut() {
+                recorded.push((meta.body.clone(), body_identity(&meta.body)));
+            }
             if let Some(frame) = dispatch_call_row(&meta.body, session_id, dispatch) {
                 return Some(frame);
             }
@@ -6111,6 +6233,73 @@ mod tests {
             served_uuid(&cached.messages[0]),
             Some("o0"),
             "a repeated nested read answers its parent call row from the memo",
+        );
+    }
+
+    /// **A repeated store-path nested call-frame lookup answers from the memo**
+    /// without rescanning the sidecar meta directory; a directory change
+    /// re-reads it.
+    #[test]
+    fn a_store_path_nested_call_frame_lookup_memoises_the_meta_directory_scan() {
+        let session_id = "550e8400-e29b-41d4-a716-446655440025";
+        let directory = "/Users/me/Projects/playground";
+        let (config_dir, sidecars) = dispatch_sidecar_fixture(session_id, directory);
+        dispatch_call_row_cache().lock().expect("the call-row memo").clear();
+        dispatch_parent_chain_cache().lock().expect("the parent-chain memo").clear();
+        fs::write(
+            sidecars.join("agent-outer.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_dispatch\"}",
+        )
+        .unwrap();
+        fs::write(
+            sidecars.join("agent-outer.jsonl"),
+            "{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{\"id\":\"msg_call\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_nested\",\"name\":\"Agent\",\"input\":{\"prompt\":\"nested\"}}]},\"uuid\":\"o0\"}\n",
+        )
+        .unwrap();
+        fs::write(
+            sidecars.join("agent-nested.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_nested\",\"parentAgentId\":\"outer\"}",
+        )
+        .unwrap();
+        fs::write(
+            sidecars.join("agent-nested.jsonl"),
+            "{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{\"id\":\"msg_n1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"text\",\"text\":\"inner\"}]},\"uuid\":\"n1\"}\n",
+        )
+        .unwrap();
+        let lookup =
+            || dispatch_call_frame(config_dir.path(), session_id, Some(directory), "toolu_nested");
+
+        let before = dispatch_parent_chain_meta_scans();
+        let first = lookup().expect("the nested call frame");
+        assert_eq!(served_uuid(&first), Some("o0"), "the parent sidecar carries the call row");
+        assert_eq!(
+            dispatch_parent_chain_meta_scans() - before,
+            1,
+            "the first store-path lookup scans the meta directory once",
+        );
+
+        let repeated = lookup().expect("the nested call frame again");
+        assert_eq!(served_uuid(&repeated), Some("o0"));
+        assert_eq!(
+            dispatch_parent_chain_meta_scans() - before,
+            1,
+            "a repeated lookup answers from the memo without rescanning the directory",
+        );
+
+        let dir_modified = fs::metadata(&sidecars).unwrap().modified().unwrap();
+        fs::write(
+            sidecars.join("agent-extra.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_extra\"}",
+        )
+        .unwrap();
+        let changed = fs::metadata(&sidecars).unwrap().modified().unwrap();
+        assert_ne!(changed, dir_modified, "precondition: adding a meta moves the directory mtime");
+        let after_change = lookup().expect("the nested call frame after the directory change");
+        assert_eq!(served_uuid(&after_change), Some("o0"));
+        assert_eq!(
+            dispatch_parent_chain_meta_scans() - before,
+            2,
+            "a directory change re-reads the meta directory",
         );
     }
 
