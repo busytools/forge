@@ -1097,6 +1097,68 @@ describe('the dispatch row, mounted', () => {
     }
   });
 
+  it('keeps a buffered live frame when the first page answers unavailable', () => {
+    const m = mounted();
+    try {
+      m.open();
+      m.stub.send({
+        kind: 'dispatch_frame',
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        msg: prose('p-live', 'live-before-page'),
+      });
+      expect(
+        m.row().textContent ?? '',
+        'the buffered frame draws before the page answers',
+      ).toContain('live-before-page');
+      answer(m, [], null, 'unavailable');
+      const text = m.row().textContent ?? '';
+      expect(text, 'the buffered frame survives the unavailable answer').toContain(
+        'live-before-page',
+      );
+      expect(text, 'and the unavailable words do not take the row').not.toContain(
+        'Agent transcript not available',
+      );
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('promotes an unavailable or failed row when a live frame arrives', () => {
+    for (const state of ['unavailable', 'failed'] as const) {
+      const m = mounted();
+      try {
+        m.open();
+        if (state === 'unavailable') {
+          answer(m, [], null, 'unavailable');
+        } else {
+          m.stub.send({
+            kind: 'error',
+            what: 'dispatch',
+            why: 'forge cannot place this seat',
+            seat: ORCHESTRATOR,
+          });
+        }
+        const before =
+          state === 'unavailable'
+            ? 'Agent transcript not available'
+            : 'Could not load the agent transcript';
+        expect(m.row().textContent ?? '', `${state} draws its words`).toContain(before);
+        m.stub.send({
+          kind: 'dispatch_frame',
+          conversation: ORCHESTRATOR,
+          dispatch: 'toolu_task',
+          msg: prose(`p-${state}`, `after-${state}`),
+        });
+        const text = m.row().textContent ?? '';
+        expect(text, `${state} promotes to the timeline`).toContain(`after-${state}`);
+        expect(text, `${state} words give way`).not.toContain(before);
+      } finally {
+        void unmount(m.app);
+      }
+    }
+  });
+
   it('load earlier sends the cursor, draws its in-flight status, and prepends the page', () => {
     const m = mounted();
     try {

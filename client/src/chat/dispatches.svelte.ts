@@ -96,14 +96,16 @@ function joinFrames(older: readonly unknown[], newer: readonly unknown[]): unkno
 /**
  * The state a first page puts the row in.
  *
- * `empty` is the server saying the dispatch has no frames at all; a live frame
- * buffered while the page was in flight means it has one now, so the row draws
- * the timeline rather than the empty words (rule 25).
+ * `empty` is the server saying the answer carries no frames at all, and
+ * `unavailable` that the read could not be served; either is overridden when
+ * frames are held (a live frame buffered while the page was in flight, or kept
+ * on an unavailable answer), because frames always draw (rule 25).
  */
 function firstState(state: DispatchPageState, count: number): Entry['state'] {
-  if (state === 'unavailable') return 'unavailable';
   if (count > 0) return 'ready';
-  return state === 'empty' ? 'empty' : 'ready';
+  if (state === 'empty') return 'empty';
+  if (state === 'unavailable') return 'unavailable';
+  return 'ready';
 }
 
 /** The connection's page ask, answering `false` for a connection double that omits it. */
@@ -281,16 +283,24 @@ class Dispatches {
     if (entry === undefined || entry.connection !== connection) return;
     if (!entry.loaded) {
       if (entry.buffered.some((frame) => identityOf(frame) === identityOf(message.msg))) return;
-      this.#entries.set(key, { ...entry, buffered: [...entry.buffered, message.msg] });
+      // A frame buffered before the page draws now rather than waiting behind
+      // the loading line; the page joins it by identity when it lands.
+      const messages = joinFrames(entry.messages, [message.msg]);
+      this.#entries.set(key, {
+        ...entry,
+        buffered: [...entry.buffered, message.msg],
+        messages,
+        state: messages.length > 0 ? 'ready' : entry.state,
+      });
       return;
     }
     if (entry.messages.some((frame) => identityOf(frame) === identityOf(message.msg))) return;
     this.#entries.set(key, {
       ...entry,
       messages: [...entry.messages, message.msg],
-      // A live frame on a dispatch the first page found empty is no longer
-      // empty: the row draws the frame rather than the empty words.
-      state: entry.state === 'empty' ? 'ready' : entry.state,
+      // A live frame always draws: it promotes the empty, unavailable and
+      // failed states to the timeline (rule 25).
+      state: 'ready',
     });
   }
 
