@@ -1154,17 +1154,27 @@ struct Block {
     rows: Vec<SessionMessage>,
 }
 
-/// One owner's blocks, flattened in the order the work ran: a block emits at
-/// the row naming its dispatch, and a block no other names - its parent body
-/// was past the budget - follows the roots.
-fn emit_sidecar_tree(mut blocks: Vec<Block>) -> Vec<SessionMessage> {
-    let by_dispatch: HashMap<String, usize> =
-        blocks.iter().enumerate().map(|(at, block)| (block.dispatch.clone(), at)).collect();
+/// A block as a borrowed view: its dispatch and its rows, so a compose over
+/// the selected sidecar sources orders their rows without cloning them.
+struct BlockRef<'a> {
+    dispatch: &'a str,
+    rows: &'a [SessionMessage],
+}
+
+/// One owner's blocks in the order the work ran, as `(block, row)` pairs: a
+/// block emits its rows in order and each child block directly after the row
+/// naming its dispatch; a block no other names - its parent body was past the
+/// budget - follows the roots. **One ordering for every reader**: the resume
+/// fold and the dispatch sidecar read both walk this, so they cannot disagree
+/// about where a nested block sits.
+fn emit_sidecar_order(blocks: &[BlockRef<'_>]) -> Vec<(usize, usize)> {
+    let by_dispatch: HashMap<&str, usize> =
+        blocks.iter().enumerate().map(|(at, block)| (block.dispatch, at)).collect();
     // A block whose dispatch names another block's row is a child; the rest
     // are roots.
     let mut inline = vec![false; blocks.len()];
     for (at, block) in blocks.iter().enumerate() {
-        for row in &block.rows {
+        for row in block.rows {
             for id in tool_use_ids(row) {
                 if let Some(&kid) = by_dispatch.get(id)
                     && kid != at
@@ -1174,46 +1184,68 @@ fn emit_sidecar_tree(mut blocks: Vec<Block>) -> Vec<SessionMessage> {
             }
         }
     }
-    let mut out = Vec::new();
+    let mut order = Vec::new();
     let mut emitted = vec![false; blocks.len()];
     for at in (0..blocks.len()).filter(|at| !inline[*at]) {
-        emit_block(&mut blocks, at, &by_dispatch, &mut emitted, &mut out);
+        emit_block_order(blocks, at, &by_dispatch, &mut emitted, &mut order);
     }
     // A malformed link pair can make a block its own ancestor; it still
     // draws, once, after the roots rather than vanishing.
     for at in 0..blocks.len() {
-        emit_block(&mut blocks, at, &by_dispatch, &mut emitted, &mut out);
+        emit_block_order(blocks, at, &by_dispatch, &mut emitted, &mut order);
     }
-    out
+    order
 }
 
-/// Append one block, with each child block inserted after the row that
-/// carries its dispatch.
-fn emit_block(
-    blocks: &mut [Block],
+/// Append one block's rows and the children they carry, in order.
+fn emit_block_order(
+    blocks: &[BlockRef<'_>],
     at: usize,
-    by_dispatch: &HashMap<String, usize>,
+    by_dispatch: &HashMap<&str, usize>,
     emitted: &mut [bool],
-    out: &mut Vec<SessionMessage>,
+    order: &mut Vec<(usize, usize)>,
 ) {
     if emitted[at] {
         return;
     }
     emitted[at] = true;
-    for row in std::mem::take(&mut blocks[at].rows) {
+    for (row_at, row) in blocks[at].rows.iter().enumerate() {
         let mut kids = Vec::new();
-        for id in tool_use_ids(&row) {
+        for id in tool_use_ids(row) {
             if let Some(&kid) = by_dispatch.get(id)
                 && kid != at
             {
                 kids.push(kid);
             }
         }
-        out.push(row);
+        order.push((at, row_at));
         for kid in kids {
-            emit_block(blocks, kid, by_dispatch, emitted, out);
+            emit_block_order(blocks, kid, by_dispatch, emitted, order);
         }
     }
+}
+
+/// Emit one owner's blocks, consuming their rows in [`emit_sidecar_order`]'s
+/// order without cloning.
+fn emit_sidecar_tree(blocks: Vec<Block>) -> Vec<SessionMessage> {
+    let order = {
+        let views: Vec<BlockRef<'_>> = blocks
+            .iter()
+            .map(|block| BlockRef { dispatch: block.dispatch.as_str(), rows: &block.rows })
+            .collect();
+        emit_sidecar_order(&views)
+    };
+    // **A block's rows emit in their original order**, so a queue per block
+    // hands each row out in the order the pairs name it.
+    let mut queues: Vec<std::collections::VecDeque<SessionMessage>> =
+        blocks.into_iter().map(|block| block.rows.into()).collect();
+    let mut out = Vec::with_capacity(order.len());
+    for (at, _) in order {
+        if let Some(row) = queues.get_mut(at).and_then(std::collections::VecDeque::pop_front) {
+            out.push(row);
+        }
+    }
+    out
 }
 
 /// The dispatch whose row a sidecar's frames belong under: the first dispatch
@@ -2265,18 +2297,18 @@ struct DispatchSidecarSource {
 /// Compose the selected sidecars' rows into one dispatch timeline, in
 /// [`emit_sidecar_tree`] order: each nested sidecar block lands at the row
 /// carrying its dispatch.
-fn compose_dispatch_blocks(
-    sources: &[DispatchSidecarSource],
+fn compose_dispatch_blocks<'a>(
+    sources: &'a [DispatchSidecarSource],
     block_order: &[usize],
-) -> Vec<SessionMessage> {
-    let blocks: Vec<Block> = block_order
+) -> Vec<&'a SessionMessage> {
+    let blocks: Vec<BlockRef<'a>> = block_order
         .iter()
         .map(|&at| {
             let source = &sources[at];
-            Block { dispatch: source.dispatch.clone(), rows: source.reader.rows.clone() }
+            BlockRef { dispatch: source.dispatch.as_str(), rows: source.reader.rows.as_slice() }
         })
         .collect();
-    emit_sidecar_tree(blocks)
+    emit_sidecar_order(&blocks).into_iter().map(|(at, row)| &blocks[at].rows[row]).collect()
 }
 
 /// Read one older window for every selected sidecar that still has bytes
@@ -2518,7 +2550,8 @@ pub fn dispatch_sidecar_rows(
         if candidate_len >= rows_wanted || all_reached_start || !can_grow {
             let start = candidate_len.saturating_sub(rows_wanted);
             let older_remain = start > 0 || !all_reached_start;
-            let page_rows = composed[start..candidate_len].to_vec();
+            let page_rows: Vec<SessionMessage> =
+                composed[start..candidate_len].iter().map(|row| (*row).clone()).collect();
             let mut rows = fold_dispatch_rows(page_rows, older_remain, session_id, dispatch);
             // **Own frames are prepended to every page that carries any**;
             // an earlier-page ask that reached the sidecar's start stays
