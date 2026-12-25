@@ -5536,6 +5536,195 @@ describe("the block's own take", () => {
     ).toContain(TRUNCATED);
   });
 
+  /** **Deleting the draft whose edit box is open clears the box's state.**
+   *  The unmounted editor leaves no stale edit binding hiding the feedback
+   *  box's landed warning. */
+  it('clears the edit box state when its draft is deleted', async () => {
+    addDraft(docScope(PATH), {
+      id: 'd-edit-delete',
+      line: 3,
+      text: 'a note to fix',
+      context: ['line three'],
+    });
+    drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+    await landTruncatedFeedback();
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+
+    const card = (): HTMLElement => {
+      const found = [...document.querySelectorAll<HTMLElement>('.doc-draft')].find((node) =>
+        node.textContent?.includes('a note to fix'),
+      );
+      if (found === undefined) throw new Error('the edited draft card drew');
+      return found;
+    };
+    const edit = [...card().querySelectorAll<HTMLButtonElement>('.rv-a')].find(
+      (button) => button.textContent?.trim() === 'edit',
+    );
+    if (edit === undefined) throw new Error('the draft drew no edit act');
+    edit.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-editbox .mic');
+    if (mic === null) throw new Error('the edit box drew no mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.doc-editbox .rv-dictateline')?.textContent,
+        'the failed edit take draws its line in the edit box',
+      ).toContain('the mic is gone');
+    });
+    expect(
+      document.querySelector('.doc-bottom .hf-line'),
+      'the edit failure line hides the feedback warning while the box stands',
+    ).toBeNull();
+
+    const del = [...card().querySelectorAll<HTMLButtonElement>('.rv-a')].find(
+      (button) => button.textContent?.trim() === 'delete',
+    );
+    if (del === undefined) throw new Error('the draft drew no delete act');
+    del.click();
+    flushSync();
+    const go = [...document.querySelectorAll<HTMLButtonElement>('.rv-delask .rv-a')].find(
+      (button) => button.textContent?.trim() === 'delete',
+    );
+    if (go === undefined) throw new Error('the delete did not ask');
+    go.click();
+    flushSync();
+
+    expect(document.querySelector('.doc-editbox'), 'the edit box went with its draft').toBeNull();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline'),
+      'the block composer draws no failure line',
+    ).toBeNull();
+    expect(
+      document.querySelector('.doc-bottom .hf-line.warn')?.textContent,
+      'the feedback warning draws again once the edit box is gone',
+    ).toContain(TRUNCATED);
+  });
+
+  /** **Resolving the thread whose edit box is open clears the edit box
+   *  state.** The collapsed card leaves no stale edit binding hiding the
+   *  feedback box's landed warning. */
+  it('clears the edit box state when its thread is resolved', async () => {
+    const thread = {
+      id: 't-edit-resolve',
+      anchor: {
+        path: PATH,
+        side: 'New',
+        line: 2,
+        content_hash: anchorHash('line two').toString(),
+        context: ['line two'],
+        base_ref: `doc:${PATH}`,
+      },
+      comments: [{ author: 'User', text: 'from before', at: 'x', review_id: null }],
+      status: 'Open',
+      created_at: 'x',
+      updated_at: 'x',
+      commit: null,
+      resolution: { state: 'placed', line: 2, moved_from: null },
+    };
+    addDraft(docScope(PATH), {
+      id: 'd-thread-resolve',
+      line: 3,
+      text: 'a note to file',
+      context: ['line three'],
+    });
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [thread],
+    });
+    app = mount(Document, {
+      target: document.body,
+      props: {
+        slot: SLOT,
+        path: PATH,
+        reviewable: true,
+        handoff: null,
+        connection: page.connection,
+        dictation: true,
+      },
+    });
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+
+    const fbMic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (fbMic === null) throw new Error('the deep-link feedback box drew no mic');
+    fbMic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-bottom .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+    push(dictateSeat({ ...DICTATE_IDLE, notice: TRUNCATED_LANDED }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-bottom .hf-line.warn')?.textContent,
+      'precondition: the feedback warning draws',
+    ).toContain(TRUNCATED);
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.doc-bottom .mic')?.getAttribute('aria-label'),
+          'the feedback take has ended',
+        ).toBe('dictate');
+      },
+      { timeout: 2000 },
+    );
+
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    const edit = document.querySelector<HTMLButtonElement>('.doc-note button.rv-edit');
+    if (edit === null) throw new Error('the thread turn drew no edit act');
+    edit.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.rv-turnedit .mic');
+    if (mic === null) throw new Error('the thread edit box drew no mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.rv-turnedit .rv-dictateline')?.textContent,
+        'the failed thread edit take draws its line in the box',
+      ).toContain('the mic is gone');
+    });
+    expect(
+      document.querySelector('.doc-bottom .hf-line'),
+      'the edit failure line hides the feedback warning while the box stands',
+    ).toBeNull();
+
+    // The store's re-read lands the thread resolved, collapsing the card.
+    thread.status = 'Resolved';
+    const resolve = [...document.querySelectorAll<HTMLButtonElement>('.doc-note .rv-a')].find(
+      (button) => button.textContent?.trim() === 'resolve',
+    );
+    if (resolve === undefined) throw new Error('the thread drew no resolve act');
+    resolve.click();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.rv-turnedit'),
+          'the edit box went with the card',
+        ).toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    flushSync();
+    expect(
+      document.querySelector('.doc-bottom .hf-line.warn')?.textContent,
+      'the feedback warning draws again once the resolved card collapsed',
+    ).toContain(TRUNCATED);
+  });
+
   /** Write one draft through the page's own comment box. */
   function draftOneComment(): void {
     blockTarget('line two').click();

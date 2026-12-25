@@ -3153,7 +3153,12 @@
 
   /** The retraction of a filed thread, wherever its card is drawn. */
   async function deletedThread(threadId: string): Promise<void> {
-    await put(deleteCommand(slot, scope, threadId));
+    if (!(await put(deleteCommand(slot, scope, threadId)))) return;
+    if (edit.thread !== threadId) return;
+    edit.thread = null;
+    edit.index = null;
+    edit.draft = '';
+    clearClosedEditState();
   }
 
   /** Open a resolved comment back up: the status write every surface's
@@ -3164,11 +3169,23 @@
 
   /** Resolve one comment: the reader's act, never the agent's reply. */
   async function resolvedThread(threadId: string): Promise<void> {
-    await put(statusCommand(slot, scope, threadId, 'Resolved'));
+    if (!(await put(statusCommand(slot, scope, threadId, 'Resolved')))) return;
+    if (edit.thread !== threadId) return;
+    edit.thread = null;
+    edit.index = null;
+    edit.draft = '';
+    clearClosedEditState();
   }
 
   /** The retraction of a local draft: off the shelf, and out of the store. */
   function deletedDraft(draftId: string): void {
+    // The edited draft leaving closes its box with it, so no stale edit
+    // binding stands over an unmounted editor.
+    if (edit.draftId === draftId) {
+      edit.draftId = null;
+      edit.draft = '';
+      clearClosedEditState();
+    }
     clearDrafts(scope, [draftId]);
     draftsVersion += 1;
     void connection?.dispatch(deleteCommand(slot, scope, draftId))?.catch((why: unknown) => {
