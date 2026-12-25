@@ -1187,6 +1187,41 @@ pub(crate) struct DispatchStore {
 /// so dropping the oldest needs no re-serialisation.
 type ChargedFrame = (Arc<Message>, usize);
 
+/// How many own frames one dispatch keeps: its call-frame witness plus at
+/// most the newest own task lifecycle frame of each kind, so repeated
+/// `task_progress` updates coalesce to the newest and the store's own charge
+/// stays bounded through the dispatch's life.
+const DISPATCH_OWN_CAP: usize = 4;
+
+/// What an own frame is: the Task/Agent call frame that witnesses the
+/// dispatch's start, or one of its own task lifecycle frames.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OwnKind {
+    Witness,
+    TaskStarted,
+    TaskProgress,
+    TaskNotification,
+}
+
+/// One own frame with the bytes it was charged when it entered, so a
+/// coalesce or trim needs no re-serialisation.
+struct OwnFrame {
+    message: Arc<Message>,
+    charge: usize,
+    kind: OwnKind,
+}
+
+/// The kind of a dispatch-own frame: its task lifecycle subtype, or the
+/// call-frame witness for anything else that opens a dispatch.
+fn own_frame_kind(message: &Message) -> OwnKind {
+    match message {
+        Message::TaskStarted { .. } => OwnKind::TaskStarted,
+        Message::TaskProgress { .. } => OwnKind::TaskProgress,
+        Message::TaskNotification { .. } => OwnKind::TaskNotification,
+        _ => OwnKind::Witness,
+    }
+}
+
 /// One dispatch's retained frames, newest kept.
 pub(crate) struct DispatchEntry {
     /// The newest parented frames, oldest first, within the per-dispatch
@@ -1196,9 +1231,10 @@ pub(crate) struct DispatchEntry {
     messages: VecDeque<ChargedFrame>,
     /// The frames the dispatch itself owns as they crossed the main stream:
     /// its Task/Agent call frame (the brief and model it launched with) and
-    /// its own task lifecycle frames. **Prepend to every page, ahead of the
-    /// parented slice, and keep out of cursor and cut arithmetic.**
-    own: Vec<Arc<Message>>,
+    /// its own task lifecycle frames, bounded to [`DISPATCH_OWN_CAP`] by kind
+    /// coalescing. **Prepend to every page, ahead of the parented slice, and
+    /// keep out of cursor and cut arithmetic.**
+    own: Vec<OwnFrame>,
     /// Charged bytes of `messages` and `own`.
     charged: usize,
     /// Whether any older parented frame was dropped by a cap, so a read past
@@ -1209,6 +1245,33 @@ pub(crate) struct DispatchEntry {
     /// rebuilt from a ring tail that starts after that call, never saw it and
     /// cannot claim no older frames exist outside.
     witnessed_start: bool,
+}
+
+impl DispatchEntry {
+    /// How many frames the entry's count ceiling counts: parented frames and
+    /// own frames together.
+    fn frame_count(&self) -> usize {
+        self.messages.len().saturating_add(self.own.len())
+    }
+
+    /// Whether a ceiling trim has any frame it may drop: an oldest parented
+    /// frame, or a non-witness own frame (the call-frame witness is never
+    /// dropped).
+    fn has_droppable(&self) -> bool {
+        !self.messages.is_empty() || self.own.iter().any(|frame| frame.kind != OwnKind::Witness)
+    }
+
+    /// Drop the oldest frame this entry may lose - its oldest parented frame
+    /// first (marking coverage trimmed), else its oldest non-witness own
+    /// frame (newest-first kept) - answering the bytes it was charged.
+    fn pop_droppable(&mut self) -> Option<usize> {
+        if let Some((_, charge)) = self.messages.pop_front() {
+            self.trimmed_older = true;
+            return Some(charge);
+        }
+        let at = self.own.iter().position(|frame| frame.kind != OwnKind::Witness)?;
+        Some(self.own.remove(at).charge)
+    }
 }
 
 /// The retained frames of one dispatch, shared pointers copied out from under
@@ -1284,25 +1347,27 @@ fn trim_dispatch_store(
     let mut dropped = 0usize;
     if let Some(entry) = store.by_dispatch.get_mut(dispatch) {
         // The per-dispatch ceilings: drop the oldest frames until the
-        // dispatch fits both its count and its byte cap.
-        while entry.messages.len() > cap_count || entry.charged > dispatch_cap_bytes {
-            let Some((_, charge)) = entry.messages.pop_front() else {
+        // dispatch fits both its count and its byte cap. The count spans
+        // parented and own frames; a non-witness own frame may be dropped
+        // once no parented frame is left, and the witness is never dropped.
+        while entry.frame_count() > cap_count || entry.charged > dispatch_cap_bytes {
+            let Some(charge) = entry.pop_droppable() else {
                 break;
             };
             let removed = charge.min(entry.charged);
             entry.charged = entry.charged.saturating_sub(removed);
-            entry.trimmed_older = true;
             store.charged = store.charged.saturating_sub(removed);
             dropped = dropped.saturating_add(removed);
         }
     }
     // The per-seat ceiling: drop oldest frames from the dispatch holding the
-    // most charged bytes until the seat is under it.
+    // most charged bytes until the seat is under it. An entry whose only
+    // frames are its witness is not a victim: nothing in it may be dropped.
     while store.charged > seat_cap_bytes {
         let Some(heaviest) = store
             .by_dispatch
             .iter()
-            .filter(|(_, entry)| !entry.messages.is_empty())
+            .filter(|(_, entry)| entry.has_droppable())
             .max_by(|(id_a, entry_a), (id_b, entry_b)| {
                 entry_a.charged.cmp(&entry_b.charged).then_with(|| id_a.cmp(id_b))
             })
@@ -1313,16 +1378,51 @@ fn trim_dispatch_store(
         let Some(entry) = store.by_dispatch.get_mut(&heaviest) else {
             break;
         };
-        let Some((_, charge)) = entry.messages.pop_front() else {
+        let Some(charge) = entry.pop_droppable() else {
             break;
         };
         let removed = charge.min(entry.charged);
         entry.charged = entry.charged.saturating_sub(removed);
-        entry.trimmed_older = true;
         store.charged = store.charged.saturating_sub(removed);
         dropped = dropped.saturating_add(removed);
     }
     dropped
+}
+
+/// Coalesce one own frame into `entry`'s own list and charge it, answering
+/// the bytes added and the bytes removed by coalescing.
+///
+/// **The call-frame witness is kept at the front** and a repeated witness
+/// replaces the held one; every other kind keeps only its newest frame, so
+/// repeated `task_progress` ticks coalesce and the own list is bounded by
+/// [`DISPATCH_OWN_CAP`]. The caller mirrors the byte totals on the store.
+fn store_own_frame(
+    entry: &mut DispatchEntry,
+    kind: OwnKind,
+    frame: Arc<Message>,
+    charge: usize,
+) -> (usize, usize) {
+    let mut removed = 0usize;
+    if kind == OwnKind::Witness {
+        if let Some(at) = entry.own.iter().position(|held| held.kind == OwnKind::Witness) {
+            removed = entry.own.remove(at).charge;
+        }
+        entry.own.insert(0, OwnFrame { message: frame, charge, kind });
+    } else {
+        if let Some(at) = entry.own.iter().position(|held| held.kind == kind) {
+            removed = entry.own.remove(at).charge;
+        }
+        entry.own.push(OwnFrame { message: frame, charge, kind });
+    }
+    while entry.own.len() > DISPATCH_OWN_CAP {
+        let Some(at) = entry.own.iter().position(|held| held.kind != OwnKind::Witness) else {
+            break;
+        };
+        removed = removed.saturating_add(entry.own.remove(at).charge);
+    }
+    let removed = removed.min(entry.charged);
+    entry.charged = entry.charged.saturating_sub(removed).saturating_add(charge);
+    (charge, removed)
 }
 
 /// What one retained dispatch frame is charged: its wire bytes plus the
@@ -1863,9 +1963,9 @@ impl Conversations {
                             witnessed_start: false,
                         }
                     });
-                    entry.own.push(Arc::clone(own_call));
-                    entry.charged = entry.charged.saturating_add(call_size);
-                    store.charged = store.charged.saturating_add(call_size);
+                    let (added, removed) =
+                        store_own_frame(entry, OwnKind::Witness, Arc::clone(own_call), call_size);
+                    store.charged = store.charged.saturating_sub(removed).saturating_add(added);
                     entry.witnessed_start = true;
                     let dropped = trim_dispatch_store(
                         store,
@@ -1874,16 +1974,19 @@ impl Conversations {
                         CONVERSATION_CAP_BYTES,
                         CONVERSATION_CAP_BYTES,
                     );
-                    delta += call_size.cast_signed() - dropped.cast_signed();
+                    delta += added.cast_signed() - removed.cast_signed() - dropped.cast_signed();
                 }
             }
             if let (Some(call), Some(frame)) = (task_call, &task_frame)
                 && store.by_dispatch.contains_key(call)
             {
+                let kind = own_frame_kind(message);
+                let mut task_delta = 0isize;
                 if let Some(entry) = store.by_dispatch.get_mut(call) {
-                    entry.own.push(Arc::clone(frame));
-                    entry.charged = entry.charged.saturating_add(task_size);
-                    store.charged = store.charged.saturating_add(task_size);
+                    let (added, removed) =
+                        store_own_frame(entry, kind, Arc::clone(frame), task_size);
+                    store.charged = store.charged.saturating_sub(removed).saturating_add(added);
+                    task_delta = added.cast_signed() - removed.cast_signed();
                 }
                 let dropped = trim_dispatch_store(
                     store,
@@ -1892,7 +1995,7 @@ impl Conversations {
                     CONVERSATION_CAP_BYTES,
                     CONVERSATION_CAP_BYTES,
                 );
-                delta += task_size.cast_signed() - dropped.cast_signed();
+                delta += task_delta - dropped.cast_signed();
             }
         }
         self.adjust_total(delta);
@@ -2037,7 +2140,7 @@ impl Conversations {
         }
         Some(DispatchSnapshot {
             messages: entry.messages.iter().map(|(message, _)| Arc::clone(message)).collect(),
-            own: entry.own.clone(),
+            own: entry.own.iter().map(|frame| Arc::clone(&frame.message)).collect(),
             trimmed_older: entry.trimmed_older,
             witnessed_start: entry.witnessed_start,
         })
@@ -7103,6 +7206,235 @@ mod tests {
             "uuid": uuid,
         }))
         .expect("a dispatch-start assistant frame")
+    }
+
+    /// A main-thread `task_started` frame naming `dispatch` as its call.
+    fn a_task_started_frame(dispatch: &str, uuid: &str) -> Message {
+        serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": "t-1",
+            "description": "explore",
+            "uuid": uuid,
+            "session_id": "s",
+            "tool_use_id": dispatch,
+            "task_type": "Explore",
+        }))
+        .expect("a task_started frame")
+    }
+
+    /// A main-thread `task_progress` frame naming `dispatch` as its call.
+    fn a_task_progress_frame(dispatch: &str, uuid: &str, description: &str) -> Message {
+        serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_progress",
+            "task_id": "t-1",
+            "description": description,
+            "usage": {"total_tokens": 10, "tool_uses": 1, "duration_ms": 5},
+            "uuid": uuid,
+            "session_id": "s",
+            "tool_use_id": dispatch,
+        }))
+        .expect("a task_progress frame")
+    }
+
+    /// A main-thread `task_notification` frame naming `dispatch` as its call.
+    fn a_task_notification_frame(dispatch: &str, uuid: &str) -> Message {
+        serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_notification",
+            "task_id": "t-1",
+            "status": "completed",
+            "output_file": "/tmp/t-1.out",
+            "summary": "done",
+            "uuid": uuid,
+            "session_id": "s",
+            "tool_use_id": dispatch,
+        }))
+        .expect("a task_notification frame")
+    }
+
+    /// Apply one main-thread frame for `slot`.
+    fn apply_main(held: &Conversations, seat: &SessionSlot, msg: Message, seq: u64) {
+        held.apply(
+            &SessionUpdate::ChatAppended { key: seat.clone(), msg, source: None },
+            Some(seq),
+        );
+    }
+
+    /// The uuid any frame carries on the wire (typed `uuid` or in extras).
+    fn msg_uuid(message: &Message) -> Option<String> {
+        serde_json::to_value(message)
+            .ok()
+            .and_then(|value| value["uuid"].as_str().map(str::to_owned))
+    }
+
+    /// **Repeated task_progress own frames coalesce to the newest**: the
+    /// dispatch keeps its witness and one progress frame, so its own count
+    /// and charge stay bounded however long the dispatch runs.
+    #[test]
+    fn repeated_task_progress_own_frames_coalesce_to_the_newest() {
+        let held = Conversations::new();
+        let seat = a_seat();
+        held.insert(&seat, Conversation::new(vec![a_frame("asked")], 0, 0));
+        let start = a_dispatch_start("dispatch-a", "call-a");
+        let start_charge = dispatch_frame_charge(&start);
+        apply_main(&held, &seat, start, 2);
+        let mut seq = 3;
+        for at in 0..200 {
+            let progress =
+                a_task_progress_frame("dispatch-a", &format!("p{at:04}"), &"x".repeat(200));
+            apply_main(&held, &seat, progress, seq);
+            seq += 1;
+        }
+        let newest = a_task_progress_frame("dispatch-a", "p0199", &"x".repeat(200));
+        let newest_charge = dispatch_frame_charge(&newest);
+        let copy_bytes = held.get(&seat).expect("held").lock().bytes();
+        let snapshot = held.dispatch_snapshot(&seat, "dispatch-a").expect("dispatch stored");
+        assert_eq!(snapshot.own.len(), 2, "only the witness and the newest progress stay");
+        assert_eq!(msg_uuid(&snapshot.own[0]).as_deref(), Some("call-a"));
+        assert_eq!(msg_uuid(&snapshot.own[1]).as_deref(), Some("p0199"));
+        assert_eq!(
+            held.total_bytes() - copy_bytes,
+            start_charge + newest_charge,
+            "the store holds only the witness and newest progress charges",
+        );
+
+        apply_main(&held, &seat, a_task_started_frame("dispatch-a", "ts-1"), seq);
+        seq += 1;
+        apply_main(&held, &seat, a_task_notification_frame("dispatch-a", "tn-1"), seq);
+        seq += 1;
+        apply_main(&held, &seat, a_task_notification_frame("dispatch-a", "tn-2"), seq);
+        let snapshot = held.dispatch_snapshot(&seat, "dispatch-a").expect("dispatch stored");
+        assert_eq!(snapshot.own.len(), 4, "witness plus one newest frame per kind");
+        let ids: Vec<Option<String>> = snapshot.own.iter().map(|frame| msg_uuid(frame)).collect();
+        assert_eq!(
+            ids,
+            vec![
+                Some("call-a".to_owned()),
+                Some("p0199".to_owned()),
+                Some("ts-1".to_owned()),
+                Some("tn-2".to_owned()),
+            ]
+        );
+    }
+
+    /// **Trim may drop non-witness own frames newest-first and never the
+    /// call-frame witness**, so a dispatch's own charge stays inside the
+    /// dispatch and seat byte caps.
+    #[test]
+    fn dispatch_trim_drops_oldest_own_frames_and_keeps_the_witness() {
+        let held = Conversations::new();
+        let seat = a_seat();
+        held.insert(&seat, Conversation::new(vec![a_frame("asked")], 0, 0));
+        let mut seq = 2;
+        for msg in [
+            a_dispatch_start("dispatch-a", "call-a"),
+            a_task_started_frame("dispatch-a", "ts-1"),
+            a_task_progress_frame("dispatch-a", "p-1", "explore"),
+            a_task_notification_frame("dispatch-a", "tn-1"),
+        ] {
+            apply_main(&held, &seat, msg, seq);
+            seq += 1;
+        }
+        held.dispatch_append_with(
+            &seat,
+            "dispatch-a",
+            &a_parented_frame("dispatch-a", "m-1", "live"),
+            2,
+            usize::MAX,
+            usize::MAX,
+        );
+        let snapshot = held.dispatch_snapshot(&seat, "dispatch-a").expect("dispatch stored");
+        assert_eq!(snapshot.own.len(), 2, "trim kept the witness and the newest own frame");
+        let ids: Vec<Option<String>> = snapshot.own.iter().map(|frame| msg_uuid(frame)).collect();
+        assert_eq!(ids, vec![Some("call-a".to_owned()), Some("tn-1".to_owned())]);
+        assert!(snapshot.trimmed_older, "the parented row was dropped and marked");
+
+        // A byte cap under even the witness keeps the witness: it is never a
+        // trim victim.
+        let witness_only = Conversations::new();
+        witness_only.insert(&seat, Conversation::new(vec![a_frame("asked")], 0, 0));
+        apply_main(&witness_only, &seat, a_dispatch_start("dispatch-b", "call-b"), 2);
+        apply_main(&witness_only, &seat, a_task_started_frame("dispatch-b", "ts-b"), 3);
+        witness_only.dispatch_append_with(
+            &seat,
+            "dispatch-b",
+            &a_parented_frame("dispatch-b", "m-b", "live"),
+            1,
+            1,
+            usize::MAX,
+        );
+        let snapshot = witness_only.dispatch_snapshot(&seat, "dispatch-b").expect("stored");
+        assert_eq!(snapshot.own.len(), 1, "only the witness remains under a tiny byte cap");
+        assert_eq!(msg_uuid(&snapshot.own[0]).as_deref(), Some("call-b"));
+    }
+
+    /// **The per-seat ceiling reaches an entry holding only own frames** and
+    /// trims its non-witness frames, never stalling on witness-only entries.
+    #[test]
+    fn dispatch_seat_cap_trims_own_only_entries_without_dropping_witnesses() {
+        let held = Conversations::new();
+        let seat = a_seat();
+        held.insert(&seat, Conversation::new(vec![a_frame("asked")], 0, 0));
+        let mut seq = 2;
+        for dispatch in ["dispatch-a", "dispatch-b"] {
+            let call_id = format!("call-{dispatch}");
+            apply_main(&held, &seat, a_dispatch_start(dispatch, &call_id), seq);
+            seq += 1;
+            apply_main(
+                &held,
+                &seat,
+                a_task_started_frame(dispatch, &format!("ts-{dispatch}")),
+                seq,
+            );
+            seq += 1;
+            apply_main(
+                &held,
+                &seat,
+                a_task_progress_frame(dispatch, &format!("p-{dispatch}"), "explore"),
+                seq,
+            );
+            seq += 1;
+            apply_main(
+                &held,
+                &seat,
+                a_task_notification_frame(dispatch, &format!("tn-{dispatch}")),
+                seq,
+            );
+            seq += 1;
+        }
+        let witness_charge = dispatch_frame_charge(&a_dispatch_start("dispatch-a", "call-a"));
+        let task_charge = dispatch_frame_charge(&a_task_started_frame("dispatch-a", "ts-a"));
+        let seat_cap = witness_charge.saturating_mul(2).saturating_add(task_charge);
+        held.dispatch_append_with(
+            &seat,
+            "dispatch-c",
+            &a_parented_frame("dispatch-c", "m-c", "live"),
+            10,
+            usize::MAX,
+            seat_cap,
+        );
+        let copy_bytes = held.get(&seat).expect("held").lock().bytes();
+        assert!(
+            held.total_bytes() - copy_bytes <= seat_cap,
+            "the seat's dispatch charge is under its ceiling",
+        );
+        let mut kept_own = 0usize;
+        for dispatch in ["dispatch-a", "dispatch-b"] {
+            let snapshot = held.dispatch_snapshot(&seat, dispatch).expect("stored");
+            kept_own += snapshot.own.len();
+            let witness = format!("call-{dispatch}");
+            assert_eq!(
+                msg_uuid(&snapshot.own[0]).as_deref(),
+                Some(witness.as_str()),
+                "the witness survives on {dispatch}",
+            );
+        }
+        assert!(
+            kept_own < 8,
+            "the per-seat cap trimmed non-witness own frames from the own-only entries",
+        );
     }
 
     /// **A dispatch's own call frame witnesses its start**, so a store that

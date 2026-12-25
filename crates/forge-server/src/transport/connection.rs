@@ -11484,7 +11484,7 @@ fn dispatch_store_page(
         };
         own_frames.push(Arc::new(frame));
     }
-    let own = dispatch_own_values(own_frames, cap, seat);
+    let (own, own_bytes) = dispatch_own_values(own_frames, cap, seat);
     let max_index = match before_uuid {
         None => messages.len(),
         Some(uuid) => {
@@ -11503,12 +11503,16 @@ fn dispatch_store_page(
             at
         }
     };
-    let cut = page_dispatch_frames(&messages, max_index, budget, cap, seat);
+    let cut =
+        page_dispatch_frames(&messages, max_index, budget.saturating_sub(own_bytes), cap, seat);
     if cut.messages.is_empty() {
         // A first page with no parented frame still carries the dispatch's
         // own frames; an earlier-page ask at the start carries none (C5).
         if covered && before_uuid.is_none() && !own.is_empty() {
-            return DispatchStoreRead::Frames { messages: own, cursor: None };
+            return DispatchStoreRead::Frames {
+                messages: fit_dispatch_page(own, Vec::new(), budget),
+                cursor: None,
+            };
         }
         return if covered { DispatchStoreRead::Empty } else { DispatchStoreRead::FallThrough };
     }
@@ -11517,26 +11521,51 @@ fn dispatch_store_page(
     if older_exists && cursor.is_none() {
         return DispatchStoreRead::FallThrough;
     }
-    let mut served = own;
-    served.extend(cut.messages);
+    let served = fit_dispatch_page(own, cut.messages, budget);
     DispatchStoreRead::Frames { messages: served, cursor }
 }
 
 /// Serialise a dispatch's own frames for a page, record-capped like any
 /// client frame. **Own frames are prepended to every page and never counted
-/// in the page cut or cursor arithmetic.**
+/// in the page cut or cursor arithmetic.** Answers the values and their wire
+/// bytes so the parented cut continues on the remaining page budget.
 fn dispatch_own_values(
     own: Vec<std::sync::Arc<forge_primitives::Message>>,
     cap: usize,
     seat: &SessionSlot,
+) -> (Vec<serde_json::Value>, usize) {
+    let mut values = Vec::new();
+    let mut used = 0usize;
+    for message in own {
+        let mut message = (*message).clone();
+        cap_message_record(&mut message, cap, seat);
+        let value = serde_json::to_value(&message).unwrap_or(serde_json::Value::Null);
+        used = used.saturating_add(json_wire_bytes(&value));
+        values.push(value);
+    }
+    (values, used)
+}
+
+/// Assemble a dispatch page's own frames ahead of the parented cut within the
+/// page budget. Non-witness own frames are capped per page newest-first; the
+/// call-frame witness (the first own frame) is never dropped from the page,
+/// nor is the parented cut's at-least-one-frame floor.
+fn fit_dispatch_page(
+    mut own: Vec<serde_json::Value>,
+    cut: Vec<serde_json::Value>,
+    budget: usize,
 ) -> Vec<serde_json::Value> {
-    own.into_iter()
-        .map(|message| {
-            let mut message = (*message).clone();
-            cap_message_record(&mut message, cap, seat);
-            serde_json::to_value(&message).unwrap_or(serde_json::Value::Null)
-        })
-        .collect()
+    let mut total: usize = own
+        .iter()
+        .map(json_wire_bytes)
+        .sum::<usize>()
+        .saturating_add(cut.iter().map(json_wire_bytes).sum::<usize>());
+    while total > budget && own.len() > 1 {
+        let dropped = own.remove(1);
+        total = total.saturating_sub(json_wire_bytes(&dropped));
+    }
+    own.extend(cut);
+    own
 }
 
 /// A dispatch read's answer when the read could not start or finish.
@@ -11759,13 +11788,14 @@ async fn dispatch_page_watched(
         let own_messages: Vec<forge_primitives::Message> = messages.drain(..own_count).collect();
         // **Own serialisation runs here too**, on the blocking pool with the
         // read and the page cut, never on the connection's runtime worker.
-        let own = dispatch_own_values(
+        let (own, own_bytes) = dispatch_own_values(
             own_messages.into_iter().map(std::sync::Arc::new).collect(),
             cap,
             &seat,
         );
+        let page_budget = budget.saturating_sub(own_bytes);
         let cut = (!messages.is_empty()).then(|| {
-            let cut = page_dispatch_frames(&messages, messages.len(), budget, cap, &seat);
+            let cut = page_dispatch_frames(&messages, messages.len(), page_budget, cap, &seat);
             ensure_dispatch_cut_cursor(&messages, cut, cap, &seat)
         });
         Some(DispatchSidecarCut { own, cut, scan_cursor: rows.cursor })
@@ -11796,7 +11826,7 @@ async fn dispatch_page_watched(
             return ServerMessage::DispatchPage {
                 conversation,
                 dispatch,
-                messages: own,
+                messages: fit_dispatch_page(own, Vec::new(), budget),
                 cursor: rows.scan_cursor,
                 state: DispatchPageState::Frames,
             };
@@ -11810,8 +11840,7 @@ async fn dispatch_page_watched(
         };
     };
     let cursor = if cut.start > 0 { dispatch_cursor_for(&cut.messages) } else { rows.scan_cursor };
-    let mut served = own;
-    served.extend(cut.messages);
+    let served = fit_dispatch_page(own, cut.messages, budget);
     ServerMessage::DispatchPage {
         conversation,
         dispatch,
@@ -37502,6 +37531,21 @@ mod tests {
         .expect("a task_started frame")
     }
 
+    /// The main-thread `task_progress` frame naming `dispatch` as its call.
+    fn a_task_progress(dispatch: &str, task_id: &str, uuid: &str) -> forge_primitives::Message {
+        serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_progress",
+            "task_id": task_id,
+            "description": "explore",
+            "usage": {"total_tokens": 10, "tool_uses": 1, "duration_ms": 5},
+            "uuid": uuid,
+            "session_id": "s1",
+            "tool_use_id": dispatch,
+        }))
+        .expect("a task_progress frame")
+    }
+
     /// The main-thread `task_notification` frame naming `dispatch` as its
     /// call and carrying the task's output file.
     fn a_task_notification(dispatch: &str, task_id: &str, uuid: &str) -> forge_primitives::Message {
@@ -37558,6 +37602,66 @@ mod tests {
         assert_eq!(
             messages[0]["message"]["content"][0]["id"], "toolu_dispatch",
             "the own frame is the Agent call itself",
+        );
+    }
+
+    /// **Repeated `task_progress` own frames are coalesced and the page stays
+    /// within its budget**: the store's own list is bounded and the page
+    /// trims non-witness own frames before it can exceed `more_page_cap_kb`.
+    #[tokio::test]
+    async fn repeated_task_progress_keeps_the_own_charge_and_page_budget_bounded() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet = crate::testing::Fleet::in_dir_with_server(
+            dir.path(),
+            &[("TestOrg", &["proj"])],
+            "[server]\nmore_page_cap_kb = 1\n",
+        )
+        .expect("a fleet");
+        let state = Arc::new(a_transport(&fleet.workspace()));
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        state
+            .conversations
+            .apply(&a_chat_update(&seat, a_dispatch_start("toolu_dispatch", "start")), Some(1));
+        for at in 0..100 {
+            state.conversations.apply(
+                &a_chat_update(
+                    &seat,
+                    a_task_progress("toolu_dispatch", "t1", &format!("p{at:04}")),
+                ),
+                Some(2 + at),
+            );
+        }
+        state.conversations.apply(
+            &a_chat_update(&seat, a_parented_frame("toolu_dispatch", "d-1", "child")),
+            Some(102),
+        );
+
+        let snapshot =
+            state.conversations.dispatch_snapshot(&seat, "toolu_dispatch").expect("stored");
+        assert_eq!(snapshot.own.len(), 2, "the witness plus the newest progress are kept");
+        let second = serde_json::to_value(&*snapshot.own[1]).expect("encodes");
+        assert_eq!(second["uuid"], "p0099", "the newest progress wins the coalesce");
+
+        let answer =
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1, 0).await;
+        let ServerMessage::DispatchPage { messages, state: state_word, .. } = answer else {
+            panic!("a dispatch read answers a dispatch_page: {answer:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Frames);
+        let bytes: usize =
+            messages.iter().map(|frame| serde_json::to_vec(frame).expect("encodes").len()).sum();
+        assert!(bytes <= 1024, "the page stays within the configured budget: {bytes}");
+        assert_eq!(
+            messages[0]["uuid"], "start",
+            "the witness leads the page its own frames stay ahead of the slice",
+        );
+        assert_eq!(
+            messages.last().and_then(|frame| frame["uuid"].as_str()),
+            Some("d-1"),
+            "the parented row still reaches the page",
         );
     }
 
@@ -37795,6 +37899,62 @@ mod tests {
         let walked: Vec<String> = pages.iter().rev().flat_map(|(uuids, _)| uuids.clone()).collect();
         let expected: Vec<String> = (0..12).map(|at| format!("s{at}")).collect();
         assert_eq!(walked, expected, "the sidecar rows are covered once, own frames excluded");
+    }
+
+    /// **A store first page carrying only the dispatch's own call frame
+    /// answers Frames**, not Empty.
+    #[tokio::test]
+    async fn an_own_only_store_first_page_carries_the_call_frame() {
+        let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("a fleet");
+        let state = Arc::new(a_transport(&fleet.workspace()));
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        state
+            .conversations
+            .apply(&a_chat_update(&seat, a_dispatch_start("toolu_dispatch", "start-own")), Some(1));
+        let answer =
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1, 0).await;
+        let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = answer else {
+            panic!("a dispatch read answers a dispatch_page: {answer:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Frames);
+        let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(uuids, vec!["start-own"], "the own call frame is the page");
+        assert_eq!(cursor, None, "the own frame names no cursor");
+    }
+
+    /// **A sidecar first page carrying only the dispatch's own call frame
+    /// answers Frames**, not Empty.
+    #[tokio::test]
+    async fn an_own_only_sidecar_first_page_carries_the_call_frame() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir_with_server(dir.path(), &[("TestOrg", &["proj"])], "")
+                .expect("a fleet");
+        let seat = orchestrator();
+        fleet
+            .seed_transcript(
+                "TestOrg",
+                "proj",
+                "orchestrator",
+                &[r#"{"type":"user","uuid":"main-1","session_id":"s1","message":{"role":"user","content":"main"}}"#],
+            )
+            .expect("the seat's transcript");
+        seed_dispatch_call_row(dir.path(), &fleet, &seat, "toolu_dispatch");
+        seed_dispatch_sidecar(dir.path(), &fleet, &seat, "empty", "toolu_dispatch", &[]);
+        let state = Arc::new(a_transport(&fleet.workspace()));
+
+        let answer =
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1, 0).await;
+        let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = answer else {
+            panic!("a dispatch read answers a dispatch_page: {answer:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Frames);
+        let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(uuids, vec!["call-own"], "the own call frame is the page");
+        assert_eq!(cursor, None, "an own frame names no cursor");
     }
 
     /// **A store page cursor names the oldest served frame with a
