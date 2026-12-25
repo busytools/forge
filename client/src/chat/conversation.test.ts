@@ -2356,6 +2356,85 @@ describe('the conversation the chat draws', () => {
     stop();
   });
 
+  /** A chat whose only trim guard is the trimmed cursor (no page cut). */
+  function trimmedCursorArmed(): ReturnType<typeof startedChat> {
+    const started = startedChat();
+    const { server, chat } = started;
+    server.send(page([turn('seed', big('seed', 2))], 'c1'));
+    server.send(page([turn('older', big('older', 5))], 'c2'));
+    expect(chat.refresh(), 'precondition: the newest page is asked again').toBe(true);
+    server.send(page([turn('n1', big('n1', 0.5)), turn('n2', big('n2', 0.5))], 'c0'));
+    // The held tail sits above the new page, so the landing may arm a walk
+    // step; answering it with the same cursor ends the walk and leaves no ask
+    // in flight for the seam to resolve.
+    server.send(page([turn('t0', big('t0', 0.1))], 'c0'));
+    chat.trim();
+    expect(chat.automaticOlder(), 'precondition: the trim guard stops the fill').toBe(false);
+    return started;
+  }
+
+  it('clears the trimmed cursor when the seat is shown again', () => {
+    const { chat, stop } = trimmedCursorArmed();
+    try {
+      chat.leaving();
+      chat.showing();
+      expect(chat.automaticOlder(), 'showing the seat re-enables the automatic fill').toBe(true);
+    } finally {
+      stop();
+    }
+  });
+
+  it('clears the trimmed cursor on a reconnect', () => {
+    const { server, chat, stop } = trimmedCursorArmed();
+    try {
+      server.reach('closed');
+      server.reach('open');
+      server.send(page([turn('n1', big('n1', 0.5)), turn('n2', big('n2', 0.5))], 'c0'));
+      expect(chat.automaticOlder(), 'the reconnect re-enables the automatic fill').toBe(true);
+    } finally {
+      stop();
+    }
+  });
+
+  it('clears the trimmed cursor on a refresh', () => {
+    const { server, chat, stop } = trimmedCursorArmed();
+    try {
+      expect(chat.refresh(), 'the refresh asks the newest page').toBe(true);
+      server.send(page([turn('n1', big('n1', 0.5)), turn('n2', big('n2', 0.5))], 'c0'));
+      expect(chat.automaticOlder(), 'the refresh re-enables the automatic fill').toBe(true);
+    } finally {
+      stop();
+    }
+  });
+
+  it('clears the trimmed cursor when the occupant is replaced', () => {
+    const { server, chat, stop } = trimmedCursorArmed();
+    try {
+      server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
+      // The new occupant's page names the same cursor the trimmed window did,
+      // so only the replacement's own clear retires the guard.
+      server.send(recordOf('next', [turn('x', 'fresh'), turn('y', 'fresh-two')], 'c1'));
+      expect(chat.automaticOlder(), 'the replacement re-enables the automatic fill').toBe(true);
+    } finally {
+      stop();
+    }
+  });
+
+  it('clears the trimmed cursor on an older landing with a different cursor', () => {
+    const { server, chat, stop } = trimmedCursorArmed();
+    try {
+      expect(chat.older(), 'the reader pulls the older page').toBe(true);
+      server.send(page([turn('old', big('old', 0.1))], 'c9'));
+      expect(chat.automaticOlder(), 'the older landing re-enables the automatic fill').toBe(true);
+      server.send(page([turn('back', big('back', 0.1))], 'c0'));
+      expect(chat.automaticOlder(), 'and a later landing on the old cursor keeps it enabled').toBe(
+        true,
+      );
+    } finally {
+      stop();
+    }
+  });
+
   /**
    * **The newest turn is the floor**, even when it alone is over the window:
    * the bound gives way to the live end, and a turn trim is cross-turn only.

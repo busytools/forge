@@ -2412,6 +2412,11 @@ describe('the chat column as it draws', () => {
     server.answer([bigZeroRowTurn('n0', 9 << 20), bigZeroRowTurn('n1', 1024)], 'c1');
     chat.trim();
 
+    // Move the window on with an untracked landing whose cursor differs: the
+    // trim guard retires, while the standing cut stays armed for the reader's
+    // pull. A pageCut guard that was missing would let the fill ask here.
+    server.answer([bigZeroRowTurn('older', 1024)], 'c2');
+
     const more = (): Array<Extract<ClientMessage, { kind: 'more' }>> =>
       server.asks.filter(
         (ask): ask is Extract<ClientMessage, { kind: 'more' }> => ask.kind === 'more',
@@ -2427,6 +2432,77 @@ describe('the chat column as it draws', () => {
       before: null,
     });
     stop();
+  });
+
+  it('keeps the automatic fill stopped when the cut page lands still over the window', () => {
+    const server = stub();
+    const chat = new HandedChat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    const page = (): unknown[] => [bigZeroRowTurn('n0', 9 << 20), bigZeroRowTurn('n1', 1024)];
+    server.answer(page(), 'c1');
+    chat.trim();
+    const more = (): Array<Extract<ClientMessage, { kind: 'more' }>> =>
+      server.asks.filter(
+        (ask): ask is Extract<ClientMessage, { kind: 'more' }> => ask.kind === 'more',
+      );
+    expect(chat.automaticOlder(), 'the initial trim stops the fill').toBe(false);
+    expect(more().length, 'and the fill asks nothing').toBe(0);
+    for (let round = 0; round < 3; round += 1) {
+      expect(chat.older(), `round ${round}: the reader pulls the cut page`).toBe(true);
+      server.answer(page(), 'c1');
+      chat.trim();
+      expect(chat.automaticOlder(), `round ${round}: the fill stays stopped`).toBe(false);
+      expect(more().length, `round ${round}: only the reader's asks went out`).toBe(round + 1);
+    }
+    stop();
+  });
+
+  it('stops the fitting-column fill on a trim guard after drawable rows trim', async () => {
+    // A fitting column whose rows drew and trimmed its oldest page: the
+    // fitting branch of fillFittingRoom must go through automaticOlder, not
+    // the reader's pull, or the guard is bypassed and the page comes back.
+    const turnOf = (key: string, chars: number): unknown => ({
+      key,
+      messages: [
+        {
+          type: 'assistant',
+          uuid: `a-${key}`,
+          timestamp: '2026-10-01T06:00:00Z',
+          message: {
+            id: `m-${key}`,
+            role: 'assistant',
+            model: 'claude-opus-5',
+            content: [{ type: 'text', text: 'x'.repeat(chars) }],
+          },
+        },
+      ],
+    });
+    const server = stub();
+    server.seed(ORCHESTRATOR, { conversation: { turns: [], cursor: null } });
+    setMeasured(1_000, 400);
+    draw({}, server);
+    server.answer([turnOf('n0', 9 << 20), turnOf('n1', 2048)], 'c1');
+    await painted();
+    expect(document.querySelector('[data-t="n0"]'), 'precondition: the trim dropped n0').toBeNull();
+    expect(
+      document.querySelector('[data-t="n1"]'),
+      'precondition: the kept row drew',
+    ).not.toBeNull();
+
+    const more = (): Array<Extract<ClientMessage, { kind: 'more' }>> =>
+      server.asks.filter(
+        (ask): ask is Extract<ClientMessage, { kind: 'more' }> => ask.kind === 'more',
+      );
+    const before = more().length;
+    setMeasured(300, 400);
+    resized(120);
+    await painted();
+    expect(more().length, 'the fitting fill asks nothing while the trim guard stands').toBe(before);
+    const asked = more()
+      .map((ask) => ask.before)
+      .filter((value): value is string => value !== null);
+    expect(asked, 'the asks it made name distinct cursors').toEqual([...new Set(asked)]);
+    expect(more().length, 'and the total asks stay bounded').toBeLessThanOrEqual(2);
   });
 
   it('draws no item for a zero-row newest turn, and pins no row for it', async () => {

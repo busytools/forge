@@ -1117,6 +1117,25 @@ describe('the dispatch row, mounted', () => {
     }
   });
 
+  it('buffers a frame arriving before the first page and joins it by identity', () => {
+    const m = mounted();
+    try {
+      m.open();
+      m.stub.send({
+        kind: 'dispatch_frame',
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        msg: prose('p-live', 'live-line'),
+      });
+      answer(m, [dispatchFrame(), prose('p-live', 'live-line'), prose('p-2', 'page-line')], null);
+      const count = (text: string): number => (m.row().textContent ?? '').split(text).length - 1;
+      expect(count('live-line'), 'the overlapping buffered frame draws once').toBe(1);
+      expect(count('page-line'), 'the rest of the page draws').toBe(1);
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
   it('keeps a buffered live frame when the first page answers unavailable', () => {
     const m = mounted();
     try {
