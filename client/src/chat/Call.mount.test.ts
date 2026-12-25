@@ -1062,6 +1062,57 @@ describe('the dispatch row, mounted', () => {
     }
   });
 
+  it('updates the row meta and output file from a live own task frame', () => {
+    const m = mounted();
+    try {
+      m.open();
+      answer(m, [dispatchFrame(), prose('p1', 'first-line')], 'u:c1');
+      m.stub.send({
+        kind: 'dispatch_frame',
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        msg: {
+          type: 'system',
+          subtype: 'task_started',
+          uuid: 'own-started',
+          tool_use_id: 'toolu_task',
+          task_id: 'task-9',
+          spawn_depth: 2,
+          task_type: 'local_agent',
+        },
+      });
+      let text = m.row().textContent ?? '';
+      expect(text, 'the started frame names the task').toContain('task-9');
+      expect(text, 'and its kind').toContain('local_agent');
+      expect(text, 'and its depth').toContain('depth');
+      expect(text, 'while the transcript line stays').toContain('first-line');
+
+      m.stub.send({
+        kind: 'dispatch_frame',
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        msg: {
+          type: 'system',
+          subtype: 'task_notification',
+          uuid: 'own-ended',
+          tool_use_id: 'toolu_task',
+          task_id: 'task-9',
+          output_file: '/tmp/agent-transcript.jsonl',
+          status: 'completed',
+          summary: 'Background agent completed',
+        },
+      });
+      text = m.row().textContent ?? '';
+      expect(text, 'the notification draws the output file').toContain(
+        '/tmp/agent-transcript.jsonl',
+      );
+      expect(text, 'under its label').toContain('output file');
+      expect(text, 'and keeps the transcript line').toContain('first-line');
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
   it('collapse sends watch false and drops the entry; re-expand asks again', () => {
     const m = mounted();
     try {
