@@ -1841,10 +1841,10 @@ fn apply_frame_with(
             }
         }
     }
-    // **The span is recorded here, not in the fold's apply**, so a copy
-    // rebuilt from the window (which folds ring frames through
-    // `apply_frame_to`) records the turn-end spans it replays exactly as the
-    // fold path does.
+    // **The span is recorded in `apply_frame_with`, not in the fold's own
+    // apply**, so a copy rebuilt from the window (which folds ring frames
+    // through `fold_rebuilt_frame`) records the turn-end spans it replays
+    // exactly as the fold path does.
     if let Some(seq) = seq
         && matches!(
             update,
