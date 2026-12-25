@@ -1166,14 +1166,15 @@ struct BlockRef<'a> {
 }
 
 /// One owner's blocks in the order the work ran, as `(block, row)` pairs: a
-/// block emits its rows in order and each child block directly after the row
-/// naming its dispatch; a block no other names is emitted in its slice
-/// position among the blocks no row names (the dispatch sidecar read orders
-/// its blocks roots first, so an unplaced nested block follows the roots
-/// there). **One ordering for every reader**: the resume fold and the
-/// dispatch sidecar read both walk this, so they cannot disagree about where
-/// a nested block sits. The per-block `inline` flags say which blocks a
-/// loaded naming row places.
+/// block emits its rows in order and each child block after the row naming
+/// its dispatch, in that row's tool-use order (a row naming one dispatch
+/// places it directly after the row); a block no other names is emitted in its
+/// slice position among the blocks no row names (the dispatch sidecar read
+/// orders its blocks roots first, so an unplaced nested block follows the roots
+/// there). **One ordering for every reader**: the resume fold and the dispatch
+/// sidecar read both walk this, so a nested block a row names sits after that
+/// row in both; a block no row names follows its reader's block order. The
+/// per-block `inline` flags say which blocks a loaded naming row places.
 fn emit_sidecar_order(blocks: &[BlockRef<'_>]) -> (Vec<(usize, usize)>, Vec<bool>) {
     let by_dispatch: HashMap<&str, usize> =
         blocks.iter().enumerate().map(|(at, block)| (block.dispatch, at)).collect();
