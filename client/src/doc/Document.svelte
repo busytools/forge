@@ -3341,7 +3341,6 @@
             landing.drop();
             dictate.act('cancel');
           }}
-          spread
           silent={rowSilent}
         />
       {:else}
@@ -4082,7 +4081,6 @@
                   takeAsk = null;
                 }
               }}
-              spread
               silent={rowSilent}
             />
           {:else}

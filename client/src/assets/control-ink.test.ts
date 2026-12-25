@@ -146,12 +146,8 @@ describe('the controls that draw a boundary nothing else carries', () => {
       CONTROL,
     );
     expect(
-      boundaryOf(
-        '.doc-page .doc-comment-btn, .doc-page .doc-cancel-btn, .doc-page .doc-finish-btn, ' +
-          '.doc-page .doc-answer-btn',
-        SHEET,
-      ),
-      "the document page's actions and its two answers",
+      boundaryOf('.doc-page .doc-comment-btn, .doc-page .doc-cancel-btn', SHEET),
+      "the document page's comment actions",
     ).toBe(CONTROL);
   });
 
