@@ -509,10 +509,15 @@ pub(crate) fn validate_server(name: &str, value: &Value) -> Result<(), String> {
     if command.contains(' ') && !command.starts_with('/') {
         return Err(format!("server {name} command contains a space; use the args array"));
     }
+    // The reference's args schema is an array of non-empty strings
+    // (z.array(min(1))); an empty argument invalidates the whole config
+    // (measured 2026-12-25, F630).
     if let Some(args) = fields.get("args")
-        && !args.as_array().is_some_and(|args| args.iter().all(Value::is_string))
+        && !args.as_array().is_some_and(|args| {
+            args.iter().all(|arg| arg.as_str().is_some_and(|arg| !arg.is_empty()))
+        })
     {
-        return Err(format!("server {name} args is not an array of strings"));
+        return Err(format!("server {name} args is not an array of non-empty strings"));
     }
     let Some(languages) = fields.get("extensionToLanguage").and_then(Value::as_object) else {
         return Err(format!("server {name} has no extensionToLanguage"));
@@ -3371,6 +3376,13 @@ mod tests {
                 "args": [1],
                 "extensionToLanguage": {".rs": "rust"}
             }),
+            // Measured 2026-12-25 (F630): an empty-string args element
+            // invalidates the whole server config.
+            serde_json::json!({
+                "command": "/bin/false",
+                "args": [""],
+                "extensionToLanguage": {".rs": "rust"}
+            }),
             serde_json::json!({
                 "command": "/bin/false",
                 "extensionToLanguage": {".rs": "rust"},
@@ -3401,6 +3413,12 @@ mod tests {
         // An absolute path may carry spaces; a relative one may not.
         assert!(ok(serde_json::json!({
             "command": "/Applications/My Server/bin/lsp",
+            "extensionToLanguage": {".rs": "rust"}
+        })));
+        // Args carrying spaces or quotes are accepted and passed verbatim.
+        assert!(ok(serde_json::json!({
+            "command": "/bin/false",
+            "args": ["a b", "c\"d"],
             "extensionToLanguage": {".rs": "rust"}
         })));
         // Measured 2026-12-25 (F625): extension keys must start with "." and
