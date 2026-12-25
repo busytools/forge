@@ -366,6 +366,40 @@ function rememberShown(): void {
 }
 
 /**
+ * Settle an open or pick's landing: the attached pair, the remembered page,
+ * and any failure held while the move was in flight.
+ *
+ * **A pick clears the dead connection's roles**, so the bar draws no viewer or
+ * arrows over a page that is not up; an open leaves them to its opening reset.
+ * A failure from `failureOnLanding` leaves `settledFailure` for a later move,
+ * exactly as before.
+ */
+function landSurface(answer: { profile: string; tab: number }, clearRoles: boolean): string | null {
+  surface.profile = answer.profile;
+  surface.tab = answer.tab;
+  // **The landing names the page**, so the badge's memory follows it whenever
+  // the list that names the row is already in hand.
+  rememberShown();
+  const clear = (): void => {
+    if (!clearRoles) return;
+    surface.viewer = null;
+    surface.controller = null;
+  };
+  const lost = failureOnLanding();
+  if (lost !== null) {
+    clear();
+    return lost;
+  }
+  // **The push settled it first**: the caller is owed the sentence the bar
+  // is drawing, not the silence of a move that went live behind it.
+  if (settledFailure === null) return null;
+  const why = settledFailure;
+  settledFailure = null;
+  clear();
+  return why;
+}
+
+/**
  * Open the takeover for one of a seat's browser tabs.
  *
  * `profile` is the name the row already knows, drawn while the attach is in
@@ -431,20 +465,8 @@ export async function openSurface(
   }
   // **The server's answer is the profile and tab it attached**, which a
   // hand-off with no tab resolves to the asking seat's current one.
-  surface.profile = answer.profile;
-  surface.tab = answer.tab;
-  // **The landing names the page**, so the badge's memory follows it whenever
-  // the list that names the row is already in hand.
-  rememberShown();
-  const lost = failureOnLanding();
-  if (lost !== null) return lost;
-  // **The push settled it first**: the caller is owed the sentence the bar
-  // is drawing, not the silence of an open that went live behind it.
-  if (settledFailure !== null) {
-    const why = settledFailure;
-    settledFailure = null;
-    return why;
-  }
+  const landed = landSurface(answer, false);
+  if (landed !== null) return landed;
   if (surface.phase === 'opening') {
     surface.phase = 'live';
     surface.reason = null;
@@ -505,26 +527,8 @@ export async function selectTab(tab: number | null): Promise<string | null> {
     return answer;
   }
   if (mine !== generation) return null;
-  surface.profile = answer.profile;
-  surface.tab = answer.tab;
-  // **The landing names the page**, so the badge's memory follows it whenever
-  // the list that names the row is already in hand.
-  rememberShown();
-  const lost = failureOnLanding();
-  if (lost !== null) {
-    surface.viewer = null;
-    surface.controller = null;
-    return lost;
-  }
-  if (settledFailure !== null) {
-    // The push named the pair while the pick was in flight: the landing is
-    // still this call's answer, and the bar is already drawing its sentence.
-    const why = settledFailure;
-    settledFailure = null;
-    surface.viewer = null;
-    surface.controller = null;
-    return why;
-  }
+  const landed = landSurface(answer, true);
+  if (landed !== null) return landed;
   // **A successful pick is a live surface again.** Attaching from the failed
   // state used to leave the phase (and the reason) behind, so the surface
   // never painted and could keep controlling a browser its bar called failed.

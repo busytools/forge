@@ -280,6 +280,39 @@ export function connectorsFrame(
 }
 
 /**
+ * One project's entry in the drawn board, with its index.
+ *
+ * **A project the drawn board does not hold has nowhere to apply into**: the
+ * caller still owes a read (#3074 review), so an absent wire, project or
+ * entry answers `null`.
+ */
+function projectAt(
+  wire: BoardWire | null,
+  project: { org: string; name: string },
+): { wire: BoardWire; at: number; held: ProjectBoardWire } | null {
+  if (wire === null) return null;
+  const at = wire.projects.findIndex(
+    (held) => held.project.org === project.org && held.project.name === project.name,
+  );
+  if (at === -1) return null;
+  const held = wire.projects[at];
+  return held === undefined ? null : { wire, at, held };
+}
+
+/** The drawn board with one project's entry replaced, sharing every other entry. */
+function patchProject(
+  wire: BoardWire | null,
+  project: { org: string; name: string },
+  patch: (held: ProjectBoardWire) => ProjectBoardWire,
+): BoardWire | null {
+  const slot = projectAt(wire, project);
+  if (slot === null) return null;
+  const projects = [...slot.wire.projects];
+  projects[slot.at] = patch(slot.held);
+  return { projects };
+}
+
+/**
  * Apply one project's task set to the drawn board, without a read.
  *
  * **The task facts come from the frame; the board's derived facts stay what
@@ -301,88 +334,79 @@ export function applyTasks(
   tasks: readonly unknown[],
   readAt: number,
 ): BoardWire | null {
-  if (wire === null) return null;
-  const at = wire.projects.findIndex(
-    (held) => held.project.org === project.org && held.project.name === project.name,
-  );
-  // A project the drawn board does not hold has nowhere to apply into: the
-  // caller still owes a read (#3074 review).
-  if (at === -1) return null;
-  const held = wire.projects[at];
-  if (held === undefined) return null;
-  const byId = new Map(held.rows.map((row) => [row.task.id, row] as const));
-  const detail = new Map((held.detail ?? []).map((entry) => [entry.task.id, entry] as const));
-  const order: string[] = [];
-  for (const entry of tasks) {
-    const fresh = rowFrom({ task: entry });
-    const prior = byId.get(fresh.task.id);
-    const heldWhole = detail.get(fresh.task.id);
-    // **The frame carries the full task, the lanes carry window rows.** A row
-    // the page holds whole - a lane row with a brief or a move, or a copy in
-    // the drawer set - takes the frame's fresh brief (a cleared one, null,
-    // included) and the drawer copy's task is refreshed too, so a later read
-    // cannot resurrect the old words. A history-less window row stays
-    // brief-free: painting a brief onto it would make it look like a whole
-    // copy the drawer holds.
-    const whole =
-      heldWhole !== undefined ||
-      (prior !== undefined && (prior.task.detail !== null || prior.history_total > 0));
-    const task = whole ? fresh.task : { ...fresh.task, detail: null };
-    if (heldWhole !== undefined) {
-      detail.set(fresh.task.id, {
-        ...heldWhole,
-        task: { ...heldWhole.task, ...fresh.task },
-      });
+  return patchProject(wire, project, (held) => {
+    const byId = new Map(held.rows.map((row) => [row.task.id, row] as const));
+    const detail = new Map((held.detail ?? []).map((entry) => [entry.task.id, entry] as const));
+    const order: string[] = [];
+    for (const entry of tasks) {
+      const fresh = rowFrom({ task: entry });
+      const prior = byId.get(fresh.task.id);
+      const heldWhole = detail.get(fresh.task.id);
+      // **The frame carries the full task, the lanes carry window rows.** A row
+      // the page holds whole - a lane row with a brief or a move, or a copy in
+      // the drawer set - takes the frame's fresh brief (a cleared one, null,
+      // included) and the drawer copy's task is refreshed too, so a later read
+      // cannot resurrect the old words. A history-less window row stays
+      // brief-free: painting a brief onto it would make it look like a whole
+      // copy the drawer holds.
+      const whole =
+        heldWhole !== undefined ||
+        (prior !== undefined && (prior.task.detail !== null || prior.history_total > 0));
+      const task = whole ? fresh.task : { ...fresh.task, detail: null };
+      if (heldWhole !== undefined) {
+        detail.set(fresh.task.id, {
+          ...heldWhole,
+          task: { ...heldWhole.task, ...fresh.task },
+        });
+      }
+      byId.set(
+        fresh.task.id,
+        prior === undefined
+          ? // **A row the frame introduces is anchored to this frame**: its
+            // worked figure is empty as of now, not as of the last whole read.
+            { ...fresh, task, read_at: readAt }
+          : {
+              ...prior,
+              task,
+              // **A row this frame starts running is anchored here.** Its
+              // worked figure has not been accruing at the read, so counting
+              // from the read would credit it with time it never ran.
+              ...(prior.task.status !== 'in_progress' && fresh.task.status === 'in_progress'
+                ? { read_at: readAt }
+                : {}),
+            },
+      );
+      order.push(fresh.task.id);
     }
-    byId.set(
-      fresh.task.id,
-      prior === undefined
-        ? // **A row the frame introduces is anchored to this frame**: its
-          // worked figure is empty as of now, not as of the last whole read.
-          { ...fresh, task, read_at: readAt }
-        : {
-            ...prior,
-            task,
-            // **A row this frame starts running is anchored here.** Its
-            // worked figure has not been accruing at the read, so counting
-            // from the read would credit it with time it never ran.
-            ...(prior.task.status !== 'in_progress' && fresh.task.status === 'in_progress'
-              ? { read_at: readAt }
-              : {}),
-          },
-    );
-    order.push(fresh.task.id);
-  }
-  // **The frame is the whole live set**, so a row it does not name is gone:
-  // the drawn order stays for the rows it does name (the core's own
-  // `tasks_for_project` and the board's rows are the same population), and a
-  // row the frame introduces is appended.
-  const named = new Set(order);
-  // **A row the frame omits that was in the lanes has left the live set** (a
-  // terminal move): a drawer copy of it is stale, so it goes and an open
-  // drawer re-asks for the closed row. A closed row already held in `detail`
-  // only is not in the lanes and stays.
-  const gone = new Set(held.rows.map((row) => row.task.id).filter((id) => !named.has(id)));
-  const rows: BoardRow[] = [];
-  for (const row of held.rows) {
-    if (named.has(row.task.id)) {
-      const next = byId.get(row.task.id);
-      if (next !== undefined) rows.push(next);
+    // **The frame is the whole live set**, so a row it does not name is gone:
+    // the drawn order stays for the rows it does name (the core's own
+    // `tasks_for_project` and the board's rows are the same population), and a
+    // row the frame introduces is appended.
+    const named = new Set(order);
+    // **A row the frame omits that was in the lanes has left the live set** (a
+    // terminal move): a drawer copy of it is stale, so it goes and an open
+    // drawer re-asks for the closed row. A closed row already held in `detail`
+    // only is not in the lanes and stays.
+    const gone = new Set(held.rows.map((row) => row.task.id).filter((id) => !named.has(id)));
+    const rows: BoardRow[] = [];
+    for (const row of held.rows) {
+      if (named.has(row.task.id)) {
+        const next = byId.get(row.task.id);
+        if (next !== undefined) rows.push(next);
+      }
     }
-  }
-  for (const id of order) {
-    if (!held.rows.some((row) => row.task.id === id)) {
-      const added = byId.get(id);
-      if (added !== undefined) rows.push(added);
+    for (const id of order) {
+      if (!held.rows.some((row) => row.task.id === id)) {
+        const added = byId.get(id);
+        if (added !== undefined) rows.push(added);
+      }
     }
-  }
-  const projects = [...wire.projects];
-  projects[at] = {
-    ...held,
-    rows,
-    detail: [...detail.values()].filter((entry) => !gone.has(entry.task.id)),
-  };
-  return { projects };
+    return {
+      ...held,
+      rows,
+      detail: [...detail.values()].filter((entry) => !gone.has(entry.task.id)),
+    };
+  });
 }
 
 /**
@@ -420,31 +444,25 @@ export function applyDetail(
   project: { org: string; name: string },
   row: unknown,
 ): BoardWire | null {
-  if (wire === null || row === null || row === undefined) return null;
-  const at = wire.projects.findIndex(
-    (held) => held.project.org === project.org && held.project.name === project.name,
-  );
-  if (at === -1) return null;
-  const held = wire.projects[at];
-  if (held === undefined) return null;
-  const full = rowFrom(row);
-  const known = held.rows.some((entry) => entry.task.id === full.task.id);
-  const ended =
-    full.task.status === 'completed' ||
-    full.task.status === 'failed' ||
-    full.task.status === 'canceled';
-  const rows = held.rows.map((entry) => (entry.task.id === full.task.id ? full : entry));
-  if (!known && !ended) rows.push(full);
-  const detail = [...(held.detail ?? [])];
-  const heldDetail = detail.findIndex((entry) => entry.task.id === full.task.id);
-  if (heldDetail !== -1) {
-    detail[heldDetail] = full;
-  } else if (!known) {
-    detail.push(full);
-  }
-  const projects = [...wire.projects];
-  projects[at] = { ...held, rows, detail };
-  return { projects };
+  if (row === null || row === undefined) return null;
+  return patchProject(wire, project, (held) => {
+    const full = rowFrom(row);
+    const known = held.rows.some((entry) => entry.task.id === full.task.id);
+    const ended =
+      full.task.status === 'completed' ||
+      full.task.status === 'failed' ||
+      full.task.status === 'canceled';
+    const rows = held.rows.map((entry) => (entry.task.id === full.task.id ? full : entry));
+    if (!known && !ended) rows.push(full);
+    const detail = [...(held.detail ?? [])];
+    const heldDetail = detail.findIndex((entry) => entry.task.id === full.task.id);
+    if (heldDetail !== -1) {
+      detail[heldDetail] = full;
+    } else if (!known) {
+      detail.push(full);
+    }
+    return { ...held, rows, detail };
+  });
 }
 
 /**
@@ -459,9 +477,7 @@ export function applyDetail(
 export function carryDetail(previous: BoardWire | null, next: BoardWire): BoardWire {
   if (previous === null) return next;
   const projects = next.projects.map((held) => {
-    const before = previous.projects.find(
-      (entry) => entry.project.org === held.project.org && entry.project.name === held.project.name,
-    );
+    const before = projectAt(previous, { org: held.project.org, name: held.project.name })?.held;
     if (before === undefined) return held;
     const fresh = new Map(held.rows.map((row) => [row.task.id, row]));
     // **A whole copy the page already holds survives a bulk read.** The
@@ -502,16 +518,7 @@ export function applyCrons(
   project: { org: string; name: string },
   crons: readonly unknown[],
 ): BoardWire | null {
-  if (wire === null) return null;
-  const at = wire.projects.findIndex(
-    (held) => held.project.org === project.org && held.project.name === project.name,
-  );
-  if (at === -1) return null;
-  const held = wire.projects[at];
-  if (held === undefined) return null;
-  const projects = [...wire.projects];
-  projects[at] = { ...held, crons: crons as CronEntry[] };
-  return { projects };
+  return patchProject(wire, project, (held) => ({ ...held, crons: crons as CronEntry[] }));
 }
 
 /**
@@ -528,14 +535,5 @@ export function applyConnectors(
   gotify: readonly unknown[],
   slack: readonly unknown[],
 ): BoardWire | null {
-  if (wire === null) return null;
-  const at = wire.projects.findIndex(
-    (held) => held.project.org === project.org && held.project.name === project.name,
-  );
-  if (at === -1) return null;
-  const held = wire.projects[at];
-  if (held === undefined) return null;
-  const projects = [...wire.projects];
-  projects[at] = { ...held, connectors: { gotify, slack } };
-  return { projects };
+  return patchProject(wire, project, (held) => ({ ...held, connectors: { gotify, slack } }));
 }
