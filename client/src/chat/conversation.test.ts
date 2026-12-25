@@ -782,7 +782,9 @@ const handoffBriefTurn = (): PageTurn => ({ key: null, messages: [handoffBrief()
 /**
  * An evicted return seeded with `turns` and any `tail` frames replayed over
  * the seed's store, started and shown (the caller hides it if it asks its
- * pages itself).
+ * pages itself). The store reports production's compacted state by default
+ * (`compacted: true`), so a `tail` replays only when a case passes
+ * `compacted: false`; a dropped tail never replays.
  */
 function evictedReturn(
   turns: PageTurn[],
@@ -9781,11 +9783,17 @@ describe('the conversation the chat draws', () => {
       { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
     ]);
     const seeded = get(chat.value).turns;
-    expect(seeded.map((turn) => turn.key), 'the tail edge is not replayed').toEqual(['t1']);
+    expect(
+      seeded.map((turn) => turn.key),
+      'the tail edge is not replayed',
+    ).toEqual(['t1']);
     expect(seeded[0]?.messages, 'the seeded turn carries no edge').toHaveLength(1);
     server.send(page([{ key: 't1', messages: [prompt, endedAs('r-1')] }], null));
     const landed = get(chat.value).turns;
-    expect(landed.map((turn) => turn.key), 'the page keeps the one turn').toEqual(['t1']);
+    expect(
+      landed.map((turn) => turn.key),
+      'the page keeps the one turn',
+    ).toEqual(['t1']);
     expect(
       landed[0]?.messages.filter((message) => (message as { type?: string }).type === 'result'),
       'the page lands the result edge',
