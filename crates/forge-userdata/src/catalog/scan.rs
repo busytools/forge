@@ -1171,7 +1171,7 @@ struct BlockRef<'a> {
 /// budget - follows the roots. **One ordering for every reader**: the resume
 /// fold and the dispatch sidecar read both walk this, so they cannot disagree
 /// about where a nested block sits.
-fn emit_sidecar_order(blocks: &[BlockRef<'_>]) -> Vec<(usize, usize)> {
+fn emit_sidecar_order(blocks: &[BlockRef<'_>]) -> (Vec<(usize, usize)>, Vec<bool>) {
     let by_dispatch: HashMap<&str, usize> =
         blocks.iter().enumerate().map(|(at, block)| (block.dispatch, at)).collect();
     // A block whose dispatch names another block's row is a child; the rest
@@ -1198,7 +1198,7 @@ fn emit_sidecar_order(blocks: &[BlockRef<'_>]) -> Vec<(usize, usize)> {
     for at in 0..blocks.len() {
         emit_block_order(blocks, at, &by_dispatch, &mut emitted, &mut order);
     }
-    order
+    (order, inline)
 }
 
 /// Append one block's rows and the children they carry, in order.
@@ -1232,7 +1232,7 @@ fn emit_block_order(
 /// Emit one owner's blocks, consuming their rows in [`emit_sidecar_order`]'s
 /// order without cloning.
 fn emit_sidecar_tree(blocks: Vec<Block>) -> Vec<SessionMessage> {
-    let order = {
+    let (order, _) = {
         let views: Vec<BlockRef<'_>> = blocks
             .iter()
             .map(|block| BlockRef { dispatch: block.dispatch.as_str(), rows: &block.rows })
@@ -2306,10 +2306,11 @@ impl SidecarWindowReader {
                 take_paid: false,
             });
         }
-        let take = budget.take(SPAN_STEP_BYTES.min(len));
-        if take == 0 {
+        let want = SPAN_STEP_BYTES.min(len);
+        if budget.remaining() < want {
             return None;
         }
+        let take = budget.take(want);
         Some(Self {
             file,
             at: len,
@@ -2348,6 +2349,14 @@ impl SidecarWindowReader {
         if window.from == 0 {
             self.reached_start = true;
         }
+        if rows.is_empty() && !self.reached_start {
+            if take >= SPAN_CAP_BYTES || budget.remaining() == 0 {
+                self.can_read_more = false;
+            } else {
+                self.take = take.saturating_mul(2).min(SPAN_CAP_BYTES);
+            }
+            return Ok(());
+        }
         let mut fresh: Vec<SessionMessage> = rows.into_iter().map(|(row, _)| row).collect();
         fresh.append(&mut self.rows);
         self.rows = fresh;
@@ -2373,13 +2382,28 @@ struct DispatchSidecarSource {
     reader: SidecarWindowReader,
 }
 
+/// One dispatch's composed timeline: the emitted row references in
+/// [`emit_sidecar_order`] order, the composed indexes where an unread
+/// frontier sits, and the source indexes of non-root blocks no loaded naming
+/// row places inline.
+struct DispatchComposition<'a> {
+    rows: Vec<&'a SessionMessage>,
+    /// Sorted composed indexes of each not-yet-reached-start source's first
+    /// emitted row; its unread older rows belong immediately before it.
+    frontiers: Vec<usize>,
+    /// Source indexes of non-root blocks no loaded naming row carries, so a
+    /// provisional emission after the roots may relocate once the parent
+    /// grows.
+    unplaced: Vec<usize>,
+}
+
 /// Compose the selected sidecars' rows into one dispatch timeline, in
 /// [`emit_sidecar_tree`] order: each nested sidecar block lands at the row
 /// carrying its dispatch.
 fn compose_dispatch_blocks<'a>(
     sources: &'a [DispatchSidecarSource],
     block_order: &[usize],
-) -> Vec<&'a SessionMessage> {
+) -> DispatchComposition<'a> {
     let blocks: Vec<BlockRef<'a>> = block_order
         .iter()
         .map(|&at| {
@@ -2387,7 +2411,33 @@ fn compose_dispatch_blocks<'a>(
             BlockRef { dispatch: source.dispatch.as_str(), rows: source.reader.rows.as_slice() }
         })
         .collect();
-    emit_sidecar_order(&blocks).into_iter().map(|(at, row)| &blocks[at].rows[row]).collect()
+    let (order, inline) = emit_sidecar_order(&blocks);
+    let mut first_emitted: Vec<Option<usize>> = vec![None; blocks.len()];
+    let mut rows = Vec::with_capacity(order.len());
+    for (block, row) in order {
+        if first_emitted[block].is_none() {
+            first_emitted[block] = Some(rows.len());
+        }
+        rows.push(&blocks[block].rows[row]);
+    }
+    let mut frontiers: Vec<usize> = block_order
+        .iter()
+        .enumerate()
+        .filter_map(|(at, &source_at)| {
+            if sources[source_at].reader.reached_start {
+                return None;
+            }
+            first_emitted[at]
+        })
+        .collect();
+    frontiers.sort_unstable();
+    let unplaced: Vec<usize> = block_order
+        .iter()
+        .enumerate()
+        .filter(|&(at, &source_at)| !inline[at] && !sources[source_at].is_root)
+        .map(|(_, &source_at)| source_at)
+        .collect();
+    DispatchComposition { rows, frontiers, unplaced }
 }
 
 /// Read one older window for every selected sidecar that still has bytes
@@ -2971,11 +3021,11 @@ fn dispatch_sidecar_rows_with_budget(
             // the read so the skipped descendants' inline rows are never
             // silently dropped from every page.
             tracing::debug!(
-                event_name = "dispatch_sidecar_selection_truncated",
+                event_name = "dispatch_sidecar_read_refused",
                 session = %session_id,
                 dispatch = %dispatch,
                 sidecar = %body.display(),
-                "dispatch sidecar read refused: the aggregate byte budget cannot admit every selected body",
+                "dispatch sidecar read refused: the aggregate byte budget cannot give every selected body its full first read window",
             );
             return None;
         };
@@ -2996,8 +3046,29 @@ fn dispatch_sidecar_rows_with_budget(
     block_order
         .extend(sources.iter().enumerate().filter(|(_, source)| !source.is_root).map(|(at, _)| at));
     loop {
-        let composed = compose_dispatch_blocks(&sources, &block_order);
+        let composition = compose_dispatch_blocks(&sources, &block_order);
+        let composed = &composition.rows;
         let can_grow = sources.iter().any(|source| source.reader.can_read_more);
+        // **Placement is final before any page is served.** A non-root block
+        // no loaded naming row places inline is provisionally emitted after
+        // the roots while another source still holds unread bytes, and a
+        // source with unread bytes and no loaded row has not been read yet;
+        // either grows first, or the read refuses when growth cannot proceed.
+        let pending = composition.unplaced.iter().any(|&at| {
+            sources
+                .iter()
+                .enumerate()
+                .any(|(other, source)| other != at && !source.reader.reached_start)
+        }) || sources
+            .iter()
+            .any(|source| !source.reader.reached_start && source.reader.rows.is_empty());
+        if pending {
+            if can_grow {
+                grow_dispatch_sources(&mut sources, session_id, &mut budget)?;
+                continue;
+            }
+            return None;
+        }
         let candidate_len = match before {
             None => composed.len(),
             Some(uuid) => match composed.iter().rposition(|row| row.uuid.as_str() == uuid) {
@@ -3014,12 +3085,35 @@ fn dispatch_sidecar_rows_with_budget(
                 None => composed.len(),
             },
         };
+        // **A page never starts above a frontier or ends on one.** Its top
+        // boundary is never a frontier: the read grows across it first, and
+        // refuses when growth cannot proceed.
+        if composition.frontiers.binary_search(&candidate_len).is_ok() {
+            if can_grow {
+                grow_dispatch_sources(&mut sources, session_id, &mut budget)?;
+                continue;
+            }
+            return None;
+        }
         let all_reached_start = sources.iter().all(|source| source.reader.reached_start);
         if candidate_len < rows_wanted && !all_reached_start && can_grow {
             grow_dispatch_sources(&mut sources, session_id, &mut budget)?;
             continue;
         }
         let mut start = candidate_len.saturating_sub(rows_wanted);
+        // **A page never straddles a frontier.** When an interior frontier
+        // falls inside the span, the read grows across it first; when growth
+        // cannot proceed, the page is cut at the newest frontier inside the
+        // span, whose row names the next cursor.
+        if let Some(&f) =
+            composition.frontiers.iter().filter(|&&f| f > start && f < candidate_len).max()
+        {
+            if can_grow {
+                grow_dispatch_sources(&mut sources, session_id, &mut budget)?;
+                continue;
+            }
+            start = f;
+        }
         // **Never claim completion while older rows exist.** The cursor and
         // the completion decision are made on the folded rows this page
         // serves, never on the raw row uuids: a row conversion drops cannot
@@ -3045,6 +3139,10 @@ fn dispatch_sidecar_rows_with_budget(
                 return Some(rows);
             }
             if start > 0 {
+                // **The cursor extension never steps below a frontier.**
+                if composition.frontiers.binary_search(&start).is_ok() {
+                    break;
+                }
                 start -= 1;
                 continue;
             }
@@ -6056,6 +6154,90 @@ mod tests {
             assert!(pages.len() < 32, "the walk reaches a page with no cursor");
         }
         pages
+    }
+
+    /// **The composition reports each unread source's frontier and the
+    /// non-root blocks the loaded rows do not place inline.** A child named by
+    /// a loaded root row lands directly after that row with a frontier at its
+    /// first emitted row; a child no loaded row names is unplaced and emits
+    /// after the roots, its frontier at that index when it has unread bytes.
+    #[test]
+    fn a_dispatch_sidecar_composition_reports_frontiers_and_unplaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = dir.path().join("agent-body.jsonl");
+        fs::write(&body, sidecar_text_row_line("body", 0)).unwrap();
+        let len = fs::metadata(&body).unwrap().len();
+        let row = |uuid: &str, naming: Option<&str>| {
+            let line = match naming {
+                Some(dispatch) => sidecar_naming_row_line(uuid, dispatch),
+                None => sidecar_text_row_line(uuid, 0),
+            };
+            session_row(&line).expect("a transcript row")
+        };
+        let source =
+            |dispatch: &str, is_root: bool, rows: Vec<SessionMessage>, reached_start: bool| {
+                let mut budget = DispatchSidecarBudget::new(len);
+                let file = fs::File::open(&body).unwrap();
+                let mut reader =
+                    SidecarWindowReader::open(file, len, &mut budget).expect("a small body fits");
+                reader.rows = rows;
+                reader.reached_start = reached_start;
+                DispatchSidecarSource {
+                    path: body.clone(),
+                    dispatch: dispatch.to_owned(),
+                    is_root,
+                    reader,
+                }
+            };
+
+        let root_named = source(
+            "toolu_dispatch",
+            true,
+            vec![row("r0", Some("toolu_child")), row("r1", None)],
+            true,
+        );
+        let child_open = source("toolu_child", false, vec![row("c0", None)], false);
+        let sources = vec![root_named, child_open];
+        let composition = compose_dispatch_blocks(&sources, &[0, 1]);
+        assert_eq!(
+            composition.rows.iter().map(|row| row.uuid.as_str()).collect::<Vec<_>>(),
+            vec!["r0", "c0", "r1"],
+        );
+        assert!(composition.unplaced.is_empty(), "the naming row places the child inline");
+        assert_eq!(
+            composition.frontiers,
+            vec![1],
+            "the child's unread rows sit before its first emitted index",
+        );
+
+        let root_unnamed =
+            source("toolu_dispatch", true, vec![row("r0", None), row("r1", None)], true);
+        let child_closed = source("toolu_child", false, vec![row("c0", None)], true);
+        let sources = vec![root_unnamed, child_closed];
+        let composition = compose_dispatch_blocks(&sources, &[0, 1]);
+        assert_eq!(
+            composition.rows.iter().map(|row| row.uuid.as_str()).collect::<Vec<_>>(),
+            vec!["r0", "r1", "c0"],
+            "a child no loaded row names emits after the roots",
+        );
+        assert_eq!(composition.unplaced, vec![1], "the child is unplaced");
+        assert!(composition.frontiers.is_empty(), "every source reached its start");
+
+        let root_unnamed =
+            source("toolu_dispatch", true, vec![row("r0", None), row("r1", None)], true);
+        let child_open = source("toolu_child", false, vec![row("c0", None)], false);
+        let sources = vec![root_unnamed, child_open];
+        let composition = compose_dispatch_blocks(&sources, &[0, 1]);
+        assert_eq!(
+            composition.rows.iter().map(|row| row.uuid.as_str()).collect::<Vec<_>>(),
+            vec!["r0", "r1", "c0"],
+        );
+        assert_eq!(composition.unplaced, vec![1]);
+        assert_eq!(
+            composition.frontiers,
+            vec![2],
+            "the unplaced child with unread bytes has its frontier at its emitted index",
+        );
     }
 
     /// **One dispatch's sidecar rows answer on demand with the dispatch
