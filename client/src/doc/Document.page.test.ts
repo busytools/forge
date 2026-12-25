@@ -4920,6 +4920,39 @@ describe("the block's own take", () => {
     }
   });
 
+  /** **A refused done outranks the feedback take's line.** A failed feedback
+   *  mic leaves its line in the deep-link box, but a refused filing draws its
+   *  own sentence there instead of stacking both. */
+  it('draws a refused done filing instead of the feedback status line', async () => {
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    const page = drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the deep-link feedback box drew no mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.doc-bottom .hf-line')?.textContent,
+        'the failed feedback take draws its line in the box',
+      ).toContain('the mic is gone');
+    });
+
+    page.submitAnswer = { reject: 'the store is not open' };
+    buttonByText('done (1)').click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.doc-bottom .doc-said')?.textContent,
+        'the refused filing draws its sentence',
+      ).toContain('the store is not open');
+    });
+    expect(
+      document.querySelector('.doc-bottom .hf-line'),
+      'the refusal sentence outranks the take line',
+    ).toBeNull();
+    expect(draftsFor(docScope(PATH)), 'the refused filing keeps the draft').toHaveLength(1);
+  });
+
   it('keeps an edit take line in the edit box', async () => {
     vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
     addDraft(docScope(PATH), {
