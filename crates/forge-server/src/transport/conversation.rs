@@ -7728,8 +7728,9 @@ mod tests {
         assert_eq!(inner_uuids, vec![Some("n-1")], "the nested store keeps its own rows");
     }
 
-    /// **Replacing a seat's copy for a different occupant clears its dispatch
-    /// store**, while a same-occupant replacement leaves the store standing.
+    /// **Replace leaves the dispatch store standing for every occupant**; the
+    /// fill and clear seams clear it before their replay or drop, so a
+    /// replaced copy's store is rebuilt by its own seam.
     #[test]
     fn replace_leaves_the_dispatch_store_to_the_rebuilding_seam() {
         let held = Conversations::new();
