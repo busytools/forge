@@ -1752,11 +1752,11 @@ describe('one turn folded into the units a view draws', () => {
     const gotify = heard([text("[Gotify - app 'ci', priority 9]\nbuild failed\nrun 412")]);
 
     const units = fold([gotify]);
-    expect(kinds(units), 'a delivery joins one list').toEqual(['leaves']);
+    expect(kinds(units), 'the delivery joins the work').toEqual(['leaves']);
     const rows = inboundsOf(units[0]);
     expect(
       rows.map((row) => row.kind),
-      'each row of its own kind, in arrival order',
+      'the delivery is one row of its own kind',
     ).toEqual(['gotify']);
     expect(rows[0]?.elevated, 'priority 9 is elevated').toBe(true);
     expect(rows[0]?.title, 'the app and its priority').toBe('ci \u{b7} priority 9');
