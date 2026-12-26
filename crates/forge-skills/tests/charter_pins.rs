@@ -1799,6 +1799,14 @@ fn the_charter_checks_a_respawned_worktrees_lineage() {
         "the kept-branch fresh-spawn reset is pinned beside the lineage check: \
          {DEFAULT_ORCHESTRATOR_CHARTER}",
     );
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER.contains(
+            "cuts it fresh from `origin/<default-branch>` when the branch is gone (or at the \
+             local HEAD when the repo resolves no origin default)"
+        ),
+        "the branch-gone recreate base is pinned beside the lineage check: \
+         {DEFAULT_ORCHESTRATOR_CHARTER}",
+    );
 }
 
 /// #3395: the two delegation seams the Boundaries under-specified. An
