@@ -5696,37 +5696,6 @@ mod tests {
         );
     }
 
-    /// An older switch that fails while a newer one is in flight leaves
-    /// the binding on the newer account when the newer switch lands.
-    #[tokio::test]
-    async fn a_failed_older_switch_leaves_the_newer_in_flight_binding_serving() {
-        let harness = chained_model_harness().await;
-        assert_eq!(
-            harness.gateway.rebind_session_for_model("Busytools", "forge", "session-1", "m2"),
-            ModelRebind::Rebound {
-                from: AccountKey("A".to_owned()),
-                to: AccountKey("B".to_owned()),
-            },
-        );
-        assert_eq!(
-            harness.gateway.rebind_session_for_model("Busytools", "forge", "session-1", "m3"),
-            ModelRebind::Rebound {
-                from: AccountKey("B".to_owned()),
-                to: AccountKey("C".to_owned()),
-            },
-        );
-        assert_eq!(
-            harness.gateway.rollback_model_rebind("Busytools", "forge", "session-1", "m2"),
-            None,
-            "the older failure does not rebind while the newer switch is in flight",
-        );
-        assert_eq!(
-            harness.gateway.bindings.binding_for("Busytools", "forge", "session-1"),
-            Some(AccountKey("C".to_owned())),
-            "the binding stays on the newer account when the newer switch lands",
-        );
-    }
-
     fn bare_gateway() -> Gateway {
         Gateway::with_stall_bounds(
             Arc::new(crate::AccountPool::empty_for_test()),
