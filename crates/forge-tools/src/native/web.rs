@@ -64,9 +64,31 @@ pub trait WebHost: Send + Sync {
     /// The max output tokens of the session's request.
     fn max_output_tokens(&self) -> u64;
 
-    /// The session request's `output_config` (the WebSearch request repeats
-    /// it when non-null).
-    fn session_output_config(&self) -> Value;
+    /// The mechanical nested call's `thinking` field (the reference's
+    /// `jR`/`Dle` builder, shared by the WebFetch summarizer and the
+    /// WebSearch request): `Some({"type": "disabled"})` when the call carries
+    /// disabled thinking, `None` to omit the key (a model that rejects
+    /// disabled thinking, an unknown model, or
+    /// `CLAUDE_CODE_DISABLE_THINKING`).
+    fn nested_thinking(&self) -> Option<Value>;
+
+    /// The WebFetch summarizer request's `output_config`:
+    /// `Some({"effort": ...})` resolved from the model's default effort
+    /// overridden only by `CLAUDE_CODE_EFFORT_LEVEL` (the session's
+    /// `--effort` and `settings.effortLevel` do not reach this call), and
+    /// `None` for a model with no effort.
+    fn summarizer_output_config(&self) -> Option<Value>;
+
+    /// The WebSearch nested request's `tool_choice`: `{"type": "tool",
+    /// "name": "web_search"}` while extended thinking is not active, and
+    /// `{"type": "auto"}` when it is.
+    fn web_search_tool_choice(&self) -> Value;
+
+    /// The WebSearch nested request's `output_config`: the session's effort
+    /// (`CLAUDE_CODE_EFFORT_LEVEL`, `--effort` and `settings.effortLevel`
+    /// all apply) clamped to `high` when thinking is disabled and the
+    /// effort exceeds it.
+    fn web_search_output_config(&self) -> Option<Value>;
 
     /// The calling turn is the built-in `web-fetch` agent.
     fn is_agent_fetch(&self) -> bool;
@@ -1728,8 +1750,10 @@ async fn summarize(
     let prompt_text = fetched_prompt(prompt, &content, preapproved);
     // The reference's `vYe` call carries the session's base system blocks -
     // the SDK identity - not the agent's own system prompt, and it streams
-    // its Messages request like the main turn and the nested search.
-    let request = json!({
+    // its Messages request like the main turn and the nested search. It is a
+    // nested call through `jR`/`Dle`: always an empty tools list, and the
+    // host-answered thinking block and effort when it supplies one.
+    let mut request = json!({
         "model": web.model_wire(),
         "max_tokens": web.max_output_tokens(),
         "stream": true,
@@ -1742,7 +1766,14 @@ async fn summarize(
                 text_block(prompt_text),
             ],
         }],
+        "tools": [],
     });
+    if let Some(thinking) = web.nested_thinking().filter(|value| !value.is_null()) {
+        request["thinking"] = thinking;
+    }
+    if let Some(output_config) = web.summarizer_output_config().filter(|value| !value.is_null()) {
+        request["output_config"] = output_config;
+    }
     match web.stream_messages(&request).await {
         Ok((content, usage)) => {
             // The summarizer call joins the turn's ledger: the reference
@@ -2255,9 +2286,10 @@ pub async fn search(web: &dyn WebHost, input: &Value) -> NativeOutcome {
         }
     }
     // The nested search call is a session model call too: its system carries
-    // the SDK identity before the search prompt, its tool choice is `auto`
-    // (no forced tool, no thinking block), and it repeats the session
-    // request's effort (measured 2026-11-28, row 8o).
+    // the SDK identity before the search prompt; the host answers the
+    // reference's mechanical thinking block, the forced `web_search` tool
+    // choice while thinking is disabled (demoted to `auto` when it is
+    // active), and the effort clamped to `high` under disabled thinking.
     let search_text = format!("Perform a web search for the query: {query}");
     let mut request = json!({
         "model": web.model_wire(),
@@ -2272,10 +2304,12 @@ pub async fn search(web: &dyn WebHost, input: &Value) -> NativeOutcome {
             "content": [text_block(search_text)],
         }],
         "tools": [tool],
-        "tool_choice": {"type": "auto"},
+        "tool_choice": web.web_search_tool_choice(),
     });
-    let output_config = web.session_output_config();
-    if !output_config.is_null() {
+    if let Some(thinking) = web.nested_thinking().filter(|value| !value.is_null()) {
+        request["thinking"] = thinking;
+    }
+    if let Some(output_config) = web.web_search_output_config().filter(|value| !value.is_null()) {
         request["output_config"] = output_config;
     }
     let content = match web.stream_messages(&request).await {
