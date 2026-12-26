@@ -180,7 +180,7 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   claude-headless port) implements, while the connector keeps the tool
   order and advertisement, the schema coercions, the permission gate and
   its ask frames, the hooks, the tool context and the engine dispatch. The
-  first moved families are `native::lsp` (the LSP tool, behind `LspHost`),
+  moved families are `native::lsp` (the LSP tool, behind `LspHost`),
   `native::web` (WebFetch and WebSearch, with their HTML-to-markdown and
   fence helpers, behind `WebHost`), `native::monitor` (the Monitor tool,
   its ws target guard and notification texts, behind `MonitorHost`) and
