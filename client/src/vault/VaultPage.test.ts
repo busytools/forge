@@ -707,6 +707,50 @@ describe('the clients block', () => {
   });
 });
 
+describe('the page clock', () => {
+  it('re-ages the enrolled and last-used stamps as the clock moves', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-27T00:00:00Z'));
+    try {
+      const row = enrolment(LOCAL_ID, 'macOS app', [{ purpose: 'vault', usedSecs: 300 }]);
+      const { host, setWire } = openLive(wireWith(UNLOCKED, [row]));
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      expect(text(host)).toContain('enrolled 2h ago');
+      expect(text(host)).toContain('last used 5m ago');
+
+      vi.advanceTimersByTime(3 * 3_600 * 1_000);
+      setWire(wireWith(LOCKED, [row]));
+      flushSync();
+
+      expect(text(host), 'the live page re-ages its rows').toContain('enrolled 5h ago');
+      expect(text(host)).toContain('last used 3h ago');
+
+      const controlHost = document.createElement('div');
+      document.body.append(controlHost);
+      const control = mount(VaultPage, {
+        target: controlHost,
+        props: {
+          connection: {
+            dispatch: () => Promise.resolve(null),
+            claimVaultEnrolment: () => {},
+          },
+          wire: wireWith(LOCKED, [row]),
+          mark: null,
+        },
+      });
+      flushSync();
+      expect(text(controlHost), 'a fresh mount at the same clock agrees').toContain(
+        'enrolled 5h ago',
+      );
+      void unmount(control);
+      controlHost.remove();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('enrolling this client', () => {
   it('enrols directly when the vault is open, after the material and enrol dispatches', async () => {
     const { host, dispatched, platform } = open({

@@ -48,7 +48,8 @@
     mark?: string | null;
   } = $props();
 
-  const nowSeconds = Math.floor(Date.now() / 1000);
+  /** The clock the clients list's ages read against; ticking keeps a sitting page honest. */
+  let nowSeconds = $state(Math.floor(Date.now() / 1000));
 
   /** This client's gate state; `reading` until the local read lands. */
   let device = $state<DeviceGate>({ outcome: 'reading' });
@@ -148,6 +149,10 @@
 
   onMount(() => {
     void refreshDevice();
+    const clock = setInterval(() => {
+      nowSeconds = Math.floor(Date.now() / 1000);
+    }, 30_000);
+    return () => clearInterval(clock);
   });
 
   /** Put the keyboard where the opened form begins. */
