@@ -249,14 +249,14 @@ impl Workspace {
                 }
                 had_vault
             } else {
-                let exists = crate::store::biometric::get(db, id)
-                    .map_err(|error| error.to_string())?
-                    .is_some();
-                if !exists {
+                let Some(enrolment) =
+                    crate::store::biometric::get(db, id).map_err(|error| error.to_string())?
+                else {
                     return Ok(false);
-                }
+                };
+                let had_vault = enrolment.purposes.iter().any(|held| held.purpose == VAULT_PURPOSE);
                 crate::store::biometric::remove(db, id).map_err(|error| error.to_string())?;
-                true
+                had_vault
             }
         };
         self.announce_biometric_enrolments();
@@ -1740,6 +1740,77 @@ mod tests {
         assert!(
             workspace.vault_enrolment_granted(Some(9)),
             "an unrelated revoking connection keeps its own grant",
+        );
+    }
+
+    /// **A whole-device revoke clears a linked connection's grant only when
+    /// the row carried a vault purpose.** A release links on any matched
+    /// purpose, so an sso-only row's whole-device revoke clears nothing; a
+    /// vault row's whole-device revoke still clears.
+    #[test]
+    fn a_whole_device_revoke_clears_linked_grants_only_when_the_row_carried_vault() {
+        let (workspace, _dir) = workspace();
+        install_unlocked_vault(&workspace);
+        let sso = Uuid::new_v4();
+        workspace.enrol_biometric(sso, "sso device", "sso", &blob(b"other")).expect("enrol");
+
+        workspace.test_grant_vault_enrolment(7);
+        let (sender, mut receiver) = tokio::sync::oneshot::channel();
+        workspace
+            .dispatch(crate::protocol::Command::BiometricRelease {
+                enrolment: sso,
+                purpose: "sso".to_owned(),
+                respond: Some(sender),
+                initiator: Some(7),
+            })
+            .expect("the release routes");
+        assert!(
+            receiver.try_recv().expect("answered").is_some(),
+            "the sso row releases its own blob and links the releaser",
+        );
+
+        workspace.test_grant_vault_enrolment(9);
+        workspace
+            .dispatch(crate::protocol::Command::BiometricRevoke {
+                enrolment: sso,
+                purpose: None,
+                initiator: Some(9),
+            })
+            .expect("the granted whole-device revoke lands");
+        assert!(
+            workspace.biometric_enrolments().expect("read").is_empty(),
+            "the sso-only row is gone",
+        );
+        assert!(
+            workspace.vault_enrolment_granted(Some(7)),
+            "the linked connection keeps its grant: no vault purpose was removed",
+        );
+
+        let vault = Uuid::new_v4();
+        workspace
+            .enrol_biometric(vault, "vault device", "vault", &blob(b"wrapped"))
+            .expect("enrol");
+        let (sender, mut receiver) = tokio::sync::oneshot::channel();
+        workspace
+            .dispatch(crate::protocol::Command::BiometricRelease {
+                enrolment: vault,
+                purpose: "vault".to_owned(),
+                respond: Some(sender),
+                initiator: Some(7),
+            })
+            .expect("the release routes");
+        assert!(receiver.try_recv().expect("answered").is_some(), "the vault row releases");
+
+        workspace
+            .dispatch(crate::protocol::Command::BiometricRevoke {
+                enrolment: vault,
+                purpose: None,
+                initiator: Some(9),
+            })
+            .expect("the granted whole-device revoke lands");
+        assert!(
+            !workspace.vault_enrolment_granted(Some(7)),
+            "a vault row's whole-device revoke clears the linked connection's grant",
         );
     }
 
