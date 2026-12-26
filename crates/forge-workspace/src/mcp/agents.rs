@@ -1127,8 +1127,8 @@ impl Tool for Despawn {
          tip this warning named when it verified the count, else read it from \
          `git reflog show worktree-<label>`, restore the branch with `git -C <worktree> reset \
          --hard <old-tip>` while it sits at that base tip (never over \
-         the new session's own commits), and name that tip in the spawn's \
-         `kick`. \
+         the new session's own commits), and name the old tip in the kick \
+         you send after. \
          Returns {status:\"despawned\"} (with an \
          optional worktree_cleanup_warning when the worktree removal \
          itself failed, and an optional branch_cleanup_warning when the \
@@ -2441,7 +2441,7 @@ mod tests {
              worktree-<label>`",
             "restore the branch with `git -C <worktree> reset --hard <old-tip>` while it sits \
              at that base tip (never over the new session's own commits)",
-            "name that tip in the spawn's `kick`",
+            "name the old tip in the kick you send after",
         ] {
             assert!(
                 branch_section.contains(clause),
