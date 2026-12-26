@@ -1029,7 +1029,7 @@ describe('enrolling this client', () => {
     expect(field(host, 'vault-enrol-password')).not.toBeNull();
   });
 
-  it('says the vault locked again when the material vanishes after the unlock', async () => {
+  it('moves to the failed row state when the unlocked session has no refresh token', async () => {
     const { host, dispatched } = open({
       wire: wireWith(LOCKED, []),
       answers: (command) =>
@@ -1041,9 +1041,38 @@ describe('enrolling this client', () => {
     await settled();
     typeInto(field(host, 'vault-enrol-password'), 'open sesame');
     button(host, 'Unlock and enrol')?.click();
-    await until(() => text(host).includes('the vault locked again'), 'the relocked refusal');
+    await until(
+      () => text(host).includes('the unlocked vault session holds no refresh token'),
+      'the no-refresh-token failed state',
+    );
 
     expect(dispatched.map(commandName)).toEqual(['vault_unlock', 'vault_enrolment_material']);
+    expect(host.querySelector('form.vform'), 'the form closes rather than looping').toBeNull();
+    expect(text(host)).toContain('not enrolled');
+    expect(text(host)).toContain(
+      'the enrolment did not land: the unlocked vault session holds no refresh token to enrol this client with',
+    );
+    expect(host.querySelector('.rmeta.bad')).not.toBeNull();
+    expect(button(host, 'enrol again')).not.toBeNull();
+  });
+
+  it('says the vault locked again when the wire locks before a direct enrol answer arrives', async () => {
+    const material = deferred<unknown>();
+    const { host, setWire } = openLive(wireWith(UNLOCKED, []), {
+      dispatch: (command) =>
+        commandName(command) === 'vault_enrolment_material'
+          ? material.promise
+          : Promise.resolve(null),
+    });
+    await settled();
+
+    button(host, 'enrol this client')?.click();
+    await settled();
+    setWire(wireWith(LOCKED, []));
+    await settled();
+    material.resolve(null);
+    await until(() => text(host).includes('the vault locked again'), 'the relocked refusal');
+
     expect(host.querySelector('form.vform .refusal')?.textContent).toBe(
       'the vault locked again; unlock it to enrol',
     );

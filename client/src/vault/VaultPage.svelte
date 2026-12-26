@@ -327,7 +327,11 @@
   }
 
   /** Enrol this client against the material the open session hands out. */
-  async function enrolDevice(from: HTMLElement | null, held?: InFlight): Promise<void> {
+  async function enrolDevice(
+    from: HTMLElement | null,
+    held?: InFlight,
+    unlockedHere = false,
+  ): Promise<void> {
     if (device.outcome === 'enrolling') return;
     const request = held ?? begin('enrol');
     if (request === null) return;
@@ -344,6 +348,14 @@
         return;
       }
       if (result.outcome === 'no_material') {
+        if (unlockedHere) {
+          device = {
+            outcome: 'failed',
+            reason: 'the unlocked vault session holds no refresh token to enrol this client with',
+          };
+          if (run === formRun) closeForm();
+          return;
+        }
         device = previous;
         if (run === formRun) {
           if (form !== 'enrol') openForm('enrol', from);
@@ -415,7 +427,7 @@
         refusal = answer.reason;
         return;
       }
-      await enrolDevice(trigger, request);
+      await enrolDevice(trigger, request, true);
     } catch (why) {
       if (current(request)) refusal = reasonOf(why);
     } finally {
