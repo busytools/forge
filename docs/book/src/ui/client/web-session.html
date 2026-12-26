@@ -4248,8 +4248,14 @@ branch main, nothing to commit</div>
   the loaded windows and the aggregate byte budget, an unreadable sidecar, a
   malformed dispatch or cursor, or a read that did not finish.
   A dispatch error for
-  the seat on a page still loading, or a send the connection could not take, draws
-  <span class="mono">Could not load the agent transcript</span>. An empty answer to an
+  the seat on a page still loading (a seat forge holds no session for), an ask-free
+  <span class="mono">client_message</span> refusal (a pre-dispatch server refusing the
+  frames as unknown), or a send the connection could not take draws
+  <span class="mono">Could not load the agent transcript</span> as an alert, with the
+  server's own sentence as a second line when the refusal carried one - an ask-free
+  <span class="mono">client_message</span> refusal fails every loading entry on the
+  connection while a seat-scoped <span class="mono">dispatch</span> refusal fails that
+  seat's; an entry that already holds frames keeps drawing them. An empty answer to an
   earlier-page ask keeps the timeline and drops
   <span class="mono">Load earlier</span>. While an earlier-page ask is in flight the
   control stays focusable and is marked
@@ -4359,7 +4365,7 @@ branch main, nothing to commit</div>
         <div class="readwait"><div class="conv">
           <details class="leaf" open>
             <summary><svg class="ic gl"><use href="#i-subagents"/></svg><span class="tn">review the fold</span><span class="sg-fields"><span class="sg-ty">code-reviewer</span><span class="sg-fig">3 calls &#183; 12.4k tokens &#183; 1m 12s</span></span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
-            <div class="body"><div class="sg-pr">Could not load the agent transcript</div></div>
+            <div class="body"><div role="alert"><div class="sg-pr">Could not load the agent transcript</div><div class="sg-pr">forge cannot place this seat</div></div></div>
           </details>
         </div></div>
       </div>

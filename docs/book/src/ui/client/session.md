@@ -415,10 +415,16 @@ of its own.
   budget, an unreadable sidecar, a malformed dispatch or cursor, or a read
   that did not finish - draws
   `Agent transcript not available`; a dispatch error for the
-  seat on a loading entry (a seat forge holds no session for) or a send the
-  connection could not take draws `Could not load the agent transcript`; that
-  is the dispatch read's own failure, not a refused seat read (the server
-  turning the seat's subscription down). While older frames remain, a `Load
+  seat on a loading entry (a seat forge holds no session for), an ask-free
+  `client_message` refusal (a pre-dispatch server refusing the frames as
+  unknown), or a send the connection could not take draws `Could not load the
+  agent transcript` in an alert - with the server's own sentence as a second
+  line when the refusal carried one (`client_message` or `dispatch`) - and an
+  ask-free `client_message` refusal fails every loading entry on the
+  connection while a seat-scoped `dispatch` refusal fails that seat's; an
+  entry that already holds frames keeps drawing them. That is the dispatch
+  read's own failure, not a refused seat read (the server turning the seat's
+  subscription down). While older frames remain, a `Load
   earlier` button above the timeline asks for the page above by the server's
   `u:<uuid>` cursor; while that ask is out it stays focusable and is marked
   `aria-disabled` (a press while a page is in flight is ignored) with a
