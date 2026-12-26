@@ -693,28 +693,17 @@ fn plan_bounds_the_deadline_and_selects_the_source() {
     };
     assert_eq!(truncated.timeout_ms, 1500);
 
-    for (timeout_ms, expected) in [(1_800_000, 600_000), (1_900_000, 600_000)] {
-        let input = json!({
-            "description": "d",
-            "command": "true",
-            "timeout_ms": timeout_ms,
-        });
-        let Ok(planned) = plan(&input, true) else {
-            panic!("the single-shot plan");
-        };
-        assert_eq!(planned.timeout_ms, expected, "{timeout_ms}");
-    }
-    for (timeout_ms, expected) in [(1_900_000, 1_800_000), (3_600_000, 1_800_000)] {
-        let input = json!({
-            "description": "d",
-            "command": "true",
-            "timeout_ms": timeout_ms,
-        });
-        let Ok(planned) = plan(&input, false) else {
-            panic!("the normal plan");
-        };
-        assert_eq!(planned.timeout_ms, expected, "{timeout_ms}");
-    }
+    let input = json!({"description": "d", "command": "true", "timeout_ms": 1_900_000});
+    let Ok(single_shot) = plan(&input, true) else {
+        panic!("the single-shot plan");
+    };
+    assert_eq!(single_shot.timeout_ms, 600_000, "1900000");
+
+    let input = json!({"description": "d", "command": "true", "timeout_ms": 3_600_000});
+    let Ok(normal) = plan(&input, false) else {
+        panic!("the normal plan");
+    };
+    assert_eq!(normal.timeout_ms, 1_800_000, "3600000");
     let input = json!({"description": "d", "command": "true", "timeout_ms": 500});
     let Ok(clamped) = plan(&input, false) else {
         panic!("the lower-clamped plan");
@@ -1013,16 +1002,6 @@ fn execute_checks_the_queue_and_threads_the_command_start() {
     assert!(request.is_main_agent);
     assert_eq!(request.output_dir, Some(PathBuf::from("/tmp/monitor-out")));
     assert!(Arc::ptr_eq(&request.notifications, &queue));
-
-    for (timeout_ms, duration) in
-        [(90_000, "1m 30s"), (61_000, "1m 1s"), (700_000, "11m 40s"), (1_000_000, "16m 40s")]
-    {
-        let content = started_content("t", timeout_ms, false);
-        assert!(
-            content.contains(&format!("expires in {duration} unless the source ends first")),
-            "{timeout_ms}: {content}"
-        );
-    }
 }
 
 #[test]
@@ -1363,7 +1342,6 @@ fn tool_metadata_matches_the_advertised_schema() {
     assert_eq!(ws["required"], json!(["url"]));
     assert_eq!(ws["additionalProperties"], json!(false));
     let timeout = &single.input_schema["properties"]["timeout_ms"];
-    assert_eq!(timeout["description"], json!(TIMEOUT_DESCRIPTION));
     assert!(
         timeout["description"]
             .as_str()

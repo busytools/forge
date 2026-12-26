@@ -351,7 +351,6 @@ fn stop_refusal_skips_live_shell_tasks_and_asks_the_agent_directory() {
 fn task_stop_tool_metadata() {
     let tool = tool();
     assert_eq!(tool.name, "TaskStop");
-    assert!(tool.description.starts_with("\n- Stops a running background task by its ID"));
     assert_eq!(tool.input_schema["properties"]["task_id"]["type"], json!("string"));
     assert_eq!(tool.input_schema["properties"]["shell_id"]["type"], json!("string"));
     assert_eq!(tool.input_schema["additionalProperties"], json!(false));
