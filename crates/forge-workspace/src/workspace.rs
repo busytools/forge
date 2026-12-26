@@ -4506,6 +4506,11 @@ impl Workspace {
                             &registration.session,
                         );
                     }
+                    self.gateway.clear_pending_model_rebind(
+                        &registration.org,
+                        &registration.project,
+                        &registration.session,
+                    );
                 }
                 let _ = teardown_done.send_replace(true);
                 return Err(error.into());
@@ -10184,6 +10189,11 @@ impl Workspace {
                 &registration.project,
                 &registration.session,
             );
+            self.gateway.clear_pending_model_rebind(
+                &registration.org,
+                &registration.project,
+                &registration.session,
+            );
         }
         // **The remembered documents root leaves under the pool lock**, the
         // order the spawn commit path takes when it remembers one (pool ->
@@ -10313,6 +10323,11 @@ impl Workspace {
         let removed = pool.remove(session_key);
         if let Some(registration) = removed.as_ref().and_then(|entry| entry.registration.as_ref()) {
             self.gateway.bindings.close(
+                &registration.org,
+                &registration.project,
+                &registration.session,
+            );
+            self.gateway.clear_pending_model_rebind(
                 &registration.org,
                 &registration.project,
                 &registration.session,
