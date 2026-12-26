@@ -677,8 +677,10 @@ impl Claims {
              user directly with `AskUserQuestion` (approve or send back), then messages the \
              outcome to you; the orchestrator holding a look shows the proof and asks the \
              user directly itself; you record the outcome with `tasks__approve` or a \
-             send-back update (`tasks__update` detail+in_progress, `agents__send_message` the \
-             row's owner), and never re-ask a look a thread has put to the user), withdraw \
+             send-back update (`tasks__get` the row, compose the user's words onto its \
+             detail and re-send the whole detail with `tasks__update` detail+in_progress, \
+             `agents__send_message` the row's owner), and never re-ask a look a thread has \
+             put to the user), withdraw \
              or park it, or mint \
              a user wait on a blocked row with `tasks__wait` `kind: user` - and say why for \
              any that stays. Every unparked, unsnoozed waiting row is answered, advanced or \
@@ -1943,8 +1945,10 @@ mod tests {
                  `browser_hand_off` - and asks the user directly with `AskUserQuestion` \
                  (approve or send back), then messages the outcome to you; the orchestrator \
                  holding a look shows the proof and asks the user directly itself; you record \
-                 the outcome with `tasks__approve` or a send-back update (`tasks__update` \
-                 detail+in_progress, `agents__send_message` the row's owner), and never \
+                 the outcome with `tasks__approve` or a send-back update (`tasks__get` the \
+                 row, compose the user's words onto its detail and re-send the whole detail \
+                 with `tasks__update` detail+in_progress, `agents__send_message` the row's \
+                 owner), and never \
                  re-ask a look a thread has put to the user), withdraw or park it, or mint a \
                  user wait on a blocked row with `tasks__wait` `kind: user`"
             ),

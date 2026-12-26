@@ -471,19 +471,19 @@ pub fn build_forge_server(
 pub(crate) const TASK_BOARD_INSTRUCTIONS: &str = "\
 The board is for running work: a landed row with no children or epic is deleted, not \
 completed; a landed epic child stays completed for `to close` (verify=user child waits). \
-Claim unassigned rows; one in progress per thread. tasks__update each change, link PRs. \
+Claim unassigned rows; one in progress per thread. tasks__update changes; link PRs. \
 tasks__wait `kind`: user (question for user, orchestrator-only: a requested hold, \
 ambiguous after decision model/peers/review, or a review owed on return), dependency \
-(tasks, ids in `on`), resource (account/CI/box), orchestrator (thread block, or hand-over \
+(tasks, ids in `on`), resource (account/CI), orchestrator (thread block, or hand-over \
 wait to its cut's merge/close); ask: decision, clarification, exception, teaching. Ack and \
 snooze are the person's acts; no tool writes them. An orchestrator who can continue but \
 wants the person's review raises the same wait - prose is not a surface; a thread's four \
-direct cases (in its prompt) are asked directly, not minted as board asks (a look: show \
+direct cases are asked directly, not minted as board asks (a look: show \
 screenshots or measured evidence (not a hand-off), ask the user directly (`AskUserQuestion`, \
 approve or send back); a thread tells its orchestrator, which records the quoted approve \
-(`tasks__approve`, not a decision); a send-back: orchestrator `tasks__update` \
-detail+in_progress, `agents__send_message` the row's owner); the orchestrator puts every \
-other ask (manual steps) on a board row with `due` (kept on park); while the `due` runs \
+(`tasks__approve`, not a decision); a send-back: re-send the row detail with the user's \
+words added (`tasks__update` detail+in_progress, `agents__send_message` owner); the \
+orchestrator puts every other ask on a board row with `due` (kept on park); while the `due` runs \
 re-surface an unparked, unsnoozed ask with `tasks__raise`; once it passes (parked or not, \
 snoozed or not): escalate/reask: owner asks (`AskUserQuestion`), records `tasks__answer`; \
 expire cancels; a drive-named forgotten ack too. **Urgency**: the orchestrator mints \
@@ -684,17 +684,17 @@ mod tests {
                 "the at-convenience channel rides the same rule",
             ),
             (
-                "a thread's four direct cases (in its prompt) are asked directly, not minted \
-                 as board asks (a look: show screenshots or measured evidence (not a \
-                 hand-off), ask the user directly (`AskUserQuestion`, approve or send back); \
-                 a thread tells its orchestrator, which records the quoted approve \
-                 (`tasks__approve`, not a decision); a send-back: orchestrator \
-                 `tasks__update` detail+in_progress, `agents__send_message` the row's owner)",
+                "a thread's four direct cases are asked directly, not minted as board asks \
+                 (a look: show screenshots or measured evidence (not a hand-off), ask the \
+                 user directly (`AskUserQuestion`, approve or send back); a thread tells \
+                 its orchestrator, which records the quoted approve (`tasks__approve`, not \
+                 a decision); a send-back: re-send the row detail with the user's words \
+                 added (`tasks__update` detail+in_progress, `agents__send_message` owner)",
                 "a thread's four direct cases are asked directly, not raised on the board",
             ),
             (
-                "the orchestrator puts every other ask (manual steps) on a board row with \
-                 `due` (kept on park)",
+                "the orchestrator puts every other ask on a board row with `due` (kept on \
+                 park)",
                 "the board rows carry every other ask with its waiting period",
             ),
             (
