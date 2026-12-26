@@ -167,6 +167,8 @@ const MAX_FILE_SIZE: u64 = 10_000_000;
 /// A guard for a server that never answers: the reference has no request
 /// timeout, but a hung language server must not hang the session forever
 /// (recorded port guard; the initialize handshake has its own, shorter one).
+/// Each exchange gets its own full guard once it holds the reply queue; the
+/// wait for that queue is bounded separately and never evicts the server.
 const REQUEST_GUARD: Duration = Duration::from_secs(600);
 /// The default bound on a server's `initialize` handshake. The reference has
 /// no startup timeout of its own, but a server that accepts the process and
@@ -2309,8 +2311,8 @@ impl Requests {
     /// holds a turn interrupt until it settles: `policy` decides whether the
     /// settled exchange reports it, or ignores it across the startup
     /// handshake; a session shutdown still abandons every pending exchange
-    /// promptly. `deadline` came from before the queue wait, so the guard
-    /// bounds the lock wait and the exchange together.
+    /// promptly. The exchange gets its own full `timeout` guard from the
+    /// moment it holds the queue; a zero guard fails before a frame is sent.
     fn request(
         &mut self,
         name: &str,
@@ -2319,12 +2321,19 @@ impl Requests {
         method: &str,
         params: Option<&Value>,
         timeout: Duration,
-        deadline: Instant,
         policy: InterruptPolicy,
     ) -> Result<Value, RequestFailure> {
         let now = interrupt_epoch();
         if policy.abandons(now) {
             return Err(interrupted_request(name, method));
+        }
+        let deadline = Instant::now() + timeout;
+        if deadline.saturating_duration_since(Instant::now()).is_zero() {
+            let now = interrupt_epoch();
+            if policy.shutting_down(now) || policy.interrupted(now) {
+                return Err(interrupted_request(name, method));
+            }
+            return Err(timeout_error(name, method, timeout));
         }
         self.next_id += 1;
         let id = self.next_id;
@@ -2415,19 +2424,20 @@ impl Requests {
 }
 
 /// Takes a server's reply queue without waiting past the caller's own
-/// interrupt: a caller queued behind another exchange polls in slices and
-/// aborts on its turn interrupt or a session shutdown before it sends a
-/// frame. The lock wait and the exchange share `deadline`, so a queued call
-/// cannot hold a second full guard.
+/// interrupt or the caller's guard: a caller queued behind another exchange
+/// polls in slices and aborts on its turn interrupt or a session shutdown
+/// before it sends a frame. The queue wait is bounded separately from the
+/// exchange's own guard, and its expiry is not a timeout of the server, so it
+/// never evicts a healthy instance.
 fn lock_requests<'a>(
     requests: &'a Mutex<Requests>,
     name: &str,
     method: &str,
     timeout: Duration,
-    deadline: Instant,
     policy: InterruptPolicy,
 ) -> Result<std::sync::MutexGuard<'a, Requests>, RequestFailure> {
     let mut queued = false;
+    let deadline = Instant::now() + timeout;
     loop {
         if queued {
             let now = interrupt_epoch();
@@ -2435,7 +2445,7 @@ fn lock_requests<'a>(
                 return Err(interrupted_request(name, method));
             }
             if deadline.saturating_duration_since(Instant::now()).is_zero() {
-                return Err(timeout_error(name, method, timeout));
+                return Err(queue_timeout_error(name, method, timeout));
             }
         }
         match requests.try_lock() {
@@ -2449,7 +2459,7 @@ fn lock_requests<'a>(
                     if policy.shutting_down(now) || policy.interrupted(now) {
                         return Err(interrupted_request(name, method));
                     }
-                    return Err(timeout_error(name, method, timeout));
+                    return Err(queue_timeout_error(name, method, timeout));
                 }
                 std::thread::sleep(remaining.min(LOCK_WAIT_SLICE));
             }
@@ -2531,6 +2541,14 @@ fn timeout_error(name: &str, method: &str, timeout: Duration) -> RequestFailure 
         kind: "user-rejected",
         rpc_message: None,
     }
+}
+
+/// The guard expired while the caller was still queued behind another
+/// exchange: the server is healthy, so this is not a timeout that evicts it.
+fn queue_timeout_error(name: &str, method: &str, timeout: Duration) -> RequestFailure {
+    let mut failure = timeout_error(name, method, timeout);
+    failure.timed_out = false;
+    failure
 }
 
 /// A failed request: the sentence the tool result carries, whether the guard
@@ -3605,9 +3623,8 @@ impl Server {
         timeout: Duration,
         policy: InterruptPolicy,
     ) -> Result<Value, RequestFailure> {
-        let deadline = Instant::now() + timeout;
         let mut requests =
-            lock_requests(&self.requests, &self.config.name, method, timeout, deadline, policy)?;
+            lock_requests(&self.requests, &self.config.name, method, timeout, policy)?;
         requests.request(
             &self.config.name,
             &self.dead,
@@ -3615,7 +3632,6 @@ impl Server {
             method,
             Some(params),
             timeout,
-            deadline,
             policy,
         )
     }
@@ -3773,7 +3789,6 @@ impl Server {
             std::thread::sleep(Duration::from_millis(5));
         };
         if let Some(requests) = requests.as_mut() {
-            let deadline = Instant::now() + timeout;
             let _ = requests.request(
                 &self.config.name,
                 &self.dead,
@@ -3781,7 +3796,6 @@ impl Server {
                 "shutdown",
                 None,
                 timeout,
-                deadline,
                 InterruptPolicy::abort(interrupted),
             );
         }
@@ -4314,12 +4328,11 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
         // request cannot consume a reply between them. The turn baseline was
         // sampled before the startup wait; an interrupt holds an outstanding
         // exchange until its own reply settles, while a caller queued behind
-        // another cancels before it sends. One guard bounds the queue wait
-        // and the exchanges together.
+        // another cancels before it sends. Each exchange takes its own full
+        // guard once it holds the queue; the queue wait is bounded separately
+        // and never evicts the server.
         let timeout = request_guard();
-        let deadline = Instant::now() + timeout;
-        let mut requests =
-            lock_requests(&requests, &config.name, method, timeout, deadline, policy)?;
+        let mut requests = lock_requests(&requests, &config.name, method, timeout, policy)?;
         let mut value = requests.request(
             &config.name,
             &dead,
@@ -4327,7 +4340,6 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
             method,
             Some(&params),
             timeout,
-            deadline,
             policy,
         )?;
         if operation == "incomingCalls" || operation == "outgoingCalls" {
@@ -4350,7 +4362,6 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
                 method,
                 Some(&json!({"item": items[0]})),
                 timeout,
-                deadline,
                 policy,
             )?;
         }
@@ -5840,6 +5851,110 @@ process.stdin.on("data", (chunk) => {
         );
     }
 
+    /// A caller that times out waiting for the reply queue answers the guard
+    /// sentence but does not evict the healthy server that held it (F644).
+    #[test]
+    fn a_queue_wait_timeout_does_not_evict_the_server() {
+        let _manager = manager_test_lock();
+        let root =
+            std::env::temp_dir().join(format!("hp-lsp-queue-timeout-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("cwd");
+        std::fs::write(root.join("x.rs"), "fn main() {}\n").expect("source file");
+        install_operation_config(&root);
+        let host = MockHost::new(&root);
+        let name = "srv".to_owned();
+        let (server, _replies, frames) = fake_server_for(&operation_config(&root));
+        manager_guard().servers.insert(project_key(&name), server.clone());
+        let requests = {
+            let server = lock_server(&server);
+            server.requests.clone()
+        };
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let _guard = requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _ = held_tx.send(());
+            let _ = release_rx.recv();
+        });
+        held_rx.recv_timeout(Duration::from_secs(2)).expect("the queue is held");
+        TEST_REQUEST_GUARD.with(|cell| cell.set(Some(Duration::from_millis(150))));
+        let input = json!({"operation": "hover", "filePath": "x.rs", "line": 1, "character": 1});
+        let validated = validate(&input, &host).expect("the file validates");
+        let started = Instant::now();
+        let outcome = execute(&input, &validated, &host);
+        TEST_REQUEST_GUARD.with(|cell| cell.set(None));
+        let elapsed = started.elapsed();
+        let text = outcome_text(outcome);
+        assert!(text.contains("timed out for server 'srv'"), "{text}");
+        assert!(elapsed < Duration::from_secs(1), "the queued call waited {elapsed:?}");
+        assert!(
+            manager_guard().servers.contains_key(&project_key(&name)),
+            "a queue-wait timeout evicted the healthy server"
+        );
+        let mut hover_sent = false;
+        while let Ok(frame) = frames.try_recv() {
+            if frame["method"] == "textDocument/hover" {
+                hover_sent = true;
+            }
+        }
+        assert!(!hover_sent, "the queue-wait timeout still sent its request frame");
+        let _ = release_tx.send(());
+        holder.join().expect("the holder thread");
+        manager_guard().servers.remove(&project_key(&name));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Each call-hierarchy exchange gets its own full guard once it holds the
+    /// reply queue, so a slow first exchange does not shorten the second to a
+    /// timeout that evicts the healthy server (F644).
+    #[test]
+    fn a_call_hierarchy_second_exchange_gets_a_fresh_guard() {
+        let _manager = manager_test_lock();
+        let root =
+            std::env::temp_dir().join(format!("hp-lsp-hierarchy-guard-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("cwd");
+        std::fs::write(root.join("x.rs"), "fn main() {}\n").expect("source file");
+        install_operation_config(&root);
+        let name = "srv".to_owned();
+        let (server, replies, frames) = fake_server_for(&operation_config(&root));
+        manager_guard().servers.insert(project_key(&name), server.clone());
+        let call_root = root.clone();
+        let call = std::thread::spawn(move || {
+            TEST_REQUEST_GUARD.with(|cell| cell.set(Some(Duration::from_millis(2000))));
+            let host = MockHost::new(&call_root);
+            let input = json!({"operation": "incomingCalls", "filePath": "x.rs", "line": 1, "character": 1});
+            let validated = validate(&input, &host).expect("the file validates");
+            let executed = execute(&input, &validated, &host);
+            TEST_REQUEST_GUARD.with(|cell| cell.set(None));
+            executed
+        });
+        let wait_frame = |method: &str| loop {
+            match frames.recv_timeout(Duration::from_secs(5)) {
+                Ok(frame) if frame["method"] == method => break frame,
+                Ok(_) => {}
+                Err(error) => panic!("the {method} frame never arrived: {error:?}"),
+            }
+        };
+        let _open = wait_frame("textDocument/didOpen");
+        let first = wait_frame("textDocument/prepareCallHierarchy");
+        std::thread::sleep(Duration::from_millis(1100));
+        replies
+            .send(json!({"jsonrpc": "2.0", "id": first["id"], "result": [{"name": "f"}]}))
+            .expect("the prepareCallHierarchy reply");
+        let second = wait_frame("callHierarchy/incomingCalls");
+        std::thread::sleep(Duration::from_millis(1000));
+        let _ = replies.send(json!({"jsonrpc": "2.0", "id": second["id"], "result": []}));
+        let outcome = call.join().expect("the call thread");
+        let text = outcome_text(outcome);
+        assert!(!text.contains("timed out"), "the second exchange timed out: {text}");
+        assert!(
+            manager_guard().servers.contains_key(&project_key(&name)),
+            "the healthy server was evicted after the second exchange"
+        );
+        manager_guard().servers.remove(&project_key(&name));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     /// Starts one real operation against a channel-backed server and waits
     /// until its request frame is written, so the caller knows the request is
     /// parked on the server's silent reply queue.
@@ -6649,7 +6764,6 @@ process.stdin.on("data", (chunk) => {
                         "textDocument/hover",
                         Some(&json!({})),
                         Duration::from_secs(2),
-                        Instant::now() + Duration::from_secs(2),
                         InterruptPolicy::hold(interrupted),
                     )
                     .map(|_| ())
@@ -7075,7 +7189,6 @@ process.stdin.on("data", (chunk) => {
                     "textDocument/hover",
                     Some(&json!({})),
                     Duration::from_secs(5),
-                    Instant::now() + Duration::from_secs(5),
                     InterruptPolicy::hold(interrupted),
                 )
                 .map(|_| ())
@@ -7333,7 +7446,6 @@ process.stdin.on("data", (chunk) => {
                         "textDocument/hover",
                         Some(&json!({})),
                         Duration::from_secs(5),
-                        Instant::now() + Duration::from_secs(5),
                         InterruptPolicy::hold(interrupted),
                     )
                 })
