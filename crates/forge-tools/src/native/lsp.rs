@@ -6935,6 +6935,7 @@ process.stdin.on("data", (chunk) => {
             r#"import fs from "node:fs";
 const log = process.argv[2];
 const release = process.argv[3];
+fs.appendFileSync(log, JSON.stringify({ startup: true, pid: process.pid }) + "\n");
 let buffer = Buffer.alloc(0);
 let heldInit = null;
 function send(message) {
@@ -7081,6 +7082,8 @@ process.stdin.on("data", (chunk) => {
         });
         std::fs::write(root.join(".claude/lsp.json"), json!({"srv": server}).to_string())
             .expect("lsp config");
+        let before_in_flight =
+            in_flight().lock().unwrap_or_else(std::sync::PoisonError::into_inner).len();
         let call_root = root.clone();
         let scope = InterruptScope::new();
         let turn_scope = scope.clone();
@@ -7099,9 +7102,30 @@ process.stdin.on("data", (chunk) => {
             assert!(Instant::now() < deadline, "the server was never spawned into initialize");
             std::thread::sleep(Duration::from_millis(5));
         }
+        let pid = read_json_log(&log)
+            .iter()
+            .find_map(|entry| entry["pid"].as_u64())
+            .expect("the held-init server logged its pid");
+        assert_eq!(
+            in_flight().lock().unwrap_or_else(std::sync::PoisonError::into_inner).len(),
+            before_in_flight + 1,
+            "the starting server is tracked in flight while its handshake runs"
+        );
+        let alive = |pid: u64| {
+            i32::try_from(pid).is_ok_and(|raw| {
+                rustix::process::Pid::from_raw(raw)
+                    .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
+            })
+        };
+        assert!(alive(pid), "the starting server's child {pid} is alive before the shutdown");
         let started = Instant::now();
         shutdown();
         let shutdown_elapsed = started.elapsed();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while alive(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!alive(pid), "the starting server's child {pid} survived the shutdown");
         // Let the held initialize answer: a teardown that missed the starting
         // server would register it and leave its child behind after this
         // reply.
@@ -7115,6 +7139,11 @@ process.stdin.on("data", (chunk) => {
         assert!(
             elapsed < Duration::from_secs(2),
             "the starting call waited for the startup guard after shutdown: {elapsed:?}"
+        );
+        assert_eq!(
+            in_flight().lock().unwrap_or_else(std::sync::PoisonError::into_inner).len(),
+            before_in_flight,
+            "the starting server left its in-flight tracking behind after shutdown"
         );
         assert!(
             !manager_guard().servers.contains_key(&project_key("srv")),
