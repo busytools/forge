@@ -2360,9 +2360,9 @@ impl Requests {
         if writer.send(frame).is_err() {
             let now = interrupt_epoch();
             if policy.shutting_down(now) || policy.interrupted(now) {
-                return Err(interrupted_request(name, method));
+                return Err(interrupted_with(name, method, false, true));
             }
-            return Err(format!("LSP server '{name}' stdin closed").into());
+            return Err(stdin_closed(name));
         }
         loop {
             // A session shutdown or an aborting stop wait cannot reach the
@@ -2375,7 +2375,7 @@ impl Requests {
             if remaining.is_zero() {
                 let now = interrupt_epoch();
                 if policy.shutting_down(now) || policy.interrupted(now) {
-                    return Err(interrupted_request(name, method));
+                    return Err(interrupted_with(name, method, true, false));
                 }
                 return Err(timeout_error(name, method, timeout));
             }
@@ -2409,6 +2409,7 @@ impl Requests {
                                 "LSP request '{method}' failed for server '{name}': {cause}"
                             ),
                             timed_out: false,
+                            dead: false,
                             interrupted: false,
                             kind: "user-rejected",
                             rpc_message: Some(cause),
@@ -2420,7 +2421,7 @@ impl Requests {
                     if dead.load(std::sync::atomic::Ordering::SeqCst) {
                         let now = interrupt_epoch();
                         if policy.shutting_down(now) || policy.interrupted(now) {
-                            return Err(interrupted_request(name, method));
+                            return Err(interrupted_with(name, method, false, true));
                         }
                         return Err(disposed(name, method));
                     }
@@ -2428,7 +2429,7 @@ impl Requests {
                 Err(RecvTimeoutError::Disconnected) => {
                     let now = interrupt_epoch();
                     if policy.shutting_down(now) || policy.interrupted(now) {
-                        return Err(interrupted_request(name, method));
+                        return Err(interrupted_with(name, method, false, true));
                     }
                     return Err(disposed(name, method));
                 }
@@ -2499,10 +2500,21 @@ fn interrupted_request(_name: &str, _method: &str) -> RequestFailure {
     RequestFailure {
         message: denial.content.to_owned(),
         timed_out: false,
+        dead: false,
         interrupted: true,
         kind: denial.kind,
         rpc_message: None,
     }
+}
+
+/// The interrupted denial carrying the exchange's own failure class, so an
+/// interrupt that settles a timed-out or dead exchange still evicts the
+/// server instead of hiding the fault behind the denial (F644).
+fn interrupted_with(name: &str, method: &str, timed_out: bool, dead: bool) -> RequestFailure {
+    let mut failure = interrupted_request(name, method);
+    failure.timed_out = timed_out;
+    failure.dead = dead;
+    failure
 }
 
 /// The tool result a failure maps to when an interrupt cancelled the wait
@@ -2535,10 +2547,29 @@ fn failed_startup(
 /// vscode-jsonrpc's own sentence when the connection is gone under a pending
 /// request (measured 2026-11-19).
 fn disposed(name: &str, method: &str) -> RequestFailure {
-    format!(
-        "LSP request '{method}' failed for server '{name}': Pending response rejected since connection got disposed"
-    )
-    .into()
+    RequestFailure {
+        message: format!(
+            "LSP request '{method}' failed for server '{name}': Pending response rejected since connection got disposed"
+        ),
+        timed_out: false,
+        dead: true,
+        interrupted: false,
+        kind: "user-rejected",
+        rpc_message: None,
+    }
+}
+
+/// Sending the frame found the writer channel closed: the server's stdin is
+/// gone, so the connection is dead and still evicts the instance (F644).
+fn stdin_closed(name: &str) -> RequestFailure {
+    RequestFailure {
+        message: format!("LSP server '{name}' stdin closed"),
+        timed_out: false,
+        dead: true,
+        interrupted: false,
+        kind: "user-rejected",
+        rpc_message: None,
+    }
 }
 
 /// A guard timeout names the server, the method and the guard that expired.
@@ -2551,6 +2582,7 @@ fn timeout_error(name: &str, method: &str, timeout: Duration) -> RequestFailure 
             timeout.as_secs()
         ),
         timed_out: true,
+        dead: false,
         interrupted: false,
         kind: "user-rejected",
         rpc_message: None,
@@ -2566,12 +2598,18 @@ fn queue_timeout_error(name: &str, method: &str, timeout: Duration) -> RequestFa
 }
 
 /// A failed request: the sentence the tool result carries, whether the guard
-/// expired, and whether an interrupt denies it - an exchange already sent
-/// once it settles, or a queued wait or stop exchange promptly. A timeout
-/// evicts the server; an interrupt or a protocol error does not.
+/// expired, whether the connection is dead or disposed, and whether an
+/// interrupt denies it - an exchange already sent once it settles, or a
+/// queued wait or stop exchange promptly. A timeout or a dead connection
+/// evicts the server even when an interrupt reports the denial; a plain
+/// interrupt or a protocol error does not.
 struct RequestFailure {
     message: String,
     timed_out: bool,
+    /// The connection failed under the exchange (stdin closed, dead flag or
+    /// disconnected reply channel), so the server must still be evicted when
+    /// an interrupt reports the denial.
+    dead: bool,
     interrupted: bool,
     /// The synthetic result's denial kind when an interrupt denies the
     /// call.
@@ -2586,6 +2624,7 @@ impl From<String> for RequestFailure {
         RequestFailure {
             message,
             timed_out: false,
+            dead: false,
             interrupted: false,
             kind: "user-rejected",
             rpc_message: None,
@@ -2687,18 +2726,22 @@ struct PendingStart {
     server: std::sync::Arc<Mutex<Server>>,
     _in_flight: InFlightGuard,
     armed: bool,
+    /// Sampled before the start this pending server belongs to, so a
+    /// discarded start's stop exchange aborts on the event that cancelled
+    /// the caller instead of waiting out the shutdown timeout (F644).
+    abort_baseline: InterruptBaseline,
 }
 
 impl PendingStart {
-    fn new(server: std::sync::Arc<Mutex<Server>>) -> Self {
+    fn new(server: std::sync::Arc<Mutex<Server>>, abort_baseline: InterruptBaseline) -> Self {
         let in_flight = InFlightGuard::new(&server);
-        Self { server, _in_flight: in_flight, armed: true }
+        Self { server, _in_flight: in_flight, armed: true, abort_baseline }
     }
 
     /// Shuts the started child down for an exit that returns an error or
     /// another server, then disarms the drop.
     fn discard(&mut self) {
-        lock_server(&self.server).shutdown();
+        lock_server(&self.server).shutdown_aborting(self.abort_baseline);
         self.armed = false;
     }
 
@@ -2712,7 +2755,7 @@ impl PendingStart {
 impl Drop for PendingStart {
     fn drop(&mut self) {
         if self.armed {
-            lock_server(&self.server).shutdown();
+            lock_server(&self.server).shutdown_aborting(self.abort_baseline);
             self.armed = false;
         }
     }
@@ -3779,6 +3822,14 @@ impl Server {
     }
 
     fn shutdown(&mut self) {
+        let baseline = interrupt_epoch();
+        self.shutdown_aborting(baseline);
+    }
+
+    /// The stop sequence, with `baseline` sampled before the event that
+    /// cancelled its caller, so a graceful exchange still waiting on a wedged
+    /// server aborts promptly instead of parking for the shutdown timeout.
+    fn shutdown_aborting(&mut self, baseline: InterruptBaseline) {
         // A second stop after a completed one must not signal: the group's
         // leader was reaped, so its pid may already name a stranger. The
         // teardown drain can reach this after a worker's own stop was cut
@@ -3793,7 +3844,6 @@ impl Server {
         // skipped rather than queued behind it: a stop must never wait on a
         // request's guard, and the group is signalled and reaped either way.
         let waited = Instant::now() + DEAD_CHECK_INTERVAL;
-        let interrupted = interrupt_epoch();
         let mut requests = loop {
             if let Ok(requests) = self.requests.try_lock() {
                 break Some(requests);
@@ -3813,7 +3863,7 @@ impl Server {
                 "shutdown",
                 None,
                 timeout,
-                InterruptPolicy::abort(interrupted),
+                InterruptPolicy::abort(baseline),
             );
         }
         drop(requests);
@@ -4433,25 +4483,53 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
         Err(failure) => {
             // An interrupt is not a server fault: the reference shapes it as a
             // synthetic error result at the tool-result seam. An already-sent
-            // or queued exchange reports `interrupted` itself; a settled
-            // failure still recovers so a timed-out or dead server is evicted
-            // rather than hidden behind an interrupt. Startup failures convert
-            // at `failed_startup`.
+            // or queued exchange reports `interrupted` itself, except that a
+            // guard expiry or dead connection still evicts the server before
+            // the denial is returned: an interrupt must not hide the timeout
+            // or dead process behind it (F644). Startup failures convert at
+            // `failed_startup`.
             if failure.interrupted {
+                if failure.timed_out || failure.dead {
+                    evict_if_unusable(&config.key(), &server_arc, failure.timed_out, failure.dead);
+                }
                 return interrupted_outcome(failure);
             }
             let dead = {
                 let (dead, crash) = {
                     let server = match lock_server_cancellable(&server_arc, policy) {
                         Ok(server) => server,
-                        Err(failure) => return interrupted_outcome(failure),
+                        Err(cancel) => {
+                            // The interrupt that cancels the recovery lock wait
+                            // must not discard the settled failure's timeout or
+                            // dead classification: evict before returning the
+                            // denial (F644).
+                            if failure.timed_out || failure.dead {
+                                evict_if_unusable(
+                                    &config.key(),
+                                    &server_arc,
+                                    failure.timed_out,
+                                    failure.dead,
+                                );
+                            }
+                            return interrupted_outcome(cancel);
+                        }
                     };
                     (server.dead.clone(), server.crash.clone())
                 };
                 crash.wait_until_classified(&dead, Duration::from_millis(200));
                 let mut server = match lock_server_cancellable(&server_arc, policy) {
                     Ok(server) => server,
-                    Err(failure) => return interrupted_outcome(failure),
+                    Err(cancel) => {
+                        if failure.timed_out || failure.dead {
+                            evict_if_unusable(
+                                &config.key(),
+                                &server_arc,
+                                failure.timed_out,
+                                failure.dead,
+                            );
+                        }
+                        return interrupted_outcome(cancel);
+                    }
                 };
                 server.sync_crash();
                 let crashed = server.crash.crashed.load(std::sync::atomic::Ordering::SeqCst);
@@ -4574,7 +4652,7 @@ fn acquire(
     }
     // Spawn and handshake outside the registry lock.
     let started = Server::start(config, host, baseline)?;
-    let mut started = PendingStart::new(started);
+    let mut started = PendingStart::new(started, baseline);
     if interrupt_epoch().shutdown != baseline.shutdown {
         started.discard();
         return Err(interrupted_request(&config.name, "initialize").message);
@@ -5978,6 +6056,180 @@ process.stdin.on("data", (chunk) => {
             !manager_guard().servers.contains_key(&project_key(&name)),
             "the dead server was not evicted after the operation failure"
         );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// An interrupt that lands on a pending hover holds the denial until the
+    /// guard expires, and the expired guard's timeout classification still
+    /// evicts the hung server before the interrupted outcome is returned
+    /// (F644).
+    #[test]
+    fn an_interrupted_pending_request_evicts_the_server_when_the_guard_expires() {
+        let _manager = manager_test_lock();
+        let root =
+            std::env::temp_dir().join(format!("hp-lsp-interrupt-expire-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("cwd");
+        std::fs::write(root.join("x.rs"), "fn main() {}\n").expect("source file");
+        install_operation_config(&root);
+        let name = "srv".to_owned();
+        let (server, _replies, frames) = fake_server_for(&operation_config(&root));
+        manager_guard().servers.insert(project_key(&name), server.clone());
+        let scope = InterruptScope::new();
+        let call_root = root.clone();
+        let turn_scope = scope.clone();
+        let call = std::thread::spawn(move || {
+            TEST_REQUEST_GUARD.with(|cell| cell.set(Some(Duration::from_millis(150))));
+            let host = MockHost::new(&call_root);
+            let input =
+                json!({"operation": "hover", "filePath": "x.rs", "line": 1, "character": 1});
+            let validated = validate(&input, &host).expect("the file validates");
+            let executed = with_scope(&turn_scope, || execute(&input, &validated, &host));
+            TEST_REQUEST_GUARD.with(|cell| cell.set(None));
+            executed
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match frames.try_recv() {
+                Ok(frame) if frame["method"] == "textDocument/hover" => break,
+                Ok(_) => continue,
+                Err(_) => {}
+            }
+            assert!(Instant::now() < deadline, "the request was never written");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        interrupt(&scope);
+        let outcome = call.join().expect("the call thread");
+        let NativeOutcome::Interrupted { message, .. } = outcome else {
+            panic!("expected an interrupted outcome, got {outcome:?}");
+        };
+        assert!(message.contains("doesn't want to proceed"), "{message}");
+        assert!(
+            !manager_guard().servers.contains_key(&project_key(&name)),
+            "the timed-out server stayed registered behind the interrupt"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// An interrupt on a pending hover whose connection died reports the
+    /// interruption and still evicts the dead server from the registry
+    /// (F644).
+    #[test]
+    fn an_interrupted_dead_server_is_evicted() {
+        let _manager = manager_test_lock();
+        let root =
+            std::env::temp_dir().join(format!("hp-lsp-interrupt-dead-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("cwd");
+        std::fs::write(root.join("x.rs"), "fn main() {}\n").expect("source file");
+        install_operation_config(&root);
+        let name = "srv".to_owned();
+        let (server, _replies, frames) = fake_server_for(&operation_config(&root));
+        manager_guard().servers.insert(project_key(&name), server.clone());
+        let scope = InterruptScope::new();
+        let call_root = root.clone();
+        let turn_scope = scope.clone();
+        let call = std::thread::spawn(move || {
+            TEST_REQUEST_GUARD.with(|cell| cell.set(Some(Duration::from_secs(2))));
+            let host = MockHost::new(&call_root);
+            let input =
+                json!({"operation": "hover", "filePath": "x.rs", "line": 1, "character": 1});
+            let validated = validate(&input, &host).expect("the file validates");
+            let executed = with_scope(&turn_scope, || execute(&input, &validated, &host));
+            TEST_REQUEST_GUARD.with(|cell| cell.set(None));
+            executed
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match frames.try_recv() {
+                Ok(frame) if frame["method"] == "textDocument/hover" => break,
+                Ok(_) => continue,
+                Err(_) => {}
+            }
+            assert!(Instant::now() < deadline, "the request was never written");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        interrupt(&scope);
+        std::thread::sleep(Duration::from_millis(20));
+        lock_server(&server).dead.store(true, std::sync::atomic::Ordering::SeqCst);
+        let outcome = call.join().expect("the call thread");
+        let NativeOutcome::Interrupted { message, .. } = outcome else {
+            panic!("expected an interrupted outcome, got {outcome:?}");
+        };
+        assert!(message.contains("doesn't want to proceed"), "{message}");
+        assert!(
+            !manager_guard().servers.contains_key(&project_key(&name)),
+            "the dead server stayed registered behind the interrupt"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A turn interrupt that cancels the recovery wait on the server's lock
+    /// still evicts the server when the settled operation failure had timed
+    /// out (F644).
+    #[test]
+    fn an_interrupted_recovery_lock_wait_still_evicts_a_timed_out_server() {
+        let _manager = manager_test_lock();
+        let root =
+            std::env::temp_dir().join(format!("hp-lsp-recovery-cancel-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("cwd");
+        std::fs::write(root.join("x.rs"), "fn main() {}\n").expect("source file");
+        install_operation_config(&root);
+        let name = "srv".to_owned();
+        let (server, _replies, frames) = fake_server_for(&operation_config(&root));
+        manager_guard().servers.insert(project_key(&name), server.clone());
+        let scope = InterruptScope::new();
+        let call_root = root.clone();
+        let turn_scope = scope.clone();
+        let call = std::thread::spawn(move || {
+            TEST_REQUEST_GUARD.with(|cell| cell.set(Some(Duration::from_millis(200))));
+            let host = MockHost::new(&call_root);
+            let input =
+                json!({"operation": "hover", "filePath": "x.rs", "line": 1, "character": 1});
+            let validated = validate(&input, &host).expect("the file validates");
+            let executed = with_scope(&turn_scope, || execute(&input, &validated, &host));
+            TEST_REQUEST_GUARD.with(|cell| cell.set(None));
+            executed
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match frames.try_recv() {
+                Ok(frame) if frame["method"] == "textDocument/hover" => break,
+                Ok(_) => continue,
+                Err(_) => {}
+            }
+            assert!(Instant::now() < deadline, "the request was never written");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Hold the server lock from the moment the exchange is pending, so
+        // the guard expires first and the recovery lock wait contends.
+        let held = server.clone();
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let _guard = lock_server(&held);
+            let _ = held_tx.send(());
+            let _ = release_rx.recv();
+        });
+        held_rx.recv_timeout(Duration::from_secs(2)).expect("the server lock is held");
+        // The request guard is 200 ms; 400 ms leaves the guard expired and
+        // the recovery wait parked on the held lock before the interrupt.
+        std::thread::sleep(Duration::from_millis(400));
+        interrupt(&scope);
+        // The recovery wait cancels within a slice and evicts the registry
+        // entry before its stop blocks on the held server lock.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while manager_guard().servers.contains_key(&project_key(&name)) && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let evicted = !manager_guard().servers.contains_key(&project_key(&name));
+        let _ = release_tx.send(());
+        holder.join().expect("the holder thread");
+        let outcome = call.join().expect("the call thread");
+        let NativeOutcome::Interrupted { message, .. } = outcome else {
+            panic!("expected an interrupted outcome, got {outcome:?}");
+        };
+        assert!(message.contains("doesn't want to proceed"), "{message}");
+        assert!(evicted, "the interrupted recovery wait skipped evicting the timed-out server");
         std::fs::remove_dir_all(&root).ok();
     }
 
