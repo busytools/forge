@@ -143,14 +143,14 @@ describe('a landing', () => {
   });
 
   /**
-   * **A bare value from the last build belongs to the run it was written
+   * **A bare value from an older build belongs to the run it was written
    * under.** That build wiped bare takes whenever the run changed, so a bare
    * value still present when this page loads is the run the boot key named
    * then. A server restart while the page was closed leaves a stale value,
    * and adopting it under the new run would let that run's reused generation
    * place another client's words here for a release.
    */
-  it('refuses a bare previous-build value when the run changed while the page was closed', async () => {
+  it('refuses a bare value from an older build when the run changed while the page was closed', async () => {
     const older: Notice = {
       kind: 'landed',
       text: 'older words',
@@ -810,7 +810,7 @@ describe('a landing', () => {
   });
 
   /**
-   * **A value the previous build wrote is adopted once a run is known.** That
+   * **A value an older build wrote is adopted once a run is known.** That
    * build kept a bare generation and wiped a seat's takes on every run
    * change, so a bare value that remains belongs to the run the boot key
    * names; refusing it would lose the words of a landing nobody sent across
