@@ -18,7 +18,7 @@ forge-paths      ───── leaf (machine-local path helpers; depends on no
 forge-env        ───→ primitives (live environment probes)
 forge-userdata   ───→ primitives + sdk (on-disk Claude user data)
 forge-gateway    ───→ primitives
-forge-tools      ───→ primitives + mcp
+forge-tools      ───→ primitives + mcp + skills
 forge-sdk        ───→ primitives + mcp + paths
 forge-agent      ───→ primitives + env + userdata + sdk + gateway
 forge-store      ───→ primitives + paths + agent + env + userdata + dictate
@@ -142,7 +142,7 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   that approval with no card and no ask frame, audited `cached`, and an
   all-cached read-only batch runs with no card; writes are never cached;
   every valid write call parks a card). Depends on
-  forge-primitives and forge-mcp. Two of the small MCP families live here
+  forge-primitives, forge-mcp and forge-skills. Two of the small MCP families live here
   with their facades - settings and documents - each a `ToolProvider` over
   a facade trait its host implements; the workspace keeps only the host
   side (the code that reads forge's own config, store and state) in its
@@ -183,11 +183,12 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   moved families are `native::lsp` (the LSP tool, behind `LspHost`),
   `native::web` (WebFetch and WebSearch, with their HTML-to-markdown and
   fence helpers, behind `WebHost`), `native::monitor` (the Monitor tool,
-  its ws target guard and notification texts, behind `MonitorHost`) and
-  `native::task_stop` (TaskStop and its id display, behind `TaskStopHost`);
-  they are not MCP tools and are not registered through `forge-mcp`'s
-  `ToolProvider`. No generic connector trait: the variety is still small,
-  and a trait waits until it is real.
+  its ws target guard and notification texts, behind `MonitorHost`),
+  `native::task_stop` (TaskStop and its id display, behind `TaskStopHost`)
+  and `native::skill` (the Skill tool, its fork decision and prompt
+  helpers, behind `SkillHost`); they are not MCP tools and are not
+  registered through `forge-mcp`'s `ToolProvider`. No generic connector
+  trait: the variety is still small, and a trait waits until it is real.
 - **`forge-sdk`** - owns the agent subprocess (the certified
   `claude-headless` port, or the `claude` CLI when the `cli` engine is
   named): stream-json codec, transport, control dispatch, in-process MCP
@@ -387,7 +388,7 @@ ahead of the domain items below.
    `VaultEmit`). A family's tools are described
    through `forge-mcp`'s `ToolProvider`, never built against forge-sdk.
    A native tool moved out of the claude-headless port (LSP, WebFetch,
-   WebSearch, Monitor and TaskStop today) goes in `forge-tools`'s
+   WebSearch, Monitor, TaskStop and Skill today) goes in `forge-tools`'s
    `native` module behind a host port the connector implements, not
    through `forge-mcp`'s `ToolProvider`, which is the MCP seam.
    Two of the small families belong here on the same terms - settings and
