@@ -9416,6 +9416,10 @@ impl Workspace {
                     // gate and the store agree on a padded purpose.
                     let purpose = purpose.trim();
                     let gated = purpose == crate::vault_host::VAULT_PURPOSE;
+                    // The clear fence is read before the grant take and the
+                    // store write: a clear that lands while either is out
+                    // makes the link below insert nothing.
+                    let fence = self.vault_enrol_clear_seq();
                     let taken = if gated {
                         let Some(taken) = self.take_vault_enrolment_grant(initiator) else {
                             tracing::info!(
@@ -9449,7 +9453,7 @@ impl Workspace {
                         // later revoke of that enrolment clear this
                         // connection's grant. A non-vault enrol neither spends
                         // nor links.
-                        self.link_vault_enrolment(initiator, enrolment);
+                        self.link_vault_enrolment(initiator, enrolment, fence);
                     }
                     if let Some(respond) = respond {
                         let _ = respond.send(true);
@@ -9467,6 +9471,10 @@ impl Workspace {
                     }
                 }
                 Command::BiometricRelease { enrolment, purpose, respond, initiator } => {
+                    // The clear fence is read before the release's row check:
+                    // a clear that lands while the read is out makes the link
+                    // below insert nothing.
+                    let fence = self.vault_enrol_clear_seq();
                     // The wait the transport answered: a store failure is a
                     // dispatch refusal, so it surfaces as a refusal rather
                     // than as `null` - the answer that means "not enrolled"
@@ -9479,7 +9487,7 @@ impl Workspace {
                     // grow the link set or strip a grant. No gate: the blob
                     // is wrapped and the base row was already exposed.
                     if answer.is_some() {
-                        self.link_vault_enrolment(initiator, enrolment);
+                        self.link_vault_enrolment(initiator, enrolment, fence);
                     }
                     if let Some(respond) = respond {
                         let _ = respond.send(answer);

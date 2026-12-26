@@ -689,13 +689,25 @@ impl Workspace {
         state.grants.insert(taken.connection, taken.grant.clone());
     }
 
+    /// The current clear fence, read before a row check or store write so the
+    /// link that follows is refused when a clear landed in between.
+    pub fn vault_enrol_clear_seq(&self) -> u64 {
+        self.vault_enrol.lock().clear_seq
+    }
+
     /// Record that `initiator` claimed, released or enrolled `id`, so a
-    /// revoke of that enrolment clears the connection's grant.
-    pub(crate) fn link_vault_enrolment(&self, initiator: Option<u64>, id: uuid::Uuid) {
+    /// revoke of that enrolment clears the connection's grant. Inserts only
+    /// while the clear fence `fence` captured before the row check or store
+    /// write is still current: a clear that landed in between moved it, and
+    /// the link must not join an enrolment the clear already reached.
+    pub(crate) fn link_vault_enrolment(&self, initiator: Option<u64>, id: uuid::Uuid, fence: u64) {
         let Some(connection) = initiator else {
             return;
         };
         let mut state = self.vault_enrol.lock();
+        if state.clear_seq != fence {
+            return;
+        }
         let links = state.links.entry(connection).or_default();
         if links.contains(&id) || links.len() < MAX_VAULT_ENROL_LINKS {
             links.insert(id);
@@ -758,12 +770,13 @@ impl Workspace {
     }
 
     /// Record that `connection` named a matched `enrolment` in a claim; the
-    /// surface calls this only after the row check matched. A claim is a
-    /// routing signal, not proof of possession; the link is what makes a
-    /// later revoke of that enrolment clear this connection's grant.
-    pub fn vault_record_enrolment_claim(&self, connection: u64, enrolment: &str) {
+    /// surface calls this only after the row check matched, with the clear
+    /// fence read before that check. A claim is a routing signal, not proof
+    /// of possession; the link is what makes a later revoke of that
+    /// enrolment clear this connection's grant.
+    pub fn vault_record_enrolment_claim(&self, connection: u64, enrolment: &str, fence: u64) {
         if let Ok(id) = uuid::Uuid::parse_str(enrolment.trim()) {
-            self.link_vault_enrolment(Some(connection), id);
+            self.link_vault_enrolment(Some(connection), id, fence);
         }
     }
 

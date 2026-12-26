@@ -22,8 +22,9 @@ impl ViewSurface {
         enrolment: &str,
         purpose: &str,
     ) -> Option<forge_workspace::VaultClaim> {
+        let fence = self.workspace.vault_enrol_clear_seq();
         let claim = self.workspace.vault_enrolment_claim(enrolment, purpose)?;
-        self.workspace.vault_record_enrolment_claim(connection, enrolment);
+        self.workspace.vault_record_enrolment_claim(connection, enrolment, fence);
         Some(claim)
     }
 

@@ -1711,7 +1711,8 @@ mod tests {
             })
             .expect("the release routes");
         let _ = receiver.try_recv().expect("answered");
-        workspace.vault_record_enrolment_claim(10, &id.to_string());
+        let fence = workspace.vault_enrol_clear_seq();
+        workspace.vault_record_enrolment_claim(10, &id.to_string(), fence);
 
         workspace.test_grant_vault_enrolment(7);
         workspace.test_grant_vault_enrolment(8);
@@ -1956,7 +1957,8 @@ email = \"vault@example.com\"
         let id = Uuid::new_v4();
         workspace.enrol_biometric(id, "phone", "vault", &blob(b"wrapped")).expect("enrol");
         workspace.test_grant_vault_enrolment(7);
-        workspace.link_vault_enrolment(Some(7), id);
+        let fence = workspace.vault_enrol_clear_seq();
+        workspace.link_vault_enrolment(Some(7), id, fence);
 
         workspace
             .dispatch(crate::protocol::Command::BiometricRevoke {
@@ -1987,7 +1989,8 @@ email = \"vault@example.com\"
         install_unlocked_vault(&workspace);
         let unknown = Uuid::new_v4();
         workspace.test_grant_vault_enrolment(7);
-        workspace.link_vault_enrolment(Some(7), unknown);
+        let fence = workspace.vault_enrol_clear_seq();
+        workspace.link_vault_enrolment(Some(7), unknown, fence);
         workspace.test_grant_vault_enrolment(9);
 
         workspace
@@ -2018,7 +2021,8 @@ email = \"vault@example.com\"
         let id = Uuid::new_v4();
         workspace.enrol_biometric(id, "phone", "vault", &blob(b"wrapped")).expect("enrol");
         workspace.test_grant_vault_enrolment(7);
-        workspace.link_vault_enrolment(Some(7), id);
+        let fence = workspace.vault_enrol_clear_seq();
+        workspace.link_vault_enrolment(Some(7), id, fence);
         workspace.test_grant_vault_enrolment(9);
 
         workspace
@@ -2043,6 +2047,66 @@ email = \"vault@example.com\"
         );
     }
 
+    /// **A link presented with a stale clear fence inserts nothing.** A
+    /// linked revoke moves the fence; a link whose fence was read before that
+    /// revoke must not join the connection to an enrolment the clear already
+    /// reached, so a later revoke of that enrolment keeps the connection's
+    /// grant. A link with the current fence still inserts.
+    #[test]
+    fn a_link_presented_with_a_stale_clear_fence_inserts_nothing() {
+        let (workspace, _dir) = workspace();
+        install_unlocked_vault(&workspace);
+        let cleared = Uuid::new_v4();
+        let target = Uuid::new_v4();
+        let fresh = Uuid::new_v4();
+        workspace.enrol_biometric(cleared, "phone", "vault", &blob(b"one")).expect("enrol");
+        workspace.enrol_biometric(target, "phone", "vault", &blob(b"two")).expect("enrol");
+        workspace.enrol_biometric(fresh, "phone", "vault", &blob(b"three")).expect("enrol");
+
+        let stale_fence = workspace.vault_enrol_clear_seq();
+        workspace.test_grant_vault_enrolment(7);
+        workspace.test_grant_vault_enrolment(8);
+        workspace.test_grant_vault_enrolment(9);
+        workspace.link_vault_enrolment(Some(8), cleared, stale_fence);
+        workspace
+            .dispatch(crate::protocol::Command::BiometricRevoke {
+                enrolment: cleared,
+                purpose: Some("vault".to_owned()),
+                initiator: Some(9),
+            })
+            .expect("the granted revoke lands");
+        assert!(
+            !workspace.vault_enrolment_granted(Some(8)),
+            "precondition: the linked revoke moved the fence and cleared connection 8",
+        );
+
+        workspace.link_vault_enrolment(Some(7), target, stale_fence);
+        workspace
+            .dispatch(crate::protocol::Command::BiometricRevoke {
+                enrolment: target,
+                purpose: Some("vault".to_owned()),
+                initiator: Some(9),
+            })
+            .expect("the granted revoke lands");
+        assert!(
+            workspace.vault_enrolment_granted(Some(7)),
+            "the stale-fence link inserted nothing, so the later revoke kept connection 7's grant",
+        );
+
+        workspace.link_vault_enrolment(Some(7), fresh, workspace.vault_enrol_clear_seq());
+        workspace
+            .dispatch(crate::protocol::Command::BiometricRevoke {
+                enrolment: fresh,
+                purpose: Some("vault".to_owned()),
+                initiator: Some(9),
+            })
+            .expect("the granted revoke lands");
+        assert!(
+            !workspace.vault_enrolment_granted(Some(7)),
+            "a link with the current fence inserts and its revoke clears the grant",
+        );
+    }
+
     /// **The per-connection link set is capped**: client-supplied ids cannot
     /// grow it without bound, and a link past the cap changes nothing.
     #[test]
@@ -2051,8 +2115,9 @@ email = \"vault@example.com\"
         install_unlocked_vault(&workspace);
         workspace.test_grant_vault_enrolment(7);
         let ids: Vec<Uuid> = (0..65).map(|_| Uuid::new_v4()).collect();
+        let fence = workspace.vault_enrol_clear_seq();
         for id in &ids {
-            workspace.link_vault_enrolment(Some(7), *id);
+            workspace.link_vault_enrolment(Some(7), *id, fence);
         }
         workspace.enrol_biometric(ids[64], "past cap", "vault", &blob(b"past")).expect("enrol");
         workspace.enrol_biometric(ids[0], "inside cap", "vault", &blob(b"inside")).expect("enrol");
@@ -2627,7 +2692,8 @@ email = \"vault@example.com\"
         workspace.test_grant_vault_enrolment(7);
         workspace.test_grant_vault_enrolment(9);
         workspace.test_grant_vault_enrolment(10);
-        workspace.link_vault_enrolment(Some(7), enrolment);
+        let fence = workspace.vault_enrol_clear_seq();
+        workspace.link_vault_enrolment(Some(7), enrolment, fence);
 
         let (proof_tx, proof_rx) = tokio::sync::oneshot::channel();
         workspace.start_vault_unlock(
@@ -2683,7 +2749,8 @@ email = \"vault@example.com\"
         install_unlocked_vault(&workspace);
         let id = Uuid::new_v4();
         workspace.test_grant_vault_enrolment(7);
-        workspace.link_vault_enrolment(Some(7), id);
+        let fence = workspace.vault_enrol_clear_seq();
+        workspace.link_vault_enrolment(Some(7), id, fence);
 
         workspace.forget_vault_connection(7);
 
