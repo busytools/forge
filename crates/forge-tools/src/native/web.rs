@@ -90,8 +90,11 @@ pub trait WebHost: Send + Sync {
 
     /// The WebSearch nested request's `output_config`: the session's effort
     /// (`CLAUDE_CODE_EFFORT_LEVEL`, `--effort` and `settings.effortLevel`
-    /// all apply) clamped to `high` when thinking is disabled and the
-    /// effort exceeds it.
+    /// all apply) clamped to `high` when the nested call carries the
+    /// disabled thinking block on the wire (`nested_thinking()` returns
+    /// `Some({"type": "disabled"})`) and the effort exceeds it. When the
+    /// thinking key is omitted (`CLAUDE_CODE_DISABLE_THINKING=1`) there is
+    /// no clamp.
     fn web_search_output_config(&self) -> Option<Value>;
 
     /// The calling turn is the built-in `web-fetch` agent.
