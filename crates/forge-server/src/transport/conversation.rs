@@ -7448,9 +7448,13 @@ mod tests {
         );
     }
 
-    /// **Trim drops the oldest non-witness own frames first (keeping the
-    /// newest) and never the call-frame witness**, so a dispatch's own charge
-    /// stays inside the dispatch and seat byte caps.
+    /// **Trim drops the oldest parented frames first (marking coverage
+    /// trimmed), then the oldest non-witness own frames once no parented
+    /// frame is left (keeping the newest), and never the call-frame
+    /// witness**, so a dispatch's charge stays inside the dispatch and seat
+    /// byte caps. Parented frames go first because the sidecar can serve them
+    /// again on fall-through, while the task lifecycle own frames are not in
+    /// it.
     #[test]
     fn dispatch_trim_drops_oldest_own_frames_and_keeps_the_witness() {
         let held = Conversations::new();

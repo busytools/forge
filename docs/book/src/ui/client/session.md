@@ -286,8 +286,12 @@ of its own.
   coalesced to the newest or dropped), count- and byte-capped inside the
   dispatch and seat caps (64 MiB per seat, 64 MiB per dispatch and 4,000
   frames) and the total budget (the `conversation_memory_budget_bytes` row in
-  [configuration](../../configuration.md)); a trim drops the oldest non-witness
-  own frames first (keeping the newest) and never the call frame. When the
+  [configuration](../../configuration.md)); a trim drops the oldest parented
+  frames first (marking coverage trimmed so a read past the store's oldest
+  frame falls through to the sidecar), then the oldest non-witness own frames
+  once no parented frame is left (keeping the newest), and never the call
+  frame: the sidecar can serve the parented frames again, while the task
+  lifecycle own frames exist only in the store. When the
   seat's store is still over its byte cap with only call-frame-only entries
   left, the store evicts those entries whole (heaviest first), subtracting
   their charge from the store and the total budget, and a later read falls
