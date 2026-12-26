@@ -1525,6 +1525,16 @@ socket's contract is recorded under
     sweep itself; one that cannot be anchored is labelled speculative
     rather than reported as a regression.
 
+    **The orchestrator opens the sweep itself, without waiting to be
+    asked.** The trigger is the new version installed AND the running
+    server restarted onto it - not `just release` completion. Once both
+    hold, the orchestrator spawns the `v<version>-regression-sweep`
+    thread over previous-tag..shipped-head. The thread's subagents test
+    the shipped features live against the running stack rather than code
+    lenses alone, and the thread reports to
+    `docs/superpowers/reports/v<version>-regression-sweep.md` and hands
+    that report to the maintainer.
+
     **No finding is a regression until its reproduction proves it.** The
     reproduction is the failing test, command or probe output that shows
     the defect at the shipped head and not at the previous release. A
