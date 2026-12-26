@@ -73,8 +73,14 @@
   const working = $derived(busy !== null && busy.run === formRun ? busy.kind : null);
   /** The refusal under the active form, in the bad tone. */
   let refusal = $state<string | null>(null);
-  /** The purpose row whose revoke is in flight, if any. */
-  let revoking = $state<{ enrolment: string; purpose: string } | null>(null);
+  /**
+   * The revoke press waiting on its wire answer, if any. A revoke command is
+   * fire-and-forget, so this holds from the press until the list folds the
+   * row away, a refusal lands, or the bounded fallback gives up.
+   */
+  let pendingRevoke = $state<PendingRevoke | null>(null);
+  /** The bounded wait for a revoke's answer, cleared when it settles. */
+  let revokeTimer: ReturnType<typeof setTimeout> | null = null;
   /** The refusal a failed lock press draws under the session row. */
   let lockRefusal = $state<string | null>(null);
   /** The refusal a failed revoke press draws under the clients card. */
@@ -98,6 +104,16 @@
     /** Unique per request, so only its own end clears the busy it took. */
     token: number;
   }
+
+  interface PendingRevoke {
+    enrolment: string;
+    purpose: string;
+    /** Whether the row is this client's own vault enrolment. */
+    mine: boolean;
+  }
+
+  /** How long a revoke press waits for its wire end before it gives up. */
+  const REVOKE_ANSWER_MS = 15_000;
 
   const vault = $derived(wire?.vault ?? null);
   const list = $derived(wire?.biometric ?? null);
@@ -152,7 +168,69 @@
     const clock = setInterval(() => {
       nowSeconds = Math.floor(Date.now() / 1000);
     }, 30_000);
-    return () => clearInterval(clock);
+    const stopMessages = connection.onMessage((message) => {
+      if (pendingRevoke === null) return;
+      if (message.kind !== 'error' || message.what !== 'dispatch') return;
+      if (message.seat !== null && message.seat !== undefined) return;
+      clearPendingRevoke();
+      revokeRefusal = message.why;
+    });
+    return () => {
+      clearInterval(clock);
+      stopMessages();
+      clearRevokeTimer();
+    };
+  });
+
+  /** Stop the bounded revoke wait, if one runs. */
+  function clearRevokeTimer(): void {
+    if (revokeTimer === null) return;
+    clearTimeout(revokeTimer);
+    revokeTimer = null;
+  }
+
+  /** Clear the pending revoke and its fallback wait. */
+  function clearPendingRevoke(): void {
+    pendingRevoke = null;
+    clearRevokeTimer();
+  }
+
+  /** Whether the pending revoke still names the same row. */
+  function samePending(pending: PendingRevoke): boolean {
+    return (
+      pendingRevoke !== null &&
+      pendingRevoke.enrolment === pending.enrolment &&
+      pendingRevoke.purpose === pending.purpose
+    );
+  }
+
+  /** Whether the read list no longer carries the pending revoke's purpose. */
+  function revokedOnWire(pending: PendingRevoke): boolean {
+    if (list === null || list.outcome !== 'read') return false;
+    return !list.value.some(
+      (entry) =>
+        entry.id === pending.enrolment &&
+        entry.purposes.some((purpose) => purpose.purpose === pending.purpose),
+    );
+  }
+
+  /** The wire folded the pending row away: clear it and drop this client's own record. */
+  async function completeRevoke(pending: PendingRevoke): Promise<void> {
+    if (!samePending(pending)) return;
+    clearPendingRevoke();
+    if (!pending.mine) return;
+    forgetVaultMaterial();
+    forgetVaultRotation();
+    await forgetVaultDevice();
+    myId = enrolmentIdIfMinted();
+    await refreshDevice();
+  }
+
+  $effect(() => {
+    const pending = pendingRevoke;
+    if (pending === null) return;
+    if (!revokedOnWire(pending)) return;
+    void completeRevoke(pending);
   });
 
   /** Put the keyboard where the opened form begins. */
@@ -386,29 +464,30 @@
     }
   }
 
-  /** Revoke one purpose's blob, dropping this device's own local record with it. */
+  /**
+   * Revoke one purpose's blob: the press holds until the list folds the row
+   * away, a seatless dispatch refusal lands, or the fallback gives up. A
+   * dispatch that throws did not cross, so it only refuses and keeps this
+   * client's own id and gate record for a retry.
+   */
   async function revoke(enrolment: string, purpose: string): Promise<void> {
-    if (working !== null || revoking !== null) return;
+    if (working !== null || pendingRevoke !== null) return;
     const mine = purpose === VAULT_PURPOSE && enrolment === enrolmentIdIfMinted();
-    revoking = { enrolment, purpose };
+    pendingRevoke = { enrolment, purpose, mine };
     revokeRefusal = null;
+    revokeTimer = setTimeout(() => {
+      revokeTimer = null;
+      if (pendingRevoke === null) return;
+      clearPendingRevoke();
+      revokeRefusal = 'the revoke did not answer';
+    }, REVOKE_ANSWER_MS);
     try {
       await connection.dispatch({ biometric_revoke: { enrolment, purpose } });
     } catch (why) {
       report('the revoke was not sent', why);
+      if (!samePending({ enrolment, purpose, mine })) return;
+      clearPendingRevoke();
       revokeRefusal = reasonOf(why);
-    } finally {
-      // **The local cleanup never waits on the wire.** A dispatch that threw
-      // still leaves this client holding a gate record for a row the person
-      // just asked to drop, and a refresh keeps the row honest either way.
-      if (mine) {
-        forgetVaultMaterial();
-        forgetVaultRotation();
-        await forgetVaultDevice();
-        myId = enrolmentIdIfMinted();
-        await refreshDevice();
-      }
-      revoking = null;
     }
   }
 </script>
@@ -473,7 +552,7 @@
               <button
                 type="button"
                 class="btn go"
-                disabled={clientState.action.disabled || working !== null || revoking !== null}
+                disabled={clientState.action.disabled || working !== null || pendingRevoke !== null}
                 onclick={(event) => deviceAction(clientState.action, event)}
               >
                 {clientState.action.label}
@@ -659,10 +738,11 @@
                       <button
                         type="button"
                         class="rev"
-                        disabled={working !== null || revoking !== null}
+                        disabled={working !== null || pendingRevoke !== null}
                         aria-label={purpose.ariaLabel}
                         onclick={() => void revoke(entry.id, purpose.purpose)}
-                        >{revoking?.enrolment === entry.id && revoking.purpose === purpose.purpose
+                        >{pendingRevoke?.enrolment === entry.id &&
+                        pendingRevoke.purpose === purpose.purpose
                           ? 'revoking...'
                           : 'revoke'}</button
                       >

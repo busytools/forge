@@ -13,6 +13,7 @@ import { sealVaultMaterial, type VaultMaterial } from '../biometric/vault';
 import { homeWire } from '../dev/fixture.data';
 import { setPlatform, type Platform } from '../platform';
 import { fakePlatform, type FakePlatform } from '../platform/testing';
+import type { ServerMessage } from '../protocol';
 import type { Connection } from '../socket';
 import { violationsOf } from '../testing/axe';
 import type { BiometricEnrolment, HomeWire } from '../wire/home';
@@ -104,10 +105,40 @@ interface Opened {
   dispatched: unknown[];
   platform: FakePlatform;
   connection: Connection;
+  /** Deliver a server message to the page's own `onMessage` listeners. */
+  emit: (message: ServerMessage) => void;
 }
 
 interface LiveOpened extends Opened {
   setWire: (wire: HomeWire) => void;
+}
+
+/** The connection double: dispatch answers, and the page's listeners are reachable. */
+function fakeConnection(
+  listeners: Set<(message: ServerMessage) => void>,
+  options: OpenOptions,
+  dispatched: unknown[],
+): Connection {
+  return {
+    dispatch: (command: unknown) => {
+      dispatched.push(command);
+      if (options.dispatch !== undefined) return options.dispatch(command);
+      return Promise.resolve(options.answers?.(command) ?? null);
+    },
+    claimVaultEnrolment: () => {},
+    onMessage: (fn: (message: ServerMessage) => void) => {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    },
+  } as unknown as Connection;
+}
+
+function emitter(listeners: Set<(message: ServerMessage) => void>) {
+  return (message: ServerMessage): void => {
+    for (const listener of [...listeners]) listener(message);
+  };
 }
 
 function platformWith(overrides: Partial<Platform> = {}): FakePlatform {
@@ -125,35 +156,23 @@ function platformWith(overrides: Partial<Platform> = {}): FakePlatform {
 
 function open(options: OpenOptions = {}): Opened {
   const dispatched: unknown[] = [];
+  const listeners = new Set<(message: ServerMessage) => void>();
   const fake = platformWith(options.platform);
-  const connection = {
-    dispatch: (command: unknown) => {
-      dispatched.push(command);
-      if (options.dispatch !== undefined) return options.dispatch(command);
-      return Promise.resolve(options.answers?.(command) ?? null);
-    },
-    claimVaultEnrolment: () => {},
-  } as unknown as Connection;
+  const connection = fakeConnection(listeners, options, dispatched);
   host = document.createElement('div');
   document.body.append(host);
   const wire = options.wire === undefined ? wireWith(UNLOCKED) : options.wire;
   app = mount(VaultPage, { target: host, props: { connection, wire, mark: null } });
   flushSync();
-  return { host, dispatched, platform: fake, connection };
+  return { host, dispatched, platform: fake, connection, emit: emitter(listeners) };
 }
 
 /** Open the vault page through the harness whose home wire the test can move. */
 function openLive(initial: HomeWire, options: Omit<OpenOptions, 'wire'> = {}): LiveOpened {
   const dispatched: unknown[] = [];
+  const listeners = new Set<(message: ServerMessage) => void>();
   const fake = platformWith(options.platform);
-  const connection = {
-    dispatch: (command: unknown) => {
-      dispatched.push(command);
-      if (options.dispatch !== undefined) return options.dispatch(command);
-      return Promise.resolve(options.answers?.(command) ?? null);
-    },
-    claimVaultEnrolment: () => {},
-  } as unknown as Connection;
+  const connection = fakeConnection(listeners, options, dispatched);
   host = document.createElement('div');
   document.body.append(host);
   app = mount(VaultLive, { target: host, props: { connection, initial, mark: null } });
@@ -164,12 +183,19 @@ function openLive(initial: HomeWire, options: Omit<OpenOptions, 'wire'> = {}): L
     dispatched,
     platform: fake,
     connection,
+    emit: emitter(listeners),
     setWire: (next) => live.setWire(next),
   };
 }
 
 function text(scope: HTMLElement): string {
   return (scope.textContent ?? '').replace(/\s+/g, ' ').trim();
+}
+
+/** The refusal line under the clients block, or null when it draws none. */
+function clientsRefusal(scope: HTMLElement): string | null {
+  const block = [...scope.querySelectorAll<HTMLElement>('section.block')][1];
+  return block?.querySelector<HTMLElement>('.refusal')?.textContent ?? null;
 }
 
 function button(scope: HTMLElement, label: string): HTMLButtonElement | null {
@@ -553,7 +579,7 @@ describe('the clients block', () => {
     expect(host.querySelector('.note code')?.textContent).toBe('forge.toml');
   });
 
-  it('draws the refusal and runs the local cleanup when a revoke press throws', async () => {
+  it('draws the refusal and keeps the local record when a revoke press throws', async () => {
     globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
     const { host, platform } = open({
       wire: wireWith(LOCKED, [
@@ -571,74 +597,33 @@ describe('the clients block', () => {
       ).not.toThrow();
       await settled();
 
-      expect(
-        platform.calls.some(
-          (call) => call.method === 'biometricRemove' && call.args[0] === 'vault',
-        ),
-        'the local gate record is dropped even though the dispatch threw',
-      ).toBe(true);
-      expect(globalThis.localStorage.getItem(ENROLMENT_KEY)).toBeNull();
-      expect(
-        [...host.querySelectorAll<HTMLElement>('section.block')][1]?.querySelector('.refusal')
-          ?.textContent,
-      ).toBe('the socket is not open');
+      expect(clientsRefusal(host)).toBe('the socket is not open');
       expect(
         warned.mock.calls.some((call) => String(call[0]).includes('the revoke was not sent')),
         'the closed socket is reported',
       ).toBe(true);
-      expect(button(host, 'revoking...')).toBeNull();
-      expect(text(host)).toContain('not enrolled');
+      expect(button(host, 'revoking...'), 'the failed send clears its pending state').toBeNull();
+      expect(
+        globalThis.localStorage.getItem(ENROLMENT_KEY),
+        'the minted id survives a send that never crossed',
+      ).toBe(LOCAL_ID);
+      expect(
+        platform.calls.some((call) => call.method === 'biometricRemove'),
+        'the gate record survives a send that never crossed',
+      ).toBe(false);
+      expect(forget.material, 'held material is kept for the retry').not.toHaveBeenCalled();
+      expect(forget.rotation, 'the kept rotation is kept for the retry').not.toHaveBeenCalled();
+      expect(text(host)).toContain('enrolled');
     } finally {
       warned.mockRestore();
     }
   });
 
-  it('draws the revoking working state while the own-row cleanup is pending', async () => {
+  it('holds the revoking state on another row until the wire folds the row away', async () => {
     globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
-    const pending = deferred<void>();
-    const { host, platform } = open({
-      wire: wireWith(LOCKED, [
-        enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
-        enrolment('other-id', 'macOS app (7d1e4f20)', [{ purpose: 'vault' }]),
-      ]),
-      platform: { biometricRemove: () => pending.promise },
-    });
-    await settled();
-
-    host.querySelector<HTMLButtonElement>('.client button.rev')?.click();
-    await settled();
-
-    const working = button(host, 'revoking...');
-    expect(working, 'the revoke press says it is revoking').not.toBeNull();
-    expect(working?.disabled, 'and cannot be pressed twice').toBe(true);
-    expect(button(host, 'unlock')?.disabled, 'the row action waits while revoking').toBe(true);
-    expect(
-      [...host.querySelectorAll<HTMLButtonElement>('.clients-card button.rev')].every(
-        (entry) => entry.disabled,
-      ),
-      'every revoke press waits while one revokes',
-    ).toBe(true);
-    expect(
-      platform.calls.some((call) => call.method === 'biometricRemove' && call.args[0] === 'vault'),
-      'the cleanup started',
-    ).toBe(true);
-
-    pending.resolve();
-    await settled();
-
-    expect(button(host, 'revoking...'), 'the busy label clears with the cleanup').toBeNull();
-    expect(globalThis.localStorage.getItem(ENROLMENT_KEY)).toBeNull();
-    expect(text(host)).toContain('not enrolled');
-  });
-
-  it('revokes another device without touching this device record', async () => {
-    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
-    const { host, dispatched, platform } = open({
-      wire: wireWith(UNLOCKED, [
-        enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
-        enrolment('other-id', 'macOS app (7d1e4f20)', [{ purpose: 'vault' }]),
-      ]),
-    });
+    const own = enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]);
+    const other = enrolment('other-id', 'macOS app (7d1e4f20)', [{ purpose: 'vault' }]);
+    const { host, dispatched, platform, setWire } = openLive(wireWith(UNLOCKED, [own, other]));
     await settled();
 
     const otherRevoke = [
@@ -648,17 +633,37 @@ describe('the clients block', () => {
     await settled();
 
     expect(dispatched).toEqual([{ biometric_revoke: { enrolment: 'other-id', purpose: 'vault' } }]);
+    expect(button(host, 'revoking...'), 'the revoke press says it is revoking').not.toBeNull();
+    expect(
+      globalThis.localStorage.getItem(ENROLMENT_KEY),
+      'another device revoke leaves this device id alone',
+    ).toBe(LOCAL_ID);
+    expect(forget.material).not.toHaveBeenCalled();
+    expect(forget.rotation).not.toHaveBeenCalled();
     expect(
       platform.calls.some((call) => call.method === 'biometricRemove'),
       'another device revoke leaves this device record alone',
     ).toBe(false);
+
+    const ownRevoke = [
+      ...host.querySelectorAll<HTMLElement>('.client'),
+    ][0]?.querySelector<HTMLButtonElement>('button.rev');
+    ownRevoke?.click();
+    await settled();
+    expect(dispatched, 'a second press while one revokes is ignored').toHaveLength(1);
+
+    setWire(wireWith(UNLOCKED, [own]));
+    await settled();
+
+    expect(button(host, 'revoking...'), 'the busy label clears when the list folds').toBeNull();
+    expect(text(host)).not.toContain('macOS app (7d1e4f20)');
+    expect(dispatched).toHaveLength(1);
     expect(forget.material).not.toHaveBeenCalled();
-    expect(forget.rotation).not.toHaveBeenCalled();
   });
 
-  it('revokes this client vault purpose with the local record cleanup', async () => {
+  it('draws the refusal error frame and skips the local cleanup', async () => {
     globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
-    const { host, dispatched, platform } = open({
+    const { host, platform, emit } = open({
       wire: wireWith(LOCKED, [
         enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
       ]),
@@ -667,26 +672,144 @@ describe('the clients block', () => {
 
     host.querySelector<HTMLButtonElement>('.client button.rev')?.click();
     await settled();
+    expect(button(host, 'revoking...')).not.toBeNull();
+
+    emit({
+      kind: 'error',
+      what: 'dispatch',
+      why: 'another seat refused',
+      seat: { org: 'Busytools', project: 'forge', label: 'thread' },
+    });
+    flushSync();
+    expect(clientsRefusal(host), 'a refusal naming a seat is not this revoke').toBeNull();
+    expect(button(host, 'revoking...')).not.toBeNull();
+
+    emit({
+      kind: 'error',
+      what: 'dispatch',
+      why: 'the connection has not unlocked the vault',
+      seat: null,
+    });
+    await settled();
+
+    expect(clientsRefusal(host)).toBe('the connection has not unlocked the vault');
+    expect(button(host, 'revoking...'), 'the refusal ends the pending revoke').toBeNull();
+    expect(globalThis.localStorage.getItem(ENROLMENT_KEY)).toBe(LOCAL_ID);
+    expect(
+      platform.calls.some((call) => call.method === 'biometricRemove'),
+      'a refused revoke keeps the gate record',
+    ).toBe(false);
+    expect(forget.material).not.toHaveBeenCalled();
+    expect(forget.rotation).not.toHaveBeenCalled();
+    expect(text(host)).toContain('enrolled');
+  });
+
+  it("cleans up this client's own record only after the wire folds the row away", async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const { host, dispatched, platform, setWire } = openLive(
+      wireWith(LOCKED, [enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }])]),
+    );
+    await settled();
+
+    host.querySelector<HTMLButtonElement>('.client button.rev')?.click();
+    await settled();
 
     expect(dispatched).toEqual([{ biometric_revoke: { enrolment: LOCAL_ID, purpose: 'vault' } }]);
+    expect(button(host, 'revoking...'), 'the press holds until the wire folds').not.toBeNull();
+    expect(
+      globalThis.localStorage.getItem(ENROLMENT_KEY),
+      'the id survives until the server row is gone',
+    ).toBe(LOCAL_ID);
+    expect(
+      platform.calls.some((call) => call.method === 'biometricRemove'),
+      'the gate record is not dropped before the wire answers',
+    ).toBe(false);
+    expect(forget.material).not.toHaveBeenCalled();
+    expect(forget.rotation).not.toHaveBeenCalled();
+    const row = [...host.querySelectorAll<HTMLElement>('.rowcard')][1];
+    expect(text(row ?? host)).toContain('enrolled');
+    expect(
+      host.querySelector('.client .mine'),
+      'the list still draws the row until folded',
+    ).not.toBeNull();
+
+    setWire(wireWith(LOCKED, []));
+    await settled();
+
+    expect(forget.material, 'held material is forgotten with the folded row').toHaveBeenCalled();
+    expect(
+      forget.rotation,
+      'any kept rotation is forgotten with the folded row',
+    ).toHaveBeenCalled();
     expect(
       platform.calls.some((call) => call.method === 'biometricRemove' && call.args[0] === 'vault'),
-      'the gate record is dropped with the own row',
+      'the gate record is dropped with the folded row',
     ).toBe(true);
-    expect(forget.material, 'held material is forgotten').toHaveBeenCalled();
-    expect(forget.rotation, 'any kept rotation is forgotten').toHaveBeenCalled();
     expect(
       globalThis.localStorage.getItem(ENROLMENT_KEY),
       'the minted enrolment id is forgotten with the record',
     ).toBeNull();
-    const row = [...host.querySelectorAll<HTMLElement>('.rowcard')][1];
-    expect(text(row ?? host)).toContain('not enrolled');
+    const clientRow = [...host.querySelectorAll<HTMLElement>('.rowcard')][1];
+    expect(text(clientRow ?? host)).toContain('not enrolled');
     expect(button(host, 'enrol this client'), 'the row offers enrol').not.toBeNull();
     expect(button(host, 'unlock'), 'the gesture unlock press is gone').toBeNull();
-    const client = host.querySelector<HTMLElement>('.client');
-    expect(client, 'the clients list row stays until the wire folds').not.toBeNull();
-    expect(text(client ?? host)).toContain('Chrome on macOS (3f2a9c1b)');
-    expect(client?.querySelector('.mine'), 'the this-client mark is dropped').toBeNull();
+    expect(button(host, 'revoking...')).toBeNull();
+    expect(text(host)).toContain('No client has enrolled');
+  });
+
+  it('clears the pending revoke and draws a neutral refusal when no answer arrives', async () => {
+    vi.useFakeTimers();
+    try {
+      globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+      const { host, dispatched, platform } = openLive(
+        wireWith(LOCKED, [
+          enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
+        ]),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+
+      host.querySelector<HTMLButtonElement>('.client button.rev')?.click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      expect(dispatched).toHaveLength(1);
+      expect(button(host, 'revoking...')).not.toBeNull();
+
+      await vi.advanceTimersByTimeAsync(15_000);
+      flushSync();
+
+      expect(button(host, 'revoking...'), 'the fallback clears the pending state').toBeNull();
+      expect(clientsRefusal(host)).toBe('the revoke did not answer');
+      expect(globalThis.localStorage.getItem(ENROLMENT_KEY)).toBe(LOCAL_ID);
+      expect(forget.material).not.toHaveBeenCalled();
+      expect(platform.calls.some((call) => call.method === 'biometricRemove')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('revokes another device without touching this device record', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const own = enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]);
+    const other = enrolment('other-id', 'macOS app (7d1e4f20)', [{ purpose: 'vault' }]);
+    const { host, dispatched, platform, setWire } = openLive(wireWith(UNLOCKED, [own, other]));
+    await settled();
+
+    const otherRevoke = [
+      ...host.querySelectorAll<HTMLElement>('.client'),
+    ][1]?.querySelector<HTMLButtonElement>('button.rev');
+    otherRevoke?.click();
+    await settled();
+
+    expect(dispatched).toEqual([{ biometric_revoke: { enrolment: 'other-id', purpose: 'vault' } }]);
+    setWire(wireWith(UNLOCKED, [own]));
+    await settled();
+    expect(
+      platform.calls.some((call) => call.method === 'biometricRemove'),
+      'another device revoke leaves this device record alone',
+    ).toBe(false);
+    expect(forget.material).not.toHaveBeenCalled();
+    expect(forget.rotation).not.toHaveBeenCalled();
   });
 
   it('leaves the local record alone when revoking another purpose on this client', async () => {
@@ -732,6 +855,7 @@ describe('the page clock', () => {
       const controlConnection = {
         dispatch: () => Promise.resolve(null),
         claimVaultEnrolment: () => {},
+        onMessage: () => () => {},
       } as unknown as Connection;
       const control = mount(VaultPage, {
         target: controlHost,
