@@ -5577,14 +5577,15 @@ impl Workspace {
     /// Move the seat's gateway binding onto an account that declares
     /// `model` when the bound account does not: a `/model` switch must
     /// move the binding, since the forward gate refuses a bound account
-    /// that does not declare the request's model. `session` is the id the
-    /// task's occupant runs under at execution time, which after a queued
-    /// `/new` or `/resume` is the successor's segment rather than the
-    /// registration's route-time value. A model no org account declares
-    /// leaves the binding alone; the CLI's first request for the model
-    /// then reaches the gateway's 503 as before. A rebind that moved the
-    /// binding is recorded by the gateway; the seat rolls it back when
-    /// the CLI refuses the model.
+    /// that does not declare the request's model. An open segment with no
+    /// binding gets bound to a declarer at switch time. `session` is the
+    /// id the task's occupant runs under at execution time, which after a
+    /// queued `/new` or `/resume` is the successor's segment rather than
+    /// the registration's route-time value. A model no org account
+    /// declares leaves the binding as it was; the CLI's first request for
+    /// the model then reaches the gateway's 503 as before. A rebind or
+    /// fresh bind is recorded by the gateway; the seat rolls it back (or
+    /// unbinds it again) when the CLI refuses the model.
     pub(crate) fn rebind_gateway_for_model(&self, key: &SessionSlot, session: &str, model: &str) {
         let org = key.org();
         let project = key.project();
@@ -5600,6 +5601,16 @@ impl Workspace {
                 to_account = %to.0,
                 "the model switch rebound the seat to an account declaring the model",
             ),
+            forge_gateway::forward::ModelRebind::Bound { to } => tracing::info!(
+                target: "forge_workspace::account",
+                event_name = "set_model_bound_account",
+                slot = %key.display(),
+                org = %org,
+                project = %project,
+                model = %model,
+                to_account = %to.0,
+                "the model switch bound the unbound seat to an account declaring the model",
+            ),
             forge_gateway::forward::ModelRebind::NoDeclarer => tracing::debug!(
                 target: "forge_workspace::account",
                 event_name = "set_model_no_declaring_account",
@@ -5608,35 +5619,57 @@ impl Workspace {
                 model = %model,
                 "no account in the org declares the model; the gateway refuses the request as before",
             ),
-            forge_gateway::forward::ModelRebind::NoBinding
-            | forge_gateway::forward::ModelRebind::Kept
+            forge_gateway::forward::ModelRebind::Contended => tracing::debug!(
+                target: "forge_workspace::account",
+                event_name = "set_model_rebind_contended",
+                slot = %key.display(),
+                org = %org,
+                project = %project,
+                model = %model,
+                "concurrent binding changes kept moving the seat; the switch did not rebind",
+            ),
+            forge_gateway::forward::ModelRebind::Kept
             | forge_gateway::forward::ModelRebind::Closed => {}
         }
     }
 
     /// Roll back a pending `/model` rebind on the segment `session` names
     /// when the CLI refuses `model`: the slot carries the org and project
-    /// the binding is keyed by. A late failure for a previous occupant
-    /// rolls back only its own segment (which cleanup may have cleared),
-    /// never the current occupant's.
+    /// the binding is keyed by. A rebind is restored to its previous
+    /// account; a switch that bound an unbound segment is unbound again.
+    /// A late failure for a previous occupant rolls back only its own
+    /// segment (which cleanup may have cleared), never the current
+    /// occupant's.
     pub(crate) fn rollback_model_rebind(&self, key: &SessionSlot, session: &str, model: &str) {
         let org = key.org();
         let project = key.project();
-        let Some((from, to)) = self.gateway.rollback_model_rebind(org, project, session, model)
+        let Some(rollback) = self.gateway.rollback_model_rebind(org, project, session, model)
         else {
             return;
         };
-        tracing::info!(
-            target: "forge_workspace::account",
-            event_name = "set_model_rebind_rolled_back",
-            slot = %key.display(),
-            org = %org,
-            project = %project,
-            model = %model,
-            from = %from.0,
-            to = %to.0,
-            "the model switch failed; the seat is bound to its previous account again",
-        );
+        match rollback {
+            forge_gateway::forward::ModelRollback::Restored { from, to } => tracing::info!(
+                target: "forge_workspace::account",
+                event_name = "set_model_rebind_rolled_back",
+                slot = %key.display(),
+                org = %org,
+                project = %project,
+                model = %model,
+                from = %from.0,
+                to = %to.0,
+                "the model switch failed; the seat is bound to its previous account again",
+            ),
+            forge_gateway::forward::ModelRollback::Unbound { from } => tracing::info!(
+                target: "forge_workspace::account",
+                event_name = "set_model_rebind_unbound",
+                slot = %key.display(),
+                org = %org,
+                project = %project,
+                model = %model,
+                from = %from.0,
+                "the model switch failed; the seat is unbound again",
+            ),
+        }
     }
 
     /// Stamp the engine the seat's launch runs on onto a launch.

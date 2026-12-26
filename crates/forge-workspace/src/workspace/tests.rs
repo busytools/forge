@@ -10312,6 +10312,45 @@ fn a_set_model_failed_after_a_rebind_restores_the_previous_binding() {
     );
 }
 
+/// A `/model` switch on an open unbound segment (one a rotation dropped)
+/// binds a declaring account, and a failed switch unbinds it again.
+#[test]
+fn a_set_model_switch_on_an_unbound_segment_binds_a_declarer_and_a_failure_unbinds_it() {
+    use forge_agent::client::AgentEvent;
+
+    let (workspace, key, _commands) = bound_session_with_two_model_accounts();
+    let segment = key.display();
+    workspace.gateway.bindings.unbind("Personal", "forge", &segment);
+    let (mut task, _agent_cmds) = model_switch_task_for(&workspace, &key, &segment);
+
+    task.execute_command(Command::SetModel { key: key.clone(), model: "claude-opus-5".to_owned() });
+    assert_eq!(
+        workspace.bound_account_for(&key),
+        Some(AccountKey("B".to_owned())),
+        "the switch bound the unbound seat to the account declaring the model",
+    );
+
+    let _ = task.translate_event(AgentEvent::SetModelFailed {
+        session_id: segment,
+        model: "claude-opus-5".to_owned(),
+        message: "not available".to_owned(),
+    });
+    assert_eq!(
+        workspace.bound_account_for(&key),
+        None,
+        "the failed switch leaves the seat unbound again",
+    );
+    assert!(
+        workspace.gateway.bindings.bind(
+            "Personal",
+            "forge",
+            &key.display(),
+            AccountKey("A".to_owned()),
+        ),
+        "the rolled-back segment stays open for the next selection",
+    );
+}
+
 /// A `SetModelFailed` never clobbers a binding the seat moved off the
 /// rebound account: the restore is a compare-and-swap on the account the
 /// switch moved to.

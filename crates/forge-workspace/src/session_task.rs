@@ -2409,10 +2409,10 @@ impl SessionTask {
                     fresh,
                     other,
                 ) {
-                    // A `SetModel` that never reached the CLI restores the
-                    // binding its rebind moved off, on the same segment it
-                    // moved. With no session id no rebind ran, so there is
-                    // nothing to roll back.
+                    // A `SetModel` that never reached the CLI rolls back the
+                    // binding its rebind moved (or unbinds the segment it
+                    // bound), on the same segment it moved. With no session
+                    // id no rebind ran, so there is nothing to roll back.
                     if let Some((session, model)) = set_model_rebind
                         && let Some(workspace) = self.workspace.upgrade()
                     {
