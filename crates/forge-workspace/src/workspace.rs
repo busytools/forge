@@ -9465,30 +9465,43 @@ impl Workspace {
                 } => {
                     // **The gate is the vault's purpose only**: another
                     // purpose keeps its ungated contract, since the vault
-                    // material is what the grant protects.
-                    let gated = purpose.trim() == crate::vault_host::VAULT_PURPOSE;
-                    if gated && !self.vault_enrolment_granted(initiator) {
-                        tracing::debug!(
-                            event_name = "vault_enrol_gate_refused",
-                            connection = ?initiator,
-                            command = "biometric_enrol",
-                            "a vault enrolment command was refused: the connection holds no grant"
-                        );
-                        return Err(DispatchError::BiometricRefused {
-                            reason: crate::vault_host::VAULT_UNLOCK_FIRST_ENROL.to_owned(),
-                        });
-                    }
+                    // material is what the grant protects. Trim once so the
+                    // gate and the store agree on a padded purpose.
+                    let purpose = purpose.trim();
+                    let gated = purpose == crate::vault_host::VAULT_PURPOSE;
+                    let taken = if gated {
+                        let Some(taken) = self.take_vault_enrolment_grant(initiator) else {
+                            tracing::debug!(
+                                event_name = "vault_enrol_gate_refused",
+                                connection = ?initiator,
+                                command = "biometric_enrol",
+                                "a vault enrolment command was refused: the connection holds no grant"
+                            );
+                            return Err(DispatchError::BiometricRefused {
+                                reason: crate::vault_host::VAULT_UNLOCK_FIRST_ENROL.to_owned(),
+                            });
+                        };
+                        Some(taken)
+                    } else {
+                        None
+                    };
                     // The write's own answer rides the reply: `false` is what
                     // a rotation rewrite turns into a lock (decision 15), and
                     // a refusal is a dispatch error so the two cannot be
-                    // mistaken for each other.
-                    self.enrol_biometric(enrolment, &device, &purpose, &blob)
-                        .map_err(|reason| DispatchError::BiometricRefused { reason })?;
+                    // mistaken for each other. A failed write puts back the
+                    // grant the take spent, so a store refusal leaves the
+                    // unlock's authority intact.
+                    if let Err(reason) = self.enrol_biometric(enrolment, &device, purpose, &blob) {
+                        if let Some(taken) = &taken {
+                            self.restore_vault_enrolment_grant(taken);
+                        }
+                        return Err(DispatchError::BiometricRefused { reason });
+                    }
                     if gated {
-                        // One unlock enrols one device; the link lets a later
-                        // revoke of that enrolment clear this connection's
-                        // grant. A non-vault enrol neither spends nor links.
-                        self.consume_vault_enrolment_grant(initiator);
+                        // The grant was spent by the take; the link lets a
+                        // later revoke of that enrolment clear this
+                        // connection's grant. A non-vault enrol neither spends
+                        // nor links.
                         self.link_vault_enrolment(initiator, enrolment);
                     }
                     if let Some(respond) = respond {

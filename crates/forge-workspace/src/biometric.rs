@@ -1481,6 +1481,40 @@ mod tests {
         );
     }
 
+    /// **A store-failure enrol leaves the taken grant unspent.** The grant is
+    /// taken atomically before the write; a refused write restores it, so the
+    /// connection keeps its authority and can enrol once the store is open.
+    #[test]
+    fn a_store_refusal_restores_the_taken_enrolment_grant() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _updates) =
+            Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        install_unlocked_vault(&workspace);
+        workspace.test_grant_vault_enrolment(7);
+        assert!(workspace.test_vault_enrolment_granted(7), "precondition: the grant is held");
+
+        let refused = workspace.dispatch(crate::protocol::Command::BiometricEnrol {
+            enrolment: Uuid::new_v4(),
+            device: "this device".to_owned(),
+            purpose: "vault".to_owned(),
+            blob: blob(b"wrapped"),
+            respond: None,
+            initiator: Some(7),
+        });
+        assert!(
+            matches!(refused, Err(crate::protocol::DispatchError::BiometricRefused { .. })),
+            "a store refusal is a dispatch error: {refused:?}",
+        );
+        assert!(
+            workspace.test_vault_enrolment_granted(7),
+            "the failed write restored the unspent grant",
+        );
+        assert!(
+            workspace.vault_enrolment_granted(Some(7)),
+            "and the restored grant is still valid",
+        );
+    }
+
     /// **A revoke clears the grant of every connection linked to the
     /// enrolment** - the one that enrolled it, the one that released its
     /// blob and the one that claimed it - while a connection that unlocked

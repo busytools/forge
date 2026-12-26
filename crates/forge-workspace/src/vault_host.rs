@@ -76,10 +76,19 @@ pub(crate) struct VaultEnrolState {
 /// the unlock, that session's lock generation and the workspace epoch it was
 /// issued under. Every part must still match at use, or the grant is stale
 /// and pruned.
+#[derive(Clone)]
 pub(crate) struct VaultEnrolGrant {
     pub(crate) session: Weak<VaultSession>,
     pub(crate) session_epoch: u64,
     pub(crate) workspace_epoch: u64,
+}
+
+/// A grant removed from the state by an atomic take, with the connection and
+/// clear fence it was taken under, so a failed enrol can restore it.
+pub(crate) struct TakenVaultEnrolGrant {
+    pub(crate) connection: u64,
+    pub(crate) grant: VaultEnrolGrant,
+    pub(crate) clear_seq: u64,
 }
 
 /// Validate the live session under a held `vault_enrol` lock and prune stale
@@ -625,18 +634,59 @@ impl Workspace {
         state.grants.contains_key(&connection)
     }
 
-    /// Spend `initiator`'s vault enrolment grant: one unlock enrols one
-    /// device.
-    pub(crate) fn consume_vault_enrolment_grant(&self, initiator: Option<u64>) {
-        if let Some(connection) = initiator
-            && self.vault_enrol.lock().grants.remove(&connection).is_some()
-        {
-            tracing::debug!(
-                event_name = "vault_enrol_grant_consumed",
-                connection,
-                "a vault enrolment grant was spent"
-            );
+    /// Take `initiator`'s vault enrolment grant atomically: validate the live
+    /// session, prune stale grants and remove the connection's grant under
+    /// one `vault_enrol` lock. The returned grant carries the connection and
+    /// the clear fence at take time, so a failed write can restore it only
+    /// while nothing moved. One unlock enrols one device.
+    pub(crate) fn take_vault_enrolment_grant(
+        &self,
+        initiator: Option<u64>,
+    ) -> Option<TakenVaultEnrolGrant> {
+        let connection = initiator?;
+        let mut state = self.vault_enrol.lock();
+        let session = self.vault.read().clone();
+        if validated_session_locked(&mut state, session).is_none() {
+            drop(state);
+            log_locked_observe_clear();
+            return None;
         }
+        let grant = state.grants.remove(&connection)?;
+        let clear_seq = state.clear_seq;
+        drop(state);
+        tracing::debug!(
+            event_name = "vault_enrol_grant_consumed",
+            connection,
+            "a vault enrolment grant was spent"
+        );
+        Some(TakenVaultEnrolGrant { connection, grant, clear_seq })
+    }
+
+    /// Put back a grant a failed enrolment took, but only while the
+    /// connection is still open, the installed session is still the same
+    /// unlocked instance at the same generation, the workspace epoch still
+    /// matches the grant's and the clear fence has not moved.
+    pub(crate) fn restore_vault_enrolment_grant(&self, taken: &TakenVaultEnrolGrant) {
+        let mut state = self.vault_enrol.lock();
+        if state.clear_seq != taken.clear_seq
+            || state.workspace_epoch != taken.grant.workspace_epoch
+            || !state.open.contains(&taken.connection)
+        {
+            return;
+        }
+        let session = self.vault.read().clone();
+        let Some(current) = session.filter(|session| !session.is_locked()) else {
+            return;
+        };
+        let Some(bound) = taken.grant.session.upgrade() else {
+            return;
+        };
+        if !Arc::ptr_eq(&bound, &current)
+            || current.approval_generation() != taken.grant.session_epoch
+        {
+            return;
+        }
+        state.grants.insert(taken.connection, taken.grant.clone());
     }
 
     /// Record that `initiator` claimed, released or enrolled `id`, so a
