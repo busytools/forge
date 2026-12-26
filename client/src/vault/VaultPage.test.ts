@@ -858,6 +858,42 @@ describe('the clients block', () => {
     expect(forget.material).not.toHaveBeenCalled();
   });
 
+  it('ignores a prompt dispatch refusal while a vault revoke waits', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const { host, emit } = open({
+      wire: wireWith(LOCKED, [
+        enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
+      ]),
+    });
+    await settled();
+    host.querySelector<HTMLButtonElement>('.client button.rev')?.click();
+    await settled();
+    expect(button(host, 'revoking...')).not.toBeNull();
+
+    emit({
+      kind: 'error',
+      what: 'dispatch',
+      why: 'prompt refused',
+      seat: null,
+      dispatch_id: 7,
+    });
+    flushSync();
+    expect(button(host, 'revoking...'), 'the pending revoke stays pending').not.toBeNull();
+    expect(host.querySelector('.client button.rev')?.getAttribute('aria-busy')).toBe('true');
+    expect(clientsRefusal(host), 'and no refusal draws').toBeNull();
+
+    emit({
+      kind: 'error',
+      what: 'dispatch',
+      why: 'the revoke was refused',
+      seat: null,
+      dispatch_id: null,
+    });
+    await settled();
+    expect(button(host, 'revoking...'), 'a real revoke refusal settles it').toBeNull();
+    expect(clientsRefusal(host)).toBe('the revoke was refused');
+  });
+
   it('draws the refusal error frame and skips the local cleanup', async () => {
     globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
     const { host, platform, emit } = open({

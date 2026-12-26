@@ -178,6 +178,8 @@
     const stopMessages = connection.onMessage((message) => {
       if (message.kind !== 'error' || message.what !== 'dispatch') return;
       if (message.seat !== null && message.seat !== undefined) return;
+      // A prompt refusal names the dispatch it answered; it is not this revoke's.
+      if (typeof message.dispatch_id === 'number') return;
       if (pendingRevoke === null && owedOwnCleanup === null) return;
       if (pendingRevoke !== null) {
         clearPendingRevoke();
