@@ -22,16 +22,22 @@ stands on, not a proxy in front of a public bind.
 connection has the core's command surface, and the network bind is what
 bounds it. Authenticated sockets are tracked as a separate security
 follow-up; the origin gate checks only a present `Origin` (a request with
-none is a native client and is allowed). The vault's person-present gate
-narrows the enrolment doors without changing that model. The gate protects
-the user key in `vault_enrolment_material`, the creation and deletion of
-device enrolment rows through `biometric_enrol` and `biometric_revoke`, and
-the unlock verification in `vault_unlock`. What remains socket-trust until
-authenticated sockets land: `vault_enrolment_claim` hands the current
-refresh token to a connection naming an existing enrolment id,
-`biometric_release` returns the wrapped blob for an existing row,
-`biometric_rewrite` updates an existing row, and `vault_rotated` goes to
-claimed connections.
+none is a native client and is allowed). The vault's person-present gate -
+a connection-scoped grant a peer earns by proving a person is present, with
+the master password verified at the vault server or the material a platform
+authenticator released - narrows the enrolment doors without changing that
+model. The gate covers the user key (the account's symmetric key that
+unlocks its vault data) in `vault_enrolment_material` and the creation and
+deletion of device enrolment rows through `biometric_enrol` and
+`biometric_revoke`, while `vault_unlock` is the door that proves the person
+present and issues the grant. What remains socket-trust until authenticated
+sockets land:
+`vault_enrolment_claim` hands the current refresh token to a connection
+naming an existing enrolment id; `biometric_release` returns the wrapped
+blob (the enrolment bytes sealed under the device's key) for an existing
+row; `biometric_rewrite` updates an existing row; and `vault_rotated` goes
+to claimed connections (connections that sent `vault_enrolment_claim` for
+an existing row).
 
 **A browser origin must be one of the user's own.** A WebSocket handshake
 carries the page's `Origin`, and the server refuses a present origin that
@@ -594,7 +600,8 @@ over, and the password's privacy is the socket's - `[server] bind` is the
 boundary, so a vault answer is only meaningful over loopback or the private
 network the config names. **The socket stays unauthenticated by design**
 (see [Reaching it](#reaching-it)): the enrolment doors' person-present
-grant narrows those commands without changing what the bind protects.
+grant narrows the enrolment commands without changing what the bind
+protects.
 
 **A batch of vault calls parks as one card.** A `vault__batch` call takes up
 to 50 actions, each one of the thirteen single tools. Every batch is
