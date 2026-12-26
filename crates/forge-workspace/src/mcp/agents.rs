@@ -750,14 +750,14 @@ impl Tool for Spawn {
          `resume_session` recreates that worktree and brings it back. \
          A spawn without `resume_session` after a despawn that kept `worktree-<label>` (the \
          `branch_cleanup_warning` `agents__despawn` returned names the old \
-         tip) recreates the worktree and RESETS that branch to the repo \
-         default-branch tip (`origin/<default-branch>`, or local HEAD when no \
-         origin default resolves), dropping the thread's unlanded commits from \
+         tip) recreates the worktree and RESETS that branch to the base the \
+         engine cuts from (`origin/<current-branch>` when it resolves, else \
+         local HEAD), dropping the thread's unlanded commits from \
          the ref. Spawn without a `kick` (the thread waits), then before the \
          new session commits check `git -C <worktree> log --oneline -1` - \
          `<worktree>` is the path the spawn returns - against the old tip, and \
-         restore with `git -C <worktree> reset --hard <old-tip>` when the \
-         branch sits at the default-branch tip; never run it over the new \
+         restore with `git -C <worktree> reset --hard <old-tip>` while the \
+         branch sits at that base tip; never run it over the new \
          session's own commits. Then send the kick naming the old tip so the \
          thread knows which commit it continues from. \
          DESPAWNED A THREAD WHOSE CONTEXT YOU STILL WANT? Re-spawn \
@@ -1120,11 +1120,11 @@ impl Tool for Despawn {
          commits that exist nowhere else is left alone and named in a \
          branch_cleanup_warning. \
          A later fresh spawn of that label recreates the worktree and resets \
-         `worktree-<label>` to the repo default-branch tip, so the spawn \
+         `worktree-<label>` to that base, so the spawn \
          description's kept-branch check applies: spawn without a `kick`, \
          check `git -C <worktree> log --oneline -1` against the tip this \
          warning named, restore the branch with `git -C <worktree> reset \
-         --hard <old-tip>` while it sits at the default-branch tip (never over \
+         --hard <old-tip>` while it sits at that base tip (never over \
          the new session's own commits), and name that tip in the spawn's \
          `kick`. \
          Returns {status:\"despawned\"} (with an \
@@ -2391,9 +2391,9 @@ mod tests {
     }
 
     /// A spawn without `resume_session` after a despawn that kept
-    /// `worktree-<label>` resets the branch to the default-branch tip. The
+    /// `worktree-<label>` resets the branch to the base the engine cuts from. The
     /// instruction is executable: spawn
-    /// without a kick, check and restore while the branch sits at that tip,
+    /// without a kick, check and restore while the branch sits at that base tip,
     /// never over the new session's own commits, then kick with the old tip.
     #[test]
     fn spawn_and_despawn_texts_carry_the_kept_branch_reset_rule() {
@@ -2405,14 +2405,14 @@ mod tests {
         for clause in [
             "A spawn without `resume_session` after a despawn that kept `worktree-<label>` (the \
              `branch_cleanup_warning` `agents__despawn` returned names the old tip) recreates \
-             the worktree and RESETS that branch to the repo default-branch tip \
-             (`origin/<default-branch>`, or local HEAD when no origin default resolves), \
-             dropping the thread's unlanded commits from the ref",
+             the worktree and RESETS that branch to the base the engine cuts from \
+             (`origin/<current-branch>` when it resolves, else local HEAD), dropping the \
+             thread's unlanded commits from the ref",
             "Spawn without a `kick` (the thread waits), then before the new session commits \
              check `git -C <worktree> log --oneline -1` - `<worktree>` is the path the spawn \
              returns - against the old tip",
-            "restore with `git -C <worktree> reset --hard <old-tip>` when the branch sits at \
-             the default-branch tip; never run it over the new session's own commits",
+            "restore with `git -C <worktree> reset --hard <old-tip>` while the branch sits at \
+             that base tip; never run it over the new session's own commits",
             "Then send the kick naming the old tip so the thread knows which commit it \
              continues from",
         ] {
@@ -2430,12 +2430,12 @@ mod tests {
             .expect("the branch paragraph sits before the Returns clause");
         for clause in [
             "A later fresh spawn of that label recreates the worktree and resets \
-             `worktree-<label>` to the repo default-branch tip",
+             `worktree-<label>` to that base",
             "the spawn description's kept-branch check applies",
             "spawn without a `kick`",
             "check `git -C <worktree> log --oneline -1` against the tip this warning named",
             "restore the branch with `git -C <worktree> reset --hard <old-tip>` while it sits \
-             at the default-branch tip (never over the new session's own commits)",
+             at that base tip (never over the new session's own commits)",
             "name that tip in the spawn's `kick`",
         ] {
             assert!(
