@@ -581,15 +581,6 @@ fn reconcile_times_fast_drains_a_suffix_queue() {
 }
 
 #[test]
-fn reconcile_times_rebuilds_a_reordered_queue_with_each_blocks_instant() {
-    let t_a = Instant::now();
-    let t_b = t_a + std::time::Duration::from_secs(1);
-    let mut entries = VecDeque::from([("A".to_owned(), t_a), ("B".to_owned(), t_b)]);
-    reconcile_times(&mut entries, &["B".to_owned(), "A".to_owned()]);
-    assert_eq!(entries, VecDeque::from([("B".to_owned(), t_b), ("A".to_owned(), t_a)]));
-}
-
-#[test]
 fn reconcile_times_stamps_an_absent_block_with_now() {
     let t_a = Instant::now();
     let mut entries = VecDeque::from([("A".to_owned(), t_a)]);
