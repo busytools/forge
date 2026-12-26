@@ -852,6 +852,11 @@ fn the_charter_pulls_the_merge_queue_from_github() {
 /// The health check carries the stop, the reset timestamp and the wake.
 #[test]
 fn orchestrator_charter_carries_the_github_rate_limit_rule() {
+    let paragraph = DEFAULT_ORCHESTRATOR_CHARTER
+        .split_once("Periodic health check (on each wake):")
+        .and_then(|(_, after)| after.split_once("\n\n"))
+        .map(|(paragraph, _)| paragraph)
+        .expect("the periodic health check paragraph is present");
     for clause in [
         "The GitHub API limit is 5,000 requests an hour per user, and every session and \
          subagent on the machine shares it",
@@ -868,8 +873,9 @@ fn orchestrator_charter_carries_the_github_rate_limit_rule() {
          or run view per PR)",
     ] {
         assert!(
-            DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
-            "the orchestrator charter does not carry the GitHub rate-limit rule: {clause}",
+            paragraph.contains(clause),
+            "the orchestrator charter's periodic health check does not carry the GitHub \
+             rate-limit rule: {clause}",
         );
     }
 }

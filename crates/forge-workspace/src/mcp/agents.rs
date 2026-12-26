@@ -2421,6 +2421,12 @@ mod tests {
                 spawn.description(),
             );
         }
+        let branch_section = despawn
+            .description()
+            .split_once("named in a branch_cleanup_warning.")
+            .and_then(|(_, after)| after.split_once("Returns {status:\"despawned\"}"))
+            .map(|(section, _)| section)
+            .expect("the branch paragraph sits before the Returns clause");
         for clause in [
             "A later fresh spawn of that label recreates the worktree and resets \
              `worktree-<label>` to the repo default-branch tip",
@@ -2432,8 +2438,8 @@ mod tests {
             "name that tip in the spawn's `kick`",
         ] {
             assert!(
-                despawn.description().contains(clause),
-                "the despawn description does not state the kept-branch reset ({clause}): {}",
+                branch_section.contains(clause),
+                "the despawn branch paragraph does not state the kept-branch reset ({clause}): {}",
                 despawn.description(),
             );
         }

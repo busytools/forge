@@ -5192,7 +5192,13 @@ mod tests {
     /// is a defect to report, not a tool to inherit.
     #[test]
     fn the_conduct_block_carries_the_no_workaround_rule() {
+        let opener = "Never work around a broken official path";
         let block = FORGE_SESSION_CONDUCT_SYSTEM_PROMPT;
+        let block = block
+            .split_once(opener)
+            .and_then(|(_, after)| after.split_once("\n\n"))
+            .map(|(paragraph, _)| format!("{opener}{paragraph}"))
+            .expect("the no-workaround paragraph is present");
         for (clause, why) in [
             (
                 "Never work around a broken official path: when the canonical, supported \
@@ -5240,6 +5246,11 @@ mod tests {
     #[test]
     fn the_conduct_block_carries_the_unattended_held_card_rule() {
         let block = FORGE_SESSION_CONDUCT_SYSTEM_PROMPT;
+        let block = block
+            .split_once("A held tool's card")
+            .and_then(|(_, after)| after.split_once("\n\n"))
+            .map(|(paragraph, _)| paragraph)
+            .expect("the held-tool card paragraph is present");
         for (clause, why) in [
             (
                 "A direct ask or a held tool's card parks the calling session's whole turn, \

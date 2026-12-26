@@ -4174,6 +4174,9 @@ mod tests {
             "`tasks__get` first if unsure",
             "check the returned record's detail against what you sent (its length and last line)",
             "target about 2-4 KB and stay under about 5,200 characters",
+            "Keep a row a pointer",
+            "the write's returned record still looks written and bumps the version while the \
+             stored row is cut",
             "silently tail-cut on the board",
             "Move long material to a file the row names (a `links` path or the path in `detail`)",
             "`tasks__get` after a large write before believing it",
@@ -4194,6 +4197,10 @@ mod tests {
             "send the full intended text",
             "`tasks__get` first if unsure",
             "check the returned record's detail against what you sent (its length and last line)",
+            "Keep the row a pointer",
+            "silently tail-cut on the board",
+            "the write's returned record still looks written and bumps the version while the \
+             stored row is cut",
         ] {
             assert!(
                 update_detail.contains(clause),
@@ -4211,6 +4218,9 @@ mod tests {
             for clause in [
                 "2-4 KB",
                 "under about 5,200 characters",
+                "Keep the row a pointer",
+                "silently tail-cut",
+                "still looks written",
                 "tail-cut on the board",
                 "move long material to a file the row names (a `links` path or the path in `detail`)",
                 "`tasks__get` after a large write",
@@ -4221,6 +4231,15 @@ mod tests {
                 );
             }
         }
+        let create_detail = create.input_schema()["properties"]["detail"]["description"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(
+            create_detail
+                .contains("the returned row still looks written while the stored row is cut"),
+            "tasks__create's detail property does not state the silent cut: {create_detail}",
+        );
         assert!(
             wait.description().contains(
                 "`detail` here is the wait's own field, shown under `waiting.detail` and \
@@ -4243,6 +4262,7 @@ mod tests {
         for clause in [
             "After a write whose `detail` is near the bound (about 5,200 characters), `tasks__get` \
              the row and check the returned detail against what you sent before believing it",
+            "about 5,200 characters",
             "silently tail-cut on the board",
         ] {
             assert!(
