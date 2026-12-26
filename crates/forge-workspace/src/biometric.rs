@@ -1201,6 +1201,47 @@ mod tests {
         );
     }
 
+    /// **The material read and the grant check are one step.** A connection
+    /// with a grant reads the material through the atomic helper; an
+    /// ungranted connection, a command with no connection, and a connection
+    /// whose linked enrolment was revoked all get `None`.
+    #[test]
+    fn the_enrolment_material_is_atomic_with_the_grant() {
+        let (workspace, _dir) = workspace();
+        install_unlocked_vault(&workspace);
+        let id = Uuid::new_v4();
+        workspace.enrol_biometric(id, "phone", "vault", &blob(b"wrapped")).expect("enrol");
+        workspace.test_grant_vault_enrolment(7);
+
+        assert!(
+            workspace.vault_enrolment_material_for(Some(7)).is_some(),
+            "a granted connection gets the live session's material",
+        );
+        assert!(
+            workspace.vault_enrolment_material_for(Some(8)).is_none(),
+            "an ungranted connection gets no material",
+        );
+        assert!(
+            workspace.vault_enrolment_material_for(None).is_none(),
+            "a command with no connection gets no material",
+        );
+
+        let fence = workspace.vault_enrol_clear_seq();
+        workspace.link_vault_enrolment(Some(7), id, fence);
+        workspace.test_grant_vault_enrolment(9);
+        workspace
+            .dispatch(crate::protocol::Command::BiometricRevoke {
+                enrolment: id,
+                purpose: Some("vault".to_owned()),
+                initiator: Some(9),
+            })
+            .expect("the granted revoke lands");
+        assert!(
+            workspace.vault_enrolment_material_for(Some(7)).is_none(),
+            "a linked-revoked connection gets no material",
+        );
+    }
+
     /// A direct unlock from the client: no session refuses by name; an
     /// already-unlocked session verifies the password at the identity server,
     /// so an unreachable or refusing server refuses; an empty password

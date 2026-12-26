@@ -556,14 +556,30 @@ impl Workspace {
         self.clear_vault_seat_approvals(seat);
     }
 
-    /// The material a client wraps to enrol this device, from the shared
-    /// session - or `None` when it is locked or no `[vault]` is configured.
-    /// The command arm gates this read on the connection's vault enrolment
-    /// grant; this helper answers only the session's own lock state.
-    pub(crate) fn vault_enrolment_material(
+    /// The material a client wraps to enrol this device, read atomically
+    /// with the connection's grant. Under one `vault_enrol` lock the live
+    /// session is validated, `initiator`'s grant is checked, and only then
+    /// is the session's `enrolment_material()` read: a linked revoke that
+    /// lands between a separate grant check and material read cannot leave
+    /// the session handing material to a connection whose grant it cleared.
+    /// Lock order: vault_enrol, then the vault read, as
+    /// `grant_vault_enrolment` documents.
+    pub(crate) fn vault_enrolment_material_for(
         &self,
+        initiator: Option<u64>,
     ) -> Option<forge_primitives::vault::VaultReleased> {
-        self.vault.read().as_ref()?.enrolment_material()
+        let connection = initiator?;
+        let mut state = self.vault_enrol.lock();
+        let session = self.vault.read().clone();
+        let Some(current) = validated_session_locked(&mut state, session) else {
+            drop(state);
+            log_locked_observe_clear();
+            return None;
+        };
+        if !state.grants.contains_key(&connection) {
+            return None;
+        }
+        current.enrolment_material()
     }
 
     /// Record that `connection` is open, so a grant may be issued to it.

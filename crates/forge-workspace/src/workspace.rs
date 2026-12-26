@@ -9532,13 +9532,9 @@ impl Workspace {
                 Command::VaultEnrolmentMaterial { respond, initiator } => {
                     // The material rides the reply alone: a locked session or
                     // an ungranted connection answers `null`, which is the
-                    // state a device cannot enrol from. The read does not
-                    // spend the grant.
-                    let material = if self.vault_enrolment_granted(initiator) {
-                        self.vault_enrolment_material()
-                    } else {
-                        None
-                    };
+                    // state a device cannot enrol from. The grant check and
+                    // the read are one step under the vault enrolment lock.
+                    let material = self.vault_enrolment_material_for(initiator);
                     if let Some(respond) = respond {
                         let _ = respond.send(material);
                     }
