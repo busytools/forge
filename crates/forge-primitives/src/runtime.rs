@@ -526,10 +526,12 @@ mod tests_cli_available_rows {
         let decoded: CliAvailableCommand =
             serde_json::from_str(r#"{"name":"x","description":"y"}"#).expect("decode");
         assert_eq!(decoded.argument_hint, "");
-        assert_eq!(
-            serde_json::to_string(&decoded).expect("encode"),
-            r#"{"name":"x","description":"y","argumentHint":""}"#
-        );
+        let encoded = serde_json::to_value(&decoded).expect("encode");
+        assert_eq!(encoded["argumentHint"], "");
+        assert_eq!(encoded["name"], "x");
+        assert_eq!(encoded["description"], "y");
+        assert!(encoded.get("aliases").is_none());
+        assert!(encoded.get("builtin").is_none());
     }
 
     #[test]
