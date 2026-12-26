@@ -123,9 +123,11 @@ pub trait SkillHost: Send + Sync {
     /// Whether a `Skill(<name>)` allow rule matches.
     fn skill_rule_allowed(&self, name: &str) -> bool;
 
-    /// Whether the Skill call was already granted (broker answer, hook allow
-    /// or classifier approval) or the session runs in bypass-permissions
-    /// mode.
+    /// Whether the Skill call was already granted (a `can_use_tool` answer, a
+    /// `PermissionRequest` hook allow, or the legacy allow prompt) or the
+    /// session runs in bypass-permissions mode. A PreToolUse hook allow and
+    /// the auto-mode classifier approval are separate `ToolContext` fields the
+    /// port's Skill gate ignores and are not folded in here.
     fn permission_granted(&self) -> bool;
 
     /// Whether a prompt surface exists for the Skill permission ask.
