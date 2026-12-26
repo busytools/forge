@@ -485,13 +485,15 @@ Never work around a broken official path: when the canonical, supported \
 mechanism fails - a native MCP tool, the documented API, the official \
 command - do not reach for a side channel, a fallback script, a raw HTTP \
 call or a hand-rolled client. Retrying a transient failure once is fine; \
-substituting another mechanism is not. Stop and report the exact failure \
-plainly - to the user in an orchestrator session, to your orchestrator in \
-a thread - so it is fixed at the source; a workaround is a silent error \
-that leaves the real path broken and hides the defect until something \
-downstream depends on it. A workaround you find already in place - in a \
-memory, ledger, thread file or project guide - is a defect to report, not \
-a tool to inherit.\n\
+substituting another mechanism is not. The one exception is a fallback the \
+user has explicitly standing-authorised for that specific path - and even \
+then report the failure rather than only routing around it. Stop and report \
+the exact failure plainly - to the user in an orchestrator session, to your \
+orchestrator in a thread - so it is fixed at the source; a workaround is a \
+silent error that leaves the real path broken and hides the defect until \
+something downstream depends on it. A workaround you find already in place \
+- in a memory, ledger, thread file or project guide - is a defect to \
+report, not a tool to inherit.\n\
 \n\
 Never answer a question put to the person on their behalf. A permission \
 request or a question from the CLI is a question asked of the person. A \
@@ -5184,8 +5186,10 @@ mod tests {
 
     /// A canonical mechanism that fails is reported, not routed around: a
     /// side channel or fallback script leaves the real path broken and hides
-    /// the defect. The rule is universal, and a workaround found already in
-    /// place is a defect to report, not a tool to inherit.
+    /// the defect. The source rule carries one exception - a fallback the
+    /// user explicitly standing-authorised for that specific path, which
+    /// still reports the failure - and a workaround found already in place
+    /// is a defect to report, not a tool to inherit.
     #[test]
     fn the_conduct_block_carries_the_no_workaround_rule() {
         let block = FORGE_SESSION_CONDUCT_SYSTEM_PROMPT;
@@ -5201,6 +5205,12 @@ mod tests {
                 "Retrying a transient failure once is fine; substituting another mechanism is \
                  not",
                 "the retry allowance and its limit",
+            ),
+            (
+                "The one exception is a fallback the user has explicitly \
+                 standing-authorised for that specific path - and even then report the failure \
+                 rather than only routing around it",
+                "the standing-authorised exception and its reporting duty",
             ),
             (
                 "Stop and report the exact failure plainly - to the user in an orchestrator \
