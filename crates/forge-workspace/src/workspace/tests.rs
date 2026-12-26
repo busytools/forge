@@ -10425,6 +10425,164 @@ fn a_set_model_failed_for_another_session_keeps_the_pending_rollback() {
     );
 }
 
+/// Releasing a seat clears its pending `/model` rollback, so a fresh
+/// occupant bound to the same segment afterwards is not rolled back to
+/// the released seat's previous account by a late `SetModelFailed`.
+#[test]
+fn a_released_seat_clears_its_pending_model_rollback() {
+    use forge_agent::client::AgentEvent;
+
+    for (if_current, door) in [(false, "release_session"), (true, "release_session_if_current")] {
+        let (workspace, key, _commands) = bound_session_with_two_model_accounts();
+        let segment = key.display();
+        let (mut task, _agent_cmds) = model_switch_task_for(&workspace, &key, &segment);
+        task.execute_command(Command::SetModel {
+            key: key.clone(),
+            model: "claude-opus-5".to_owned(),
+        });
+        assert_eq!(
+            workspace.bound_account_for(&key),
+            Some(AccountKey("B".to_owned())),
+            "{door}: precondition: the switch rebound the seat to B",
+        );
+        if if_current {
+            let handle = workspace.pool.lock().get(&key).expect("pooled").handle.clone();
+            assert!(
+                workspace.release_session_if_current(&key, &handle),
+                "{door}: the current owner releases",
+            );
+        } else {
+            workspace.release_session(&key);
+        }
+
+        // A fresh occupant binds the same segment to B.
+        workspace.gateway.bindings.register(
+            &forge_gateway::binding::Registration {
+                org: "Personal".to_owned(),
+                project: "forge".to_owned(),
+                session: segment.clone(),
+                account: AccountKey("B".to_owned()),
+                provider: forge_primitives::account::Provider::Anthropic,
+            },
+            "http://127.0.0.1:1",
+            &HashMap::new(),
+        );
+        assert_eq!(
+            workspace.gateway.bindings.binding_for("Personal", "forge", &segment),
+            Some(AccountKey("B".to_owned())),
+            "{door}: precondition: the fresh occupant is bound to B",
+        );
+
+        let _ = task.translate_event(AgentEvent::SetModelFailed {
+            session_id: segment.clone(),
+            model: "claude-opus-5".to_owned(),
+            message: "not available".to_owned(),
+        });
+        assert_eq!(
+            workspace.gateway.bindings.binding_for("Personal", "forge", &segment),
+            Some(AccountKey("B".to_owned())),
+            "{door}: a late failure does not roll the fresh occupant back to A",
+        );
+    }
+}
+
+/// A failed launch's binding revert also clears the pending `/model`
+/// rollback, so a fresh occupant that binds the segment afterwards keeps
+/// its own account when a late `SetModelFailed` arrives.
+#[tokio::test]
+async fn a_failed_launch_clears_the_pending_model_rollback() {
+    use forge_agent::client::AgentEvent;
+
+    let dir = tempdir().expect("tempdir");
+    let project = tempdir().expect("project");
+    let workspace = resume_workspace(dir.path(), project.path());
+    let key = SessionSlot::orchestrator("Default", "forge");
+    let segment = "dead-id".to_owned();
+    let loaded = |name: &str, model: &str| forge_primitives::account::LoadedAccount {
+        display_name: name.to_owned(),
+        provider: forge_primitives::account::Provider::Anthropic,
+        base_url: None,
+        models: vec![model.to_owned()],
+        model_aliases: std::collections::HashMap::new(),
+        model_slugs: std::collections::HashMap::new(),
+        env: HashMap::new(),
+    };
+    workspace
+        .accounts
+        .replace_accounts(&[loaded("A", "claude-sonnet-5"), loaded("B", "claude-opus-5")]);
+    for account in ["A", "B"] {
+        workspace
+            .accounts
+            .set_loading(&AccountKey(account.to_owned()), forge_gateway::LoadingState::Ready);
+    }
+    workspace.gateway.set_org_pins([(
+        "Default".to_owned(),
+        forge_gateway::selection::OrgPin {
+            accounts: vec!["A".to_owned(), "B".to_owned()],
+            fallback_accounts: Vec::new(),
+        },
+    )]);
+    workspace.record_session_id("Default", "forge", "orchestrator", &segment);
+    assert!(
+        workspace.gateway.bindings.bind("Default", "forge", &segment, AccountKey("A".to_owned()),),
+        "the fixture binds the spawn segment to A",
+    );
+    assert_eq!(
+        workspace.gateway.rebind_session_for_model("Default", "forge", &segment, "claude-opus-5"),
+        forge_gateway::forward::ModelRebind::Rebound {
+            from: AccountKey("A".to_owned()),
+            to: AccountKey("B".to_owned()),
+        },
+        "precondition: a pending rollback from B to A is recorded",
+    );
+    let (handle, agent_rx) = Workspace::testing_stub_handle();
+    drop(agent_rx);
+    workspace.install_test_spawn_handle(handle);
+
+    let outcome = workspace.get_agent_handle_at_key(
+        SessionTarget::Session(key.clone()),
+        SessionLaunchSettings::default(),
+        None,
+        &crate::protocol::SpawnRole::Orchestrator,
+        false,
+        SpawnFreshness::Resume,
+    );
+    let Err(error) = outcome else {
+        panic!("a launch whose dispatcher is gone fails the spawn");
+    };
+    assert!(
+        error.to_string().contains("dispatcher shut down"),
+        "the launch error names the dead dispatcher: {error}",
+    );
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Default", "forge", &segment),
+        None,
+        "the failed launch reverts the published binding",
+    );
+    assert!(
+        !workspace.gateway.bindings.is_closed("Default", "forge", &segment),
+        "an open triple stays open",
+    );
+
+    // A fresh occupant binds the same segment to B after the failed
+    // launch.
+    assert!(
+        workspace.gateway.bindings.bind("Default", "forge", &segment, AccountKey("B".to_owned()),),
+        "the open segment accepts the fresh occupant",
+    );
+    let (mut task, _agent_cmds) = model_switch_task_for(&workspace, &key, &segment);
+    let _ = task.translate_event(AgentEvent::SetModelFailed {
+        session_id: segment.clone(),
+        model: "claude-opus-5".to_owned(),
+        message: "not available".to_owned(),
+    });
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Default", "forge", &segment),
+        Some(AccountKey("B".to_owned())),
+        "the failed launch cleared the pending rollback, so a late failure leaves B bound",
+    );
+}
+
 /// Stub carrying one project, `companies`, whose orchestrator session is
 /// already up: catalogued, pooled, and - because
 /// `install_fake_session_task` stamps it - carrying the
