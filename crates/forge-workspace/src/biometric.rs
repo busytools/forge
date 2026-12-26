@@ -37,6 +37,20 @@ const MAX_BLOB_BYTES: usize = 64 * 1024;
 /// byte cap in base64, rounded up for the final group's padding.
 const MAX_ENCODED_BYTES: usize = MAX_BLOB_BYTES / 3 * 4 + 4;
 
+/// The answer a timed-out unlock gets, with the warning naming the bound
+/// that fired.
+fn unlock_timeout_answer(bound_secs: u64) -> forge_primitives::vault::VaultUnlockOutcome {
+    tracing::warn!(
+        event_name = "vault_unlock_timed_out",
+        bound_secs,
+        purpose = "vault",
+        "the vault unlock passed its bound without an answer"
+    );
+    forge_primitives::vault::VaultUnlockOutcome::Refused {
+        reason: "the vault did not answer the unlock in time".to_owned(),
+    }
+}
+
 /// The bytes a wrapped blob names, refused before the decode can allocate
 /// past the cap.
 fn validated_blob(blob: &str) -> Result<Vec<u8>, String> {
@@ -331,17 +345,22 @@ impl Workspace {
         tokio::spawn(async move {
             let unlock_session = Arc::clone(&session);
             let unlock = tokio::time::timeout(forge_tools::vault::UNLOCK_BOUND, async move {
-                match (released, password.filter(|password| !password.trim().is_empty())) {
-                    (Some(released), _) => session
-                        .unlock_with_released(released)
-                        .await
-                        .map_err(|error| error.to_string()),
-                    (None, Some(password)) => session
-                        .unlock_with_password(password.to_string(), two_factor.as_deref().cloned())
-                        .await
-                        .map_err(|error| error.to_string()),
-                    (None, None) => Err("the master password is required".to_owned()),
-                }
+                let result =
+                    match (released, password.filter(|password| !password.trim().is_empty())) {
+                        (Some(released), _) => session.unlock_with_released(released).await,
+                        (None, Some(password)) => {
+                            session
+                                .unlock_with_password(
+                                    password.to_string(),
+                                    two_factor.as_deref().cloned(),
+                                )
+                                .await
+                        }
+                        (None, None) => {
+                            return Err((false, "the master password is required".to_owned()));
+                        }
+                    };
+                result.map_err(|error| (error.is_timeout(), error.to_string()))
             })
             .await;
             let mut proved = None;
@@ -350,25 +369,23 @@ impl Workspace {
                     proved = Some(generation);
                     forge_primitives::vault::VaultUnlockOutcome::Unlocked
                 }
-                Ok(Err(reason)) => forge_primitives::vault::VaultUnlockOutcome::Refused { reason },
+                // **The session's own audit already recorded this attempt as
+                // a timeout**, so no second line is written here.
+                Ok(Err((true, _))) => {
+                    unlock_timeout_answer(forge_tools::vault::REQUEST_TIMEOUT.as_secs())
+                }
+                Ok(Err((false, reason))) => {
+                    forge_primitives::vault::VaultUnlockOutcome::Refused { reason }
+                }
                 Err(_) => {
-                    // **A timed-out unlock is forge's own problem**: the
-                    // caller was left waiting for the full bound with nothing
-                    // else naming why, so the log carries the bound and the
-                    // purpose beside the refusal the reader sees. The audit
-                    // records the failed attempt under the door it entered.
+                    // **The future was dropped before its own audit**: record
+                    // the failed attempt under the door it entered. A timed-out
+                    // unlock is forge's own problem, so the log carries the
+                    // bound and the purpose beside the refusal the reader sees.
                     if let Some(door) = door {
                         unlock_session.record_unlock_timeout(door);
                     }
-                    tracing::warn!(
-                        event_name = "vault_unlock_timed_out",
-                        bound_secs = forge_tools::vault::UNLOCK_BOUND.as_secs(),
-                        purpose = "vault",
-                        "the vault unlock passed its bound without an answer"
-                    );
-                    forge_primitives::vault::VaultUnlockOutcome::Refused {
-                        reason: "the vault did not answer the unlock in time".to_owned(),
-                    }
+                    unlock_timeout_answer(forge_tools::vault::UNLOCK_BOUND.as_secs())
                 }
             };
             if matches!(answer, forge_primitives::vault::VaultUnlockOutcome::Unlocked) {
@@ -693,6 +710,103 @@ mod tests {
             }
         };
         assert!(!restamped.needs_unlock, "the direct unlock makes it an ordinary card");
+    }
+
+    /// **A hung vault unlock answers the timeout sentence and audits its
+    /// reason.** The inner request bound fires before the outer unlock bound,
+    /// the session's own audit records the failed attempt once as a timeout,
+    /// and the connection gets no grant.
+    #[tokio::test(start_paused = true)]
+    async fn a_hung_vault_unlock_answers_the_timeout_sentence_and_audits_timeout() {
+        use forge_primitives::vault::{VaultReleased, VaultUnlockOutcome};
+        use forge_tools::vault::VaultConfig;
+        use forge_tools::vault::session::test_session;
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let doors = [
+            (Some("open sesame".to_owned()), None, "password", "open sesame"),
+            (
+                None,
+                Some(VaultReleased {
+                    refresh_token: "released-refresh-secret".to_owned(),
+                    user_key: "released-user-key-secret".to_owned(),
+                }),
+                "released",
+                "released-refresh-secret",
+            ),
+        ];
+        for (password, released, door, secret) in doors {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let (workspace, _updates) =
+                Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+            // A server that accepts the connection and never answers.
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let address = listener.local_addr().expect("addr");
+            tokio::spawn(async move {
+                let (_socket, _) = listener.accept().await.expect("accept");
+                std::future::pending::<()>().await;
+            });
+            let config = VaultConfig {
+                url: format!("http://{address}"),
+                email: "vault@example.com".to_owned(),
+                idle_minutes: None,
+            };
+            let app_support = dir.path().join("app-support");
+            let session =
+                Arc::new(test_session(&config, Some(&app_support), "test").expect("a session"));
+            *workspace.vault.write() = Some(Arc::clone(&session));
+            workspace.register_vault_connection(7);
+
+            let logged = crate::test_capture::WarnedEvents::default();
+            let subscriber = tracing_subscriber::registry().with(logged.clone());
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let answer = {
+                let _default = tracing::subscriber::set_default(subscriber);
+                workspace.start_vault_unlock(password, None, released, Some(tx), Some(7));
+                rx.await.expect("the hung unlock answers")
+            };
+
+            let audit = std::fs::read_to_string(app_support.join("vault").join("audit-test.jsonl"))
+                .expect("the audit file");
+            let lines: Vec<serde_json::Value> =
+                audit.lines().map(|line| serde_json::from_str(line).expect("audit json")).collect();
+            match answer {
+                VaultUnlockOutcome::Refused { reason } => assert_eq!(
+                    reason, "the vault did not answer the unlock in time",
+                    "{door} door; audit lines: {lines:?}",
+                ),
+                VaultUnlockOutcome::Unlocked => {
+                    panic!("a hung unlock answered Unlocked on the {door} door")
+                }
+            }
+            let unlocks: Vec<&serde_json::Value> =
+                lines.iter().filter(|line| line["event"] == "unlock").collect();
+            assert_eq!(unlocks.len(), 1, "one unlock line, no duplicate timeout audit: {lines:?}");
+            assert_eq!(unlocks[0]["door"], door);
+            assert_eq!(unlocks[0]["outcome"], "failed");
+            assert_eq!(unlocks[0]["reason"], "timeout");
+            assert!(!audit.contains(secret), "no secret in the audit: {audit}");
+
+            let records = logged.events();
+            assert!(logged.warns("vault_unlock_timed_out"), "the timeout warning: {records:?}");
+            let fields = logged.fields_for("vault_unlock_timed_out").expect("the warning's fields");
+            assert!(
+                fields.split_whitespace().any(|field| {
+                    field == format!("bound_secs={}", forge_tools::vault::REQUEST_TIMEOUT.as_secs())
+                }),
+                "the log names the inner request bound: {fields}",
+            );
+            assert!(
+                fields.split_whitespace().any(|field| field == "purpose=vault"),
+                "the log names the purpose: {fields}",
+            );
+
+            assert!(
+                !workspace.test_vault_enrolment_granted(7),
+                "a timed-out unlock grants its connection nothing",
+            );
+            assert!(!workspace.vault_enrolment_granted(Some(7)));
+        }
     }
 
     /// Enrol, release and revoke round-trip through the store the way the

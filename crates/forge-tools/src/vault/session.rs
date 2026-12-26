@@ -1281,6 +1281,8 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
 /// carry a server body or a signed URL.
 pub(crate) fn reason_class(error: &VaultError) -> &'static str {
     match error {
+        VaultError::Http(error) if error.is_timeout() => "timeout",
+        VaultError::UnreadableReply(error) if error.is_timeout() => "timeout",
         VaultError::Http(_) => "http",
         VaultError::MissingKey(_) => "missing_key",
         VaultError::MissingPrivateKey => "missing_private_key",
