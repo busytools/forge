@@ -182,10 +182,18 @@
       if (typeof message.dispatch_id === 'number') return;
       if (pendingRevoke === null && owedOwnCleanup === null) return;
       if (pendingRevoke !== null) {
+        const settled = pendingRevoke;
         clearPendingRevoke();
         revokeRefusal = message.why;
+        // The refusal answers this record only; an unrelated owed cleanup
+        // stands for its own wire fold.
+        if (owedFor(settled)) owedOwnCleanup = null;
+        clearRevokePress(settled);
+        return;
       }
       owedOwnCleanup = null;
+      revokeRefusal = message.why;
+      clearRevokePress();
     });
     return () => {
       clearInterval(clock);
@@ -225,18 +233,31 @@
     return owedOwnCleanup !== null && sameRevoke(owedOwnCleanup, pending);
   }
 
-  /** Whether the read list no longer carries the pending revoke's purpose. */
-  function revokedOnWire(pending: PendingRevoke): boolean {
+  /** Whether the read list no longer carries the given enrolment purpose. */
+  function revokedOnWire(revoke: { enrolment: string; purpose: string }): boolean {
     if (list === null || list.outcome !== 'read') return false;
     return !list.value.some(
       (entry) =>
-        entry.id === pending.enrolment &&
-        entry.purposes.some((purpose) => purpose.purpose === pending.purpose),
+        entry.id === revoke.enrolment &&
+        entry.purposes.some((purpose) => purpose.purpose === revoke.purpose),
     );
   }
 
-  /** Whether the pressed revoke button held the keyboard as its row left. */
+  /**
+   * The revoke control the user pressed, kept while its row or card can still
+   * leave the DOM so the removal can note whether the keyboard sat on it.
+   */
+  let revokePress: { enrolment: string; purpose: string; control: HTMLElement | null } | null =
+    null;
+
+  /** Whether the pressed revoke control held the keyboard as its row/card left. */
   let revokeFocusLeaves = false;
+
+  /** Forget the tracked revoke press; `match` narrows it to one enrolment purpose. */
+  function clearRevokePress(match?: { enrolment: string; purpose: string }): void {
+    if (match !== undefined && (revokePress === null || !sameRevoke(revokePress, match))) return;
+    revokePress = null;
+  }
 
   /** Hand the keyboard to the clients heading when the revoking row leaves. */
   function focusAfterRowRemoval(): void {
@@ -263,6 +284,7 @@
     revokeFocusLeaves = false;
     clearPendingRevoke();
     if (owedFor(pending)) owedOwnCleanup = null;
+    clearRevokePress(pending);
     if (handoff) focusAfterRowRemoval();
     if (!pending.mine) return;
     await cleanupOwnDevice();
@@ -271,21 +293,23 @@
   /** Run the own-device cleanup the answer timer left owed once the late fold lands. */
   async function completeOwedCleanup(owed: PendingRevoke): Promise<void> {
     if (owedOwnCleanup === null || !sameRevoke(owedOwnCleanup, owed)) return;
+    const handoff = revokeFocusLeaves;
+    revokeFocusLeaves = false;
     owedOwnCleanup = null;
+    clearRevokePress(owed);
+    if (handoff) focusAfterRowRemoval();
     await cleanupOwnDevice();
   }
 
-  // Before the row leaves the DOM, note whether the keyboard sat on its busy
-  // revoke press, so the removal hands focus somewhere deliberate instead of
-  // dropping it on the body.
+  // Before the row or the clients card leaves the DOM, note whether the
+  // keyboard sat on the pressed revoke control, so the removal hands focus
+  // somewhere deliberate instead of dropping it on the body.
   $effect.pre(() => {
-    const pending = pendingRevoke;
-    if (pending === null || !revokedOnWire(pending)) return;
-    const active = document.activeElement;
-    revokeFocusLeaves =
-      active instanceof HTMLElement &&
-      active.classList.contains('rev') &&
-      active.getAttribute('aria-busy') === 'true';
+    const unread = list === null || list.outcome !== 'read';
+    const press = revokePress;
+    if (press === null || press.control === null) return;
+    if (!unread && !revokedOnWire(press)) return;
+    if (document.activeElement === press.control) revokeFocusLeaves = true;
   });
 
   $effect(() => {
@@ -295,9 +319,17 @@
       return;
     }
     const owed = owedOwnCleanup;
-    if (owed === null) return;
-    if (!revokedOnWire(owed)) return;
-    void completeOwedCleanup(owed);
+    if (owed !== null && revokedOnWire(owed)) {
+      void completeOwedCleanup(owed);
+      return;
+    }
+    const press = revokePress;
+    if (press === null) return;
+    const unread = list === null || list.outcome !== 'read';
+    if (!revokeFocusLeaves || (!unread && !revokedOnWire(press))) return;
+    revokeFocusLeaves = false;
+    clearRevokePress();
+    focusAfterRowRemoval();
   });
 
   /** A stable signature of the wire's biometric list, to notice when it moves. */
@@ -604,10 +636,19 @@
    * dispatch that throws did not cross, so it only refuses and keeps this
    * client's own id and gate record for a retry.
    */
-  async function revoke(enrolment: string, purpose: string): Promise<void> {
+  async function revoke(
+    enrolment: string,
+    purpose: string,
+    control: EventTarget | null,
+  ): Promise<void> {
     if (working !== null || pendingRevoke !== null) return;
     const mine = purpose === VAULT_PURPOSE && enrolment === enrolmentIdIfMinted();
     const pending: PendingRevoke = { enrolment, purpose, mine };
+    revokePress = {
+      enrolment,
+      purpose,
+      control: control instanceof HTMLElement ? control : null,
+    };
     pendingRevoke = pending;
     if (mine) owedOwnCleanup = pending;
     revokeRefusal = null;
@@ -622,9 +663,13 @@
     } catch (why) {
       report('the revoke was not sent', why);
       if (owedFor(pending)) owedOwnCleanup = null;
-      if (!samePending(pending)) return;
+      if (!samePending(pending)) {
+        clearRevokePress(pending);
+        return;
+      }
       clearPendingRevoke();
       revokeRefusal = reasonOf(why);
+      clearRevokePress(pending);
     }
   }
 </script>
@@ -888,7 +933,8 @@
                         aria-label={revoking
                           ? `revoking ${purpose.purpose} on ${entry.device}`
                           : purpose.ariaLabel}
-                        onclick={() => void revoke(entry.id, purpose.purpose)}
+                        onclick={(event) =>
+                          void revoke(entry.id, purpose.purpose, event.currentTarget)}
                         >{revoking ? 'revoking...' : 'revoke'}</button
                       >
                     </div>
@@ -903,7 +949,7 @@
           </p>
         {/if}
         {#if pendingRevoke !== null && (listFailure !== null || rows.length === 0)}
-          <p class="pending" role="status" aria-busy="true">revoking {pendingRevoke.purpose}...</p>
+          <p class="pending pending-status" role="status">revoking {pendingRevoke.purpose}...</p>
         {/if}
         {#if revokeRefusal !== null}
           <p class="refusal" role="alert">{revokeRefusal}</p>
@@ -929,5 +975,9 @@
   .vault-page .rev[aria-disabled='true']:hover {
     color: var(--dim);
     border-color: var(--line);
+  }
+  .vault-page .pending.pending-status {
+    margin-top: 10px;
+    text-align: left;
   }
 </style>

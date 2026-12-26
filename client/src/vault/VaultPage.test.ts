@@ -234,6 +234,19 @@ async function until(what: () => boolean, why: string): Promise<void> {
   }
 }
 
+/**
+ * Advance fake timers and flush the page until `done` holds, so a cleanup
+ * chain with one more await than a fixed turn count still settles.
+ */
+async function settleTimers(done: () => boolean, why: string): Promise<void> {
+  for (let turn = 0; turn < 64; turn += 1) {
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    if (done()) return;
+  }
+  throw new Error(`timed out waiting for ${why}`);
+}
+
 function commandName(command: unknown): string | null {
   if (typeof command === 'string') return command;
   if (command === null || typeof command !== 'object') return null;
@@ -698,6 +711,67 @@ describe('the clients block', () => {
     expect(document.activeElement, 'focus stays where it was').toBe(document.body);
   });
 
+  it('moves focus to the clients heading when the revoke row leaves after the answer timer', async () => {
+    vi.useFakeTimers();
+    try {
+      globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+      const own = enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]);
+      const other = enrolment('other-id', 'macOS app (7d1e4f20)', [{ purpose: 'vault' }]);
+      const { host, setWire } = openLive(wireWith(LOCKED, [own, other]));
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      const heading = (): HTMLElement | null =>
+        [...host.querySelectorAll<HTMLElement>('h2.hd4')][1] ?? null;
+
+      const ownRevoke = host.querySelector<HTMLButtonElement>('.client button.rev');
+      ownRevoke?.focus();
+      ownRevoke?.click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      await vi.advanceTimersByTimeAsync(15_000);
+      flushSync();
+      expect(button(host, 'revoking...')).toBeNull();
+      expect(clientsRefusal(host)).toBe('the revoke did not answer');
+
+      setWire(wireWith(LOCKED, [other]));
+      await settleTimers(() => button(host, 'enrol this client') !== null, 'the late fold cleanup');
+
+      expect(document.activeElement, 'the keyboard lands on the clients heading').toBe(heading());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('moves focus to the clients heading when the list turns failed under a pending revoke', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const own = enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]);
+    const other = enrolment('other-id', 'macOS app (7d1e4f20)', [{ purpose: 'vault' }]);
+    const { host, setWire } = openLive(wireWith(LOCKED, [own, other]));
+    await settled();
+    const heading = (): HTMLElement | null =>
+      [...host.querySelectorAll<HTMLElement>('h2.hd4')][1] ?? null;
+
+    const otherRevoke = [
+      ...host.querySelectorAll<HTMLElement>('.client'),
+    ][1]?.querySelector<HTMLButtonElement>('button.rev');
+    otherRevoke?.focus();
+    otherRevoke?.click();
+    await settled();
+    expect(document.activeElement).toBe(otherRevoke);
+
+    setWire({
+      ...wireWith(LOCKED, [own, other]),
+      biometric: { outcome: 'failed', value: 'the table is down' },
+    });
+    await settled();
+
+    expect(
+      host.querySelector('.clients-card'),
+      'the card with the pressed row unmounted',
+    ).toBeNull();
+    expect(document.activeElement, 'the keyboard lands on the clients heading').toBe(heading());
+  });
+
   it('clears the busy name and aria-busy when the revoke is refused', async () => {
     globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
     const { host, emit } = open({
@@ -781,8 +855,8 @@ describe('the clients block', () => {
     const clients = [...host.querySelectorAll<HTMLElement>('section.block')][1];
     expect(clients?.querySelector('.clients-card'), 'the pressed row is gone').toBeNull();
     expect(button(host, 'revoking...'), 'and so is its busy button').toBeNull();
-    const status = clients?.querySelector<HTMLElement>('[role="status"][aria-busy="true"]');
-    expect(status, 'the busy status line draws in its place').not.toBeNull();
+    const status = clients?.querySelector<HTMLElement>('[role="status"]');
+    expect(status, 'the status line draws in its place').not.toBeNull();
     expect(text(status ?? host), 'and names the pending revoke').toBe('revoking vault...');
   });
 
@@ -1041,10 +1115,10 @@ describe('the clients block', () => {
       expect(clientsRefusal(host)).toBe('the revoke did not answer');
 
       setWire(wireWith(LOCKED, []));
-      for (let turn = 0; turn < 4; turn += 1) {
-        await vi.advanceTimersByTimeAsync(0);
-        flushSync();
-      }
+      await settleTimers(
+        () => forget.material.mock.calls.length > 0 && button(host, 'enrol this client') !== null,
+        'the late fold cleanup',
+      );
 
       expect(forget.material, 'held material is forgotten on the late fold').toHaveBeenCalled();
       expect(forget.rotation, 'the kept rotation is forgotten too').toHaveBeenCalled();
@@ -1092,11 +1166,14 @@ describe('the clients block', () => {
         seat: null,
       });
       flushSync();
+      expect(clientsRefusal(host), 'the refusal replaces the timeout sentence').toBe(
+        'the connection has not unlocked the vault',
+      );
       setWire(wireWith(LOCKED, []));
-      for (let turn = 0; turn < 4; turn += 1) {
-        await vi.advanceTimersByTimeAsync(0);
-        flushSync();
-      }
+      await settleTimers(
+        () => button(host, 'enrol again') !== null,
+        'the list to draw the gone row',
+      );
 
       expect(globalThis.localStorage.getItem(ENROLMENT_KEY)).toBe(LOCAL_ID);
       expect(forget.material).not.toHaveBeenCalled();
@@ -1105,6 +1182,110 @@ describe('the clients block', () => {
         platform.calls.some((call) => call.method === 'biometricRemove'),
         'a refused revoke keeps the gate record',
       ).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the owed own-device cleanup standing when another row is refused after the timer', async () => {
+    vi.useFakeTimers();
+    try {
+      globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+      const own = enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]);
+      const other = enrolment('other-id', 'macOS app (7d1e4f20)', [{ purpose: 'vault' }]);
+      const { host, platform, emit, setWire } = openLive(wireWith(LOCKED, [own, other]));
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+
+      host.querySelector<HTMLButtonElement>('.client button.rev')?.click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      await vi.advanceTimersByTimeAsync(15_000);
+      flushSync();
+      expect(clientsRefusal(host)).toBe('the revoke did not answer');
+
+      const otherRevoke = [
+        ...host.querySelectorAll<HTMLElement>('.client'),
+      ][1]?.querySelector<HTMLButtonElement>('button.rev');
+      otherRevoke?.click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      expect(button(host, 'revoking...')).not.toBeNull();
+
+      emit({
+        kind: 'error',
+        what: 'dispatch',
+        why: 'the connection has not unlocked the vault',
+        seat: null,
+      });
+      flushSync();
+
+      setWire(wireWith(LOCKED, [other]));
+      await settleTimers(
+        () => forget.material.mock.calls.length > 0 && button(host, 'enrol this client') !== null,
+        'the owed cleanup after the own fold',
+      );
+
+      expect(forget.material, 'held material is forgotten on the late fold').toHaveBeenCalled();
+      expect(forget.rotation, 'the kept rotation is forgotten too').toHaveBeenCalled();
+      expect(
+        platform.calls.some(
+          (call) => call.method === 'biometricRemove' && call.args[0] === 'vault',
+        ),
+        'the gate record is dropped on the late fold',
+      ).toBe(true);
+      expect(globalThis.localStorage.getItem(ENROLMENT_KEY)).toBeNull();
+      const clientRow = [...host.querySelectorAll<HTMLElement>('.rowcard')][1];
+      expect(text(clientRow ?? host)).toContain('not enrolled');
+      expect(button(host, 'enrol this client')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears the owed own-device cleanup when a refused repeat press names the same row', async () => {
+    vi.useFakeTimers();
+    try {
+      globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+      const { host, platform, emit, setWire } = openLive(
+        wireWith(LOCKED, [
+          enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
+        ]),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+
+      host.querySelector<HTMLButtonElement>('.client button.rev')?.click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      await vi.advanceTimersByTimeAsync(15_000);
+      flushSync();
+      expect(clientsRefusal(host)).toBe('the revoke did not answer');
+
+      host.querySelector<HTMLButtonElement>('.client button.rev')?.click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      expect(button(host, 'revoking...')).not.toBeNull();
+
+      emit({
+        kind: 'error',
+        what: 'dispatch',
+        why: 'the connection has not unlocked the vault',
+        seat: null,
+      });
+      flushSync();
+      expect(clientsRefusal(host)).toBe('the connection has not unlocked the vault');
+
+      setWire(wireWith(LOCKED, []));
+      await settleTimers(
+        () => button(host, 'enrol again') !== null,
+        'the list to draw the gone row',
+      );
+
+      expect(globalThis.localStorage.getItem(ENROLMENT_KEY)).toBe(LOCAL_ID);
+      expect(forget.material).not.toHaveBeenCalled();
+      expect(forget.rotation).not.toHaveBeenCalled();
+      expect(platform.calls.some((call) => call.method === 'biometricRemove')).toBe(false);
     } finally {
       vi.useRealTimers();
     }
@@ -1174,10 +1355,10 @@ describe('the clients block', () => {
       expect(clientsRefusal(host)).toBe('the revoke did not answer');
 
       setWire(wireWith(UNLOCKED, [own]));
-      for (let turn = 0; turn < 4; turn += 1) {
-        await vi.advanceTimersByTimeAsync(0);
-        flushSync();
-      }
+      await settleTimers(
+        () => !text(host).includes('macOS app (7d1e4f20)'),
+        'the folded row to leave the list',
+      );
 
       expect(globalThis.localStorage.getItem(ENROLMENT_KEY)).toBe(LOCAL_ID);
       expect(forget.material).not.toHaveBeenCalled();
