@@ -3471,6 +3471,8 @@ impl Server {
         self.restart(host, baseline)?;
         if interrupt_epoch().shutdown != baseline.shutdown {
             self.shutdown();
+            self.state = ServerState::Error;
+            self.initialized = false;
             return Err(interrupted_request(&self.config.name, "initialize").message);
         }
         Ok(())
@@ -4415,12 +4417,13 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
         Ok(value) => value,
         Err(failure) => {
             // An interrupt is not a server fault: the reference shapes it as a
-            // synthetic error result at the tool-result seam.
+            // synthetic error result at the tool-result seam. An already-sent
+            // or queued exchange reports `interrupted` itself; a settled
+            // failure still recovers so a timed-out or dead server is evicted
+            // rather than hidden behind an interrupt. Startup failures convert
+            // at `failed_startup`.
             if failure.interrupted {
                 return interrupted_outcome(failure);
-            }
-            if interrupt_fired_since(turn_baseline) {
-                return interrupted_outcome(interrupted_request("", &operation));
             }
             let dead = {
                 let (dead, crash) = {
@@ -4922,6 +4925,70 @@ mod tests {
 
         fn parse_json(&self, text: &str) -> Option<Value> {
             serde_json::from_str(text).ok()
+        }
+    }
+
+    /// A host that pauses `execute` on its first `cwd()` call - right after
+    /// the turn baseline is sampled - until the test releases it, so a test
+    /// can interrupt deterministically between the baseline and the call.
+    struct PausingHost {
+        inner: MockHost,
+        pause:
+            std::sync::Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+    }
+
+    impl PausingHost {
+        fn new(cwd: &Path) -> (Self, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+            let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            (
+                Self {
+                    inner: MockHost::new(cwd),
+                    pause: std::sync::Mutex::new(Some((entered_tx, release_rx))),
+                },
+                entered_rx,
+                release_tx,
+            )
+        }
+    }
+
+    impl LspHost for PausingHost {
+        fn cwd(&self) -> &Path {
+            let pause = self.pause.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+            if let Some((entered, release)) = pause {
+                let _ = entered.send(());
+                let _ = release.recv();
+            }
+            self.inner.cwd()
+        }
+
+        fn config_dir(&self) -> Option<PathBuf> {
+            self.inner.config_dir()
+        }
+
+        fn discovery_reduced(&self) -> bool {
+            self.inner.discovery_reduced()
+        }
+
+        fn expand_env_vars(&self, text: &str) -> String {
+            self.inner.expand_env_vars(text)
+        }
+
+        fn child_env(&self) -> Vec<(String, OsString)> {
+            self.inner.child_env()
+        }
+
+        fn resolve_program(
+            &self,
+            command: &str,
+            path: Option<&OsStr>,
+            working: Option<&Path>,
+        ) -> std::io::Result<PathBuf> {
+            self.inner.resolve_program(command, path, working)
+        }
+
+        fn parse_json(&self, text: &str) -> Option<Value> {
+            self.inner.parse_json(text)
         }
     }
 
@@ -5849,6 +5916,52 @@ process.stdin.on("data", (chunk) => {
             !manager_guard().servers.contains_key(&project_key(&name)),
             "the timed-out server left the registry through the operation path"
         );
+    }
+
+    /// A settled operation failure that sees a turn interrupt is not turned
+    /// into Interrupted: the interrupt conversion belongs to startup
+    /// failures, so a dead server is still evicted and its own sentence is
+    /// reported (F644).
+    #[test]
+    fn a_settled_failure_after_an_interrupt_still_recovers_and_evicts() {
+        let _manager = manager_test_lock();
+        let root = std::env::temp_dir().join(format!("hp-lsp-boundary-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("cwd");
+        std::fs::write(root.join("x.rs"), "fn main() {}\n").expect("source file");
+        install_operation_config(&root);
+        let name = "srv".to_owned();
+        let config = operation_config(&root);
+        let (server, _replies, _frames) = fake_server_for(&config);
+        {
+            let mut server = lock_server(&server);
+            server.initialized = false;
+            server.dead.store(true, std::sync::atomic::Ordering::SeqCst);
+            server.crash.classified.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        manager_guard().servers.insert(project_key(&name), server.clone());
+        let input = json!({"operation": "hover", "filePath": "x.rs", "line": 1, "character": 1});
+        let validating = MockHost::new(&root);
+        let validated = validate(&input, &validating).expect("the file validates");
+        let (host, entered_rx, release_tx) = PausingHost::new(&root);
+        let scope = InterruptScope::new();
+        let turn_scope = scope.clone();
+        let call = std::thread::spawn(move || {
+            TEST_REQUEST_GUARD.with(|cell| cell.set(Some(Duration::from_secs(2))));
+            let executed = with_scope(&turn_scope, || execute(&input, &validated, &host));
+            TEST_REQUEST_GUARD.with(|cell| cell.set(None));
+            executed
+        });
+        entered_rx.recv_timeout(Duration::from_secs(2)).expect("execute sampled its baseline");
+        interrupt(&scope);
+        let _ = release_tx.send(());
+        let outcome = call.join().expect("the call thread");
+        let text = outcome_text(outcome);
+        assert!(text.contains("Cannot send request to LSP server 'srv'"), "{text}");
+        assert!(
+            !manager_guard().servers.contains_key(&project_key(&name)),
+            "the dead server was not evicted after the operation failure"
+        );
+        std::fs::remove_dir_all(&root).ok();
     }
 
     /// A caller that times out waiting for the reply queue answers the guard
