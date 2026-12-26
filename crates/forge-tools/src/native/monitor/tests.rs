@@ -47,6 +47,15 @@ fn monitor_ws_field_refinements_run_per_field() {
         ])
     );
     // The url refine runs before the protocols type issue.
+    let invalid = validate_input(&json!({
+        "description": "p",
+        "ws": {"url": "ftp://x", "protocols": "v1"}
+    }))
+    .expect("the protocols type issue");
+    assert_eq!(
+        invalid.content,
+        "<tool_use_error>InputValidationError: Monitor failed due to the following issue:\nThe parameter `ws.protocols` type is expected as `array` but provided as `unknown`</tool_use_error>"
+    );
     assert_eq!(
         Value::Array(validation_issues(&json!({
             "description": "p",
@@ -58,6 +67,15 @@ fn monitor_ws_field_refinements_run_per_field() {
         ])
     );
     // Duplicate protocols still report uniqueness when url is missing.
+    let invalid = validate_input(&json!({
+        "description": "p",
+        "ws": {"protocols": ["v1", "v1"]}
+    }))
+    .expect("the missing url type issue");
+    assert_eq!(
+        invalid.content,
+        "<tool_use_error>InputValidationError: Monitor failed due to the following issue:\nThe parameter `ws.url` type is expected as `string` but provided as `unknown`</tool_use_error>"
+    );
     assert_eq!(
         Value::Array(validation_issues(&json!({
             "description": "p",
@@ -176,6 +194,15 @@ fn monitor_ws_url_issues_emit_both_refinements_independently() {
 fn monitor_ws_unique_refine_skips_after_an_element_type_failure() {
     // An element's invalid_type issue aborts the array's checks, so the
     // unique refine does not run alongside it.
+    let invalid = validate_input(&json!({
+        "description": "p",
+        "ws": {"url": "ws://example.com", "protocols": [1, "v1", "v1"]}
+    }))
+    .expect("the element type issue");
+    assert_eq!(
+        invalid.content,
+        "<tool_use_error>InputValidationError: Monitor failed due to the following issue:\nThe parameter `ws.protocols[0]` type is expected as `string` but provided as `unknown`</tool_use_error>"
+    );
     assert_eq!(
         Value::Array(validation_issues(&json!({
             "description": "p",
