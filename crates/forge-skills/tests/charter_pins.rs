@@ -867,7 +867,7 @@ fn orchestrator_charter_carries_the_github_rate_limit_rule() {
         "On a 403 stop calling `gh`",
         "trust the reset timestamp `gh api rate_limit --jq '.resources.core.reset'` reports \
          (epoch seconds - convert it to an RFC3339 timestamp for `run_once_at`) rather than \
-         the `remaining` count (which can still look unspent)",
+         the `.resources.core.remaining` count (which can still look unspent)",
         "schedule a report-only `cron__create` one-shot (`run_once_at`) for at or just after \
          that reset time, and on that wake re-read and batch the CI reads (one `gh pr checks` \
          or run view per PR)",
