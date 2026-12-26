@@ -316,11 +316,11 @@ pub(crate) const VAULT_PURPOSE: &str = "vault";
 
 /// The refusal an enrolment answers on a connection that has not proved a
 /// person-present unlock of the shared vault.
-pub(crate) const VAULT_UNLOCK_FIRST_ENROL: &str = "the vault must be unlocked on this connection first: unlock it with the master password or its enrolled gesture, then enrol this device";
+pub(crate) const VAULT_UNLOCK_FIRST_ENROL: &str = "the vault must be unlocked on this connection first: unlock it with the master password or an enrolled device's gesture, then enrol this device";
 
 /// The refusal a revoke answers on a connection that has not proved a
 /// person-present unlock of the shared vault.
-pub(crate) const VAULT_UNLOCK_FIRST_REVOKE: &str = "the vault must be unlocked on this connection first: lock and unlock it here with the master password or its enrolled gesture, then revoke";
+pub(crate) const VAULT_UNLOCK_FIRST_REVOKE: &str = "the vault must be unlocked on this connection first: lock and unlock it here with the master password or an enrolled device's gesture, then revoke";
 
 /// An unlocked vault session over no network, for this crate's test suites.
 #[cfg(test)]

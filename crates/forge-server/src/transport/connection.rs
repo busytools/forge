@@ -13600,7 +13600,8 @@ mod tests {
         a_to.send(enrol(6, uuid::Uuid::new_v4(), blob)).expect("A's enrol goes");
         let refused = awaited_reply(&a_fed, 6).await;
         assert!(
-            refused.as_str().is_some_and(|why| why.contains("unlock it with the master password")),
+            refused.as_str().is_some_and(|why| why
+                .contains("unlock it with the master password or an enrolled device's gesture")),
             "the revoked connection's enrol is refused: {refused}",
         );
         drop(a_to);
@@ -13754,7 +13755,8 @@ mod tests {
             .expect("the enrol ask goes");
         let refused = awaited_reply(&fed, 2).await;
         assert!(
-            refused.as_str().is_some_and(|why| why.contains("unlock it with the master password")),
+            refused.as_str().is_some_and(|why| why
+                .contains("unlock it with the master password or an enrolled device's gesture")),
             "the ungranted enrol is refused by name: {refused}",
         );
         assert!(workspace.biometric_enrolments().expect("read").is_empty(), "nothing was stored");
@@ -13852,7 +13854,8 @@ mod tests {
             .expect("the second enrol goes");
         let refused = awaited_reply(&fed, 8).await;
         assert!(
-            refused.as_str().is_some_and(|why| why.contains("unlock it with the master password")),
+            refused.as_str().is_some_and(|why| why
+                .contains("unlock it with the master password or an enrolled device's gesture")),
             "the spent grant refuses a second enrol: {refused}",
         );
 
@@ -13860,7 +13863,7 @@ mod tests {
         assert!(
             until_frame(&fed, |message| matches!(
                 message,
-                ServerMessage::Error { why, .. } if why.contains("lock and unlock it here")
+                ServerMessage::Error { why, .. } if why.contains("lock and unlock it here with the master password or an enrolled device's gesture")
             ))
             .await,
             "the ungranted revoke is refused by name",

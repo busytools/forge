@@ -1360,7 +1360,12 @@ mod tests {
         });
         match refused {
             Err(crate::protocol::DispatchError::BiometricRefused { reason }) => {
-                assert!(reason.contains("unlock it with the master password"), "{reason}");
+                assert!(
+                    reason.contains(
+                        "unlock it with the master password or an enrolled device's gesture"
+                    ),
+                    "{reason}"
+                );
             }
             other => panic!("expected a refusal, got {other:?}"),
         }
@@ -1382,7 +1387,7 @@ mod tests {
         });
         match refused {
             Err(crate::protocol::DispatchError::BiometricRefused { reason }) => {
-                assert!(reason.contains("lock and unlock it here"), "{reason}");
+                assert!(reason.contains("lock and unlock it here with the master password or an enrolled device's gesture"), "{reason}");
             }
             other => panic!("expected a refusal, got {other:?}"),
         }
