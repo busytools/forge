@@ -471,10 +471,10 @@ pub fn build_forge_server(
 pub(crate) const TASK_BOARD_INSTRUCTIONS: &str = "\
 The board is for running work: a landed row with no children or epic is deleted, not \
 completed; a landed epic child stays completed for `to close` (verify=user child waits). \
-Claim unassigned rows; one in progress per thread. tasks__update changes; link PRs. \
+Claim unassigned rows; one in progress per thread. tasks__update each change, link PRs. \
 tasks__wait `kind`: user (question for user, orchestrator-only: a requested hold, \
 ambiguous after decision model/peers/review, or a review owed on return), dependency \
-(tasks, ids in `on`), resource (account/CI), orchestrator (thread block, or hand-over \
+(tasks, ids in `on`), resource (account/CI/box), orchestrator (thread block, or hand-over \
 wait to its cut's merge/close); ask: decision, clarification, exception, teaching. Ack and \
 snooze are the person's acts; no tool writes them. An orchestrator who can continue but \
 wants the person's review raises the same wait - prose is not a surface; a thread's four \
