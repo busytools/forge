@@ -18,8 +18,8 @@
 //! [`NativeTool`] is a tool's name, description and input schema,
 //! [`NativeResult`] is its content blocks, error flag, structured
 //! `tool_use_result` and line counts, and [`NativeOutcome`] adds the
-//! validation refusal and the interrupt outcome the engine renders
-//! separately.
+//! validation refusal, the uncaught throw and the interrupt outcome the
+//! engine renders separately.
 
 use serde_json::Value;
 
