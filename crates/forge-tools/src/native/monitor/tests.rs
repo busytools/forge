@@ -776,6 +776,63 @@ fn execute_guards_ws_targets_and_threads_the_resolved_dial() {
     };
     assert!(result.is_error);
     assert_eq!(result.text(), "<tool_use_error>boom</tool_use_error>");
+
+    // A hostname lookup failure throws the reference's sentence and never
+    // reaches start_ws.
+    let input = json!({
+        "description": "probe ws",
+        "timeout_ms": 30000,
+        "ws": {"url": "ws://monitor.invalid/feed"},
+    });
+    let Ok(unresolved_plan) = plan(&input, false) else {
+        panic!("the unresolved ws plan");
+    };
+    {
+        let _guard =
+            install_host_addresses(HashMap::from([(("monitor.invalid".to_owned(), 80), Err(()))]));
+        let host = MockHost::new();
+        let outcome = execute(&unresolved_plan, &host);
+        assert_eq!(
+            outcome,
+            NativeOutcome::Thrown {
+                message: "could not resolve monitor.invalid: getaddrinfo ENOTFOUND".to_owned(),
+            }
+        );
+        assert!(host.ws_requests.lock().expect("the mock ws request log").is_empty());
+    }
+
+    // A resolved public hostname dials its address with the original
+    // authority as the Host header.
+    let input = json!({
+        "description": "probe ws",
+        "timeout_ms": 30000,
+        "ws": {"url": "ws://public.test/feed"},
+    });
+    let Ok(resolved_plan) = plan(&input, false) else {
+        panic!("the resolved ws plan");
+    };
+    {
+        let _guard = install_host_addresses(HashMap::from([(
+            ("public.test".to_owned(), 80),
+            Ok(vec![socket("93.184.216.34:80")]),
+        )]));
+        let host = MockHost::new();
+        let outcome = execute(&resolved_plan, &host);
+        let NativeOutcome::Answered(result) = outcome else {
+            panic!("the resolved ws monitor start answers a result");
+        };
+        assert!(!result.is_error);
+        assert_eq!(result.text(), started_content("b12345678", 30_000, false));
+        assert_eq!(
+            result.tool_use_result,
+            Some(json!({"taskId": "b12345678", "timeoutMs": 30000, "persistent": false}))
+        );
+        let requests = host.ws_requests.lock().expect("the mock ws request log");
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert_eq!(request.url, "ws://93.184.216.34:80/feed");
+        assert_eq!(request.host_header.as_deref(), Some("public.test"));
+    }
 }
 
 #[test]
@@ -805,12 +862,103 @@ fn private_ws_host_refuses_only_private_ip_literals() {
     }
 }
 
+/// Clears the test thread's hostname resolution override on drop, so a
+/// failing assertion cannot leak the answers to the next test on the thread.
+struct HostAddressesGuard;
+
+impl Drop for HostAddressesGuard {
+    fn drop(&mut self) {
+        clear_test_host_addresses();
+    }
+}
+
+fn install_host_addresses(answers: TestHostAddresses) -> HostAddressesGuard {
+    set_test_host_addresses(answers);
+    HostAddressesGuard
+}
+
+fn socket(address: &str) -> SocketAddr {
+    address.parse().expect("a socket address")
+}
+
 #[test]
-fn ws_resolve_failure_sentence() {
+fn ws_resolve_target_guards_hostnames_and_rewrites_the_dial() {
+    let _guard = install_host_addresses(HashMap::from([
+        (("monitor.invalid".to_owned(), 80), Err(())),
+        (("private.test".to_owned(), 80), Ok(vec![socket("10.0.0.5:80")])),
+        (("dual.test".to_owned(), 80), Ok(vec![socket("93.184.216.34:80"), socket("10.0.0.7:80")])),
+        (("public.test".to_owned(), 80), Ok(vec![socket("93.184.216.34:80")])),
+        (("public.test".to_owned(), 8080), Ok(vec![socket("93.184.216.34:8080")])),
+        (("public.test".to_owned(), 443), Ok(vec![socket("93.184.216.34:443")])),
+        (("empty.test".to_owned(), 80), Ok(vec![])),
+    ]));
+
+    // A failed lookup renders the reference's exact failure sentence.
     assert_eq!(
-        super::ws_resolve_failure_sentence("monitor.invalid"),
+        ws_resolve_failure_sentence("monitor.invalid"),
         "could not resolve monitor.invalid: getaddrinfo ENOTFOUND"
     );
+    assert_eq!(
+        resolve_ws_target("ws://monitor.invalid/feed"),
+        Err("could not resolve monitor.invalid: getaddrinfo ENOTFOUND".to_owned())
+    );
+
+    // A resolved private address is refused.
+    assert_eq!(
+        resolve_ws_target("ws://private.test/feed"),
+        Err(
+            "private.test resolves to 10.0.0.5, which is in a private, link-local, or cloud-metadata range"
+                .to_owned()
+        )
+    );
+    // Any private address in the answer refuses the target.
+    assert_eq!(
+        resolve_ws_target("ws://dual.test/feed"),
+        Err(
+            "dual.test resolves to 10.0.0.7, which is in a private, link-local, or cloud-metadata range"
+                .to_owned()
+        )
+    );
+
+    // A plain ws:// hostname is rewritten to the resolved address with the
+    // original authority as the Host header.
+    assert_eq!(
+        resolve_ws_target("ws://public.test/feed"),
+        Ok(("ws://93.184.216.34:80/feed".to_owned(), Some("public.test".to_owned())))
+    );
+    assert_eq!(
+        resolve_ws_target("ws://public.test:8080/x?q=1"),
+        Ok(("ws://93.184.216.34:8080/x?q=1".to_owned(), Some("public.test:8080".to_owned())))
+    );
+    // A wss:// hostname passes through untouched once resolved.
+    assert_eq!(
+        resolve_ws_target("wss://public.test/feed"),
+        Ok(("wss://public.test/feed".to_owned(), None))
+    );
+    // An empty answer is the unresolvable-host refusal.
+    assert_eq!(
+        resolve_ws_target("ws://empty.test/feed"),
+        Err("could not resolve empty.test".to_owned())
+    );
+}
+
+#[test]
+fn ws_endpoint_parses_the_dial_target() {
+    assert_eq!(ws_endpoint("ws://host"), Ok((false, "host".to_owned(), 80, "/".to_owned())));
+    assert_eq!(ws_endpoint("wss://host"), Ok((true, "host".to_owned(), 443, "/".to_owned())));
+    assert_eq!(
+        ws_endpoint("ws://host:9/p?q=1"),
+        Ok((false, "host".to_owned(), 9, "/p?q=1".to_owned()))
+    );
+    assert_eq!(
+        ws_endpoint("wss://host/a/b"),
+        Ok((true, "host".to_owned(), 443, "/a/b".to_owned()))
+    );
+    // The reference splits on the first slash, so a bare trailing slash is
+    // the root path.
+    assert_eq!(ws_endpoint("ws://host/"), Ok((false, "host".to_owned(), 80, "/".to_owned())));
+    assert_eq!(ws_endpoint("ws://"), Err(()));
+    assert_eq!(ws_endpoint("https://host"), Err(()));
 }
 
 #[test]

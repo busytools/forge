@@ -966,6 +966,52 @@ fn is_private_ws_ip(ip: IpAddr) -> bool {
     }
 }
 
+/// A test thread's hostname resolution answers keyed by `(host, port)`:
+/// `Err(())` for a failed lookup, the addresses otherwise. Test builds only:
+/// the release binary carries no seam.
+#[cfg(test)]
+type TestHostAddresses = HashMap<(String, u16), Result<Vec<SocketAddr>, ()>>;
+
+#[cfg(test)]
+thread_local! {
+    /// A test's hostname resolution answers, so the ws dial-target guard can
+    /// drive the resolve, refusal and rewrite paths without DNS. Test builds
+    /// only: the release binary carries no seam.
+    static TEST_HOST_ADDRESSES: std::cell::RefCell<Option<TestHostAddresses>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The addresses a hostname resolves to, or `Err(())` for a failed lookup:
+/// the system resolver in production, the test thread's answers when one is
+/// installed.
+fn resolve_host_addresses(host: &str, port: u16) -> Result<Vec<SocketAddr>, ()> {
+    #[cfg(test)]
+    if let Some(addresses) = TEST_HOST_ADDRESSES.with(|overrides| {
+        overrides
+            .borrow()
+            .as_ref()
+            .and_then(|answers| answers.get(&(host.to_owned(), port)).cloned())
+    }) {
+        return addresses;
+    }
+    match (host, port).to_socket_addrs() {
+        Ok(addresses) => Ok(addresses.collect()),
+        Err(_) => Err(()),
+    }
+}
+
+/// Installs a test thread's hostname resolution answers. Test builds only.
+#[cfg(test)]
+fn set_test_host_addresses(answers: TestHostAddresses) {
+    TEST_HOST_ADDRESSES.with(|overrides| *overrides.borrow_mut() = Some(answers));
+}
+
+/// Clears a test thread's hostname resolution answers. Test builds only.
+#[cfg(test)]
+fn clear_test_host_addresses() {
+    TEST_HOST_ADDRESSES.with(|overrides| *overrides.borrow_mut() = None);
+}
+
 /// The reference's `ie`: an IP-literal target is refused when private
 /// (loopback excepted); a hostname is resolved and refused when any address
 /// is private. A plain `ws://` hostname is rewritten to its resolved address
@@ -983,9 +1029,8 @@ fn resolve_ws_target(url: &str) -> Result<(String, Option<String>), String> {
     let Ok((tls, _, port, _)) = ws_endpoint(url) else {
         return Ok((url.to_owned(), None));
     };
-    let addresses: Vec<SocketAddr> = match (host.as_str(), port).to_socket_addrs() {
-        Ok(addresses) => addresses.collect(),
-        Err(_) => return Err(ws_resolve_failure_sentence(&host)),
+    let Ok(addresses) = resolve_host_addresses(&host, port) else {
+        return Err(ws_resolve_failure_sentence(&host));
     };
     if addresses.is_empty() {
         return Err(format!("could not resolve {host}"));
