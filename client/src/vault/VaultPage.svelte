@@ -96,6 +96,8 @@
   /** Stable controls to fall back to when the trigger left with its row. */
   let lockEl: HTMLButtonElement | undefined = $state();
   let homeEl: HTMLAnchorElement | undefined = $state();
+  /** The clients heading, to take the keyboard when a revoking row leaves. */
+  let clientsHeadingEl: HTMLHeadingElement | undefined = $state();
 
   interface InFlight {
     kind: 'enrol' | 'gesture' | 'unlock';
@@ -214,10 +216,25 @@
     );
   }
 
+  /** Whether the pressed revoke button held the keyboard as its row left. */
+  let revokeFocusLeaves = false;
+
+  /** Hand the keyboard to the clients heading when the revoking row leaves. */
+  function focusAfterRowRemoval(): void {
+    if (clientsHeadingEl?.isConnected === true) {
+      clientsHeadingEl.focus();
+      return;
+    }
+    if (homeEl?.isConnected === true) homeEl.focus();
+  }
+
   /** The wire folded the pending row away: clear it and drop this client's own record. */
   async function completeRevoke(pending: PendingRevoke): Promise<void> {
     if (!samePending(pending)) return;
+    const handoff = revokeFocusLeaves;
+    revokeFocusLeaves = false;
     clearPendingRevoke();
+    if (handoff) focusAfterRowRemoval();
     if (!pending.mine) return;
     forgetVaultMaterial();
     forgetVaultRotation();
@@ -225,6 +242,19 @@
     myId = enrolmentIdIfMinted();
     await refreshDevice();
   }
+
+  // Before the row leaves the DOM, note whether the keyboard sat on its busy
+  // revoke press, so the removal hands focus somewhere deliberate instead of
+  // dropping it on the body.
+  $effect.pre(() => {
+    const pending = pendingRevoke;
+    if (pending === null || !revokedOnWire(pending)) return;
+    const active = document.activeElement;
+    revokeFocusLeaves =
+      active instanceof HTMLElement &&
+      active.classList.contains('rev') &&
+      active.getAttribute('aria-busy') === 'true';
+  });
 
   $effect(() => {
     const pending = pendingRevoke;
@@ -359,6 +389,7 @@
   /** The this-client row's one action: open its form, or enrol at once when open. */
   function deviceAction(action: DeviceAction | null, event: MouseEvent): void {
     if (action === null) return;
+    if (working !== null || pendingRevoke !== null) return;
     const from = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
     if (action.kind === 'unlock') {
       openForm('unlock', from);
@@ -610,7 +641,11 @@
               <button
                 type="button"
                 class="btn go"
-                disabled={clientState.action.disabled || working !== null || pendingRevoke !== null}
+                disabled={clientState.action.disabled || working !== null}
+                aria-disabled={clientState.action.disabled ||
+                  working !== null ||
+                  pendingRevoke !== null ||
+                  undefined}
                 onclick={(event) => deviceAction(clientState.action, event)}
               >
                 {clientState.action.label}
@@ -748,7 +783,7 @@
       </section>
 
       <section class="block">
-        <h2 class="hd4">
+        <h2 class="hd4" tabindex="-1" bind:this={clientsHeadingEl}>
           clients
           {#if count !== null}<span class="ct">{count}</span>{/if}
           <span class="why">every device the core holds; revoke drops one purpose's blob</span>
@@ -799,7 +834,8 @@
                       <button
                         type="button"
                         class="rev"
-                        disabled={working !== null || pendingRevoke !== null}
+                        disabled={working !== null}
+                        aria-disabled={working !== null || pendingRevoke !== null || undefined}
                         aria-busy={revoking ? 'true' : undefined}
                         aria-label={revoking
                           ? `revoking ${purpose.purpose} on ${entry.device}`
@@ -825,3 +861,22 @@
     {/if}
   </main>
 {/if}
+
+<style>
+  .vault-page .btn[aria-disabled='true'],
+  .vault-page .rev[aria-disabled='true'] {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .vault-page .btn[aria-disabled='true']:hover {
+    border-color: var(--line);
+    color: var(--muted);
+  }
+  .vault-page .btn.go[aria-disabled='true']:hover {
+    color: var(--accent);
+  }
+  .vault-page .rev[aria-disabled='true']:hover {
+    color: var(--dim);
+    border-color: var(--line);
+  }
+</style>

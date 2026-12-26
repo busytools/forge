@@ -613,6 +613,91 @@ describe('the clients block', () => {
     );
   });
 
+  it('keeps the pressed revoke focusable and guards every other control while revoking', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const own = enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]);
+    const other = enrolment('other-id', 'macOS app (7d1e4f20)', [{ purpose: 'vault' }]);
+    const { host, dispatched, setWire } = openLive(wireWith(LOCKED, [own, other]));
+    await settled();
+
+    const cards = (): HTMLElement[] => [...host.querySelectorAll<HTMLElement>('.client')];
+    const otherRevoke = cards()[1]?.querySelector<HTMLButtonElement>('button.rev');
+    if (otherRevoke === null || otherRevoke === undefined) throw new Error('no revoke press');
+    otherRevoke.focus();
+    otherRevoke.click();
+    flushSync();
+
+    expect(document.activeElement, 'the pressed press keeps the keyboard').toBe(otherRevoke);
+    expect(otherRevoke.disabled, 'the press is not natively disabled').toBe(false);
+    expect(otherRevoke.getAttribute('aria-disabled'), 'the busy press is aria-disabled').toBe(
+      'true',
+    );
+    expect(otherRevoke.getAttribute('aria-busy')).toBe('true');
+
+    const ownRevoke = cards()[0]?.querySelector<HTMLButtonElement>('button.rev');
+    expect(ownRevoke?.disabled, 'another revoke press is not natively disabled').toBe(false);
+    expect(ownRevoke?.getAttribute('aria-disabled')).toBe('true');
+    ownRevoke?.click();
+    await settled();
+    expect(dispatched, 'a guarded revoke press sends nothing').toHaveLength(1);
+
+    const unlock = button(host, 'unlock');
+    expect(unlock?.disabled, 'the row action is not natively disabled').toBe(false);
+    expect(unlock?.getAttribute('aria-disabled')).toBe('true');
+    unlock?.click();
+    await settled();
+    expect(host.querySelector('form.vform'), 'a guarded row action opens nothing').toBeNull();
+    expect(text(host)).not.toContain('unlock the vault');
+
+    setWire(wireWith(LOCKED, [own]));
+    await settled();
+    expect(button(host, 'revoking...')).toBeNull();
+  });
+
+  it('moves focus to the clients heading when the revoking row leaves', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const own = enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]);
+    const other = enrolment('other-id', 'macOS app (7d1e4f20)', [{ purpose: 'vault' }]);
+    const { host, setWire } = openLive(wireWith(UNLOCKED, [own, other]));
+    await settled();
+    const heading = (): HTMLElement | null =>
+      [...host.querySelectorAll<HTMLElement>('h2.hd4')][1] ?? null;
+    expect(heading()?.getAttribute('tabindex'), 'the clients heading can take focus').toBe('-1');
+
+    const otherRevoke = [
+      ...host.querySelectorAll<HTMLElement>('.client'),
+    ][1]?.querySelector<HTMLButtonElement>('button.rev');
+    otherRevoke?.focus();
+    otherRevoke?.click();
+    await settled();
+    expect(document.activeElement).toBe(otherRevoke);
+
+    setWire(wireWith(UNLOCKED, [own]));
+    await settled();
+    expect(button(host, 'revoking...')).toBeNull();
+    expect(document.activeElement, 'the keyboard lands on the clients heading').toBe(heading());
+  });
+
+  it('does not steal focus when the revoking row did not hold it', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const own = enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]);
+    const other = enrolment('other-id', 'macOS app (7d1e4f20)', [{ purpose: 'vault' }]);
+    const { host, setWire } = openLive(wireWith(UNLOCKED, [own, other]));
+    await settled();
+
+    const otherRevoke = [
+      ...host.querySelectorAll<HTMLElement>('.client'),
+    ][1]?.querySelector<HTMLButtonElement>('button.rev');
+    otherRevoke?.click();
+    await settled();
+    expect(document.activeElement).toBe(document.body);
+
+    setWire(wireWith(UNLOCKED, [own]));
+    await settled();
+    expect(button(host, 'revoking...')).toBeNull();
+    expect(document.activeElement, 'focus stays where it was').toBe(document.body);
+  });
+
   it('clears the busy name and aria-busy when the revoke is refused', async () => {
     globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
     const { host, emit } = open({
@@ -1735,6 +1820,25 @@ describe('the page under axe', () => {
 
     expect(text(host)).toContain('unavailable');
     expect(text(host)).toContain("cannot use this device's gesture: no sensor");
+    await clean(host);
+  });
+
+  it('draws the revoking clients state with no violations', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const own = enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]);
+    const other = enrolment('other-id', 'macOS app (7d1e4f20)', [{ purpose: 'vault' }]);
+    const { host } = openLive(wireWith(LOCKED, [own, other]));
+    await settled();
+
+    const otherRevoke = [
+      ...host.querySelectorAll<HTMLElement>('.client'),
+    ][1]?.querySelector<HTMLButtonElement>('button.rev');
+    otherRevoke?.focus();
+    otherRevoke?.click();
+    await settled();
+
+    expect(button(host, 'revoking...')).not.toBeNull();
+    expect(otherRevoke?.getAttribute('aria-busy')).toBe('true');
     await clean(host);
   });
 
