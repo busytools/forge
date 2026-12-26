@@ -477,8 +477,10 @@ impl Tool for SendMessage {
          Keep a message short: a long message - a findings list or a spec - \
          can arrive silently truncated mid-sentence while the send still \
          reports `sent`. For a long payload, write the full text to a \
-         uniquely named file and send its path with the key items inline, \
-         asking the recipient to confirm what arrived. \
+         uniquely named file on a path the recipient can read that outlives \
+         your worktree - for example `/tmp/<task>-<name>-<short-session-id>.md` \
+         - and send its path with the key items inline, asking the recipient \
+         to confirm what arrived. \
          \
          When the message you are about to send asserts that work is \
          done, reviewed, or verified, or hands over a pick where two or \
@@ -510,7 +512,7 @@ impl Tool for SendMessage {
                 },
                 "message": {
                     "type": "string",
-                    "description": "The message body. Rendered as a new user turn in the target's chat, so write it as you would address the target directly. Keep it short: a long message can arrive silently truncated while the send reports `sent` - write the full text to a uniquely named file and send the path with the key items inline, asking the recipient to confirm what arrived.",
+                    "description": "The message body. Rendered as a new user turn in the target's chat, so write it as you would address the target directly. Keep it short: a long message can arrive silently truncated while the send reports `sent` - write the full text to a uniquely named file on a path the recipient can read that outlives your worktree (for example `/tmp/<task>-<name>-<short-session-id>.md`) and send the path with the key items inline, asking the recipient to confirm what arrived.",
                 },
             },
             "required": ["org", "project", "message"],
@@ -2230,8 +2232,10 @@ mod tests {
         for clause in [
             "Keep a message short: a long message - a findings list or a spec - can arrive \
              silently truncated mid-sentence while the send still reports `sent`",
-            "write the full text to a uniquely named file and send its path with the key \
-             items inline, asking the recipient to confirm what arrived",
+            "write the full text to a uniquely named file on a path the recipient can read that \
+             outlives your worktree - for example `/tmp/<task>-<name>-<short-session-id>.md` - and \
+             send its path with the key items inline, asking the recipient to confirm what \
+             arrived",
         ] {
             assert!(
                 tool.description().contains(clause),
@@ -2247,6 +2251,8 @@ mod tests {
             "Keep it short",
             "silently truncated while the send reports `sent`",
             "uniquely named file",
+            "on a path the recipient can read that outlives your worktree",
+            "send the path",
             "key items inline",
             "asking the recipient to confirm what arrived",
         ] {
