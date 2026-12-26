@@ -898,17 +898,20 @@ fn collapse_title(text: &str) -> String {
     RUN.as_ref().map_or_else(|| text.to_owned(), |run| run.replace_all(text, "\n").into_owned())
 }
 
-/// `Byt`'s conversion (the caller applies the 1 MiB slice and its suffix).
-pub fn turndown(html: &str) -> String {
+/// `turndown`'s conversion (the caller applies the 1 MiB slice and its
+/// suffix). `None` when the parser detached the `turndown-root` wrapper - a
+/// frameset-first page replaces the body with the frameset - because the
+/// reference's root lookup is null and its turndown throws.
+pub fn turndown(html: &str) -> Option<String> {
     if html.is_empty() {
-        return String::new();
+        return Some(String::new());
     }
     let dom = parse(html);
-    let root = find_by_id(&dom.document, "turndown-root").unwrap_or_else(|| dom.document.clone());
+    let root = find_by_id(&dom.document, "turndown-root")?;
     collapse_whitespace(&root);
     let body = process_children(&root);
     let trimmed = body.trim_start_matches(['\t', '\r', '\n']);
-    trimmed.trim_end_matches(is_js_space).to_owned()
+    Some(trimmed.trim_end_matches(is_js_space).to_owned())
 }
 
 #[cfg(test)]

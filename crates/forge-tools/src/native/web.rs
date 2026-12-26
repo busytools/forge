@@ -1124,11 +1124,16 @@ fn truncate_utf16(text: &str, limit: usize) -> (Cow<'_, str>, bool) {
 }
 
 /// `Byt`: the HTML is sliced to 1 MiB before turndown, and the converted
-/// markdown carries the truncation note when the input was longer.
+/// markdown carries the truncation note when the input was longer. A page
+/// whose root was detached (a frameset-first document) makes the reference's
+/// turndown throw, and its catch returns the full raw HTML input, uncut and
+/// without the truncation note.
 fn html_to_markdown_capped(html: &str) -> String {
     const HTML_CAP: usize = 1_048_576;
     let (sliced, truncated) = truncate_utf16(html, HTML_CAP);
-    let mut markdown = turndown(&sliced);
+    let Some(mut markdown) = turndown(&sliced) else {
+        return html.to_owned();
+    };
     if truncated {
         markdown.push_str("\n\n[Content truncated due to length...]");
     }
