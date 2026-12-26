@@ -2646,6 +2646,45 @@ impl Drop for InFlightGuard {
     }
 }
 
+/// A started server that `acquire` has not registered yet. It stays tracked
+/// in flight across the registration loop, and its drop shuts the child down
+/// when the loop exits without handing the server to the registry, so a
+/// cancelled registration wait cannot leak an unregistered process.
+struct PendingStart {
+    server: std::sync::Arc<Mutex<Server>>,
+    _in_flight: InFlightGuard,
+    armed: bool,
+}
+
+impl PendingStart {
+    fn new(server: std::sync::Arc<Mutex<Server>>) -> Self {
+        let in_flight = InFlightGuard::new(&server);
+        Self { server, _in_flight: in_flight, armed: true }
+    }
+
+    /// Shuts the started child down for an exit that returns an error or
+    /// another server, then disarms the drop.
+    fn discard(&mut self) {
+        lock_server(&self.server).shutdown();
+        self.armed = false;
+    }
+
+    /// Hands the server to the registry: the drop no longer shuts it down.
+    fn into_registered(mut self) -> std::sync::Arc<Mutex<Server>> {
+        self.armed = false;
+        self.server.clone()
+    }
+}
+
+impl Drop for PendingStart {
+    fn drop(&mut self) {
+        if self.armed {
+            lock_server(&self.server).shutdown();
+            self.armed = false;
+        }
+    }
+}
+
 /// Stops one server and reaps it, tracked while the stop runs so a teardown
 /// that cuts the worker short can still reach it.
 fn stop_and_reap(server: &std::sync::Arc<Mutex<Server>>) {
@@ -4506,8 +4545,9 @@ fn acquire(
     }
     // Spawn and handshake outside the registry lock.
     let started = Server::start(config, host, baseline)?;
+    let mut started = PendingStart::new(started);
     if interrupt_epoch().shutdown != baseline.shutdown {
-        lock_server(&started).shutdown();
+        started.discard();
         return Err(interrupted_request(&config.name, "initialize").message);
     }
     loop {
@@ -4541,18 +4581,19 @@ fn acquire(
             }
             if usable {
                 drop(manager);
-                lock_server(&started).shutdown();
+                started.discard();
                 return Ok(existing);
             }
             if interrupt_epoch().shutdown != baseline.shutdown {
                 drop(manager);
-                lock_server(&started).shutdown();
+                started.discard();
                 return Err(interrupted_request(&config.name, "initialize").message);
             }
-            manager.servers.insert(key.clone(), started.clone());
+            let registered = started.into_registered();
+            manager.servers.insert(key.clone(), registered.clone());
             drop(manager);
             stop_and_reap(&existing);
-            return Ok(started);
+            return Ok(registered);
         }
         let mut manager = manager_guard();
         if manager.servers.contains_key(&key) {
@@ -4560,11 +4601,13 @@ fn acquire(
         }
         if interrupt_epoch().shutdown != baseline.shutdown {
             drop(manager);
-            lock_server(&started).shutdown();
+            started.discard();
             return Err(interrupted_request(&config.name, "initialize").message);
         }
-        manager.servers.insert(key.clone(), started.clone());
-        return Ok(started);
+        let registered = started.into_registered();
+        manager.servers.insert(key.clone(), registered.clone());
+        drop(manager);
+        return Ok(registered);
     }
 }
 
@@ -6769,6 +6812,136 @@ process.stdin.on("data", (chunk) => {
             !methods.iter().any(|method| method == "textDocument/hover"),
             "the call ran an exchange after the shutdown: {methods:?}"
         );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A turn interrupt cancelling a started server's wait on an existing
+    /// server's lock during `acquire`'s registration loop shuts the loser's
+    /// child down, clears its in-flight tracking, and leaves the winner
+    /// registered (F644).
+    #[test]
+    fn a_cancelled_registration_wait_shuts_the_started_server_down() {
+        let _manager = manager_test_lock();
+        let root =
+            std::env::temp_dir().join(format!("hp-lsp-register-cancel-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join(".claude")).expect("project config dir");
+        std::fs::write(root.join("x.rs"), "fn main() {}\n").expect("source file");
+        let script = write_held_init_lsp_script(&root);
+        let log = root.join("server.log");
+        let release = root.join("release");
+        std::fs::write(&log, "").expect("empty log");
+        let server = json!({
+            "command": "node",
+            "args": [
+                script.to_string_lossy(),
+                log.to_string_lossy(),
+                release.to_string_lossy(),
+            ],
+            "extensionToLanguage": {".rs": "rust"},
+            "startupTimeout": 10_000,
+            "shutdownTimeout": 200,
+        });
+        std::fs::write(root.join(".claude/lsp.json"), json!({"srv": server}).to_string())
+            .expect("lsp config");
+        let before_in_flight =
+            in_flight().lock().unwrap_or_else(std::sync::PoisonError::into_inner).len();
+        let call_root = root.clone();
+        let scope = InterruptScope::new();
+        let turn_scope = scope.clone();
+        let call = std::thread::spawn(move || {
+            TEST_REQUEST_GUARD.with(|cell| cell.set(Some(Duration::from_secs(2))));
+            let host = MockHost::new(&call_root);
+            let input =
+                json!({"operation": "hover", "filePath": "x.rs", "line": 1, "character": 1});
+            let validated = validate(&input, &host).expect("the file validates");
+            let executed = with_scope(&turn_scope, || execute(&input, &validated, &host));
+            TEST_REQUEST_GUARD.with(|cell| cell.set(None));
+            executed
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !std::fs::read_to_string(&log).is_ok_and(|text| text.contains("\"initialize\"")) {
+            assert!(Instant::now() < deadline, "the loser never reached its initialize");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The winner registers an existing server while the loser is still
+        // starting; holding that server's lock parks the loser in the
+        // registration loop once its own start completes.
+        let config = operation_config(&root);
+        let (existing, _existing_replies, _existing_frames) = fake_server_for(&config);
+        let held = existing.clone();
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (release_holder_tx, release_holder_rx) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let _guard = lock_server(&held);
+            let _ = held_tx.send(());
+            let _ = release_holder_rx.recv();
+        });
+        held_rx.recv_timeout(Duration::from_secs(2)).expect("the winner's lock is held");
+        manager_guard().servers.insert(project_key("srv"), existing.clone());
+        std::fs::write(&release, "go").expect("release the initialize reply");
+        // The started server's own lock is free once its handshake returns
+        // and the registration loop parks it on the held existing server.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let started_pid = loop {
+            let pid = {
+                let in_flight_servers =
+                    in_flight().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                in_flight_servers
+                    .iter()
+                    .find_map(|tracked| tracked.server.try_lock().ok().map(|server| server.pid))
+            };
+            if let Some(pid) = pid {
+                break pid;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the started server was never tracked while its registration waited"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_ne!(
+            started_pid, 0,
+            "the started server's child is live while its registration waits"
+        );
+        assert_eq!(
+            in_flight().lock().unwrap_or_else(std::sync::PoisonError::into_inner).len(),
+            before_in_flight + 1,
+            "the unregistered start is tracked in flight during its registration wait"
+        );
+        let alive = |pid: u32| {
+            i32::try_from(pid).is_ok_and(|raw| {
+                rustix::process::Pid::from_raw(raw)
+                    .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
+            })
+        };
+        assert!(alive(started_pid), "the started child {started_pid} is alive while queued");
+        let started = Instant::now();
+        interrupt(&scope);
+        let outcome = call.join().expect("the loser call thread");
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(1), "the cancelled registration waited {elapsed:?}");
+        let NativeOutcome::Interrupted { message, .. } = outcome else {
+            panic!("expected an interrupted outcome, got {outcome:?}");
+        };
+        assert!(message.contains("doesn't want to proceed"), "{message}");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while alive(started_pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!alive(started_pid), "the cancelled start's child {started_pid} survived");
+        assert_eq!(
+            in_flight().lock().unwrap_or_else(std::sync::PoisonError::into_inner).len(),
+            before_in_flight,
+            "the cancelled start left its in-flight tracking behind"
+        );
+        let current = manager_guard().servers.get(&project_key("srv")).cloned();
+        assert!(
+            current.is_some_and(|current| std::sync::Arc::ptr_eq(&current, &existing)),
+            "the winner stayed registered and the loser did not replace it"
+        );
+        let _ = release_holder_tx.send(());
+        holder.join().expect("the holder thread");
+        manager_guard().servers.remove(&project_key("srv"));
         std::fs::remove_dir_all(&root).ok();
     }
 
