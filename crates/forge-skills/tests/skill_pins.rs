@@ -3685,3 +3685,231 @@ fn pptx_skill_names_lxml_only_for_the_shipped_validator() {
         }
     }
 }
+
+/// **The design-reference round and the project DESIGN.md ride the design
+/// skills.** forge-design-direction asks the design questions in rounds
+/// through AskUserQuestion, looks design references up online and offers
+/// them as options with swatch examples, lets the user mix and match, credits
+/// the source and writes the project DESIGN.md; the four sibling design
+/// skills point at that DESIGN.md. The lookup stays generic: no repository,
+/// commit, raw path, copyright line or embedded brand catalog is pinned.
+/// The forge-ui-build interaction guard clauses live in forge_ui_build_carries_the_interaction_guards.
+#[test]
+fn design_skills_carry_the_reference_round_and_design_md() {
+    let direction = body("forge-design-direction").expect("forge-design-direction ships SKILL.md");
+    let summary =
+        description("forge-design-direction").expect("forge-design-direction has a description");
+    for clause in ["design question round", "Not for "] {
+        assert!(summary.contains(clause), "forge-design-direction's description drops '{clause}'");
+    }
+    let flat = direction.split_whitespace().collect::<Vec<_>>().join(" ");
+    for clause in [
+        "question tree in rounds",
+        "2-4 per call",
+        "recommended option first",
+        "(Recommended)",
+        "mood, audience, density, dark or light, references, colour, type, layout, motion, accessibility, content and copy",
+        "before any markup is written",
+        "no is a fine answer",
+        "Stop when no gap is left",
+        "the user's words win",
+        "look online for available design references",
+        "the question itself always goes through AskUserQuestion",
+        "one small self-contained HTML page",
+        "inline CSS only, no scripts, no external requests",
+        "HTML swatch block",
+        "browser_hand_off",
+        "mix and match",
+        "4.5:1 for text, 3:1 for boundaries and focus",
+        "one spacing scale",
+        "naming the change and its ratio",
+        "44px targets under pointer: coarse",
+        "reduced motion",
+        "colors, typography, spacing, radius, components",
+        "Overview, Do's and Don'ts, Responsive behavior",
+        "or update the one that exists",
+        "the existing file leaves a failing pair or a gap",
+        "correct every failing pair",
+        "never replace it",
+        "provenance line",
+        "The YAML tokens are the normative values",
+        "takes a stated default",
+        "credit the source",
+        "name the collection and its licence",
+        "sits in its own row outside the scrolling content, never over it",
+        "bottom padding alone does not stop content scrolling beneath it",
+        "a candidate look, not the user's answers",
+        "never widened by wording from an option the user did not pick",
+        "Check state indicators at the 3:1 boundary floor too",
+        "A helper line under a select or toggle is true for every option the control offers",
+        "When there is no DESIGN.md",
+        "the look is open",
+        "2-4 concrete options with a one-line description",
+        "list each failing pair and each gap in the intent note",
+        "or the user declines further questions",
+        "an awesome-design-md style repository is one source",
+        "published design systems and style guides",
+        "Read 2-4 candidates",
+        "palette swatches with hex values, type family and scale, surface and corner treatment",
+        "Use each chosen reference's tokens and prose",
+        "serve it over localhost from a local static server",
+        "browser_navigate",
+        "browser_tabs list",
+        "pass the tab id and a reason",
+        "or the hand-off raises no page",
+        "put the same fields in each option's preview as plain text",
+        "one mixed candidate built from picks across references (the agent's picks)",
+        "ask which fixes to apply",
+        "unless they fail a contrast floor",
+        "a known candidate cannot be fetched",
+        "ask the user to paste it once",
+        "The brief (the user's request or the cut brief)",
+        "the DESIGN.md token tree governs",
+        "keep its original token names and structure, provenance and licence notice",
+        "note each change and its ratio",
+        "the rule sections forge-learn-taste defines",
+        "never replace or delete an existing section below the tree",
+        "stating that the file came from the answers alone when no reference was used",
+        "Ask whether the project has a DESIGN.md or a theme",
+        "offer its look as the recommended first option within those 2-4",
+        "fill every gap",
+        "coverage against the question frontier",
+        "with your web search or fetch tools",
+        "with a shell fetch (`curl`) where you have one",
+        "collections of brand DESIGN.md files",
+        "previews preformatted",
+        "build on it instead of replacing it",
+        "read its token tree, when it has one, and its rules",
+        "when no reference fits or none is reachable",
+        "say what came from where",
+        "Merge the picks into one coherent set",
+        "in that file in place",
+        "summarise each as a",
+        "Before offering options on a design-choice question",
+        "A colour boundary the user stated",
+        "a destructive colour confined to one area",
+        "or it changes with the option",
+        "every question keeps 2-4 options",
+        "change a value only when it fails a floor or when the user or the brief names the new value",
+        "any gap the user declines to answer takes a default stated in the DESIGN.md",
+        "an existing file without a YAML token tree gets one added above its rules",
+        "add what a gap or rule needs to the matching section and leave its existing rules intact",
+        "apply them, and correct any pair that still fails the floors",
+        "for a single published design system or style guide, name that system or guide and the licence it carries",
+        "records where the palette came from",
+        "wins where the two differ",
+        "Where no DESIGN.md token tree exists, the theme is the palette and type source",
+        "its token tree, when it has one, is the palette and type source",
+        "a value the brief names flows into the DESIGN.md",
+    ] {
+        assert!(flat.contains(clause), "forge-design-direction drops '{clause}'");
+    }
+    let lower = direction.to_lowercase();
+    for absent in [
+        "://",
+        "voltagent",
+        "raw.githubusercontent.com",
+        "githubusercontent",
+        "copyright",
+        "\u{a9}",
+    ] {
+        assert!(
+            !lower.contains(absent),
+            "forge-design-direction pins a source ('{absent}') instead of staying generic",
+        );
+    }
+    assert!(
+        !lower.contains("catalog"),
+        "forge-design-direction mentions a catalog instead of staying generic",
+    );
+    for line in direction.lines() {
+        let trimmed = line.trim_start();
+        let numbered = [". ", ") "].iter().any(|sep| {
+            trimmed.split_once(*sep).is_some_and(|(head, _)| {
+                !head.is_empty() && head.chars().all(|c| c.is_ascii_digit())
+            })
+        });
+        let table_row = trimmed.contains('|');
+        assert!(
+            !(trimmed.starts_with("- ")
+                || trimmed.starts_with("* ")
+                || trimmed.starts_with("+ ")
+                || trimmed.starts_with('\u{2022}')
+                || numbered
+                || table_row),
+            "forge-design-direction carries list or table markup ('{trimmed}') instead of prose",
+        );
+    }
+    assert!(
+        direction.contains("## Motion and UI-quality family"),
+        "forge-design-direction drops the Motion and UI-quality family section",
+    );
+
+    for skill in ["forge-design-system", "forge-drawing-first", "forge-ui-build"] {
+        let text = body(skill).expect("the design skill ships SKILL.md");
+        assert!(
+            text.lines()
+                .any(|line| line.contains("DESIGN.md") && line.contains("forge-design-direction")),
+            "{skill} carries no DESIGN.md pointer to forge-design-direction",
+        );
+    }
+    let design_system = body("forge-design-system").expect("forge-design-system ships SKILL.md");
+    let design_system_flat = design_system.split_whitespace().collect::<Vec<_>>().join(" ");
+    for clause in [
+        "The theme is the single palette and type source where no DESIGN.md token tree exists",
+        "build the three layers on the tree when it has one, else on the theme",
+    ] {
+        assert!(design_system_flat.contains(clause), "forge-design-system drops '{clause}'");
+    }
+    let ui_build_precedence = body("forge-ui-build").expect("forge-ui-build ships SKILL.md");
+    let ui_precedence_flat = ui_build_precedence.split_whitespace().collect::<Vec<_>>().join(" ");
+    for clause in [
+        "its YAML token tree, when it has one, governs over the theme",
+        "DESIGN.md token tree when the project has one",
+    ] {
+        assert!(ui_precedence_flat.contains(clause), "forge-ui-build drops '{clause}'");
+    }
+    let taste = body("forge-learn-taste").expect("forge-learn-taste ships SKILL.md");
+    assert!(
+        taste.lines().any(|line| line.contains("token tree")
+            && line.contains("DESIGN.md")
+            && line.contains("forge-design-direction")),
+        "forge-learn-taste carries no DESIGN.md token-tree pointer",
+    );
+}
+
+/// **forge-ui-build carries the interaction guard clauses.** The overlay
+/// history rule, the sticky-bar and inline-panel rules, the section-nav rule,
+/// the helper-line and state-indicator rules, the action-button state rule and
+/// the 1600 and 430 widths stay pinned so none silently drops.
+#[test]
+fn forge_ui_build_carries_the_interaction_guards() {
+    let ui_build = body("forge-ui-build").expect("forge-ui-build ships SKILL.md");
+    let ui_flat = ui_build.split_whitespace().collect::<Vec<_>>().join(" ");
+    for clause in [
+        "Every overlay is pushed onto history",
+        "visible door for touch",
+        "Discard restores the last saved values",
+        "sits in its own row outside the scrolling content, never over it",
+        "no control sits beneath it at first paint or mid-scroll",
+        "bottom padding alone does not stop the overlap",
+        "An opened inline panel scrolls its confirm and cancel controls into view",
+        "makes every section active at least once across the scroll range",
+        "Drive the interactive behaviours you built",
+        "A helper line under a control is true for every option or state the control shows",
+        "draws its working, done or error state in place",
+        "meets 3:1 against the surface it sits on",
+        "a button whose label names an action",
+        "or links to a named destination",
+        "A selected-state indicator",
+        "a toggle knob, an active segment or a selected marker",
+        "A section nav whose active item follows the page",
+        "at either width (1600 and 430)",
+        "at each width (1600 and 430)",
+        "where a page saves changes",
+        "Save acknowledges in place",
+        "its tokens bind where it has a tree",
+    ] {
+        assert!(ui_flat.contains(clause), "forge-ui-build drops '{clause}'");
+    }
+}
