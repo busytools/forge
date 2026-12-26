@@ -447,6 +447,9 @@ pub fn interrupt_top() {
 
 /// How often a pending request re-checks the dead flag while it waits.
 const DEAD_CHECK_INTERVAL: Duration = Duration::from_millis(100);
+/// How often a wait queued behind another exchange re-checks its interrupt
+/// policy while it polls for the lock.
+const LOCK_WAIT_SLICE: Duration = Duration::from_millis(5);
 /// `git check-ignore`'s timeout in the reference.
 const GIT_IGNORE_TIMEOUT: Duration = Duration::from_secs(5);
 /// How many paths one `git check-ignore` call receives.
@@ -2272,10 +2275,14 @@ struct Requests {
 impl Requests {
     /// Sends one request and waits for its reply. The caller holds this
     /// state's lock for the whole exchange, which serializes requests on one
-    /// server; the server's own lock is not held. A turn interrupt does not
-    /// abandon the wait: `policy` decides whether the exchange reports it
-    /// once settled, or ignores it across the startup handshake; a session
-    /// shutdown still abandons every pending exchange promptly.
+    /// server; the server's own lock is not held. A caller queued behind
+    /// another exchange cancels before it sends its frame when its own turn
+    /// is interrupted or the session shuts down; an exchange already sent
+    /// holds a turn interrupt until it settles: `policy` decides whether the
+    /// settled exchange reports it, or ignores it across the startup
+    /// handshake; a session shutdown still abandons every pending exchange
+    /// promptly. `deadline` came from before the queue wait, so the guard
+    /// bounds the lock wait and the exchange together.
     fn request(
         &mut self,
         name: &str,
@@ -2284,6 +2291,7 @@ impl Requests {
         method: &str,
         params: Option<&Value>,
         timeout: Duration,
+        deadline: Instant,
         policy: InterruptPolicy,
     ) -> Result<Value, RequestFailure> {
         let now = interrupt_epoch();
@@ -2305,7 +2313,6 @@ impl Requests {
             }
             return Err(format!("LSP server '{name}' stdin closed").into());
         }
-        let deadline = Instant::now() + timeout;
         loop {
             // A session shutdown cannot reach the turn select while a tool
             // blocks its future, so the wait watches its epoch itself.
@@ -2378,6 +2385,49 @@ impl Requests {
     }
 }
 
+/// Takes a server's reply queue without waiting past the caller's own
+/// interrupt: a caller queued behind another exchange polls in slices and
+/// aborts on its turn interrupt or a session shutdown before it sends a
+/// frame. The lock wait and the exchange share `deadline`, so a queued call
+/// cannot hold a second full guard.
+fn lock_requests<'a>(
+    requests: &'a Mutex<Requests>,
+    name: &str,
+    method: &str,
+    timeout: Duration,
+    deadline: Instant,
+    policy: InterruptPolicy,
+) -> Result<std::sync::MutexGuard<'a, Requests>, RequestFailure> {
+    let mut queued = false;
+    loop {
+        if queued {
+            let now = interrupt_epoch();
+            if policy.shutting_down(now) || policy.interrupted(now) {
+                return Err(interrupted_request(name, method));
+            }
+            if deadline.saturating_duration_since(Instant::now()).is_zero() {
+                return Err(timeout_error(name, method, timeout));
+            }
+        }
+        match requests.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => return Ok(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                queued = true;
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    let now = interrupt_epoch();
+                    if policy.shutting_down(now) || policy.interrupted(now) {
+                        return Err(interrupted_request(name, method));
+                    }
+                    return Err(timeout_error(name, method, timeout));
+                }
+                std::thread::sleep(remaining.min(LOCK_WAIT_SLICE));
+            }
+        }
+    }
+}
+
 /// The synthetic result content an interrupted call carries, shared with the
 /// engine's per-call abort check.
 pub const INTERRUPT_SENTENCE: &str = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.";
@@ -2400,6 +2450,12 @@ fn interrupted_request(_name: &str, _method: &str) -> RequestFailure {
         kind: denial.kind,
         rpc_message: None,
     }
+}
+
+/// The tool result a failure maps to when an interrupt cancelled the wait
+/// before the exchange settled.
+fn interrupted_outcome(failure: RequestFailure) -> NativeOutcome {
+    NativeOutcome::Interrupted { message: failure.message, kind: failure.kind }
 }
 
 /// vscode-jsonrpc's own sentence when the connection is gone under a pending
@@ -3459,7 +3515,9 @@ impl Server {
         timeout: Duration,
         policy: InterruptPolicy,
     ) -> Result<Value, RequestFailure> {
-        let mut requests = self.requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let deadline = Instant::now() + timeout;
+        let mut requests =
+            lock_requests(&self.requests, &self.config.name, method, timeout, deadline, policy)?;
         requests.request(
             &self.config.name,
             &self.dead,
@@ -3467,6 +3525,7 @@ impl Server {
             method,
             Some(params),
             timeout,
+            deadline,
             policy,
         )
     }
@@ -3624,6 +3683,7 @@ impl Server {
             std::thread::sleep(Duration::from_millis(5));
         };
         if let Some(requests) = requests.as_mut() {
+            let deadline = Instant::now() + timeout;
             let _ = requests.request(
                 &self.config.name,
                 &self.dead,
@@ -3631,6 +3691,7 @@ impl Server {
                 "shutdown",
                 None,
                 timeout,
+                deadline,
                 InterruptPolicy::hold(interrupted),
             );
         }
@@ -3992,6 +4053,7 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
     // lets the handshake finish, then the operation's own exchange reports
     // the interruption once it settles (measured 2026-12-26, F644).
     let turn_baseline = interrupt_epoch();
+    let policy = InterruptPolicy::hold(turn_baseline);
     let cwd = host.cwd();
     let operation = input["operation"].as_str().unwrap_or_default().to_owned();
     let raw_path = input["filePath"].as_str().unwrap_or_default();
@@ -4041,12 +4103,18 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
         match candidate {
             Some(server) => {
                 let (dead, crash) = {
-                    let locked = lock_server(&server);
+                    let locked = match lock_server_cancellable(&server, policy) {
+                        Ok(locked) => locked,
+                        Err(failure) => return interrupted_outcome(failure),
+                    };
                     (locked.dead.clone(), locked.crash.clone())
                 };
                 crash.wait_until_classified(&dead, Duration::from_millis(200));
                 let is_current = {
-                    let mut locked = lock_server(&server);
+                    let mut locked = match lock_server_cancellable(&server, policy) {
+                        Ok(locked) => locked,
+                        Err(failure) => return interrupted_outcome(failure),
+                    };
                     locked.sync_crash();
                     locked.matches_config(&config)
                 };
@@ -4055,10 +4123,16 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
             None => None,
         }
     };
-    let already_open = existing.as_ref().is_some_and(|server| {
-        let server = lock_server(server);
-        server.state == ServerState::Running && server.is_file_open(&lexical)
-    });
+    let already_open = match existing.as_ref() {
+        Some(server) => {
+            let server = match lock_server_cancellable(server, policy) {
+                Ok(server) => server,
+                Err(failure) => return interrupted_outcome(failure),
+            };
+            server.state == ServerState::Running && server.is_file_open(&lexical)
+        }
+        None => false,
+    };
     if !already_open && metadata_len > MAX_FILE_SIZE {
         return oversize(metadata_len);
     }
@@ -4089,7 +4163,10 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
         Some(server) => {
             let started = {
                 let _in_flight = InFlightGuard::new(&server);
-                let mut locked = lock_server(&server);
+                let mut locked = match lock_server_cancellable(&server, policy) {
+                    Ok(locked) => locked,
+                    Err(failure) => return interrupted_outcome(failure),
+                };
                 locked.ensure_started(host, turn_baseline)
             };
             match started {
@@ -4122,7 +4199,7 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
         // that blocks on a server reply freezes neither a file sync nor a
         // teardown.
         let (requests, dead, writer) = {
-            let mut server = lock_server(&server_arc);
+            let mut server = lock_server_cancellable(&server_arc, policy)?;
             server.sync_crash();
             if !server.healthy() {
                 return Err(server.cannot_send_sentence().into());
@@ -4156,17 +4233,22 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
         };
         // Both call-hierarchy requests share one queue lock, so another
         // request cannot consume a reply between them. The turn baseline was
-        // sampled before the startup wait; an interrupt holds both exchanges
-        // until their own replies settle.
-        let policy = InterruptPolicy::hold(turn_baseline);
-        let mut requests = requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // sampled before the startup wait; an interrupt holds an outstanding
+        // exchange until its own reply settles, while a caller queued behind
+        // another cancels before it sends. One guard bounds the queue wait
+        // and the exchanges together.
+        let timeout = request_guard();
+        let deadline = Instant::now() + timeout;
+        let mut requests =
+            lock_requests(&requests, &config.name, method, timeout, deadline, policy)?;
         let mut value = requests.request(
             &config.name,
             &dead,
             &writer,
             method,
             Some(&params),
-            request_guard(),
+            timeout,
+            deadline,
             policy,
         )?;
         if operation == "incomingCalls" || operation == "outgoingCalls" {
@@ -4188,7 +4270,8 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
                 &writer,
                 method,
                 Some(&json!({"item": items[0]})),
-                request_guard(),
+                timeout,
+                deadline,
                 policy,
             )?;
         }
@@ -4248,11 +4331,17 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
             }
             let dead = {
                 let (dead, crash) = {
-                    let server = lock_server(&server_arc);
+                    let server = match lock_server_cancellable(&server_arc, policy) {
+                        Ok(server) => server,
+                        Err(failure) => return interrupted_outcome(failure),
+                    };
                     (server.dead.clone(), server.crash.clone())
                 };
                 crash.wait_until_classified(&dead, Duration::from_millis(200));
-                let mut server = lock_server(&server_arc);
+                let mut server = match lock_server_cancellable(&server_arc, policy) {
+                    Ok(server) => server,
+                    Err(failure) => return interrupted_outcome(failure),
+                };
                 server.sync_crash();
                 let crashed = server.crash.crashed.load(std::sync::atomic::Ordering::SeqCst);
                 server.dead.load(std::sync::atomic::Ordering::SeqCst) && !crashed
@@ -4295,6 +4384,36 @@ fn lock_server(server: &std::sync::Arc<Mutex<Server>>) -> std::sync::MutexGuard<
     server.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Locks a server without waiting past the caller's own interrupt: a caller
+/// queued behind another thread's start, restart or handshake polls in
+/// slices and aborts on its turn interrupt or a session shutdown. An
+/// uncontended lock returns without consulting the policy, so a settled
+/// operation under an already-interrupted turn still reaches its exchange.
+fn lock_server_cancellable(
+    server: &std::sync::Arc<Mutex<Server>>,
+    policy: InterruptPolicy,
+) -> Result<std::sync::MutexGuard<'_, Server>, RequestFailure> {
+    let mut queued = false;
+    loop {
+        if queued {
+            let now = interrupt_epoch();
+            if policy.shutting_down(now) || policy.interrupted(now) {
+                return Err(interrupted_request("", ""));
+            }
+        }
+        match server.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                return Ok(poisoned.into_inner());
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {
+                queued = true;
+                std::thread::sleep(LOCK_WAIT_SLICE);
+            }
+        }
+    }
+}
+
 /// The scoped server, started when absent. An errored instance follows the
 /// reference's `restartOnCrash` / `maxRestarts` policy (restart in place or
 /// answer its crash/exceeded sentence); one whose launch config changed is
@@ -4307,16 +4426,23 @@ fn acquire(
     baseline: InterruptBaseline,
 ) -> Result<std::sync::Arc<Mutex<Server>>, String> {
     let key = config.key();
+    let policy = InterruptPolicy::hold(baseline);
     let existing = manager_guard().servers.get(&key).cloned();
     if let Some(existing) = existing {
         let _in_flight = InFlightGuard::new(&existing);
         let (dead, crash) = {
-            let server = lock_server(&existing);
+            let server = match lock_server_cancellable(&existing, policy) {
+                Ok(server) => server,
+                Err(failure) => return Err(failure.message),
+            };
             (server.dead.clone(), server.crash.clone())
         };
         crash.wait_until_classified(&dead, Duration::from_millis(200));
         let outcome = {
-            let mut server = lock_server(&existing);
+            let mut server = match lock_server_cancellable(&existing, policy) {
+                Ok(server) => server,
+                Err(failure) => return Err(failure.message),
+            };
             server.sync_crash();
             if server.matches_config(config) {
                 server.ensure_started(host, baseline).map(|()| true)
@@ -4345,14 +4471,20 @@ fn acquire(
         let existing = manager_guard().servers.get(&key).cloned();
         if let Some(existing) = existing {
             let (dead, crash) = {
-                let server = lock_server(&existing);
+                let server = match lock_server_cancellable(&existing, policy) {
+                    Ok(server) => server,
+                    Err(failure) => return Err(failure.message),
+                };
                 (server.dead.clone(), server.crash.clone())
             };
             // Classify without any registry or server lock held: the
             // shared manager lock must never park behind a wait.
             crash.wait_until_classified(&dead, Duration::from_millis(200));
             let usable = {
-                let mut server = lock_server(&existing);
+                let mut server = match lock_server_cancellable(&existing, policy) {
+                    Ok(server) => server,
+                    Err(failure) => return Err(failure.message),
+                };
                 server.sync_crash();
                 server.matches_config(config) && server.state == ServerState::Running
             };
@@ -6228,6 +6360,7 @@ process.stdin.on("data", (chunk) => {
                         "textDocument/hover",
                         Some(&json!({})),
                         Duration::from_secs(2),
+                        Instant::now() + Duration::from_secs(2),
                         InterruptPolicy::hold(interrupted),
                     )
                     .map(|_| ())
@@ -6523,6 +6656,7 @@ process.stdin.on("data", (chunk) => {
                     "textDocument/hover",
                     Some(&json!({})),
                     Duration::from_secs(5),
+                    Instant::now() + Duration::from_secs(5),
                     InterruptPolicy::hold(interrupted),
                 )
                 .map(|_| ())
@@ -6547,10 +6681,11 @@ process.stdin.on("data", (chunk) => {
         assert!(started.elapsed() < Duration::from_millis(1500), "the wait outlived the shutdown");
     }
 
-    /// An interrupt holds a request queued behind another too: the queued
-    /// call is outstanding once it starts, so it sends its frame when the
-    /// reply queue frees and reports the interruption once its own reply
-    /// settles (measured 2026-12-26, F644).
+    /// An interrupt distinguishes an outstanding exchange from a request
+    /// queued behind it: the already-outstanding holder stays until its own
+    /// reply settles and then reports the interruption (measured 2026-12-26,
+    /// F644), while the queued caller cancels promptly without sending a
+    /// frame.
     #[test]
     fn an_interrupt_holds_a_request_queued_behind_another() {
         let _manager = manager_test_lock();
@@ -6593,42 +6728,149 @@ process.stdin.on("data", (chunk) => {
         }
         std::thread::sleep(Duration::from_millis(200));
         interrupt(&scope);
-        std::thread::sleep(Duration::from_millis(250));
-        assert!(!holder.is_finished(), "the pending request aborted before its reply");
-        assert!(
-            !waiter.is_finished(),
-            "the queued request returned before the pending exchange settled"
-        );
-        replies
-            .send(json!({"jsonrpc": "2.0", "id": 1, "result": {"contents": {"kind": "markdown", "value": "x"}}}))
-            .expect("the first hover reply");
         let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            match frames.try_recv() {
-                Ok(frame) if frame["method"] == "textDocument/hover" => {
-                    assert_eq!(frame["id"], 2, "the queued request's frame: {frame}");
-                    break;
-                }
-                Ok(_) => continue,
-                Err(_) => {}
-            }
-            assert!(Instant::now() < deadline, "the queued request never sent its frame");
+        while !waiter.is_finished() {
+            assert!(Instant::now() < deadline, "the queued request did not cancel promptly");
             std::thread::sleep(Duration::from_millis(5));
         }
-        replies
-            .send(json!({"jsonrpc": "2.0", "id": 2, "result": {"contents": {"kind": "markdown", "value": "y"}}}))
-            .expect("the second hover reply");
-        let holder = holder.join().expect("the first call thread");
         let waiter = waiter.join().expect("the second call thread");
-        let holder_text = outcome_text(holder);
         let waiter_text = outcome_text(waiter);
-        assert!(holder_text.contains("doesn't want to proceed"), "{holder_text}");
         assert!(
             waiter_text.contains("doesn't want to proceed"),
             "the queued request did not report the interrupt: {waiter_text}"
         );
+        assert!(
+            matches!(frames.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
+            "the queued request sent a frame after its interrupt"
+        );
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(!holder.is_finished(), "the pending request aborted before its reply");
+        replies
+            .send(json!({"jsonrpc": "2.0", "id": 1, "result": {"contents": {"kind": "markdown", "value": "x"}}}))
+            .expect("the first hover reply");
+        let holder = holder.join().expect("the first call thread");
+        let holder_text = outcome_text(holder);
+        assert!(holder_text.contains("doesn't want to proceed"), "{holder_text}");
+        assert!(
+            matches!(frames.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
+            "the queued request sent a second frame"
+        );
         manager_guard().servers.remove(&project_key(&name));
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A fresh turn's caller queued behind another turn's outstanding
+    /// exchange is cancelled by its own interrupt before it sends a frame,
+    /// rather than holding the mutex until the holder's guard expires and
+    /// then holding a second guard of its own (F644).
+    #[test]
+    fn a_fresh_turn_interrupt_cancels_a_queued_request_without_sending() {
+        let _manager = manager_test_lock();
+        let name = format!("hp-lsp-queued-fresh-{}", uuid::Uuid::new_v4());
+        let (server, _replies, frames) = fake_server(&name);
+        let requests = {
+            let server = lock_server(&server);
+            server.requests.clone()
+        };
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let held_requests = requests.clone();
+        let holder = std::thread::spawn(move || {
+            let _guard = held_requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _ = held_tx.send(());
+            let _ = release_rx.recv();
+        });
+        held_rx.recv_timeout(Duration::from_secs(2)).expect("the holder owns the queue");
+        let scope = InterruptScope::new();
+        let turn_scope = scope.clone();
+        let server_arc = server.clone();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            with_scope(&turn_scope, || {
+                let policy = InterruptPolicy::hold(interrupt_epoch());
+                let server = lock_server(&server_arc);
+                let _ = started_tx.send(());
+                server.request_with_timeout(
+                    "textDocument/hover",
+                    &json!({}),
+                    Duration::from_secs(5),
+                    policy,
+                )
+            })
+        });
+        started_rx.recv_timeout(Duration::from_secs(2)).expect("the waiter started");
+        // Let the waiter settle on the held queue before interrupting it.
+        std::thread::sleep(Duration::from_millis(150));
+        let started = Instant::now();
+        interrupt(&scope);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !waiter.is_finished() {
+            assert!(Instant::now() < deadline, "the queued fresh-turn request did not cancel");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let failure = waiter.join().expect("the waiter thread").expect_err("the queued interrupt");
+        assert!(failure.interrupted, "{}", failure.message);
+        assert!(failure.message.contains("doesn't want to proceed"), "{}", failure.message);
+        assert!(
+            started.elapsed() < Duration::from_millis(1500),
+            "the queued interrupt waited {:?}",
+            started.elapsed()
+        );
+        assert!(
+            matches!(frames.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
+            "the queued request sent its frame before cancelling"
+        );
+        let _ = release_tx.send(());
+        holder.join().expect("the holder thread");
+    }
+
+    /// A turn interrupt cancels a caller queued on the server's own lock
+    /// (another thread starting, restarting or handshaking it) instead of
+    /// parking for the other thread's startup guard (F644).
+    #[test]
+    fn a_turn_interrupt_cancels_a_queued_server_lock_wait() {
+        let _manager = manager_test_lock();
+        let name = format!("hp-lsp-server-lock-{}", uuid::Uuid::new_v4());
+        let (server, _replies, _frames) = fake_server(&name);
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let held_server = server.clone();
+        let holder = std::thread::spawn(move || {
+            let _guard = lock_server(&held_server);
+            let _ = held_tx.send(());
+            let _ = release_rx.recv();
+        });
+        held_rx.recv_timeout(Duration::from_secs(2)).expect("the holder owns the server lock");
+        let scope = InterruptScope::new();
+        let turn_scope = scope.clone();
+        let server_arc = server.clone();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            with_scope(&turn_scope, || {
+                let policy = InterruptPolicy::hold(interrupt_epoch());
+                let _ = started_tx.send(());
+                lock_server_cancellable(&server_arc, policy).map(|_| ())
+            })
+        });
+        started_rx.recv_timeout(Duration::from_secs(2)).expect("the waiter started");
+        std::thread::sleep(Duration::from_millis(100));
+        let started = Instant::now();
+        interrupt(&scope);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !waiter.is_finished() {
+            assert!(Instant::now() < deadline, "the queued server-lock wait did not cancel");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let failure = waiter.join().expect("the waiter thread").expect_err("the queued interrupt");
+        assert!(failure.interrupted, "{}", failure.message);
+        assert!(failure.message.contains("doesn't want to proceed"), "{}", failure.message);
+        assert!(
+            started.elapsed() < Duration::from_millis(1500),
+            "the queued server-lock wait held {:?}",
+            started.elapsed()
+        );
+        let _ = release_tx.send(());
+        holder.join().expect("the holder thread");
     }
 
     /// An interrupt abandons the aborting turn tree's waits - the parent and
@@ -6671,6 +6913,7 @@ process.stdin.on("data", (chunk) => {
                         "textDocument/hover",
                         Some(&json!({})),
                         Duration::from_secs(5),
+                        Instant::now() + Duration::from_secs(5),
                         InterruptPolicy::hold(interrupted),
                     )
                 })
