@@ -160,10 +160,12 @@ impl AvailableModel {
 /// The CLI wire row for one command, as the initialize and reload
 /// responses list it. Wire shape: `AvailableCommand`, camelCase.
 ///
-/// `argumentHint` is always present (`""` when the command takes no
-/// argument); `aliases` is omitted when empty and `builtin` only when
-/// true. Distinct from the forge view [`AvailableCommand`], whose
-/// snake_case `input_hint` shape the agent channel carries.
+/// `argumentHint` is emitted (`""` when the command takes no argument) and
+/// is present on initialize's and reload's builtin/discovered rows; the
+/// reload response's MCP prompt rows may omit it, and a missing key decodes
+/// as `""`. `aliases` is omitted when empty and `builtin` only when true.
+/// Distinct from the forge view [`AvailableCommand`], whose snake_case
+/// `input_hint` shape the agent channel carries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CliAvailableCommand {
@@ -171,7 +173,9 @@ pub struct CliAvailableCommand {
     pub name: String,
     /// Command description.
     pub description: String,
-    /// Argument hint; always emitted, `""` when the command takes none.
+    /// Argument hint; emitted as `""` when the command takes none, and a
+    /// missing key decodes as `""`.
+    #[serde(default)]
     pub argument_hint: String,
     /// Alias names; the key is omitted when the list is empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -515,6 +519,17 @@ mod tests_cli_available_rows {
             let decoded: CliAvailableCommand = serde_json::from_str(wire).expect("decode");
             assert_eq!(serde_json::to_string(&decoded).expect("encode"), wire);
         }
+    }
+
+    #[test]
+    fn cli_available_command_decodes_a_row_without_an_argument_hint() {
+        let decoded: CliAvailableCommand =
+            serde_json::from_str(r#"{"name":"x","description":"y"}"#).expect("decode");
+        assert_eq!(decoded.argument_hint, "");
+        assert_eq!(
+            serde_json::to_string(&decoded).expect("encode"),
+            r#"{"name":"x","description":"y","argumentHint":""}"#
+        );
     }
 
     #[test]
