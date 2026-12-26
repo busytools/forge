@@ -855,8 +855,8 @@ fn orchestrator_charter_carries_the_github_rate_limit_rule() {
     for clause in [
         "The GitHub API limit is 5,000 requests an hour per user, and every session and \
          subagent on the box shares it",
-        "a burst can make `gh pr list`, `gh pr checks`, `gh run view` and `gh run watch` \
-         return 403",
+        "a burst can make `gh run view`, `gh run list`, `gh run watch`, `gh api` and at times \
+         `gh pr checks` return 403",
         "while `git fetch`, `git push` and `git ls-remote` still work",
         "a background `gh run watch` dying with exit 1 on the 403 is not CI red",
         "On a 403 stop calling `gh`",
