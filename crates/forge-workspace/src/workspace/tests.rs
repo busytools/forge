@@ -10176,10 +10176,10 @@ fn bound_session_with_two_model_accounts()
 #[test]
 fn a_set_model_switch_rebinds_the_gateway_binding_to_a_declaring_account() {
     let (workspace, key, _commands) = bound_session_with_two_model_accounts();
+    let segment = key.display();
+    let (mut task, _agent_cmds) = model_switch_task_for(&workspace, &key, &segment);
 
-    workspace
-        .dispatch(Command::SetModel { key: key.clone(), model: "claude-opus-5".to_owned() })
-        .expect("the pooled session takes the model switch");
+    task.execute_command(Command::SetModel { key: key.clone(), model: "claude-opus-5".to_owned() });
 
     assert_eq!(
         workspace.bound_account_for(&key),
@@ -10191,10 +10191,13 @@ fn a_set_model_switch_rebinds_the_gateway_binding_to_a_declaring_account() {
 #[test]
 fn a_set_model_switch_keeps_a_binding_that_declares_the_model() {
     let (workspace, key, _commands) = bound_session_with_two_model_accounts();
+    let segment = key.display();
+    let (mut task, _agent_cmds) = model_switch_task_for(&workspace, &key, &segment);
 
-    workspace
-        .dispatch(Command::SetModel { key: key.clone(), model: "claude-sonnet-5".to_owned() })
-        .expect("the pooled session takes the model switch");
+    task.execute_command(Command::SetModel {
+        key: key.clone(),
+        model: "claude-sonnet-5".to_owned(),
+    });
 
     assert_eq!(
         workspace.bound_account_for(&key),
@@ -10203,20 +10206,23 @@ fn a_set_model_switch_keeps_a_binding_that_declares_the_model() {
     );
 }
 
-/// A task bound to `key` that carries only events, for driving the
-/// `/model` rollback `SessionTask::translate_event` runs.
-fn model_event_task(
+/// A real `SessionTask` over `key` carrying `session` as its stamped
+/// session id, plus the agent-command receiver that keeps the stub
+/// handle's dispatcher channel open so a `SetModel` dispatch lands.
+fn model_switch_task_for(
     workspace: &Arc<Workspace>,
     key: &SessionSlot,
-) -> crate::session_task::SessionTask {
+    session: &str,
+) -> (crate::session_task::SessionTask, mpsc::UnboundedReceiver<forge_primitives::AgentCommand>) {
     use forge_agent::Agent;
 
-    let (handle, _agent_cmds) = Agent::testing_stub();
+    let (handle, agent_cmds) = Agent::testing_stub();
     let handle = Arc::new(handle);
     let (_cmd_tx, command_rx) = mpsc::unbounded_channel();
     let update_tx = workspace.update_sender();
     let domain = Arc::new(Mutex::new(DomainSession::new(key.clone(), Some(handle.clone()))));
-    crate::session_task::SessionTask {
+    domain.lock().session_id = Some(forge_primitives::SessionId::new(session));
+    let task = crate::session_task::SessionTask {
         key: key.clone(),
         handle,
         command_rx,
@@ -10227,7 +10233,8 @@ fn model_event_task(
         compaction_count: 0,
         successor: None,
         teardown_done: None,
-    }
+    };
+    (task, agent_cmds)
 }
 
 /// A `/model` switch on a seat with no live sender never moves the
@@ -10248,10 +10255,10 @@ fn a_set_model_switch_with_no_live_sender_keeps_the_binding() {
     );
 }
 
-/// A `/model` switch whose send fails restores the binding the rebind
-/// moved off.
+/// A `/model` switch whose send never reaches the task never rebinds:
+/// the task owns the move, not the route.
 #[test]
-fn a_set_model_switch_that_fails_to_send_restores_the_binding() {
+fn a_set_model_switch_that_fails_to_send_never_rebinds() {
     let (workspace, key, commands) = bound_session_with_two_model_accounts();
     drop(commands);
 
@@ -10265,7 +10272,7 @@ fn a_set_model_switch_that_fails_to_send_restores_the_binding() {
     assert_eq!(
         workspace.bound_account_for(&key),
         Some(AccountKey("A".to_owned())),
-        "a send that never reached the task puts the binding back on A",
+        "no rebind happens before the task runs, so the binding stays on A",
     );
 }
 
@@ -10277,18 +10284,17 @@ fn a_set_model_failed_after_a_rebind_restores_the_previous_binding() {
     use forge_agent::client::AgentEvent;
 
     let (workspace, key, _commands) = bound_session_with_two_model_accounts();
-    workspace
-        .dispatch(Command::SetModel { key: key.clone(), model: "claude-opus-5".to_owned() })
-        .expect("the pooled session takes the model switch");
+    let segment = key.display();
+    let (mut task, _agent_cmds) = model_switch_task_for(&workspace, &key, &segment);
+    task.execute_command(Command::SetModel { key: key.clone(), model: "claude-opus-5".to_owned() });
     assert_eq!(
         workspace.bound_account_for(&key),
         Some(AccountKey("B".to_owned())),
         "precondition: the switch rebound the seat to B",
     );
 
-    let mut task = model_event_task(&workspace, &key);
     let _ = task.translate_event(AgentEvent::SetModelFailed {
-        session_id: key.display(),
+        session_id: segment,
         model: "claude-opus-5".to_owned(),
         message: "not available".to_owned(),
     });
@@ -10303,34 +10309,6 @@ fn a_set_model_failed_after_a_rebind_restores_the_previous_binding() {
     assert!(
         workspace.accounts.declares(&bound, "claude-sonnet-5"),
         "the restored account declares the old model, so a forward naming it passes the bound-model gate",
-    );
-}
-
-/// A later `SetModel` the binding already serves (`Kept`) drops any
-/// pending rollback from an earlier rebind.
-#[test]
-fn a_kept_set_model_clears_a_pending_rollback() {
-    use forge_agent::client::AgentEvent;
-
-    let (workspace, key, _commands) = bound_session_with_two_model_accounts();
-    workspace
-        .dispatch(Command::SetModel { key: key.clone(), model: "claude-opus-5".to_owned() })
-        .expect("the pooled session takes the first model switch");
-    workspace
-        .dispatch(Command::SetModel { key: key.clone(), model: "claude-opus-5".to_owned() })
-        .expect("the pooled session takes the repeated model switch");
-
-    let mut task = model_event_task(&workspace, &key);
-    let _ = task.translate_event(AgentEvent::SetModelFailed {
-        session_id: key.display(),
-        model: "claude-opus-5".to_owned(),
-        message: "not available".to_owned(),
-    });
-
-    assert_eq!(
-        workspace.bound_account_for(&key),
-        Some(AccountKey("B".to_owned())),
-        "the later Kept switch superseded the pending rollback, so B stays bound",
     );
 }
 

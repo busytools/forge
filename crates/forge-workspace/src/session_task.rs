@@ -1201,8 +1201,10 @@ impl SessionTask {
                 self.emit(SessionUpdate::SetModeFailed { key: self.key.clone(), mode, message });
             }
             AgentEvent::SetModelFailed { model, message, .. } => {
-                if let Some(workspace) = self.workspace.upgrade() {
-                    workspace.rollback_model_rebind(&self.key, &model);
+                if let Some(workspace) = self.workspace.upgrade()
+                    && let Some(session) = self.session_id_string()
+                {
+                    workspace.rollback_model_rebind(&self.key, &session, &model);
                 }
                 self.emit(SessionUpdate::SetModelFailed { key: self.key.clone(), model, message });
             }
@@ -1980,7 +1982,7 @@ impl SessionTask {
         }
     }
 
-    fn execute_command(&mut self, cmd: Command) {
+    pub(crate) fn execute_command(&mut self, cmd: Command) {
         // **A judgment prompt whose handoff ended before it arrived is
         // dropped.** The connect that ended the handoff had no queue entry to
         // settle - the command was still in this channel - so its id is
@@ -2384,8 +2386,22 @@ impl SessionTask {
                     Command::PromptUnder { uuid, .. } => Some(uuid.clone()),
                     _ => None,
                 };
-                let set_model = match &other {
-                    Command::SetModel { model, .. } => Some(model.clone()),
+                // **A `SetModel` moves the seat's gateway binding here,
+                // against the occupant this task runs under.** A queued
+                // `/new` or `/resume` already moved the registration and
+                // retired the predecessor's segment, so the rebind must use
+                // the task's own session id at execution time, not a
+                // route-time pool snapshot. With no session id the dispatch
+                // is refused below and no rebind runs.
+                let set_model_rebind = match (&other, sid.as_deref()) {
+                    (Command::SetModel { model, .. }, Some(session)) => {
+                        if let Some(workspace) = self.workspace.upgrade() {
+                            workspace.rebind_gateway_for_model(&self.key, session, model);
+                            Some((session.to_owned(), model.clone()))
+                        } else {
+                            None
+                        }
+                    }
                     _ => None,
                 };
                 if let Err(err) = execute_command_via_handle(
@@ -2395,13 +2411,14 @@ impl SessionTask {
                     fresh,
                     other,
                 ) {
-                    // A `SetModel` that never reached the CLI (no session id
-                    // stamped yet, or the dispatcher refused it) restores the
-                    // binding its rebind moved off.
-                    if let Some(model) = set_model.as_deref()
+                    // A `SetModel` that never reached the CLI restores the
+                    // binding its rebind moved off, on the same segment it
+                    // moved. With no session id no rebind ran, so there is
+                    // nothing to roll back.
+                    if let Some((session, model)) = set_model_rebind
                         && let Some(workspace) = self.workspace.upgrade()
                     {
-                        workspace.rollback_model_rebind(&self.key, model);
+                        workspace.rollback_model_rebind(&self.key, &session, &model);
                     }
                     // The old occupant stays when the dispatch fails, so the
                     // remembered root goes back to the one it had before the
