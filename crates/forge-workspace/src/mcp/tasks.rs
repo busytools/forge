@@ -395,8 +395,9 @@ impl Tool for Create {
                                     2-4 KB and stay under about 5,200 characters, because a \
                                     longer detail is silently tail-cut on the board: the returned \
                                     row still looks written while the stored row is cut; move long \
-                                    evidence to a file the row names, and `tasks__get` after a \
-                                    large write before believing it.",
+                                    material to a file the row names (a `links` path or the path in \
+                                    `detail`), and `tasks__get` after a large write before \
+                                    believing it.",
                 },
                 "status": {
                     "type": "string",
@@ -553,8 +554,9 @@ impl Tool for Update {
          length and last line). Keep a row a pointer: target about 2-4 KB and stay under about \
          5,200 characters, because a longer `detail` is silently tail-cut on the board: the \
          write's returned record still looks written and bumps the version while the stored \
-         row is cut. Move long evidence to a file the row names, and `tasks__get` after a \
-         large write before believing it. Pass `version` with the version \
+         row is cut. Move long material to a file the row names (a `links` path or the path \
+         in `detail`), and `tasks__get` after a large write before believing it. Pass \
+         `version` with the version \
          you read and a write that would land \
          on a row another writer has since changed is refused with the current version, so a \
          lost update is visible. `status` is the usual one (pending / in_progress / waiting / \
@@ -685,9 +687,9 @@ impl Tool for Update {
                                     about 2-4 KB and stay under about 5,200 characters, because \
                                     a longer detail is silently tail-cut on the board: the \
                                     write's returned record still looks written and bumps the \
-                                    version while the stored row is cut; move long evidence to a \
-                                    file the row names, and `tasks__get` after a large write \
-                                    before believing it.",
+                                    version while the stored row is cut; move long material to a \
+                                    file the row names (a `links` path or the path in `detail`), \
+                                    and `tasks__get` after a large write before believing it.",
                 },
                 "status": {
                     "type": "string",
@@ -4173,7 +4175,7 @@ mod tests {
             "check the returned record's detail against what you sent (its length and last line)",
             "target about 2-4 KB and stay under about 5,200 characters",
             "silently tail-cut on the board",
-            "Move long evidence to a file the row names",
+            "Move long material to a file the row names (a `links` path or the path in `detail`)",
             "`tasks__get` after a large write before believing it",
         ] {
             assert!(
@@ -4210,7 +4212,7 @@ mod tests {
                 "2-4 KB",
                 "under about 5,200 characters",
                 "tail-cut on the board",
-                "move long evidence to a file the row names",
+                "move long material to a file the row names (a `links` path or the path in `detail`)",
                 "`tasks__get` after a large write",
             ] {
                 assert!(
