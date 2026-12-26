@@ -818,15 +818,20 @@ extend the idle clock. `biometric_enrol {enrolment, device, purpose, blob}`
 registers one purpose's wrapped blob under the device id the client minted,
 creating the enrolment when the id is new and replacing that purpose's bytes
 when it is not; it refuses without the grant with `the vault must be
-unlocked on this connection first: unlock it with the master password or its
-enrolled gesture, then enrol this device`, and its reply answers `true` when
+unlocked on this connection first: unlock it with the master password or an
+enrolled device's gesture, then enrol this device`, and its reply answers
+`true` when
 the blob was stored (a store failure is a refusal rather than `false`). One
 successful enrol consumes the grant, so one unlock enrols one device.
 `biometric_revoke {enrolment, purpose}` drops one purpose's blob, or the
 device's whole enrolment when `purpose` is omitted; it refuses without the
 grant with `the vault must be unlocked on this connection first: lock and
-unlock it here with the master password or its enrolled gesture, then
-revoke`. A successful revoke clears the grant of every connection that
+unlock it here with the master password or an enrolled device's gesture,
+then revoke`. **The revoke refusal's lock-first wording is advice for the
+vault page**: a `vault_unlock` with the master password on an
+already-unlocked session also verifies the password and grants, so a client
+calling `vault_unlock` need not lock first. A successful revoke clears the
+grant of every connection that
 claimed, released or enrolled the revoked enrolment - the initiator included
 when it claimed or released it - while a connection that unlocked and
 revokes an unrelated device keeps its grant; revoking the last purpose drops

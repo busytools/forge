@@ -34,9 +34,13 @@ released or enrolled all clear it. An unlocked press from a connection that
 has not proved the unlock receives no material and opens the enrol form
 asking for the master password. A revoke without the grant is refused by the
 core with `the vault must be unlocked on this connection first: lock and
-unlock it here with the master password or its enrolled gesture, then
-revoke`; that refusal arrives on the wire as an error frame and is reported
-to the console (a fire-and-forget refusal names no row to attach to), while
+unlock it here with the master password or an enrolled device's gesture,
+then revoke`; the refusal's lock-first wording is advice for this page,
+since a `vault_unlock` with the master password on an already-unlocked
+session also verifies and grants, so a client calling `vault_unlock` need
+not lock first. That refusal arrives on the wire as an error frame and is
+reported to the console (a fire-and-forget refusal names no row to attach
+to), while
 the page's bad-tone refusal line under the clients card draws what the press
 handler itself sees - a dispatch that throws or rejects, such as `the socket
 is not open`.
