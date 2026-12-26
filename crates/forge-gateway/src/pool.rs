@@ -178,6 +178,13 @@ impl AccountPool {
             .is_some_and(|account| account_serves(&account.models, &account.model_aliases, model))
     }
 
+    /// `true` when the account is a retired entry - one a config reload
+    /// removed. A session already bound to it keeps resolving it; no new
+    /// selection or rebind may pick it.
+    pub fn is_retired(&self, key: &AccountKey) -> bool {
+        self.accounts.lock().by_key.get(key).is_some_and(|account| account.retired)
+    }
+
     /// The upstream slug the account maps `canonical` to, when the
     /// account declares a different upstream spelling. `None` forwards
     /// the canonical name unchanged.

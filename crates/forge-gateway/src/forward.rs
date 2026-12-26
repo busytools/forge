@@ -1045,7 +1045,10 @@ impl Gateway {
             .chain(pin.fallback_accounts.iter())
             .filter_map(|name| {
                 let key = AccountKey(name.clone());
-                if !rotation.is_cooling_down(&key, now) || !self.pool.declares(&key, model) {
+                if self.pool.is_retired(&key)
+                    || !rotation.is_cooling_down(&key, now)
+                    || !self.pool.declares(&key, model)
+                {
                     return None;
                 }
                 Some((key.clone(), rotation.cooldown_end(&key)?))
@@ -1142,14 +1145,14 @@ impl Gateway {
     /// The first account in `org`'s walk order (primary pin then
     /// fallbacks) that declares `model`, whatever its loading state;
     /// `None` when the org has no pin or none of its accounts declares
-    /// the model.
+    /// the model. A retired account is never walked, as in selection.
     fn first_declaring_account(&self, org: &str, model: &str) -> Option<AccountKey> {
         let pin = self.org_pins.lock().get(org).cloned()?;
         pin.accounts
             .iter()
             .chain(pin.fallback_accounts.iter())
             .map(|name| AccountKey(name.clone()))
-            .find(|key| self.pool.declares(key, model))
+            .find(|key| !self.pool.is_retired(key) && self.pool.declares(key, model))
     }
 
     /// Select the account for an unbound session and bind it, so the
@@ -4706,6 +4709,127 @@ mod tests {
             harness.gateway.bindings.binding_for("Busytools", "forge", "session-1"),
             Some(AccountKey("Bound".to_owned())),
             "the declared model leaves the binding where it was even with Ahead pinned first",
+        );
+    }
+
+    /// A retired account - one a reload removed - is not a rebind target
+    /// even when it is the first declaring account in the org's walk.
+    #[tokio::test]
+    async fn a_retired_declarer_is_skipped_by_the_rebind_walk() {
+        let harness = harness(Duration::ZERO).await;
+        let accounts = [
+            ("Bound", &["glm-5.3-flash"][..]),
+            ("Retired", &["claude-opus-5"][..]),
+            ("Active", &["claude-opus-5"][..]),
+        ];
+        replace_with_model_accounts(&harness, &accounts);
+        replace_with_model_accounts(&harness, &[accounts[0], accounts[2]]);
+        set_pin(&harness, &["Bound", "Retired", "Active"], &[]);
+        assert!(
+            harness.gateway.bindings.bind(
+                "Busytools",
+                "forge",
+                "session-1",
+                AccountKey("Bound".to_owned()),
+            ),
+            "the helper segment binds Bound",
+        );
+
+        let outcome = harness.gateway.rebind_session_for_model(
+            "Busytools",
+            "forge",
+            "session-1",
+            "claude-opus-5",
+        );
+        assert_eq!(
+            outcome,
+            ModelRebind::Rebound {
+                from: AccountKey("Bound".to_owned()),
+                to: AccountKey("Active".to_owned()),
+            },
+            "the first declaring account is skipped when it is retired",
+        );
+    }
+
+    /// A retired declarer is skipped by the cooling fallback too, even
+    /// when its cooldown ends before the active declarer's.
+    #[tokio::test]
+    async fn a_retired_cooling_declarer_is_skipped_by_the_rebind_walk() {
+        let harness = harness(Duration::ZERO).await;
+        let accounts = [
+            ("Bound", &["glm-5.3-flash"][..]),
+            ("Retired", &["claude-opus-5"][..]),
+            ("Active", &["claude-opus-5"][..]),
+        ];
+        replace_with_model_accounts(&harness, &accounts);
+        replace_with_model_accounts(&harness, &[accounts[0], accounts[2]]);
+        set_pin(&harness, &["Bound", "Retired", "Active"], &[]);
+        harness
+            .gateway
+            .report_probe_limit(&AccountKey("Retired".to_owned()), Some(seconds_from_now(300)));
+        harness
+            .gateway
+            .report_probe_limit(&AccountKey("Active".to_owned()), Some(seconds_from_now(600)));
+        assert!(
+            harness.gateway.bindings.bind(
+                "Busytools",
+                "forge",
+                "session-1",
+                AccountKey("Bound".to_owned()),
+            ),
+            "the helper segment binds Bound",
+        );
+
+        let outcome = harness.gateway.rebind_session_for_model(
+            "Busytools",
+            "forge",
+            "session-1",
+            "claude-opus-5",
+        );
+        assert_eq!(
+            outcome,
+            ModelRebind::Rebound {
+                from: AccountKey("Bound".to_owned()),
+                to: AccountKey("Active".to_owned()),
+            },
+            "the retired cooling declarer is skipped even though it thaws first",
+        );
+    }
+
+    /// When only a retired account declares the model, the switch has no
+    /// target and the binding stays where it was.
+    #[tokio::test]
+    async fn a_retired_only_declarer_yields_no_declarer() {
+        let harness = harness(Duration::ZERO).await;
+        let accounts = [("Bound", &["glm-5.3-flash"][..]), ("Retired", &["claude-opus-5"][..])];
+        replace_with_model_accounts(&harness, &accounts);
+        replace_with_model_accounts(&harness, &accounts[..1]);
+        set_pin(&harness, &["Bound", "Retired"], &[]);
+        assert!(
+            harness.gateway.bindings.bind(
+                "Busytools",
+                "forge",
+                "session-1",
+                AccountKey("Bound".to_owned()),
+            ),
+            "the helper segment binds Bound",
+        );
+
+        let outcome = harness.gateway.rebind_session_for_model(
+            "Busytools",
+            "forge",
+            "session-1",
+            "claude-opus-5",
+        );
+        assert_eq!(
+            outcome,
+            ModelRebind::NoDeclarer,
+            "a retired account is not a declarer for selection",
+        );
+        assert_eq!(
+            harness.gateway.bindings.binding_for("Busytools", "forge", "session-1"),
+            Some(AccountKey("Bound".to_owned())),
+            "the binding stays where it was",
         );
     }
 
