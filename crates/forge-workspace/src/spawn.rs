@@ -13360,20 +13360,19 @@ mod orchestrator_charter_tests {
              schedule line, and the GitHub rate-limit wake; found {} at: {sites}",
             creations.len(),
         );
+        let (before_rate_limit, rate_limit) = DEFAULT_ORCHESTRATOR_CHARTER
+            .split_once("The GitHub API limit is 5,000 requests an hour per user")
+            .expect("the GitHub rate-limit paragraph is present");
         assert!(
-            DEFAULT_ORCHESTRATOR_CHARTER
+            before_rate_limit
                 .contains("schedule a report-only `cron__create` one-shot (`run_once_at`)"),
             "the report-only one-shot is one of the three creations",
         );
         assert!(
-            DEFAULT_ORCHESTRATOR_CHARTER
+            before_rate_limit
                 .contains("create them with `cron__create`, act on each fire, and open a thread"),
             "the project's own schedules are another creation",
         );
-        let rate_limit = DEFAULT_ORCHESTRATOR_CHARTER
-            .split_once("The GitHub API limit is 5,000 requests an hour per user")
-            .map(|(_, after)| after)
-            .unwrap_or_default();
         assert!(
             rate_limit.contains("`cron__create` one-shot (`run_once_at`)"),
             "the GitHub rate-limit wake is the third report-only creation",
