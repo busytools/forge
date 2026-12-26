@@ -214,6 +214,27 @@ fn foreign_content_block_and_void_tags_keep_their_own_treatment() {
     assert_eq!(turndown("<p><input> x</p>").as_deref(), Some(" x"));
 }
 
+/// The reference's blank check looks up descendants through
+/// `getElementsByTagName` with uppercase tag lists: an HTML context node
+/// matches its HTML-namespace descendants only, and a foreign context node
+/// matches nothing. A foreign void or blank-exempt descendant therefore does
+/// not rescue a blank ancestor, and a foreign ancestor ignores HTML
+/// descendants inside an integration point.
+#[test]
+fn foreign_content_void_and_blank_exempt_descendants_do_not_rescue_a_blank_node() {
+    assert_eq!(turndown("<ul><li><svg><input></svg></li></ul>").as_deref(), Some(""));
+    assert_eq!(turndown("<ul><li><svg><audio></audio> </svg></li></ul>").as_deref(), Some(""));
+    assert_eq!(
+        turndown("<svg><foreignObject><br></br> </foreignObject></svg>tail").as_deref(),
+        Some("tail")
+    );
+    assert_eq!(turndown("<svg><foreignObject><hr></foreignObject></svg>").as_deref(), Some(""));
+    assert_eq!(turndown("<math><mtext><hr></mtext></math>").as_deref(), Some(""));
+    // HTML-namespace descendants still keep their ancestors non-blank.
+    assert_eq!(turndown("<ul><li><br></li></ul>").as_deref(), Some("*"));
+    assert_eq!(turndown("<ul><li><hr></li></ul>").as_deref(), Some("*   * * *"));
+}
+
 /// A frameset-first page makes the HTML parser replace the body and detach
 /// the `turndown-root` wrapper, so the root lookup finds nothing and the
 /// conversion reports no result; content before a frameset leaves the

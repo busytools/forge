@@ -290,10 +290,14 @@ fn collect_text(node: &Handle, out: &mut String) {
     }
 }
 
+/// The reference's `getElementsByTagName` lookup over the uppercase tag
+/// lists: an HTML context node matches its HTML-namespace descendants only,
+/// and a foreign context node matches nothing. Callers pass only an HTML
+/// node, so each candidate descendant must be an HTML element.
 fn has_descendant_in(node: &Handle, tags: &[&str]) -> bool {
     let mut stack: Vec<Handle> = node.children.borrow().iter().rev().cloned().collect();
     while let Some(current) = stack.pop() {
-        if tag(&current).is_some_and(|name| tags.contains(&name.as_str())) {
+        if is_html_tag(&current, tags) {
             return true;
         }
         let children = current.children.borrow();
@@ -332,8 +336,10 @@ fn is_blank(node: &Handle) -> bool {
     !is_void(node)
         && !is_html_tag(node, BLANK_EXEMPT)
         && js_trim(&text_content(node)).is_empty()
-        && !has_descendant_in(node, VOID_TAGS)
-        && !has_descendant_in(node, BLANK_EXEMPT)
+        // A foreign context node's `getElementsByTagName` matches nothing.
+        && (!is_html_element(node)
+            || (!has_descendant_in(node, VOID_TAGS)
+                && !has_descendant_in(node, BLANK_EXEMPT)))
 }
 
 /// A text node's leading and trailing whitespace split like `Kf`.
