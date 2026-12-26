@@ -1769,6 +1769,7 @@ describe('one turn folded into the units a view draws', () => {
       'the morning sweep',
     );
     expect(rows[1]?.body, 'no leading blank line').toBe('the morning sweep');
+    expect(rows[1]?.elevated, 'a cron fire is not elevated').toBe(false);
   });
 
   it('draws the voice note as a delivery, not as the reader turn', () => {
