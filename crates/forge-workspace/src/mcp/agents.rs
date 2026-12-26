@@ -1121,8 +1121,8 @@ impl Tool for Despawn {
          commits that exist nowhere else is left alone and named in a \
          branch_cleanup_warning. \
          A later fresh spawn of that label recreates the worktree and resets \
-         `worktree-<label>` to that base, so the spawn \
-         description's kept-branch check applies: spawn without a `kick`, \
+         `worktree-<label>` to that base, so the kept-branch reset and check \
+         in `agents__spawn` apply: spawn without a `kick`, \
          check `git -C <worktree> log --oneline -1` against the old tip - the \
          tip this warning named when it verified the count, else read it from \
          `git reflog show worktree-<label>`, restore the branch with `git -C <worktree> reset \
@@ -2434,7 +2434,7 @@ mod tests {
         for clause in [
             "A later fresh spawn of that label recreates the worktree and resets \
              `worktree-<label>` to that base",
-            "the spawn description's kept-branch check applies",
+            "the kept-branch reset and check in `agents__spawn` apply",
             "spawn without a `kick`",
             "check `git -C <worktree> log --oneline -1` against the old tip - the tip this \
              warning named when it verified the count, else read it from `git reflog show \
