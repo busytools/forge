@@ -292,7 +292,8 @@ vault biometric enrolment and revoke commands are back - the app-level
 enrolment list) and `vault` (the shared session's lock state and idle bound)
 again; the enrolment doors are gated by the connection-scoped person-present
 unlock grant [the vault enrolment section](#vault-enrolment) describes, and
-their wire JSON is unchanged; the two updates `biometric_enrolments_changed` and
+their wire JSON is unchanged from protocol 45, the last baseline that
+carried them; the two updates `biometric_enrolments_changed` and
 `vault_lock_changed` move those home fields again, so a home subscriber is
 sent the patch when either moves. A v64 server refuses the four commands and
 the `dispatch` and `watch_dispatch` messages as unknown, and a v64 client
@@ -1720,9 +1721,9 @@ it acts.
 
 **`reply_to` is required on exactly thirteen of them**: a thread spawn, a
 despawn, the three review writes, the five biometric and vault commands - a
-`biometric_release`, a `biometric_enrol`, a rotation's update-only
-`biometric_rewrite`, `vault_enrolment_material` and `vault_unlock` - and the
-three file uploads. Their outcome rides the reply and no update carries it,
+`biometric_release`, a `biometric_enrol`, a refresh token rotation's
+update-only `biometric_rewrite`, `vault_enrolment_material` and
+`vault_unlock` - and the three file uploads. Their outcome rides the reply and no update carries it,
 so a client that omitted `reply_to` would not be declining a reply - it
 would be declining to learn whether the work happened. **The vault enrolment
 commands are scoped to one connection's person-present unlock grant**
