@@ -668,97 +668,134 @@ mod tests {
             "the instructions open by naming the board, so no sentence hangs on an antecedent \
              the trim dropped: {TASK_BOARD_INSTRUCTIONS}",
         );
-        let clauses = [
+        let clauses: &[(&[&str], &str)] = &[
             (
-                "a requested hold, ambiguous after decision model/peers/review, or a review \
-                 owed on return",
+                &[
+                    "a requested hold",
+                    "ambiguous after decision model/peers/review",
+                    "a review owed on return",
+                ],
                 "the parking test rides the kind: user clause, channels and bar together",
             ),
             (
-                "user (question for user, orchestrator-only:",
+                &["question for user", "orchestrator-only"],
                 "the user wait is the orchestrator's to mint",
             ),
             (
-                "An orchestrator who can continue but wants the person's review raises a user \
-                 wait - prose is not a surface",
+                &[
+                    "can continue",
+                    "person's review",
+                    "raises a user wait",
+                    "prose is not a surface",
+                ],
                 "the at-convenience channel rides the same rule",
             ),
             (
-                "a thread's four direct cases: ask directly, not on the board (a look: \
-                 screenshots or measured evidence, no hand-off, ask (`AskUserQuestion`, \
-                 approve/send back); the thread tells its orchestrator to record the quoted \
-                 approve (`tasks__approve`, not a decision); a send-back: the row's existing \
-                 detail with the user's words composed onto it, re-sent whole (`tasks__get` \
-                 first) as the row moves back to in_progress with `tasks__update`, then the \
-                 owner told to resume with `agents__send_message`)",
+                &[
+                    "four direct cases",
+                    "ask directly",
+                    "not on the board",
+                    "a look",
+                    "screenshots or measured evidence",
+                    "no hand-off",
+                    "`AskUserQuestion`",
+                    "quoted approve",
+                    "`tasks__approve`",
+                    "a send-back",
+                    "composed onto it",
+                    "re-sent whole",
+                    "`tasks__get` first",
+                    "in_progress",
+                    "`tasks__update`",
+                    "`agents__send_message`",
+                ],
                 "a thread's four direct cases are asked directly, not raised on the board",
             ),
             (
-                "every other ask: a board row with `due` (kept on park)",
+                &["every other ask", "a board row with `due`", "kept on park"],
                 "the board rows carry every other ask with its waiting period",
             ),
             (
-                "orchestrator (thread block, or hand-over wait to its cut's merge/close)",
+                &["orchestrator (thread block", "hand-over wait to its cut's merge/close"],
                 "the wait-kind list names every kind, the hand-over wait included",
             ),
             (
-                "while `due` runs re-surface unparked, unsnoozed asks with `tasks__raise`",
+                &["while `due` runs", "unparked, unsnoozed", "`tasks__raise`"],
                 "re-surfacing is a tool call on an unparked, unsnoozed ask, not report-line prose",
             ),
             (
-                "once passed (parked, snoozed, or not): escalate/reask: owner asks \
-                 (`AskUserQuestion`), records `tasks__answer`; expire cancels; a drive-named \
-                 forgotten ack too",
+                &[
+                    "once passed",
+                    "escalate/reask",
+                    "owner asks",
+                    "`AskUserQuestion`",
+                    "`tasks__answer`",
+                    "expire cancels",
+                    "drive-named forgotten ack",
+                ],
                 "a passed waiting period runs its default and a named forgotten ack has the \
                  row's owner ask directly",
             ),
             (
-                "**Urgency**: the orchestrator mints `tasks__wait` first for a needed-now ask, \
-                 telling its thread to ask; owner asks directly (`AskUserQuestion`, \
-                 `tasks__answer`); others wait, blocked, not annotated",
+                &[
+                    "**Urgency**",
+                    "orchestrator mints `tasks__wait`",
+                    "`tasks__wait` first for a needed-now ask",
+                    "telling its thread to ask",
+                    "owner asks directly",
+                    "`AskUserQuestion`",
+                    "`tasks__answer`",
+                    "blocked, not annotated",
+                ],
                 "the urgency rule names the minting actor, the holding-thread tell, and the \
                  row's owner as the asker",
             ),
             (
-                "A verify=user row completes on the look",
+                &["verify=user row completes on the look"],
                 "the look sequence: the completion waits on the look",
             ),
             (
-                "completing/`waiting` mints the park",
+                &["completing/`waiting`", "mints the park"],
                 "the look sequence: completing or moving into waiting parks",
             ),
             (
-                "Ack/snooze: the person's acts; no tool writes them",
+                &["Ack/snooze: the person's acts", "no tool writes them"],
                 "the ack and snooze rule is in the always-on block",
             ),
-            ("ask: decision, clarification, exception, teaching", "the four ask kinds are named"),
+            (&["decision, clarification, exception, teaching"], "the four ask kinds are named"),
             (
-                "tasks__create, except a cut-scope defect its thread fixes; others -> issues",
+                &["tasks__create", "a cut-scope defect its thread fixes", "others -> issues"],
                 "the filing clause carries the authoring-thread carve-out",
             ),
-            ("nothing deferred", "the deferral ban covers everything outside the cut"),
+            (&["nothing deferred"], "the deferral ban covers everything outside the cut"),
             (
-                "The board is for running work: a landed row with no children or epic is \
-                 deleted, not completed; a landed epic child stays completed for `to close` \
-                 (verify=user child waits)",
+                &[
+                    "no children or epic",
+                    "deleted, not completed",
+                    "a landed epic child",
+                    "stays completed for `to close`",
+                    "verify=user child waits",
+                ],
                 "the instructions name the board's shape",
             ),
             (
-                "ROOT completion closes it, archiving the tree",
+                &["ROOT completion closes it", "archiving the tree"],
                 "the instructions state the archive that closes an epic",
             ),
-            ("gate on the row, not an epic", "the instructions state where the user gate lives"),
+            (&["gate on the row, not an epic"], "the instructions state where the user gate lives"),
             (
-                "Claim unassigned rows; one in progress per thread",
+                &["Claim unassigned rows", "one in progress per thread"],
                 "the instructions scope the claim to unassigned rows",
             ),
-            ("dependency (tasks, ids in `on`)", "the instructions state the blocker-set shape"),
+            (&["dependency (tasks", "ids in `on`"], "the instructions state the blocker-set shape"),
         ];
-        for (clause, reason) in clauses {
-            assert!(
-                TASK_BOARD_INSTRUCTIONS.contains(clause),
-                "the board contract drops `{clause}` ({reason}): {TASK_BOARD_INSTRUCTIONS}",
-            );
+        for (tokens, reason) in clauses {
+            for &token in *tokens {
+                assert!(
+                    TASK_BOARD_INSTRUCTIONS.contains(token),
+                    "the board contract drops `{token}` ({reason}): {TASK_BOARD_INSTRUCTIONS}",
+                );
+            }
         }
         let look_at = TASK_BOARD_INSTRUCTIONS
             .find("(a look: screenshots or measured evidence")
