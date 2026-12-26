@@ -1335,6 +1335,29 @@ describe('the dispatch row, mounted', () => {
     }
   });
 
+  it('announces the failed transcript row as an alert with the server sentence', () => {
+    const m = mounted();
+    try {
+      m.open();
+      m.stub.send({
+        kind: 'error',
+        what: 'dispatch',
+        why: 'forge cannot place this seat',
+        seat: ORCHESTRATOR,
+      });
+      const alert = m.row().querySelector('.body [role="alert"]');
+      expect(alert, 'the failed state is announced as an alert').not.toBeNull();
+      expect(alert?.textContent ?? '', 'with the failure line').toContain(
+        'Could not load the agent transcript',
+      );
+      expect(alert?.textContent ?? '', 'and the server sentence').toContain(
+        'forge cannot place this seat',
+      );
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
   it('fails a loading row with the server sentence on a client_message refusal', () => {
     const m = mounted();
     try {
