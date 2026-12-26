@@ -240,6 +240,26 @@ fn monitor_validation_reports_wrong_types_spread_inputs_and_empty_protocol_token
         ])
     );
 
+    // Two type lines take the plural form, in schema order; the
+    // object-level exactly-one refine stays silenced by the type lines.
+    let two_type_issues = json!({
+        "description": 123,
+        "timeout_ms": "abc",
+        "command": "true"
+    });
+    let invalid = validate_input(&two_type_issues).expect("the two type issues");
+    assert_eq!(
+        invalid.content,
+        "<tool_use_error>InputValidationError: Monitor failed due to the following issues:\nThe parameter `description` type is expected as `string` but provided as `unknown`\nThe parameter `timeout_ms` type is expected as `number` but provided as `unknown`</tool_use_error>"
+    );
+    assert_eq!(
+        Value::Array(validation_issues(&two_type_issues)),
+        json!([
+            {"expected": "string", "code": "invalid_type", "path": ["description"], "message": "Invalid input"},
+            {"expected": "number", "code": "invalid_type", "path": ["timeout_ms"], "message": "Invalid input"}
+        ])
+    );
+
     for input in [json!("ab"), json!([]), json!(5)] {
         let invalid = validate_input(&input).expect("the spread description issue");
         assert_eq!(
