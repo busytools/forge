@@ -560,6 +560,49 @@ mod tests {
         address
     }
 
+    /// A server that answers requests in order and can hold one response
+    /// until the test lets it go.
+    struct HeldServer {
+        address: std::net::SocketAddr,
+        seen: tokio::sync::oneshot::Receiver<()>,
+        release: tokio::sync::oneshot::Sender<()>,
+    }
+
+    /// Serve `answers` in order across successive connections, holding the
+    /// response at `hold_index` until `release` is sent and signalling `seen`
+    /// when that request arrives.
+    async fn serve_held(answers: Vec<(u16, String)>, hold_index: usize) -> HeldServer {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let mut seen = Some(seen_tx);
+            let mut release = Some(release_rx);
+            for (index, (status, body)) in answers.into_iter().enumerate() {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let mut buffer = [0u8; 8192];
+                let _ = socket.read(&mut buffer).await;
+                if index == hold_index {
+                    if let Some(signal) = seen.take() {
+                        let _ = signal.send(());
+                    }
+                    if let Some(held) = release.take() {
+                        let _ = held.await;
+                    }
+                }
+                let reason = if status == 200 { "OK" } else { "Bad Request" };
+                let response = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        HeldServer { address, seen: seen_rx, release: release_tx }
+    }
+
     /// Serve the direct unlock's HTTP flow in order: the prelogin answer, the
     /// token and the sync.
     async fn serve_unlock(token: String) -> std::net::SocketAddr {
@@ -2095,6 +2138,105 @@ email = \"vault@example.com\"
         assert!(
             !workspace.test_vault_enrolment_granted(8),
             "the queued refused unlock granted nothing",
+        );
+    }
+
+    /// **A linked revoke fences an unlock proof in flight.** Connection 7 is
+    /// linked to enrolment E and its password proof is parked on the held
+    /// login answer when connection 9 revokes E; when the proof completes it
+    /// inserts no grant, while the unrelated connection 10 keeps its own.
+    #[tokio::test]
+    async fn a_linked_revoke_fences_an_in_flight_unlock_proof() {
+        use forge_tools::vault::VaultConfig;
+        use forge_tools::vault::crypto::{Unlocked, derive_master_key, make_symmetric_key};
+        use forge_tools::vault::models::Prelogin;
+        use forge_tools::vault::session::{test_install_unlocked, test_session};
+
+        let pre =
+            Prelogin { kdf: 0, kdf_iterations: 100_000, kdf_memory: None, kdf_parallelism: None };
+        let master_key =
+            derive_master_key("open sesame", "vault@example.com", &pre).expect("the master key");
+        let (_user_key, wrapped) = master_key.make_user_key().expect("the user key");
+        let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();
+        let token = serde_json::json!({
+            "access_token": "access",
+            "refresh_token": "fresh",
+            "Key": wrapped.to_string(),
+        })
+        .to_string();
+        // The already-unlocked session's password verification runs prelogin
+        // then login; hold the login answer until the revoke has landed.
+        let server = serve_held(vec![(200, prelogin), (200, token)], 1).await;
+        let (workspace, _dir) = workspace();
+        let config = VaultConfig {
+            url: format!("http://{}", server.address),
+            email: "vault@example.com".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(test_session(&config, None, "test").expect("a session"));
+        test_install_unlocked(
+            &session,
+            Unlocked {
+                user_key: make_symmetric_key(),
+                private_key: None,
+                org_keys: std::collections::HashMap::new(),
+                failed_orgs: Vec::new(),
+                user_key_fingerprint: String::new(),
+            },
+        );
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let enrolment = Uuid::new_v4();
+        workspace.enrol_biometric(enrolment, "phone", "vault", &blob(b"wrapped")).expect("enrol");
+        workspace.register_vault_connection(7);
+        workspace.register_vault_connection(9);
+        workspace.register_vault_connection(10);
+        workspace.test_grant_vault_enrolment(7);
+        workspace.test_grant_vault_enrolment(9);
+        workspace.test_grant_vault_enrolment(10);
+        workspace.link_vault_enrolment(Some(7), enrolment);
+
+        let (proof_tx, proof_rx) = tokio::sync::oneshot::channel();
+        workspace.start_vault_unlock(
+            Some("open sesame".to_owned()),
+            None,
+            None,
+            Some(proof_tx),
+            Some(7),
+        );
+        server.seen.await.expect("the proof reaches its held request");
+
+        workspace
+            .dispatch(crate::protocol::Command::BiometricRevoke {
+                enrolment,
+                purpose: Some("vault".to_owned()),
+                initiator: Some(9),
+            })
+            .expect("the granted revoke lands");
+        assert!(
+            workspace.vault_enrolment_granted(Some(10)),
+            "the unrelated connection's grant survives the linked revoke",
+        );
+
+        server.release.send(()).expect("release the held login answer");
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), proof_rx)
+            .await
+            .expect("answered in time")
+            .expect("answered");
+        assert!(
+            matches!(outcome, forge_primitives::vault::VaultUnlockOutcome::Unlocked),
+            "the proof itself still opens the session: {outcome:?}",
+        );
+        assert!(
+            !workspace.test_vault_enrolment_granted(7),
+            "the linked connection holds no grant after the fenced proof completes",
+        );
+        assert!(
+            !workspace.vault_enrolment_granted(Some(7)),
+            "and its grant does not answer under the live session",
+        );
+        assert!(
+            workspace.vault_enrolment_granted(Some(10)),
+            "the unrelated connection still holds its grant",
         );
     }
 

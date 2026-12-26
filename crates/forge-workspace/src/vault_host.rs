@@ -122,6 +122,23 @@ fn clear_all_grants_locked(state: &mut VaultEnrolState) {
     state.grants.clear();
 }
 
+/// Drop the grants of connections linked to `id` and bump the clear fence so
+/// a proof already in flight across the clear cannot insert one afterwards.
+/// The workspace epoch is left alone: unrelated connections' grants stay
+/// valid.
+fn clear_linked_grants_locked(state: &mut VaultEnrolState, id: uuid::Uuid) -> Vec<u64> {
+    state.clear_seq = state.clear_seq.wrapping_add(1);
+    let mut cleared = Vec::new();
+    let VaultEnrolState { grants, links, .. } = state;
+    links.retain(|connection, linked| {
+        if linked.remove(&id) && grants.remove(connection).is_some() {
+            cleared.push(*connection);
+        }
+        !linked.is_empty()
+    });
+    cleared
+}
+
 /// The debug record a locked-session observation leaves once the lock is
 /// dropped.
 fn log_locked_observe_clear() {
@@ -636,18 +653,15 @@ impl Workspace {
     }
 
     /// Drop the grant of every connection whose links contain `id`: a
-    /// revoked device's open connection cannot re-enrol or revoke again.
+    /// revoked device's open connection cannot re-enrol or revoke again. The
+    /// clear fence moves under the same lock so a proof already in flight for
+    /// a linked connection cannot insert a grant afterwards; the workspace
+    /// epoch is untouched, so unrelated connections keep theirs.
     pub(crate) fn clear_vault_grants_for_enrolment(&self, id: uuid::Uuid) {
-        let mut state = self.vault_enrol.lock();
-        let mut cleared = Vec::new();
-        let VaultEnrolState { grants, links, .. } = &mut *state;
-        links.retain(|connection, linked| {
-            if linked.remove(&id) && grants.remove(connection).is_some() {
-                cleared.push(*connection);
-            }
-            !linked.is_empty()
-        });
-        drop(state);
+        let cleared = {
+            let mut state = self.vault_enrol.lock();
+            clear_linked_grants_locked(&mut state, id)
+        };
         for connection in cleared {
             tracing::debug!(
                 event_name = "vault_enrol_grant_cleared",
