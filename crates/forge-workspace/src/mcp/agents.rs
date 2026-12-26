@@ -478,7 +478,7 @@ impl Tool for SendMessage {
          can arrive silently truncated mid-sentence while the send still \
          reports `sent`. For a long payload, write the full text to a \
          uniquely named file on a path the recipient can read that outlives \
-         your worktree - for example `/tmp/<task>-<name>-<short-session-id>.md` \
+         your worktree - for example `/tmp/<task>-<name>-<timestamp>.md` \
          - and send its path with the key items inline, asking the recipient \
          to confirm what arrived. \
          \
@@ -512,7 +512,7 @@ impl Tool for SendMessage {
                 },
                 "message": {
                     "type": "string",
-                    "description": "The message body. Rendered as a new user turn in the target's chat, so write it as you would address the target directly. Keep it short: a long message can arrive silently truncated while the send reports `sent` - write the full text to a uniquely named file on a path the recipient can read that outlives your worktree (for example `/tmp/<task>-<name>-<short-session-id>.md`) and send the path with the key items inline, asking the recipient to confirm what arrived.",
+                    "description": "The message body. Rendered as a new user turn in the target's chat, so write it as you would address the target directly. Keep it short: a long message can arrive silently truncated while the send reports `sent` - write the full text to a uniquely named file on a path the recipient can read that outlives your worktree (for example `/tmp/<task>-<name>-<timestamp>.md`) and send the path with the key items inline, asking the recipient to confirm what arrived.",
                 },
             },
             "required": ["org", "project", "message"],
@@ -2239,7 +2239,7 @@ mod tests {
             "Keep a message short: a long message - a findings list or a spec - can arrive \
              silently truncated mid-sentence while the send still reports `sent`",
             "write the full text to a uniquely named file on a path the recipient can read that \
-             outlives your worktree - for example `/tmp/<task>-<name>-<short-session-id>.md` - and \
+             outlives your worktree - for example `/tmp/<task>-<name>-<timestamp>.md` - and \
              send its path with the key items inline, asking the recipient to confirm what \
              arrived",
         ] {
