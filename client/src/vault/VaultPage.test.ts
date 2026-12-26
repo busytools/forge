@@ -729,13 +729,14 @@ describe('the page clock', () => {
 
       const controlHost = document.createElement('div');
       document.body.append(controlHost);
+      const controlConnection = {
+        dispatch: () => Promise.resolve(null),
+        claimVaultEnrolment: () => {},
+      } as unknown as Connection;
       const control = mount(VaultPage, {
         target: controlHost,
         props: {
-          connection: {
-            dispatch: () => Promise.resolve(null),
-            claimVaultEnrolment: () => {},
-          },
+          connection: controlConnection,
           wire: wireWith(LOCKED, [row]),
           mark: null,
         },
