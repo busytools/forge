@@ -1708,10 +1708,15 @@ mod tests {
             respond: None,
             initiator: Some(7),
         });
-        assert!(
-            matches!(refused, Err(crate::protocol::DispatchError::BiometricRefused { .. })),
-            "a store refusal is a dispatch error: {refused:?}",
-        );
+        match refused {
+            Err(crate::protocol::DispatchError::BiometricRefused { reason }) => {
+                assert_eq!(
+                    reason, "the machine-local store is not open",
+                    "the refusal is the store's, not the gate's: {reason}",
+                );
+            }
+            other => panic!("a store refusal is a dispatch error: {other:?}"),
+        }
         assert!(
             workspace.test_vault_enrolment_granted(7),
             "the failed write restored the unspent grant",
