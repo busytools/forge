@@ -883,10 +883,18 @@ pub struct Gateway {
     pool: Arc<crate::AccountPool>,
     client: reqwest::Client,
     /// Pending `/model` rebinds, keyed by the session's binding triple:
-    /// the account each switch moved off, cleared by a later switch the
-    /// binding already serves or replaced by the next rebind.
+    /// each segment's switch history, oldest first. A switch the binding
+    /// already serves drops records for other models and keeps same-model
+    /// records, so a duplicate submit never drops the rollback a failure
+    /// still owes; a failed tail restores its previous account, and a
+    /// failed entry with a newer switch in flight hands its previous
+    /// account to that newer entry.
     pending_model_rebinds:
-        parking_lot::Mutex<HashMap<(String, String, String), PendingModelRebind>>,
+        parking_lot::Mutex<HashMap<(String, String, String), Vec<PendingModelRebind>>>,
+    /// Serializes `/model` rebind, rollback and pending cleanup on the
+    /// gateway. Lock order: this, then `rotation`, then `bindings`, with
+    /// `pending_model_rebinds` taken inside it.
+    model_switch_lock: parking_lot::Mutex<()>,
     /// Each org's walk order, from the config the caller loaded. Read
     /// when a session has no binding and selection must run.
     org_pins: parking_lot::Mutex<HashMap<String, crate::selection::OrgPin>>,
@@ -944,6 +952,7 @@ impl Gateway {
             pool,
             client,
             pending_model_rebinds: parking_lot::Mutex::new(HashMap::new()),
+            model_switch_lock: parking_lot::Mutex::new(()),
             org_pins: parking_lot::Mutex::new(HashMap::new()),
             provider_routing: parking_lot::Mutex::new(HashMap::new()),
             rotation: parking_lot::Mutex::new(RotationState::new()),
@@ -1138,17 +1147,22 @@ impl Gateway {
         session: &str,
         model: &str,
     ) -> ModelRebind {
+        let _switch = self.model_switch_lock.lock();
         let Some(bound) = self.bindings.binding_for(org, project, session) else {
             return ModelRebind::NoBinding;
         };
+        let key = (org.to_owned(), project.to_owned(), session.to_owned());
         if self.pool.declares(&bound, model) {
-            // A switch the binding already serves supersedes any earlier
-            // pending rollback.
-            self.pending_model_rebinds.lock().remove(&(
-                org.to_owned(),
-                project.to_owned(),
-                session.to_owned(),
-            ));
+            // A switch the binding already serves supersedes pending
+            // records for other models, but a same-model duplicate submit
+            // must keep the rollback an earlier rebind still owes.
+            let mut pending = self.pending_model_rebinds.lock();
+            if let Some(stack) = pending.get_mut(&key) {
+                stack.retain(|record| record.model == model);
+                if stack.is_empty() {
+                    pending.remove(&key);
+                }
+            }
             return ModelRebind::Kept;
         }
         let target = self
@@ -1167,18 +1181,20 @@ impl Gateway {
             previous: bound.clone(),
             rebound_to: target.clone(),
         };
-        self.pending_model_rebinds
-            .lock()
-            .insert((org.to_owned(), project.to_owned(), session.to_owned()), pending);
+        self.pending_model_rebinds.lock().entry(key).or_default().push(pending);
         ModelRebind::Rebound { from: bound, to: target }
     }
 
-    /// Roll back a pending `/model` rebind when the CLI refuses `model`:
-    /// when the pending record matches the session triple and model and
-    /// the live binding still points at the account the switch moved to,
-    /// bind the previous account again and drop the pending record.
-    /// Returns the accounts moved between - the rebound account left and
-    /// the previous account restored - when a rollback happened.
+    /// Roll back a pending `/model` rebind when the CLI refuses `model`.
+    ///
+    /// The segment's stack holds its switches oldest first. The newest
+    /// record naming `model` is the failed switch: when a newer switch is
+    /// still in flight its `previous` account is handed to that newer
+    /// record and the binding keeps serving it; otherwise the failed
+    /// record's `previous` account is bound again only while the live
+    /// binding still names the account it moved to. Returns the accounts
+    /// moved between - the rebound account left and the previous account
+    /// restored - when a rollback happened.
     pub fn rollback_model_rebind(
         &self,
         org: &str,
@@ -1186,25 +1202,36 @@ impl Gateway {
         session: &str,
         model: &str,
     ) -> Option<(AccountKey, AccountKey)> {
+        let _switch = self.model_switch_lock.lock();
         let key = (org.to_owned(), project.to_owned(), session.to_owned());
-        let pending = {
+        let failed = {
             let mut pending = self.pending_model_rebinds.lock();
-            if pending.get(&key).is_none_or(|record| record.model != model) {
+            let stack = pending.get_mut(&key)?;
+            let index = stack.iter().rposition(|record| record.model == model)?;
+            let failed = stack.remove(index);
+            if index < stack.len() {
+                // A newer switch is still in flight: it must keep serving
+                // the binding, and its rollback now restores the account
+                // this failed switch moved off.
+                stack[index].previous = failed.previous.clone();
                 return None;
             }
-            pending.remove(&key)
-        }?;
+            if stack.is_empty() {
+                pending.remove(&key);
+            }
+            failed
+        };
         let still_bound = self
             .bindings
             .binding_for(org, project, session)
-            .is_some_and(|bound| bound == pending.rebound_to);
+            .is_some_and(|bound| bound == failed.rebound_to);
         if !still_bound {
             return None;
         }
-        if !self.bindings.bind(org, project, session, pending.previous.clone()) {
+        if !self.bindings.bind(org, project, session, failed.previous.clone()) {
             return None;
         }
-        Some((pending.rebound_to, pending.previous))
+        Some((failed.rebound_to, failed.previous))
     }
 
     /// The first account in `org`'s walk order (primary pin then
@@ -5065,6 +5092,220 @@ mod tests {
             response.status(),
             StatusCode::OK,
             "the forward naming the old model passes the bound-model gate on Bound",
+        );
+    }
+
+    /// Bind `session-1` on A with A declaring m1, B declaring m2 and C
+    /// declaring m3, all ready and pinned A then B then C.
+    async fn chained_model_harness() -> Harness {
+        let harness = harness(Duration::ZERO).await;
+        replace_with_model_accounts(&harness, &[("A", &["m1"]), ("B", &["m2"]), ("C", &["m3"])]);
+        mark_ready(&harness, &["A", "B", "C"]);
+        set_pin(&harness, &["A", "B", "C"], &[]);
+        assert!(
+            harness.gateway.bindings.bind(
+                "Busytools",
+                "forge",
+                "session-1",
+                AccountKey("A".to_owned()),
+            ),
+            "the fixture binds A",
+        );
+        harness
+    }
+
+    /// A same-model duplicate `/model` switch the binding already serves
+    /// (`Kept`) keeps the pending rollback record, so a later failure
+    /// still restores the account the first switch moved off.
+    #[tokio::test]
+    async fn a_same_model_kept_switch_keeps_the_pending_rollback() {
+        let harness = harness(Duration::ZERO).await;
+        replace_with_model_accounts(&harness, &[("A", &["m1"]), ("B", &["m2"])]);
+        mark_ready(&harness, &["A", "B"]);
+        set_pin(&harness, &["A", "B"], &[]);
+        assert!(
+            harness.gateway.bindings.bind(
+                "Busytools",
+                "forge",
+                "session-1",
+                AccountKey("A".to_owned()),
+            ),
+            "the fixture binds A",
+        );
+        assert_eq!(
+            harness.gateway.rebind_session_for_model("Busytools", "forge", "session-1", "m2"),
+            ModelRebind::Rebound {
+                from: AccountKey("A".to_owned()),
+                to: AccountKey("B".to_owned()),
+            },
+            "the first switch moves A to B",
+        );
+        assert_eq!(
+            harness.gateway.rebind_session_for_model("Busytools", "forge", "session-1", "m2"),
+            ModelRebind::Kept,
+            "B declares m2, so the duplicate submit is Kept",
+        );
+        assert_eq!(
+            harness.gateway.rollback_model_rebind("Busytools", "forge", "session-1", "m2"),
+            Some((AccountKey("B".to_owned()), AccountKey("A".to_owned()))),
+            "the kept duplicate did not drop the pending rollback",
+        );
+        assert_eq!(
+            harness.gateway.bindings.binding_for("Busytools", "forge", "session-1"),
+            Some(AccountKey("A".to_owned())),
+            "the failure restores A",
+        );
+    }
+
+    /// A different-model switch the binding already serves supersedes an
+    /// earlier pending record, so a late failure for the earlier model
+    /// does not roll the binding back.
+    #[tokio::test]
+    async fn a_different_model_kept_switch_drops_an_earlier_pending_rollback() {
+        let harness = harness(Duration::ZERO).await;
+        replace_with_model_accounts(&harness, &[("A", &["m1"]), ("B", &["m2", "m3"])]);
+        mark_ready(&harness, &["A", "B"]);
+        set_pin(&harness, &["A", "B"], &[]);
+        assert!(
+            harness.gateway.bindings.bind(
+                "Busytools",
+                "forge",
+                "session-1",
+                AccountKey("A".to_owned()),
+            ),
+            "the fixture binds A",
+        );
+        assert_eq!(
+            harness.gateway.rebind_session_for_model("Busytools", "forge", "session-1", "m2"),
+            ModelRebind::Rebound {
+                from: AccountKey("A".to_owned()),
+                to: AccountKey("B".to_owned()),
+            },
+            "the first switch moves A to B",
+        );
+        assert_eq!(
+            harness.gateway.rebind_session_for_model("Busytools", "forge", "session-1", "m3"),
+            ModelRebind::Kept,
+            "B declares m3, so the switch is Kept and supersedes m2's record",
+        );
+        assert_eq!(
+            harness.gateway.rollback_model_rebind("Busytools", "forge", "session-1", "m2"),
+            None,
+            "the superseded pending record no longer rolls anything back",
+        );
+        assert_eq!(
+            harness.gateway.bindings.binding_for("Busytools", "forge", "session-1"),
+            Some(AccountKey("B".to_owned())),
+            "the superseded switch leaves B bound",
+        );
+    }
+
+    /// Chained switches A->B (m2), B->C (m3) that fail newest first
+    /// restore the first account.
+    #[tokio::test]
+    async fn chained_model_switches_fail_newest_first_and_restore_the_first_account() {
+        let harness = chained_model_harness().await;
+        assert_eq!(
+            harness.gateway.rebind_session_for_model("Busytools", "forge", "session-1", "m2"),
+            ModelRebind::Rebound {
+                from: AccountKey("A".to_owned()),
+                to: AccountKey("B".to_owned()),
+            },
+        );
+        assert_eq!(
+            harness.gateway.rebind_session_for_model("Busytools", "forge", "session-1", "m3"),
+            ModelRebind::Rebound {
+                from: AccountKey("B".to_owned()),
+                to: AccountKey("C".to_owned()),
+            },
+        );
+        assert_eq!(
+            harness.gateway.rollback_model_rebind("Busytools", "forge", "session-1", "m3"),
+            Some((AccountKey("C".to_owned()), AccountKey("B".to_owned()))),
+            "the newest failure restores B",
+        );
+        assert_eq!(
+            harness.gateway.rollback_model_rebind("Busytools", "forge", "session-1", "m2"),
+            Some((AccountKey("B".to_owned()), AccountKey("A".to_owned()))),
+            "the older failure then restores A",
+        );
+        assert_eq!(
+            harness.gateway.bindings.binding_for("Busytools", "forge", "session-1"),
+            Some(AccountKey("A".to_owned())),
+            "both failures end on the first account",
+        );
+    }
+
+    /// Chained switches A->B (m2), B->C (m3) that fail oldest first hand
+    /// the failed switch's previous account to the newer in-flight one,
+    /// and end on the first account once the newer one fails too.
+    #[tokio::test]
+    async fn chained_model_switches_fail_oldest_first_and_restore_the_first_account() {
+        let harness = chained_model_harness().await;
+        assert_eq!(
+            harness.gateway.rebind_session_for_model("Busytools", "forge", "session-1", "m2"),
+            ModelRebind::Rebound {
+                from: AccountKey("A".to_owned()),
+                to: AccountKey("B".to_owned()),
+            },
+        );
+        assert_eq!(
+            harness.gateway.rebind_session_for_model("Busytools", "forge", "session-1", "m3"),
+            ModelRebind::Rebound {
+                from: AccountKey("B".to_owned()),
+                to: AccountKey("C".to_owned()),
+            },
+        );
+        assert_eq!(
+            harness.gateway.rollback_model_rebind("Busytools", "forge", "session-1", "m2"),
+            None,
+            "the older failure waits for the newer in-flight switch",
+        );
+        assert_eq!(
+            harness.gateway.bindings.binding_for("Busytools", "forge", "session-1"),
+            Some(AccountKey("C".to_owned())),
+            "the binding keeps serving the newer switch",
+        );
+        assert_eq!(
+            harness.gateway.rollback_model_rebind("Busytools", "forge", "session-1", "m3"),
+            Some((AccountKey("C".to_owned()), AccountKey("A".to_owned()))),
+            "the newer failure restores the account the older switch moved off",
+        );
+        assert_eq!(
+            harness.gateway.bindings.binding_for("Busytools", "forge", "session-1"),
+            Some(AccountKey("A".to_owned())),
+            "both failures end on the first account",
+        );
+    }
+
+    /// An older switch that fails while a newer one is in flight leaves
+    /// the binding on the newer account when the newer switch lands.
+    #[tokio::test]
+    async fn a_failed_older_switch_leaves_the_newer_in_flight_binding_serving() {
+        let harness = chained_model_harness().await;
+        assert_eq!(
+            harness.gateway.rebind_session_for_model("Busytools", "forge", "session-1", "m2"),
+            ModelRebind::Rebound {
+                from: AccountKey("A".to_owned()),
+                to: AccountKey("B".to_owned()),
+            },
+        );
+        assert_eq!(
+            harness.gateway.rebind_session_for_model("Busytools", "forge", "session-1", "m3"),
+            ModelRebind::Rebound {
+                from: AccountKey("B".to_owned()),
+                to: AccountKey("C".to_owned()),
+            },
+        );
+        assert_eq!(
+            harness.gateway.rollback_model_rebind("Busytools", "forge", "session-1", "m2"),
+            None,
+            "the older failure does not rebind while the newer switch is in flight",
+        );
+        assert_eq!(
+            harness.gateway.bindings.binding_for("Busytools", "forge", "session-1"),
+            Some(AccountKey("C".to_owned())),
+            "the binding stays on the newer account when the newer switch lands",
         );
     }
 
