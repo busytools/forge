@@ -2,9 +2,10 @@
 //!
 //! The tool stops a background shell task through the host's shell task
 //! registry first, then the session's in-process subagent directory. What the
-//! host supplies comes through [`TaskStopHost`]: stopping and checking a live
-//! shell task, stopping a session subagent task and the pre-hook refusal
-//! sentence for an unknown id. The module supplies the tool's name,
+//! host supplies comes through [`TaskStopHost`]: stopping a shell task in the
+//! global registry, checking the calling session's live shell tasks, stopping
+//! a session subagent task and the pre-hook refusal sentence for an unknown
+//! id. The module supplies the tool's name,
 //! description and input schema ([`tool`]), the input validation the connector
 //! calls before execution ([`validate_input`]), the pre-hook target check
 //! ([`stop_refusal`]), [`execute`] and the reference's `rN` id formatter
@@ -23,12 +24,16 @@ use crate::native::{NativeInvalid, NativeOutcome, NativeResult, NativeTool};
 /// and the session's in-process subagent directory. Implemented by the
 /// connector.
 pub trait TaskStopHost: Send + Sync {
-    /// Stops a live background shell task by id and returns its command;
-    /// `None` when the shell registry has no live task with that id.
+    /// Stops the background shell task this id names in the global shell task
+    /// registry and returns its command; `None` when the registry holds no
+    /// entry with that id. The lookup takes no session and applies no
+    /// liveness filter, so a finished task still answers until its entry is
+    /// pruned.
     fn stop_shell_task(&self, id: &str) -> Option<String>;
 
-    /// Whether a live background shell task carries this id (the pre-hook
-    /// target check).
+    /// Whether this id is among the calling session's live background shell
+    /// tasks (the pre-hook target check). Another session's live task and
+    /// this session's finished task both answer `false`.
     fn shell_task_live(&self, id: &str) -> bool;
 
     /// Stops a session subagent task by id or registered name; `None` when
@@ -171,8 +176,9 @@ pub fn validate_input(input: &Value) -> Option<NativeInvalid> {
     Some(NativeInvalid { content, tool_use_result })
 }
 
-/// Runs a TaskStop call through the host: the shell task registry first, then
-/// the session's in-process subagent directory, then the unknown-id sentence.
+/// Runs a TaskStop call through the host: the global shell task registry
+/// first, then the session's in-process subagent directory, then the
+/// unknown-id sentence.
 pub fn execute(input: &Value, host: &dyn TaskStopHost) -> NativeOutcome {
     let id = input["task_id"].as_str().or_else(|| input["shell_id"].as_str()).unwrap_or_default();
     if let Some(command) = host.stop_shell_task(id) {
@@ -219,9 +225,9 @@ pub fn execute(input: &Value, host: &dyn TaskStopHost) -> NativeOutcome {
     ))))
 }
 
-/// The pre-hook target check: an empty id or a live background shell task
-/// passes, and any other id asks the session's agent directory for its
-/// refusal sentence.
+/// The pre-hook target check: an empty id or an id in the calling session's
+/// live background shell tasks passes, and any other id asks the session's
+/// agent directory for its refusal sentence.
 pub fn stop_refusal(input: &Value, host: &dyn TaskStopHost) -> Option<String> {
     let id = input["task_id"].as_str().or_else(|| input["shell_id"].as_str()).unwrap_or_default();
     if id.is_empty() || host.shell_task_live(id) {
