@@ -4103,6 +4103,9 @@ mod tests {
             "the orchestrator records nothing for an ask on a row a thread holds",
             "When the drive names an acknowledgement as forgotten, for an ask the direct ask \
              is owed the same way",
+            "a send-back: the row's existing detail with the user's words composed onto it, \
+             re-sent whole (`tasks__get` first) as the row moves back to in_progress with \
+             `tasks__update`, then the owner told to resume with `agents__send_message`",
             "a row whose holding thread is gone - failed or despawned; a sleeping thread is \
              nudged at its next start and is not gone - or an ask on an unowned row - a row \
              with no owner, never a row that was never minted, which `tasks__wait` refuses \

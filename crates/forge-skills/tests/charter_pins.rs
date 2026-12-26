@@ -2103,6 +2103,16 @@ fn the_charter_carries_the_zero_waits_goal() {
         !DEFAULT_ORCHESTRATOR_CHARTER.contains("deadline default has run (escalate or reask)"),
         "the retired deadline-default trigger must not come back beside the waiting-period rule",
     );
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER.contains(
+            "record an answer you asked on the row - `tasks__answer` for an ask, `tasks__approve` \
+             for an approve, a send-back: the row's existing detail with the user's words \
+             composed onto it, re-sent whole (`tasks__get` first) as the row moves back to \
+             in_progress with `tasks__update`, then the owner told to resume with \
+             `agents__send_message`"
+        ),
+        "the direct-ask paragraph's send-back re-sends the whole detail",
+    );
 }
 
 /// A cut's whole workflow is named in the charter, stage by stage: the

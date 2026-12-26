@@ -5643,6 +5643,15 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "an approve with `tasks__approve`, a send-back: the row's existing detail with \
+                 the user's words composed onto it, re-sent whole (`tasks__get` first) as the \
+                 row moves back to in_progress with `tasks__update`, then the owner told to \
+                 resume with `agents__send_message`"
+            ),
+            "the asks-and-records send-back re-sends the whole detail",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
                 "takes a row whose holding thread is gone - failed or despawned; a sleeping \
                  thread is nudged at its next start and is not gone - or an ask on an unowned \
                  row - a row with no owner, never a row that was never minted, which \
