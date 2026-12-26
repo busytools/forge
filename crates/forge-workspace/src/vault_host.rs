@@ -492,20 +492,21 @@ impl Workspace {
     /// and enrol one device, after a verified unlock on that connection that
     /// proved the session at `session_epoch`. Inserted only while the
     /// connection is open, the open session is unlocked and still at that
-    /// generation; a closed connection, a missing session, a locked one or a
-    /// moved generation grants nothing. The grant records the workspace epoch
-    /// it was issued under and is honoured only while that epoch still
-    /// matches.
+    /// generation and the workspace epoch has not moved since the check
+    /// began; a closed connection, a missing session, a locked one, a moved
+    /// generation or a clear that bumped the epoch grants nothing. The grant
+    /// records the workspace epoch it was issued under and is honoured only
+    /// while that epoch still matches.
     pub(crate) fn grant_vault_enrolment(&self, connection: u64, session_epoch: u64) -> bool {
+        let workspace_epoch = self.vault_enrol.lock().workspace_epoch;
         let Some(session) = self.vault.read().clone() else { return false };
         if session.is_locked() || session.approval_generation() != session_epoch {
             return false;
         }
         let mut state = self.vault_enrol.lock();
-        if !state.open.contains(&connection) {
+        if state.workspace_epoch != workspace_epoch || !state.open.contains(&connection) {
             return false;
         }
-        let workspace_epoch = state.workspace_epoch;
         state.grants.insert(connection, VaultEnrolGrant { session_epoch, workspace_epoch });
         true
     }
