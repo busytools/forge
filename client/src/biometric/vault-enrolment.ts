@@ -46,7 +46,8 @@ export type VaultWatch = Pick<Connection, 'onMessage' | 'dispatch' | 'claimVault
 const DEVICE_STORAGE = 'forge.biometric.device';
 
 /**
- * The purpose-scoped key shipped before this cut. A client enrolled under it
+ * The purpose-scoped key shipped before the device-scoped key (removed in
+ * v1.2.42 and restored here). A client enrolled under it
  * adopts its id rather than reading "no row" and enrolling a second one.
  */
 const LEGACY_DEVICE_STORAGE = 'forge.biometric.enrolment.vault';

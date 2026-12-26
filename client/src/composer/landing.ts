@@ -140,7 +140,7 @@ function storedTake(key: string): number | null {
     if (raw === null || raw === undefined) return null;
     const at = raw.lastIndexOf(':');
     if (at < 0) {
-      // **A value the previous build wrote**, adopted for one release. That
+      // **A value an older build wrote**, adopted for one release. That
       // build stored a bare generation and wiped the seat's takes whenever
       // the run changed, so a bare value still present when this page loaded
       // belongs to the run the boot key named then - and a boot key naming

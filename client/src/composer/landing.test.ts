@@ -816,7 +816,7 @@ describe('a landing', () => {
    * names; refusing it would lose the words of a landing nobody sent across
    * the client update.
    */
-  it('adopts a bare generation the previous build stored', async () => {
+  it('adopts a bare generation an older build stored', async () => {
     rememberBoot('run-a');
     globalThis.localStorage?.setItem(`forge.dictate.take.${SEAT}`, '3');
     vi.resetModules();
