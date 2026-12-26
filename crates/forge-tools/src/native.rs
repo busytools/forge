@@ -5,12 +5,13 @@
 //! A native tool family owns its description, input validation, execution
 //! and result formatting, and reads everything session-shaped through a host
 //! port that the connector implements ([`lsp::LspHost`],
-//! [`monitor::MonitorHost`], [`task_stop::TaskStopHost`], [`web::WebHost`]).
+//! [`monitor::MonitorHost`], [`skill::SkillHost`], [`task_stop::TaskStopHost`],
+//! [`web::WebHost`]).
 //! The family module supplies each tool's name, description and input
-//! schema ([`lsp::tool`], [`monitor::tool`], [`task_stop::tool`],
-//! [`web::tools`]); the connector keeps which tools are advertised and
-//! their order, the schema coercions, the permission gate and its ask
-//! frames, the hooks, the `ToolContext` and the engine dispatch; a
+//! schema ([`lsp::tool`], [`monitor::tool`], [`skill::tool`],
+//! [`task_stop::tool`], [`web::tools`]); the connector keeps which tools are
+//! advertised and their order, the schema coercions, the permission gate and
+//! its ask frames, the hooks, the `ToolContext` and the engine dispatch; a
 //! permission decision is therefore the host's, and nothing here builds a
 //! second permission engine.
 //!
@@ -19,12 +20,15 @@
 //! [`NativeResult`] is its content blocks, error flag, structured
 //! `tool_use_result` and line counts, and [`NativeOutcome`] adds the
 //! validation refusal, the uncaught throw and the interrupt outcome the
-//! engine renders separately.
+//! engine renders separately. Skill carries its own [`skill::SkillOutcome`]
+//! because its permission ask, rule denial, user-rejected denial and
+//! not-ported answer have no [`NativeOutcome`] shape.
 
 use serde_json::Value;
 
 pub mod lsp;
 pub mod monitor;
+pub mod skill;
 pub mod task_stop;
 pub mod web;
 
@@ -136,8 +140,8 @@ impl NativeResult {
 /// `tool_use_result` has two shapes, chosen by the producer:
 ///
 /// - a schema refusal from [`lsp::validate_input`], [`web::validate`],
-///   [`monitor::validate_input`], [`monitor::plan`]'s `ws` refinement or
-///   [`task_stop::validate_input`] is
+///   [`monitor::validate_input`], [`monitor::plan`]'s `ws` refinement,
+///   [`skill::validate_input`] or [`task_stop::validate_input`] is
 ///   `InputValidationError: <pretty JSON issue array>`;
 /// - a value refusal is `Error: <message>`: [`lsp::validate`]'s path check,
 ///   [`web::validate`]'s `WebSearch` domain conflict (whose message already
@@ -153,7 +157,8 @@ pub struct NativeInvalid {
     /// The `tool_use_result` string: `InputValidationError: <pretty JSON
     /// issue array>` for a schema refusal ([`lsp::validate_input`],
     /// [`web::validate`], [`monitor::validate_input`], [`monitor::plan`]'s
-    /// `ws` refinement, [`task_stop::validate_input`]) and
+    /// `ws` refinement, [`skill::validate_input`],
+    /// [`task_stop::validate_input`]) and
     /// `Error: <message>` for a value refusal ([`lsp::validate`]'s path
     /// check, [`web::validate`]'s `WebSearch` domain conflict,
     /// [`monitor::plan`]'s exactly-one refusal, [`task_stop::validate_input`]'s

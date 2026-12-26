@@ -28,7 +28,7 @@
 //! than over MCP: the moved families own their descriptions, validation,
 //! execution and formatting behind a host port, and the connector keeps the
 //! permission gate, the hooks and the session wiring. LSP, the web tools,
-//! Monitor and TaskStop are there today.
+//! Monitor, TaskStop and Skill are there today.
 //!
 //! Four integrations exist today, and there is still deliberately no generic
 //! connector trait: the ports differ because what each integration needs

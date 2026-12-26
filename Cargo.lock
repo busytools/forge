@@ -2093,6 +2093,7 @@ dependencies = [
  "data-encoding",
  "forge-mcp",
  "forge-primitives",
+ "forge-skills",
  "form_urlencoded",
  "futures",
  "hmac",
