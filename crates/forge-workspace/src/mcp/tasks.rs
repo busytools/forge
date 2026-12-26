@@ -4208,8 +4208,6 @@ mod tests {
             "send the full intended text",
             "`tasks__get` first if unsure",
             "check the returned record's detail against what you sent (its length and last line)",
-            "Keep the row a pointer",
-            "silently tail-cut on the board",
             "the write still succeeds and bumps the version while the returned record - the \
              row as the write left it - carries the same cut",
         ] {
@@ -4231,10 +4229,7 @@ mod tests {
                 "under about 5,200 characters",
                 "past about 5,500 characters (the measured cut was near 5,650)",
                 "Keep the row a pointer",
-                "silently tail-cut",
-                "the row as the write left it",
-                "carries the same cut",
-                "tail-cut on the board",
+                "silently tail-cut on the board",
                 "move long material to a file the row names (a `links` path or the path in `detail`)",
                 "`tasks__get` after a large write",
             ] {
