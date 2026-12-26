@@ -3174,35 +3174,39 @@ impl Workspace {
         // The vault session is rebuilt only when its own section changed: a
         // config save that does not touch `[vault]` must not lock a live
         // vault and make the next tool call ask for the master password.
-        let vault = match next.vault.as_ref() {
-            Some(vault_config) if self.config.read().vault.as_ref() == Some(vault_config) => {
-                self.vault.read().clone()
-            }
-            Some(vault_config) => {
-                let emit: Arc<dyn forge_tools::vault::VaultEmit> = self.vault_ports.clone();
-                Some(Arc::new(
-                    forge_tools::vault::VaultSession::with_client(
-                        vault_config,
-                        self.app_support.as_deref(),
-                        &forge_sdk::config_dir_store_key(&self.config_dir),
-                        crate::vault_host::production_client(&vault_config.url).map_err(
-                            |error| WorkspaceError::ConfigInvalid {
+        let previous = self.config.read().clone();
+        let vault_rebuilt = next.vault.as_ref() != previous.vault.as_ref();
+        let vault = if vault_rebuilt {
+            match next.vault.as_ref() {
+                Some(vault_config) => {
+                    let emit: Arc<dyn forge_tools::vault::VaultEmit> = self.vault_ports.clone();
+                    Some(Arc::new(
+                        forge_tools::vault::VaultSession::with_client(
+                            vault_config,
+                            self.app_support.as_deref(),
+                            &forge_sdk::config_dir_store_key(&self.config_dir),
+                            crate::vault_host::production_client(&vault_config.url).map_err(
+                                |error| WorkspaceError::ConfigInvalid {
+                                    path: forge_toml.clone(),
+                                    message: format!("[vault] {error}"),
+                                },
+                            )?,
+                            emit,
+                        )
+                        .map_err(|error| {
+                            WorkspaceError::ConfigInvalid {
                                 path: forge_toml.clone(),
                                 message: format!("[vault] {error}"),
-                            },
-                        )?,
-                        emit,
-                    )
-                    .map_err(|error| WorkspaceError::ConfigInvalid {
-                        path: forge_toml.clone(),
-                        message: format!("[vault] {error}"),
-                    })?,
-                ))
+                            }
+                        })?,
+                    ))
+                }
+                None => None,
             }
-            None => None,
+        } else {
+            self.vault.read().clone()
         };
 
-        let previous = self.config.read().clone();
         let reload = previous.diff(&next);
         let added_accounts: Vec<forge_gateway::AccountKey> = next
             .accounts
@@ -3236,8 +3240,11 @@ impl Workspace {
             *self.systemone.write() = systemone;
             *self.vault.write() = vault;
             // A rebuilt `[vault]` session is a new lock state: every
-            // connection must prove a fresh person-present unlock.
-            self.clear_all_vault_grants();
+            // connection must prove a fresh person-present unlock. An
+            // unchanged section keeps the same session, so its grants stand.
+            if vault_rebuilt {
+                self.clear_all_vault_grants();
+            }
             // The subsystem keeps its own copy of `[[slack]]` because its
             // idle window and stale age read it, so a reload has to move
             // both. Two locks cannot be one write; the window between them

@@ -1495,6 +1495,80 @@ mod tests {
         assert!(!empty.vault_enrolment_granted(Some(5)), "no vault session means no grant");
     }
 
+    /// **An unrelated reload keeps the vault enrolment grants.** A rebuilt
+    /// `[vault]` session is a new lock state and clears them; a reload that
+    /// reinstalls the same session leaves them standing.
+    #[test]
+    fn a_reload_clears_grants_only_when_the_vault_session_is_rebuilt() {
+        use forge_tools::vault::VaultConfig;
+        use forge_tools::vault::crypto::{Unlocked, make_symmetric_key};
+        use forge_tools::vault::session::{test_install_unlocked, test_session};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_path = crate::config::ensure_forge_data_dir(dir.path())
+            .expect("forge/ dir")
+            .join("forge.toml");
+        let base = "\
+[[orgs]]
+name = \"Default\"
+accounts = [\"Personal\"]
+
+[[orgs.projects]]
+name = \"forge\"
+path = \"~/Projects/forge\"
+
+[[accounts]]
+display_name = \"Personal\"
+token = \"t\"
+models = [\"claude-sonnet-5\"]
+provider = \"anthropic\"
+
+[vault]
+url = \"https://vault.example.com\"
+email = \"vault@example.com\"
+";
+        std::fs::write(&config_path, base).expect("write forge.toml");
+        let workspace =
+            Arc::new(Workspace::new_for_test(dir.path().to_path_buf()).expect("workspace"));
+        let config = VaultConfig {
+            url: "https://vault.example.com".to_owned(),
+            email: "vault@example.com".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(test_session(&config, None, "test").expect("a session"));
+        test_install_unlocked(
+            &session,
+            Unlocked {
+                user_key: make_symmetric_key(),
+                private_key: None,
+                org_keys: std::collections::HashMap::new(),
+                failed_orgs: Vec::new(),
+                user_key_fingerprint: String::new(),
+            },
+        );
+        workspace.test_install_vault_session(Arc::clone(&session));
+        workspace.test_grant_vault_enrolment(7);
+        assert!(workspace.test_vault_enrolment_granted(7), "precondition: the grant is held");
+
+        let unrelated = format!("{base}# an unrelated edit\n");
+        std::fs::write(&config_path, unrelated).expect("write the unrelated edit");
+        workspace.reload_config().expect("the unrelated edit loads");
+        let kept = workspace.vault.read().clone().expect("still configured");
+        assert!(Arc::ptr_eq(&session, &kept), "the same session is reinstalled");
+        assert!(
+            workspace.test_vault_enrolment_granted(7),
+            "an unchanged [vault] section keeps the grant",
+        );
+
+        let changed = base.replace("vault@example.com", "other@example.com");
+        std::fs::write(&config_path, changed).expect("write the changed section");
+        workspace.reload_config().expect("the changed vault section loads");
+        assert!(
+            !workspace.test_vault_enrolment_granted(7),
+            "a rebuilt [vault] session clears every grant",
+        );
+    }
+
     /// **A grant is bound to the unlock generation it was issued under.** A
     /// session-internal lock (the idle bound, a failure) does not notify the
     /// workspace; when another connection unlocks the session again, the
