@@ -31,6 +31,12 @@ pub mod web;
 mod js;
 mod paths;
 
+/// Wraps a validation or spawn message the way the reference's error block
+/// does.
+pub(crate) fn wrap_tool_error(message: &str) -> String {
+    format!("<tool_use_error>{message}</tool_use_error>")
+}
+
 /// One native tool as its owning module describes it for advertisement: the
 /// name the model calls, the description it reads, and the JSON Schema of the
 /// arguments.

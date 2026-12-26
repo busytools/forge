@@ -17,7 +17,8 @@ use std::sync::OnceLock;
 
 use serde_json::{Map, Value, json};
 
-use crate::native::js::{is_js_space, js_trim};
+use crate::native::js::{is_js_space, js_trim, spread_input_fields};
+use crate::native::wrap_tool_error;
 use crate::native::{NativeInvalid, NativeOutcome, NativeResult, NativeTool};
 
 /// What the moved TaskStop tool needs from its host: the shell task registry
@@ -289,11 +290,6 @@ fn control_or_format(character: char) -> bool {
     }
 }
 
-/// Wraps a refusal message the way the reference's error block does.
-fn wrap_tool_error(message: &str) -> String {
-    format!("<tool_use_error>{message}</tool_use_error>")
-}
-
 /// JavaScript truthiness: null false, a bool as-is, a non-zero number, a
 /// non-empty string, and any array or object true.
 fn is_truthy(value: &Value) -> bool {
@@ -303,28 +299,6 @@ fn is_truthy(value: &Value) -> bool {
         Value::Number(number) => number.as_f64().is_some_and(|value| value != 0.0),
         Value::String(value) => !value.is_empty(),
         Value::Array(_) | Value::Object(_) => true,
-    }
-}
-
-/// Spreads a non-object input into the object shape the schema sees: a
-/// string spreads its UTF-16 code units keyed `"0"`, `"1"`, ..., an array its
-/// elements keyed by index, and any other value no keys.
-fn spread_input_fields(input: &Value) -> Map<String, Value> {
-    match input {
-        Value::String(text) => text
-            .encode_utf16()
-            .enumerate()
-            .map(|(index, unit)| {
-                let character = String::from_utf16(&[unit]).unwrap_or_default();
-                (index.to_string(), Value::String(character))
-            })
-            .collect(),
-        Value::Array(items) => items
-            .iter()
-            .enumerate()
-            .map(|(index, value)| (index.to_string(), value.clone()))
-            .collect(),
-        _ => Map::new(),
     }
 }
 

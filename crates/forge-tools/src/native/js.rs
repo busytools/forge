@@ -1,6 +1,8 @@
 //! The JavaScript-shaped helpers the native tool families share. Moved with
 //! the tools so their output matches the reference byte for byte.
 
+use serde_json::{Map, Value};
+
 /// JavaScript's `\s`: the ECMAScript whitespace and line-terminator set.
 /// `String.prototype.trim` uses this set, not Rust's Unicode `White_Space`.
 pub(crate) fn is_js_space(character: char) -> bool {
@@ -81,6 +83,28 @@ pub(crate) fn js_float_string(value: f64) -> String {
         }
     };
     if negative { format!("-{body}") } else { body }
+}
+
+/// Spreads a non-object input into the object shape zod sees: a string
+/// spreads its UTF-16 code units keyed `"0"`, `"1"`, ..., an array its
+/// elements keyed by index, and any other value no keys.
+pub(crate) fn spread_input_fields(input: &Value) -> Map<String, Value> {
+    match input {
+        Value::String(text) => text
+            .encode_utf16()
+            .enumerate()
+            .map(|(index, unit)| {
+                let character = String::from_utf16(&[unit]).unwrap_or_default();
+                (index.to_string(), Value::String(character))
+            })
+            .collect(),
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(index, value)| (index.to_string(), value.clone()))
+            .collect(),
+        _ => Map::new(),
+    }
 }
 
 /// A deep clone whose walk is iterative, so a value at a parser's depth bound

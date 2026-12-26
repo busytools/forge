@@ -32,6 +32,8 @@ use std::time::Instant;
 
 use serde_json::{Map, Value, json};
 
+use crate::native::js::spread_input_fields;
+use crate::native::wrap_tool_error;
 use crate::native::{NativeInvalid, NativeOutcome, NativeResult, NativeTool};
 
 /// The system-reminder preamble a task notification's request carries.
@@ -376,28 +378,6 @@ fn monitor_type_issue(
     }));
 }
 
-/// Spreads a non-object input into the object shape zod sees: a string
-/// spreads its UTF-16 code units keyed `"0"`, `"1"`, ..., an array its
-/// elements keyed by index, and any other value no keys.
-fn spread_input_fields(input: &Value) -> Map<String, Value> {
-    match input {
-        Value::String(text) => text
-            .encode_utf16()
-            .enumerate()
-            .map(|(index, unit)| {
-                let character = String::from_utf16(&[unit]).unwrap_or_default();
-                (index.to_string(), Value::String(character))
-            })
-            .collect(),
-        Value::Array(items) => items
-            .iter()
-            .enumerate()
-            .map(|(index, value)| (index.to_string(), value.clone()))
-            .collect(),
-        _ => Map::new(),
-    }
-}
-
 /// A validated monitor launch: the resolved deadline, description and
 /// source.
 pub struct Plan<'a> {
@@ -547,12 +527,6 @@ pub fn execute(plan: &Plan<'_>, host: &dyn MonitorHost) -> NativeOutcome {
             }
         }
     }
-}
-
-/// Wraps a validation or spawn message the way the reference's error block
-/// does.
-fn wrap_tool_error(message: &str) -> String {
-    format!("<tool_use_error>{message}</tool_use_error>")
 }
 
 /// The reference's XML escaping for the event text: `&` first, then `<`, then
