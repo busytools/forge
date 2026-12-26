@@ -1773,9 +1773,10 @@ fn the_charter_checks_a_respawned_worktrees_lineage() {
     );
     assert!(
         DEFAULT_ORCHESTRATOR_CHARTER.contains(
-            "The fresh spawn path resets a kept branch to that same tip instead of \
-             re-attaching it (see `agents__spawn`'s kept-branch check), so a kept branch's \
-             ref is not proof of its commits either."
+            "A `resume_session` re-spawn re-attaches a kept `worktree-<label>`; a spawn \
+             without `resume_session` resets it to `origin/<current-branch>` when it \
+             resolves, else local HEAD (the kept-branch reset and check in `agents__spawn`) \
+             - so a kept branch's ref is not proof of its commits either."
         ),
         "the kept-branch fresh-spawn reset is pinned beside the lineage check: \
          {DEFAULT_ORCHESTRATOR_CHARTER}",
