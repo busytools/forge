@@ -222,10 +222,13 @@ impl Denial {
 }
 
 /// One turn tree's interrupt scope: the turn that owns it and the subagent
-/// turns it spawns share it, and an interrupt aborts all of their waits while
-/// nothing outside the tree sees it (measured: the `-p` interrupt kills the
-/// background tasks it spawned). The first fire fixes the denial; later fires
-/// only advance the epoch.
+/// turns it spawns share it, and an interrupt marks all of their waits
+/// interrupted while nothing outside the tree sees it (measured: the `-p`
+/// interrupt kills the background tasks it spawned). A pending or queued
+/// exchange reports the stored denial once it settles - a reply, a timeout or
+/// a dispose - while only [`interrupt_all`] (a session shutdown) abandons a
+/// wait promptly. The first fire fixes the denial; later fires only advance
+/// the epoch.
 pub struct InterruptScope {
     epoch: std::sync::atomic::AtomicU64,
     /// The first fire's denial, stored under the same lock the check uses so
@@ -377,17 +380,22 @@ impl InterruptPolicy {
     }
 }
 
-/// Abandons the pending language-server waits of one turn. The signal and
-/// control paths call this with the aborting turn's scope because the blocked
-/// turn cannot observe the interrupt itself; requests that start afterwards
-/// are unaffected, and other turns' waits never see it.
+/// Marks one turn interrupted. The signal and control paths call this with
+/// the aborting turn's scope because the blocked turn cannot observe the
+/// interrupt itself; a pending or queued language-server exchange reports the
+/// stored denial once it settles (a reply, a timeout or a dispose) rather
+/// than abandoning its wait, requests that start afterwards are unaffected,
+/// and other turns' waits never see it.
 pub fn interrupt(scope: &InterruptScope) {
     scope.fire(Denial::DEFAULT);
 }
 
 /// Fires with the control request's reason: the reference maps `turn-abort`,
 /// `background` and the default to three denial kinds and contents, and
-/// suppresses the user line for its `turn-abort` family.
+/// suppresses the user line for its `turn-abort` family. Like [`interrupt`],
+/// it marks the turn interrupted: pending and queued exchanges report the
+/// stored denial once they settle, and only a session shutdown abandons
+/// promptly.
 pub fn interrupt_with(scope: &InterruptScope, denial: Denial) {
     scope.fire(denial);
 }
@@ -399,7 +407,9 @@ pub fn current_denial() -> Denial {
         .with(|slot| slot.borrow().as_ref().map_or(Denial::DEFAULT, |scope| scope.denial()))
 }
 
-/// Abandons every pending language-server wait: the session is ending.
+/// Abandons every pending language-server wait promptly: the session is
+/// ending, the one fire that does not hold its denial until the exchange
+/// settles.
 pub fn interrupt_all() {
     SHUTDOWN_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 }
@@ -449,7 +459,9 @@ pub fn clear_top_scope(scope: &std::sync::Arc<InterruptScope>) {
     }
 }
 
-/// Abandons the top-level turn's pending waits when SIGINT arrives.
+/// Marks the top-level turn interrupted when SIGINT arrives: its pending or
+/// queued language-server exchanges report the stored denial once they settle
+/// (a reply, a timeout or a dispose).
 pub fn interrupt_top() {
     let scope = match TOP_SCOPE.lock() {
         Ok(top) => top.as_ref().cloned(),
@@ -2522,13 +2534,14 @@ fn timeout_error(name: &str, method: &str, timeout: Duration) -> RequestFailure 
 }
 
 /// A failed request: the sentence the tool result carries, whether the guard
-/// expired, and whether an interrupt abandoned it. A timeout evicts the
-/// server; an interrupt or a protocol error does not.
+/// expired, and whether an interrupt denies it once the exchange settles. A
+/// timeout evicts the server; an interrupt or a protocol error does not.
 struct RequestFailure {
     message: String,
     timed_out: bool,
     interrupted: bool,
-    /// The synthetic result's denial kind when an interrupt abandoned it.
+    /// The synthetic result's denial kind when an interrupt denies the
+    /// settled exchange.
     kind: &'static str,
     /// The bare JSON-RPC error message when the server answered with an error
     /// object; the initialize path surfaces it without the request wrapper.
@@ -7032,9 +7045,10 @@ process.stdin.on("data", (chunk) => {
         holder.join().expect("the holder thread");
     }
 
-    /// An interrupt abandons the aborting turn tree's waits - the parent and
-    /// the subagent that shares its scope - and leaves a wait outside the
-    /// tree untouched, which is the reference's measured shape.
+    /// An interrupt marks the aborting turn tree's waits - the parent and the
+    /// subagent that shares its scope - and leaves a wait outside the tree
+    /// untouched, which is the reference's measured shape. Each marked wait
+    /// reports the stored denial once its own exchange settles.
     #[test]
     fn an_interrupt_aborts_its_tree_and_no_other() {
         let _manager = manager_test_lock();
