@@ -202,6 +202,13 @@ fn tag(node: &Handle) -> Option<String> {
     }
 }
 
+/// The DOM's `nodeName` check for rules that compare it directly: only an
+/// HTML element carries the uppercased name, while a foreign element (SVG,
+/// MathML) keeps its lowercase local name.
+fn is_html_element(node: &Handle) -> bool {
+    matches!(&node.data, NodeData::Element { name, .. } if name.ns == html5ever::ns!(html))
+}
+
 fn attribute(node: &Handle, name: &str) -> Option<String> {
     let NodeData::Element { attrs, .. } = &node.data else {
         return None;
@@ -587,7 +594,13 @@ fn rule_for(node: &Handle) -> Rule {
         "hr" => Rule::Horizontal,
         // JS truthiness: `getAttribute("href")` is falsy for an empty string,
         // so the reference's inlineLink filter falls through to plain text.
-        "a" if attribute(node, "href").is_some_and(|href| !href.is_empty()) => Rule::InlineLink,
+        // The filter also compares `nodeName === "A"`, which a foreign
+        // SVG/MathML anchor does not carry: it renders as plain text.
+        "a" if is_html_element(node)
+            && attribute(node, "href").is_some_and(|href| !href.is_empty()) =>
+        {
+            Rule::InlineLink
+        }
         "em" | "i" => Rule::Emphasis,
         "strong" | "b" => Rule::Strong,
         "code" => {
