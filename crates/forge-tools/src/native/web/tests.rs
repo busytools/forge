@@ -461,7 +461,9 @@ fn content_encoding_tokens_decode_or_pass_the_page_body_through() {
     }
 }
 
-/// A decode failure carries the reference's Node zlib/brotli sentence.
+/// A decode failure carries the reference's Node zlib/brotli sentence for
+/// the failure's cause: the header checks, the trailer checksums and the
+/// deflate block header.
 #[test]
 fn content_encoding_decode_failures_carry_the_reference_sentences() {
     let plain = PLAIN.to_vec();
@@ -470,6 +472,41 @@ fn content_encoding_decode_failures_carry_the_reference_sentences() {
     }
     assert_eq!(decode("br", &plain), Err("Decompression failed".to_owned()));
     assert_eq!(decode("deflate", &plain), Err("invalid code lengths set".to_owned()));
+    // A gzip header naming another compression method or setting reserved
+    // flag bits, and a zlib header naming another compression method.
+    let mut bad_method = GZIP.to_vec();
+    bad_method[2] = 9;
+    assert_eq!(decode("gzip", &bad_method), Err("unknown compression method".to_owned()));
+    let mut bad_flags = GZIP.to_vec();
+    bad_flags[3] = 0x80;
+    assert_eq!(decode("gzip", &bad_flags), Err("unknown header flags set".to_owned()));
+    let mut bad_zlib = ZLIB_DEFLATE.to_vec();
+    bad_zlib[..2].copy_from_slice(&[0x09, 0x34]);
+    assert_eq!(decode("gzip", &bad_zlib), Err("unknown compression method".to_owned()));
+    // A corrupted gzip CRC-32 or ISIZE trailer and a corrupted zlib Adler-32
+    // trailer.
+    let mut bad_crc = GZIP.to_vec();
+    bad_crc[GZIP.len() - 8] ^= 0xff;
+    assert_eq!(decode("gzip", &bad_crc), Err("incorrect data check".to_owned()));
+    let mut bad_len = GZIP.to_vec();
+    bad_len[GZIP.len() - 4] ^= 0xff;
+    assert_eq!(decode("gzip", &bad_len), Err("incorrect length check".to_owned()));
+    let mut bad_adler = ZLIB_DEFLATE.to_vec();
+    bad_adler[ZLIB_DEFLATE.len() - 1] ^= 0xff;
+    assert_eq!(decode("deflate", &bad_adler), Err("incorrect data check".to_owned()));
+    // Raw deflate behind the adapter's implicit zlib header checks an
+    // Adler-32 trailer when four bytes follow the stream.
+    let mut raw_bad_adler = RAW_DEFLATE.to_vec();
+    raw_bad_adler.extend_from_slice(&[1, 2, 3, 4]);
+    assert_eq!(decode("deflate", &raw_bad_adler), Err("incorrect data check".to_owned()));
+    // A corrupt deflate block header (BTYPE 3) inside a zlib stream and a
+    // gzip member.
+    let mut bad_block = ZLIB_DEFLATE.to_vec();
+    bad_block[2] = 0xff;
+    assert_eq!(decode("deflate", &bad_block), Err("invalid block type".to_owned()));
+    let mut bad_gzip_block = GZIP.to_vec();
+    bad_gzip_block[10] = 0xff;
+    assert_eq!(decode("gzip", &bad_gzip_block), Err("invalid block type".to_owned()));
 }
 
 /// The reference finishes its decoders with `finishFlush: Z_SYNC_FLUSH` /

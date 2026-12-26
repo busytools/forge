@@ -1511,7 +1511,6 @@ enum FlateMode {
 /// and report every data error with one code), while the deflate payload
 /// itself goes through `flate2::Decompress` with `FlushDecompress::Sync`.
 struct FlateDecoder {
-    mode: FlateMode,
     state: FlateState,
     /// Bytes a fixed-size header or trailer was missing, carried to the next
     /// chunk; never more than a trailer's eight bytes.
@@ -1606,7 +1605,7 @@ impl MemberChecksum {
             Self::Gzip { crc, len } => TrailerCheck::Gzip { crc: crc.sum(), isize_len: *len },
             Self::Zlib { a, b } => {
                 let adler = (*b << 16) | *a;
-                if raw_deflate { TrailerCheck::Raw } else { TrailerCheck::Zlib { adler } }
+                if raw_deflate { TrailerCheck::Raw { adler } } else { TrailerCheck::Zlib { adler } }
             }
         }
     }
@@ -1616,7 +1615,7 @@ impl MemberChecksum {
 enum TrailerCheck {
     Gzip { crc: u32, isize_len: u64 },
     Zlib { adler: u32 },
-    Raw,
+    Raw { adler: u32 },
 }
 
 enum FlateFeed {
@@ -1632,20 +1631,9 @@ enum FlateFeed {
     Overflow,
 }
 
-impl FlateMode {
-    /// The decoder-failure sentence for this framing.
-    fn error_sentence(self) -> String {
-        match self {
-            Self::Unzip => "incorrect header check".to_owned(),
-            Self::Deflate => "invalid code lengths set".to_owned(),
-        }
-    }
-}
-
 impl FlateDecoder {
     fn new(mode: FlateMode) -> Self {
         Self {
-            mode,
             state: match mode {
                 FlateMode::Unzip => FlateState::Detect,
                 FlateMode::Deflate => FlateState::Start,
@@ -1674,7 +1662,7 @@ impl FlateDecoder {
     }
 
     fn process(&mut self, input: &[u8], eof: bool) -> Result<(), String> {
-        let FlateDecoder { mode, state, loop_members, pending, out, scratch } = self;
+        let FlateDecoder { state, loop_members, pending, out, scratch } = self;
         let mut at = 0usize;
         loop {
             match state {
@@ -1724,8 +1712,8 @@ impl FlateDecoder {
                         pending.extend_from_slice(&input[at..]);
                         return Ok(());
                     }
-                    if zlib_header_error(input[at], input[at + 1]).is_some() {
-                        return Err(mode.error_sentence());
+                    if let Some(message) = zlib_header_error(input[at], input[at + 1]) {
+                        return Err(message.to_owned());
                     }
                     at += 2;
                     *state = FlateState::Inflate(Inflating::new(MemberChecksum::zlib(), false));
@@ -1733,8 +1721,8 @@ impl FlateDecoder {
                 FlateState::GzipHeader(header) => {
                     let (consumed, complete, error) = header.consume(&input[at..]);
                     at += consumed;
-                    if error.is_some() {
-                        return Err(mode.error_sentence());
+                    if let Some(message) = error {
+                        return Err(message.to_owned());
                     }
                     if !complete {
                         if eof {
@@ -1755,8 +1743,9 @@ impl FlateDecoder {
                                 TrailerCheck::Gzip { crc, isize_len } => {
                                     FlateState::GzipTrailer { crc, isize_len }
                                 }
-                                TrailerCheck::Zlib { adler } => FlateState::ZlibTrailer { adler },
-                                TrailerCheck::Raw => FlateState::Done,
+                                TrailerCheck::Zlib { adler } | TrailerCheck::Raw { adler } => {
+                                    FlateState::ZlibTrailer { adler }
+                                }
                             };
                         }
                         FlateFeed::NeedInput => {
@@ -1768,8 +1757,8 @@ impl FlateDecoder {
                             }
                             return Ok(());
                         }
-                        FlateFeed::DataError(_first_byte) => {
-                            return Err(mode.error_sentence());
+                        FlateFeed::DataError(first_byte) => {
+                            return Err(inflate_error(first_byte));
                         }
                         FlateFeed::Overflow => return Err(max_content_sentence()),
                     }
@@ -1797,8 +1786,11 @@ impl FlateDecoder {
                         input[at + 6],
                         input[at + 7],
                     ]);
-                    if trailer_crc != *crc || u64::from(trailer_len) != (*isize_len & 0xffff_ffff) {
-                        return Err(mode.error_sentence());
+                    if trailer_crc != *crc {
+                        return Err("incorrect data check".to_owned());
+                    }
+                    if u64::from(trailer_len) != (*isize_len & 0xffff_ffff) {
+                        return Err("incorrect length check".to_owned());
                     }
                     at += 8;
                     if *loop_members {
@@ -1825,7 +1817,7 @@ impl FlateDecoder {
                         input[at + 3],
                     ]);
                     if trailer != *adler {
-                        return Err(mode.error_sentence());
+                        return Err("incorrect data check".to_owned());
                     }
                     at += 4;
                     if *loop_members {
@@ -1837,6 +1829,19 @@ impl FlateDecoder {
                 }
             }
         }
+    }
+}
+
+/// The Node zlib sentence for a corrupt deflate stream. miniz_oxide reports
+/// every data error with one code, so the cause comes from the first block's
+/// header where the bit stream shows one: BTYPE 3 is Node's `invalid block
+/// type`. The corrupt-code-lengths sentence is the measured fallback (the
+/// plain-body deflate decode hits it).
+fn inflate_error(first_byte: Option<u8>) -> String {
+    if first_byte.is_some_and(|byte| (byte & 0x06) == 0x06) {
+        "invalid block type".to_owned()
+    } else {
+        "invalid code lengths set".to_owned()
     }
 }
 
