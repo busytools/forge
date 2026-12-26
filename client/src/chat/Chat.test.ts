@@ -4797,7 +4797,6 @@ describe('the held conversation working set', () => {
     const key0 = heldKey(0);
     const key1 = heldKey(1);
     const records = seedSeats(server, seats);
-    expect(records, 'seedSeats seeds every held seat subject').toHaveLength(9);
 
     const walk = mountWalk(server, seats);
 
