@@ -109,6 +109,29 @@ pub struct VaultSession {
     approval_cache: ApprovalCache,
 }
 
+/// Counts a caller as a waiter across `unlock_gate.lock().await`, including
+/// a future dropped before the gate is acquired: the count falls when the
+/// guard drops, so a cancelled waiter cannot leak it.
+#[cfg(any(test, feature = "testing"))]
+struct UnlockWaiter<'a> {
+    waiters: &'a std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl<'a> UnlockWaiter<'a> {
+    fn new(waiters: &'a std::sync::atomic::AtomicUsize) -> Self {
+        waiters.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self { waiters }
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl Drop for UnlockWaiter<'_> {
+    fn drop(&mut self) {
+        self.waiters.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 impl VaultSession {
     /// Build the session's audit around a client the host built. The audit
     /// path is `<app-support>/vault/audit-<store-key>.jsonl`; a missing
@@ -480,10 +503,10 @@ impl VaultSession {
         two_factor: Option<&str>,
     ) -> Result<u64, VaultError> {
         #[cfg(any(test, feature = "testing"))]
-        self.unlock_waiters.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let waiter = UnlockWaiter::new(&self.unlock_waiters);
         let _gate = self.unlock_gate.lock().await;
         #[cfg(any(test, feature = "testing"))]
-        self.unlock_waiters.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        drop(waiter);
         if self.is_locked() {
             return self.unlock_locked(password, two_factor).await;
         }
@@ -533,10 +556,10 @@ impl VaultSession {
         user_key: &str,
     ) -> Result<u64, VaultError> {
         #[cfg(any(test, feature = "testing"))]
-        self.unlock_waiters.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let waiter = UnlockWaiter::new(&self.unlock_waiters);
         let _gate = self.unlock_gate.lock().await;
         #[cfg(any(test, feature = "testing"))]
-        self.unlock_waiters.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        drop(waiter);
         if self.is_locked() {
             return self.unlock_released_locked(refresh_token, user_key).await;
         }
@@ -602,10 +625,10 @@ impl VaultSession {
         user_key: &str,
     ) -> Result<(), VaultError> {
         #[cfg(any(test, feature = "testing"))]
-        self.unlock_waiters.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let waiter = UnlockWaiter::new(&self.unlock_waiters);
         let _gate = self.unlock_gate.lock().await;
         #[cfg(any(test, feature = "testing"))]
-        self.unlock_waiters.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        drop(waiter);
         if !self.is_locked() {
             return Ok(());
         }
@@ -1500,6 +1523,24 @@ mod tests {
             tokio::task::yield_now().await;
         }
         panic!("the queued caller never reached the unlock gate");
+    }
+
+    /// **A queued caller dropped before it acquires the gate is not counted
+    /// as a waiter.** The test-only counter guards the queue-observing tests;
+    /// a cancelled future must not leave it above zero.
+    #[tokio::test]
+    async fn a_dropped_unlock_waiter_leaves_no_count_behind() {
+        let session = test_session(&config(), None, "test").expect("a session");
+        let _held = session.unlock_gate.lock().await;
+        let mut queued = Box::pin(session.unlock_with_password("open sesame".to_owned(), None));
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(
+            queued.as_mut().poll(&mut context).is_pending(),
+            "precondition: the queued caller parks on the unlock gate",
+        );
+        assert_eq!(session.test_unlock_waiters(), 1, "precondition: the caller is counted");
+        drop(queued);
+        assert_eq!(session.test_unlock_waiters(), 0, "a dropped waiter is not leaked");
     }
 
     /// A released-material unlock announces only a moved token, so the client
