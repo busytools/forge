@@ -790,6 +790,9 @@
                 </div>
                 <div class="plist">
                   {#each entry.purposes as purpose (purpose.purpose)}
+                    {@const revoking =
+                      pendingRevoke?.enrolment === entry.id &&
+                      pendingRevoke.purpose === purpose.purpose}
                     <div class="prow">
                       <span class="pcode">{purpose.purpose}</span>
                       <span class="use">{purpose.use}</span>
@@ -797,12 +800,12 @@
                         type="button"
                         class="rev"
                         disabled={working !== null || pendingRevoke !== null}
-                        aria-label={purpose.ariaLabel}
+                        aria-busy={revoking ? 'true' : undefined}
+                        aria-label={revoking
+                          ? `revoking ${purpose.purpose} on ${entry.device}`
+                          : purpose.ariaLabel}
                         onclick={() => void revoke(entry.id, purpose.purpose)}
-                        >{pendingRevoke?.enrolment === entry.id &&
-                        pendingRevoke.purpose === purpose.purpose
-                          ? 'revoking...'
-                          : 'revoke'}</button
+                        >{revoking ? 'revoking...' : 'revoke'}</button
                       >
                     </div>
                   {/each}

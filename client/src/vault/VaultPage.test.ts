@@ -579,6 +579,61 @@ describe('the clients block', () => {
     expect(host.querySelector('.note code')?.textContent).toBe('forge.toml');
   });
 
+  it('puts the busy word in the revoke press accessible name and marks aria-busy', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const own = enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]);
+    const other = enrolment('other-id', 'macOS app (7d1e4f20)', [{ purpose: 'vault' }]);
+    const { host, setWire } = openLive(wireWith(UNLOCKED, [own, other]));
+    await settled();
+
+    const revokes = (): HTMLButtonElement[] => [
+      ...host.querySelectorAll<HTMLButtonElement>('.clients-card button.rev'),
+    ];
+    expect(revokes()[0]?.getAttribute('aria-busy')).toBeNull();
+    expect(revokes()[0]?.getAttribute('aria-label')).toBe(
+      'revoke vault on Chrome on macOS (3f2a9c1b)',
+    );
+
+    revokes()[1]?.click();
+    await settled();
+
+    const busy = revokes().find((entry) => entry.textContent === 'revoking...');
+    expect(busy, 'the pressed row draws its busy label').not.toBeUndefined();
+    expect(busy?.getAttribute('aria-busy')).toBe('true');
+    expect(busy?.getAttribute('aria-label')).toBe('revoking vault on macOS app (7d1e4f20)');
+    const idle = revokes().find((entry) => entry.textContent === 'revoke');
+    expect(idle?.getAttribute('aria-busy'), 'the other row is not busy').toBeNull();
+    expect(idle?.getAttribute('aria-label')).toBe('revoke vault on Chrome on macOS (3f2a9c1b)');
+
+    setWire(wireWith(UNLOCKED, [own]));
+    await settled();
+    expect(revokes()[0]?.getAttribute('aria-busy')).toBeNull();
+    expect(revokes()[0]?.getAttribute('aria-label')).toBe(
+      'revoke vault on Chrome on macOS (3f2a9c1b)',
+    );
+  });
+
+  it('clears the busy name and aria-busy when the revoke is refused', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const { host, emit } = open({
+      wire: wireWith(LOCKED, [
+        enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
+      ]),
+    });
+    await settled();
+
+    host.querySelector<HTMLButtonElement>('.client button.rev')?.click();
+    await settled();
+    expect(host.querySelector('.client button.rev')?.getAttribute('aria-busy')).toBe('true');
+
+    emit({ kind: 'error', what: 'dispatch', why: 'refused', seat: null });
+    await settled();
+    const rev = host.querySelector<HTMLButtonElement>('.client button.rev');
+    expect(rev?.textContent).toBe('revoke');
+    expect(rev?.getAttribute('aria-busy')).toBeNull();
+    expect(rev?.getAttribute('aria-label')).toBe('revoke vault on Chrome on macOS (3f2a9c1b)');
+  });
+
   it('draws the refusal and keeps the local record when a revoke press throws', async () => {
     globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
     const { host, platform } = open({
