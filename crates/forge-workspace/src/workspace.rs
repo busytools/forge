@@ -9432,12 +9432,6 @@ impl Workspace {
                     }
                 }
                 Command::BiometricRelease { enrolment, purpose, respond, initiator } => {
-                    // **The link is recorded before the release answers**: a
-                    // revoke of this enrolment clears the grant of every
-                    // connection that claimed, released or enrolled it. No
-                    // gate: the blob is wrapped and the base row was already
-                    // exposed.
-                    self.link_vault_enrolment(initiator, enrolment);
                     // The wait the transport answered: a store failure is a
                     // dispatch refusal, so it surfaces as a refusal rather
                     // than as `null` - the answer that means "not enrolled"
@@ -9445,6 +9439,13 @@ impl Workspace {
                     let answer = self
                         .release_biometric(enrolment, &purpose)
                         .map_err(|reason| DispatchError::BiometricRefused { reason })?;
+                    // **Only a matched row links**: a client-named enrolment
+                    // the store does not hold teaches nothing and must not
+                    // grow the link set or strip a grant. No gate: the blob
+                    // is wrapped and the base row was already exposed.
+                    if answer.is_some() {
+                        self.link_vault_enrolment(initiator, enrolment);
+                    }
                     if let Some(respond) = respond {
                         let _ = respond.send(answer);
                     }

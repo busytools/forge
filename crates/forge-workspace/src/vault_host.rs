@@ -35,7 +35,8 @@ pub struct VaultClaim {
     /// The refresh token the session holds now, when it holds one. A locked
     /// session has none, and the connection is still marked: the next
     /// rotation reaches it once the session opens. **`Some` is the whole
-    /// row-match fact**: the claim exists only when the purpose row did.
+    /// row-match fact**: the claim exists only when the row carries the vault
+    /// purpose; a locked session holds no token.
     pub refresh_token: Option<zeroize::Zeroizing<String>>,
 }
 
@@ -589,7 +590,8 @@ impl Workspace {
         state.links.remove(&connection);
     }
 
-    /// Record that `connection` named `enrolment` in a claim. A claim is a
+    /// Record that `connection` named a matched `enrolment` in a claim; the
+    /// surface calls this only after the row check matched. A claim is a
     /// routing signal, not proof of possession; the link is what makes a
     /// later revoke of that enrolment clear this connection's grant.
     pub fn vault_record_enrolment_claim(&self, connection: u64, enrolment: &str) {
@@ -621,7 +623,8 @@ impl Workspace {
 
     /// **An enrolment claim**: `Some` whenever this device's vault purpose
     /// row exists, with the refresh token the session holds now when it holds
-    /// one.
+    /// one. The row must carry the vault purpose; a locked session holds no
+    /// token.
     ///
     /// **The vault purpose is the check, whatever the wire names.** The
     /// client's `purpose` field still crosses for its own reasons, but the

@@ -430,10 +430,12 @@ pub enum Command {
     /// to the password on. A store failure is a dispatch refusal instead, so
     /// the two cannot read alike.
     ///
-    /// **The release links the connection to the enrolment before it
-    /// answers**, so a later revoke of that enrolment clears the connection's
-    /// vault enrolment grant. No grant is required: the blob is wrapped and
-    /// the base row was already exposed.
+    /// **A matched release links the connection to the enrolment**: only
+    /// when a purpose row answered `Some` is the connection recorded as
+    /// linked, so a later revoke of that enrolment clears its vault enrolment
+    /// grant. A client-named id the store does not hold links nothing. No
+    /// grant is required: the blob is wrapped and the base row was already
+    /// exposed.
     BiometricRelease {
         enrolment: uuid::Uuid,
         purpose: String,

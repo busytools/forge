@@ -1570,6 +1570,79 @@ email = \"vault@example.com\"
         );
     }
 
+    /// **A release links only a row the store matched.** A client-named id
+    /// the store does not hold answers `None` and must neither grow the link
+    /// set nor let a later revoke of that id clear the releaser's grant.
+    #[test]
+    fn a_release_links_only_when_the_row_matched() {
+        let (workspace, _dir) = workspace();
+        install_unlocked_vault(&workspace);
+        let unknown = Uuid::new_v4();
+        let (sender, mut receiver) = tokio::sync::oneshot::channel();
+        workspace
+            .dispatch(crate::protocol::Command::BiometricRelease {
+                enrolment: unknown,
+                purpose: "vault".to_owned(),
+                respond: Some(sender),
+                initiator: Some(7),
+            })
+            .expect("the release routes");
+        assert_eq!(receiver.try_recv().expect("answered"), None, "no row matched");
+
+        workspace.test_grant_vault_enrolment(7);
+        assert!(workspace.test_vault_enrolment_granted(7));
+        workspace.test_grant_vault_enrolment(9);
+        workspace
+            .dispatch(crate::protocol::Command::BiometricRevoke {
+                enrolment: unknown,
+                purpose: Some("vault".to_owned()),
+                initiator: Some(9),
+            })
+            .expect("the revoke routes");
+        assert!(
+            workspace.vault_enrolment_granted(Some(7)),
+            "an unmatched release linked nothing, so the revoke kept connection 7's grant",
+        );
+    }
+
+    /// **The per-connection link set is capped**: client-supplied ids cannot
+    /// grow it without bound, and a link past the cap changes nothing.
+    #[test]
+    fn the_enrolment_link_set_is_capped() {
+        let (workspace, _dir) = workspace();
+        install_unlocked_vault(&workspace);
+        workspace.test_grant_vault_enrolment(7);
+        let ids: Vec<Uuid> = (0..65).map(|_| Uuid::new_v4()).collect();
+        for id in &ids {
+            workspace.link_vault_enrolment(Some(7), *id);
+        }
+
+        workspace.test_grant_vault_enrolment(9);
+        workspace
+            .dispatch(crate::protocol::Command::BiometricRevoke {
+                enrolment: ids[64],
+                purpose: Some("vault".to_owned()),
+                initiator: Some(9),
+            })
+            .expect("the revoke routes");
+        assert!(
+            workspace.vault_enrolment_granted(Some(7)),
+            "the 65th id was past the cap and linked nothing",
+        );
+
+        workspace
+            .dispatch(crate::protocol::Command::BiometricRevoke {
+                enrolment: ids[0],
+                purpose: Some("vault".to_owned()),
+                initiator: Some(9),
+            })
+            .expect("the revoke routes");
+        assert!(
+            !workspace.vault_enrolment_granted(Some(7)),
+            "an id inside the cap still links and its revoke clears the grant",
+        );
+    }
+
     /// **A closed connection is granted nothing.** A grant insert checks the
     /// connection is still open, so a detached unlock task cannot write
     /// authority past the connection's end; an open connection is granted at
