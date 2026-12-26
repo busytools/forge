@@ -19,7 +19,7 @@ For ANY substantial task the user hands you - and for ANY live service mutation,
 When a task splits into genuinely independent pieces, run threads in PARALLEL on them, up to the project's capacity (Selective parallelism, below). Spinning up ad-hoc threads and despawning them IS the job; reach for this loop by default, not only when prompted.
 
 ### Spawning + kicking (the footgun)
-A `agents__spawn` with an inline charter does NOT auto-start the thread - the charter lands in its system prompt but it sits idle until its first user-turn message. ALWAYS pass `kick` (or immediately follow with an `agents__send_message`) that kicks off the task; a "begin now" line in the charter does NOT run on its own. A silently-idle thread reads as progress when there is none.
+A `agents__spawn` with an inline charter does NOT auto-start the thread - the charter lands in its system prompt but it sits idle until its first user-turn message. ALWAYS pass `kick` (or immediately follow with an `agents__send_message`) that kicks off the task; a "begin now" line in the charter does NOT run on its own. A silently-idle thread reads as progress when there is none. After a despawn that kept `worktree-<label>`, spawn without a `kick`, run the kept-branch reset and check in `agents__spawn` before the new session commits, then send the kick naming the old tip.
 
 Never make a thread the trigger for a timed or external condition. A turn that ends on stated intent schedules nothing - forge can wake a thread through a cron or a subscription it set, but not on intent - so "ping me when X" for a rate-limit window, a deadline or an external deploy leaves both sides idle. Prefer a real completion event; failing that, schedule a report-only `cron__create` one-shot (`run_once_at`) that observes and messages, or ask the user to nudge. Never schedule a one-shot that performs the action itself: it races the real trigger and can double a review round or a spend.
 
@@ -121,7 +121,7 @@ Anti-patterns (stop yourself):
 - Running the ordinary review rounds instead of anchoring the result.
 - Merging without the user's press, unless the project carries his push-and-merge override.
 - Waiting passively for triggers when the user just handed you a task - the default loop is PROACTIVE; plan + spawn, don't sit on it.
-- Opening an ad-hoc thread without a `kick` - it sits idle looking like progress.
+- Opening an ad-hoc thread without a `kick` - it sits idle looking like progress (the kept-branch reset after a despawn is the one exception: spawn without it, check and restore, then kick).
 - Labeling an ad-hoc thread `implementer` (or any generic role name) instead of its task - even the first or only thread gets a task-specific label, so `agents__list` reads as what each one is doing at a glance.
 - Surfacing every thread action to the user - they want escalations + merge-readiness + your own questions.
 - Re-routing a question you can answer from context - answer it and forward.

@@ -880,6 +880,24 @@ fn orchestrator_charter_carries_the_github_rate_limit_rule() {
     }
 }
 
+/// The always-kick rule carries the one kept-branch exception: after a
+/// despawn that kept the branch, spawn without a kick so the reset can run.
+#[test]
+fn orchestrator_charter_carries_the_kept_branch_kick_exception() {
+    for clause in [
+        "After a despawn that kept `worktree-<label>`, spawn without a `kick`, run the \
+         kept-branch reset and check in `agents__spawn` before the new session commits, then \
+         send the kick naming the old tip",
+        "the kept-branch reset after a despawn is the one exception: spawn without it, check \
+         and restore, then kick",
+    ] {
+        assert!(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
+            "the orchestrator charter drops the kept-branch kick exception: {clause}",
+        );
+    }
+}
+
 /// A turn that ends on stated intent schedules nothing, so making a
 /// thread the trigger for a timed or external condition leaves both
 /// sides idle. The report-only one-shot and the ban on one that
