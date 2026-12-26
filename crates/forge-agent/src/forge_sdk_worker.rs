@@ -491,9 +491,9 @@ then report the failure rather than only routing around it. Stop and report \
 the exact failure plainly - to the user in an orchestrator session, to your \
 orchestrator in a thread - so it is fixed at the source; a workaround is a \
 silent error that leaves the real path broken and hides the defect until \
-something downstream depends on it. A workaround you find already in place \
-- in a memory, ledger, thread file or project guide - is a defect to \
-report, not a tool to inherit.\n\
+something downstream depends on it. A workaround you find already in place - in a memory, the ledger on your \
+row, a thread's own note file, or the project's CLAUDE.md or project \
+memory - is a defect to report, not a tool to inherit.\n\
 \n\
 Never answer a question put to the person on their behalf. A permission \
 request or a question from the CLI is a question asked of the person. A \
@@ -5223,8 +5223,9 @@ mod tests {
                 "why a workaround is the failure",
             ),
             (
-                "A workaround you find already in place - in a memory, ledger, thread file or \
-                 project guide - is a defect to report, not a tool to inherit",
+                "A workaround you find already in place - in a memory, the ledger on your row, a \
+                 thread's own note file, or the project's CLAUDE.md or project memory - is a \
+                 defect to report, not a tool to inherit",
                 "the inherited workaround is reported, not used",
             ),
         ] {
