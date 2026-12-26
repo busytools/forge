@@ -472,6 +472,36 @@ fn content_encoding_decode_failures_carry_the_reference_sentences() {
     assert_eq!(decode("deflate", &plain), Err("invalid code lengths set".to_owned()));
 }
 
+/// The reference finishes its decoders with `finishFlush: Z_SYNC_FLUSH` /
+/// `BROTLI_OPERATION_FLUSH`, so empty and truncated encoded bodies are
+/// accepted with the output decoded so far, and a raw deflate stream ending
+/// in a sync-flush marker needs no final block.
+#[test]
+fn content_encoding_accepts_incomplete_streams_like_the_reference_flush() {
+    // A raw deflate stream ending with `Z_SYNC_FLUSH` (00 00 ff ff) and no
+    // final block, measured on Node's `createUnzip` with the adapter's
+    // `finishFlush`: it decodes to PLAIN.
+    const SYNC_FLUSH_RAW_DEFLATE: &[u8] =
+        &[178, 41, 176, 203, 72, 205, 201, 201, 183, 209, 47, 176, 3, 0, 0, 0, 255, 255];
+    for header in ["gzip", "deflate", "br"] {
+        assert_eq!(decode(header, &[]), Ok(Vec::new()), "{header}: empty body");
+    }
+    for (header, full, half) in [
+        ("gzip", GZIP, b"<p>he".as_slice()),
+        ("deflate", ZLIB_DEFLATE, b"<p>hell".as_slice()),
+        ("deflate", RAW_DEFLATE, b"<p>hel".as_slice()),
+        ("br", BROTLI, b"<p>he".as_slice()),
+    ] {
+        assert_eq!(decode(header, &full[..full.len() / 2]), Ok(half.to_vec()), "{header}: half");
+        assert_eq!(
+            decode(header, &full[..full.len() - 1]),
+            Ok(PLAIN.to_vec()),
+            "{header}: one byte short"
+        );
+    }
+    assert_eq!(decode("deflate", SYNC_FLUSH_RAW_DEFLATE), Ok(PLAIN.to_vec()));
+}
+
 /// The decoded bytes, not the compressed ones, are capped: a gzip body that
 /// expands past MAX_BODY reports the max-content sentence, and the decode
 /// stops as soon as the decoded length crosses the cap.

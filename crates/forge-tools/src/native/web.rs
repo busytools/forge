@@ -1682,7 +1682,8 @@ impl FlateDecoder {
                 FlateState::Start => {
                     let Some(&first) = input.get(at) else {
                         if eof {
-                            return Err(mode.error_sentence());
+                            // An empty body decodes to an empty page.
+                            *state = FlateState::Done;
                         }
                         return Ok(());
                     };
@@ -1696,11 +1697,10 @@ impl FlateDecoder {
                 FlateState::Detect => {
                     if input.len() - at < 2 {
                         if eof {
-                            if *loop_members && at == input.len() {
-                                *state = FlateState::Done;
-                                return Ok(());
-                            }
-                            return Err(mode.error_sentence());
+                            // An incomplete next-member header at EOF ends the
+                            // stream with the output decoded so far.
+                            *state = FlateState::Done;
+                            return Ok(());
                         }
                         pending.extend_from_slice(&input[at..]);
                         return Ok(());
@@ -1716,7 +1716,10 @@ impl FlateDecoder {
                 FlateState::ZlibHeader => {
                     if input.len() - at < 2 {
                         if eof {
-                            return Err(mode.error_sentence());
+                            // An incomplete header at EOF ends the stream with
+                            // the output decoded so far.
+                            *state = FlateState::Done;
+                            return Ok(());
                         }
                         pending.extend_from_slice(&input[at..]);
                         return Ok(());
@@ -1735,7 +1738,9 @@ impl FlateDecoder {
                     }
                     if !complete {
                         if eof {
-                            return Err(mode.error_sentence());
+                            // A header cut off by EOF ends the stream with the
+                            // output decoded so far.
+                            *state = FlateState::Done;
                         }
                         return Ok(());
                     }
@@ -1756,7 +1761,10 @@ impl FlateDecoder {
                         }
                         FlateFeed::NeedInput => {
                             if eof {
-                                return Err(mode.error_sentence());
+                                // `Z_SYNC_FLUSH` at EOF: a stream that has not
+                                // reached its end block is accepted with the
+                                // partial output decoded so far.
+                                *state = FlateState::Done;
                             }
                             return Ok(());
                         }
@@ -1769,7 +1777,10 @@ impl FlateDecoder {
                 FlateState::GzipTrailer { crc, isize_len } => {
                     if input.len() - at < 8 {
                         if eof {
-                            return Err(mode.error_sentence());
+                            // The sync-flush finish accepts a partial trailer
+                            // without validating the checksums.
+                            *state = FlateState::Done;
+                            return Ok(());
                         }
                         pending.extend_from_slice(&input[at..]);
                         return Ok(());
@@ -1799,7 +1810,10 @@ impl FlateDecoder {
                 FlateState::ZlibTrailer { adler } => {
                     if input.len() - at < 4 {
                         if eof {
-                            return Err(mode.error_sentence());
+                            // The sync-flush finish accepts a partial trailer
+                            // without validating the checksum.
+                            *state = FlateState::Done;
+                            return Ok(());
                         }
                         pending.extend_from_slice(&input[at..]);
                         return Ok(());
@@ -2097,9 +2111,8 @@ impl BrotliDecoder {
     }
 
     fn finish(mut self) -> Result<Vec<u8>, String> {
-        if !self.done {
-            return Err("Decompression failed".to_owned());
-        }
+        // `BROTLI_OPERATION_FLUSH` at EOF: a stream cut short or empty is
+        // accepted with the decoded bytes so far.
         Ok(std::mem::take(&mut self.out))
     }
 }
