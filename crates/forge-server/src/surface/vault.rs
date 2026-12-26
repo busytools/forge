@@ -1,6 +1,7 @@
-//! `vault_state()`, `vault_enrolment_claim()` and `vault_claim_holds()`: the
-//! shared vault session's lock state and idle bound, a claimed enrolment's
-//! refresh token and whether its vault purpose row survives.
+//! `vault_state()`, `vault_enrolment_claim()`, `vault_claim_holds()` and
+//! `forget_vault_connection()`: the shared vault session's lock state and
+//! idle bound, a claimed enrolment's refresh token, whether its vault purpose
+//! row survives, and the per-connection enrolment state a close drops.
 
 use super::ViewSurface;
 
@@ -13,13 +14,21 @@ impl ViewSurface {
 
     /// **An enrolment claim**: `Some` whenever this device's purpose row
     /// exists, carrying the refresh token the session holds now when it holds
-    /// one.
+    /// one. The claiming connection is linked to the enrolment before the
+    /// row check, so a later revoke clears that connection's grant.
     pub fn vault_enrolment_claim(
         &self,
+        connection: u64,
         enrolment: &str,
         purpose: &str,
     ) -> Option<forge_workspace::VaultClaim> {
+        self.workspace.vault_record_enrolment_claim(connection, enrolment);
         self.workspace.vault_enrolment_claim(enrolment, purpose)
+    }
+
+    /// Drop a closed connection's vault enrolment grant and links.
+    pub fn forget_vault_connection(&self, connection: u64) {
+        self.workspace.forget_vault_connection(connection);
     }
 
     /// Whether a claimed enrolment still holds its vault purpose row. Each

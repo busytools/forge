@@ -268,9 +268,11 @@ impl VaultSession {
     /// token and the account's user key, base64 - or `None` when the session
     /// holds no tokens or keys, and when it holds no refresh token, because a
     /// blob built on material that cannot refresh is a shortcut to nothing.
+    ///
+    /// A read like any other: past the idle bound it answers `None` without
+    /// reviving the clock, and an answer inside the bound does not stamp it
+    /// either, so polling for material cannot extend the idle window.
     pub fn enrolment_material(&self) -> Option<VaultReleased> {
-        // A hand-out is a read like any other: it must not revive a session
-        // past its idle bound, and it stamps the clock when it answers.
         self.lock_if_idle();
         let state = self.state.read();
         let keys = state.keys.as_ref()?;
@@ -281,7 +283,6 @@ impl VaultSession {
             user_key: keys.user_key.to_base64().to_string(),
         };
         drop(state);
-        self.touch();
         tracing::info!(
             event_name = "vault_enrolment_material_released",
             "a client took the session's enrolment material"
@@ -343,33 +344,7 @@ impl VaultSession {
         }
         let generation = self.lock_generation.load(std::sync::atomic::Ordering::SeqCst);
 
-        let prelogin: Prelogin = self.client.prelogin(&self.email).await?;
-        // `bitwarden-crypto`'s `MasterKey` has no public zeroize; it is
-        // dropped as soon as the user and private keys are unwrapped.
-        let master_key = crypto::derive_master_key(password, &self.email, &prelogin)
-            .map_err(VaultError::Crypto)?;
-        let hash = Zeroizing::new(crypto::master_password_hash(&master_key, password));
-        let mut two_factor =
-            two_factor.map(|token| TwoFactorCode { token: token.to_owned(), provider: 0 });
-        let login = self.client.login_password(&self.email, &hash, two_factor.as_ref()).await;
-        if let Some(code) = &mut two_factor {
-            code.token.zeroize();
-        }
-        // **Only the login's own refusal is retypeable.** The identity door
-        // answers 400 or 401 for a wrong password or a 2FA code it will not
-        // take (`401` reaches here as `Unauthorized`), and that alone comes
-        // back as `LoginRefused`, so a held card can ask again. A refusal
-        // from the prelogin, the sync or the key unwrap is a different
-        // failure and keeps its own class.
-        //
-        // Every failure below drops the token through its `Drop`, which wipes
-        // the access and refresh tokens and the wrapped keys.
-        let mut token: TokenResponse = login.map_err(|error| match error {
-            VaultError::Api { status: 400, .. } | VaultError::Unauthorized => {
-                VaultError::LoginRefused
-            }
-            other => other,
-        })?;
+        let (master_key, mut token) = self.password_login(password, two_factor).await?;
         let sync = self.client.sync(&token.access_token).await?;
         let unlocked =
             crypto::unlock(&token, &master_key, &sync.profile).map_err(VaultError::Crypto)?;
@@ -399,10 +374,53 @@ impl VaultSession {
         Ok(())
     }
 
+    /// The identity server's password login, shared by a locked unlock and
+    /// the already-unlocked verification: prelogin, derive the master key
+    /// and hash it with the password, log in, and map the identity door's
+    /// own refusal (400 or 401) to [`VaultError::LoginRefused`].
+    ///
+    /// **Only the login's own refusal is retypeable.** The identity door
+    /// answers 400 or 401 for a wrong password or a 2FA code it will not
+    /// take (`401` reaches here as `Unauthorized`), and that alone comes
+    /// back as `LoginRefused`, so a held card can ask again. A refusal from
+    /// the prelogin or a later sync is a different failure and keeps its own
+    /// class. Every failure drops the token through its `Drop`, which wipes
+    /// the access and refresh tokens and the wrapped keys.
+    async fn password_login(
+        &self,
+        password: &str,
+        two_factor: Option<&str>,
+    ) -> Result<(bitwarden_crypto::MasterKey, TokenResponse), VaultError> {
+        let prelogin: Prelogin = self.client.prelogin(&self.email).await?;
+        // `bitwarden-crypto`'s `MasterKey` has no public zeroize; it is
+        // dropped as soon as the user and private keys are unwrapped.
+        let master_key = crypto::derive_master_key(password, &self.email, &prelogin)
+            .map_err(VaultError::Crypto)?;
+        let hash = Zeroizing::new(crypto::master_password_hash(&master_key, password));
+        let mut two_factor =
+            two_factor.map(|token| TwoFactorCode { token: token.to_owned(), provider: 0 });
+        let login = self.client.login_password(&self.email, &hash, two_factor.as_ref()).await;
+        if let Some(code) = &mut two_factor {
+            code.token.zeroize();
+        }
+        let token = login.map_err(|error| match error {
+            VaultError::Api { status: 400, .. } | VaultError::Unauthorized => {
+                VaultError::LoginRefused
+            }
+            other => other,
+        })?;
+        Ok((master_key, token))
+    }
+
     /// The direct unlock's password door: the master password with the
     /// optional 2FA code. **The strings are taken by value and zeroized
     /// here**, because this crate owns the secret discipline the held-call
-    /// path already keeps. Idempotent like the private unlock it wraps.
+    /// path already keeps.
+    ///
+    /// A locked session opens exactly as the held-call door does. An
+    /// already-unlocked session verifies the password at the identity
+    /// server without disturbing its state: a wrong password answers
+    /// `LoginRefused`, so a caller cannot claim an unlock it never proved.
     pub async fn unlock_with_password(
         &self,
         password: String,
@@ -410,17 +428,68 @@ impl VaultSession {
     ) -> Result<(), VaultError> {
         let password = Zeroizing::new(password);
         let two_factor = two_factor.map(Zeroizing::new);
-        self.unlock(
-            password.as_str(),
-            two_factor.as_deref().map(String::as_str).filter(|code| !code.is_empty()),
-        )
-        .await
+        let two_factor = two_factor.as_deref().map(String::as_str).filter(|code| !code.is_empty());
+        if self.is_locked() {
+            return self.unlock(password.as_str(), two_factor).await;
+        }
+        let result = self.verify_password(password.as_str(), two_factor).await;
+        self.audit_unlock("password", &result);
+        result
+    }
+
+    /// Verify a master password without touching the session: the same
+    /// prelogin, derive and login an unlock runs, and the returned token is
+    /// dropped (its `Drop` wipes it). `Ok` only when the identity server
+    /// accepted the credentials.
+    async fn verify_password(
+        &self,
+        password: &str,
+        two_factor: Option<&str>,
+    ) -> Result<(), VaultError> {
+        let (_, token) = self.password_login(password, two_factor).await?;
+        drop(token);
+        Ok(())
     }
 
     /// The direct unlock's gesture door: material a client released through
     /// its platform authenticator.
+    ///
+    /// A locked session redeems the material exactly as the held-call door
+    /// does. An already-unlocked session never trusts supplied material: it
+    /// must match the session's own held refresh token and user key, or the
+    /// door refuses with [`VaultError::ReleaseRefused`], so a caller cannot
+    /// claim an unlock with material the session does not hold.
     pub async fn unlock_with_released(&self, released: VaultReleased) -> Result<(), VaultError> {
-        self.unlock_released(&released.refresh_token, &released.user_key).await
+        if self.is_locked() {
+            return self.unlock_released(&released.refresh_token, &released.user_key).await;
+        }
+        let result = self.verify_released_unlocked(&released.refresh_token, &released.user_key);
+        self.audit_unlock("released", &result);
+        result
+    }
+
+    /// Whether released material matches the session's own held state: the
+    /// current refresh token (present and non-empty) and the account's user
+    /// key base64. Answered without touching the session.
+    fn verify_released_unlocked(
+        &self,
+        refresh_token: &str,
+        user_key: &str,
+    ) -> Result<(), VaultError> {
+        let state = self.state.read();
+        let held_refresh = state
+            .tokens
+            .as_ref()
+            .and_then(|tokens| tokens.refresh.as_deref())
+            .filter(|token| !token.is_empty());
+        let held_user_key =
+            state.keys.as_ref().map(|keys| Zeroizing::new(keys.user_key.to_base64().to_string()));
+        let (Some(held_refresh), Some(held_user_key)) = (held_refresh, held_user_key) else {
+            return Err(VaultError::ReleaseRefused);
+        };
+        let matches = constant_time_eq(held_refresh.as_bytes(), refresh_token.as_bytes())
+            && constant_time_eq(held_user_key.as_bytes(), user_key.as_bytes());
+        if matches { Ok(()) } else { Err(VaultError::ReleaseRefused) }
     }
 
     /// Unlock from material a client released through its platform
@@ -1102,6 +1171,16 @@ impl VaultSession {
     }
 }
 
+/// Compare two secret byte strings without an early exit on a differing
+/// byte: unequal lengths answer false, and equal lengths fold every XOR
+/// with OR so the cost does not depend on which byte differed.
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    left.iter().zip(right).fold(0u8, |accumulated, (a, b)| accumulated | (a ^ b)) == 0
+}
+
 /// The failure's class, for an audit line: never its message, which can
 /// carry a server body or a signed URL.
 pub(crate) fn reason_class(error: &VaultError) -> &'static str {
@@ -1475,6 +1554,44 @@ mod tests {
         }
     }
 
+    /// **Reading the enrolment material does not extend the idle clock.** The
+    /// hand-out answers inside the bound without restamping, so polling for
+    /// material cannot keep a session open past the bound.
+    #[test]
+    fn the_enrolment_material_read_does_not_extend_the_idle_clock() {
+        let bound = VaultConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            email: "vault@example.com".to_owned(),
+            idle_minutes: Some(30),
+        };
+        let session = test_session(&bound, None, "test").expect("a session");
+        test_install_unlocked(
+            &session,
+            Unlocked {
+                user_key: crypto::make_symmetric_key(),
+                private_key: None,
+                org_keys: std::collections::HashMap::new(),
+                failed_orgs: Vec::new(),
+                user_key_fingerprint: String::new(),
+            },
+        );
+        let stale = seconds_ago(29 * 60);
+        *session.last_used.lock() = Some(stale);
+
+        assert!(session.enrolment_material().is_some(), "inside the bound it answers");
+        assert_eq!(
+            *session.last_used.lock(),
+            Some(stale),
+            "the hand-out left the idle clock where it was",
+        );
+
+        *session.last_used.lock() = Some(seconds_ago(31 * 60));
+        assert!(
+            session.enrolment_material().is_none(),
+            "past the bound it answers nothing without reviving the clock",
+        );
+    }
+
     /// **A lock that lands while a released-material unlock is out wins**,
     /// exactly as it does for the password path.
     #[tokio::test]
@@ -1638,6 +1755,137 @@ mod tests {
 
         assert!(refused.is_err(), "a refused password is an error");
         assert!(session.is_locked(), "and the session stays locked");
+    }
+
+    /// **An already-unlocked session verifies the password at the identity
+    /// server.** A wrong password refuses with `LoginRefused` and leaves the
+    /// session as it was; the right one answers `Ok` without touching the
+    /// held tokens or keys.
+    #[tokio::test]
+    async fn an_unlocked_session_verifies_the_password_at_the_identity_server() {
+        let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();
+        let token = r#"{"access_token":"other","refresh_token":"other"}"#.to_owned();
+        let (address, _server) = serve(vec![
+            response("200 OK", &prelogin),
+            response("400 Bad Request", r#"{"error":"invalid"}"#),
+            response("200 OK", &prelogin),
+            response("200 OK", &token),
+        ])
+        .await;
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "vault@example.com".to_owned(),
+            idle_minutes: None,
+        };
+        let session = test_session(&config, None, "test").expect("a session");
+        test_install_unlocked(&session, unlocked_keys());
+        let held_key = session.state.read().keys.clone().expect("the held key");
+
+        let refused = session.unlock_with_password("wrong password".to_owned(), None).await;
+        assert!(matches!(refused, Err(VaultError::LoginRefused)), "{refused:?}");
+        assert!(!session.is_locked(), "the refused verification did not lock the session");
+
+        session
+            .unlock_with_password("open sesame".to_owned(), None)
+            .await
+            .expect("the verified password");
+        let state = session.state.read();
+        let tokens = state.tokens.as_ref().expect("the tokens stay");
+        assert_eq!(tokens.access, "test-access", "the held access token is untouched");
+        assert_eq!(tokens.refresh.as_deref(), Some("test-refresh"), "and the refresh token");
+        assert!(
+            state.keys.as_ref().is_some_and(|keys| Arc::ptr_eq(keys, &held_key)),
+            "the held keys are untouched",
+        );
+    }
+
+    /// **An already-unlocked session accepts released material only when it
+    /// matches the session's own held state.** The same refresh token and
+    /// user key answer `Ok`; another token, another key or no held token
+    /// answer `ReleaseRefused`, and the held state is never disturbed.
+    #[tokio::test]
+    async fn an_unlocked_session_matches_released_material_against_its_own_state() {
+        let session = test_session(&config(), None, "test").expect("a session");
+        let key = crypto::make_symmetric_key();
+        test_install_unlocked(
+            &session,
+            Unlocked {
+                user_key: key.clone(),
+                private_key: None,
+                org_keys: std::collections::HashMap::new(),
+                failed_orgs: Vec::new(),
+                user_key_fingerprint: String::new(),
+            },
+        );
+        let user_key = key.to_base64().to_string();
+
+        let matching =
+            VaultReleased { refresh_token: "test-refresh".to_owned(), user_key: user_key.clone() };
+        session.unlock_with_released(matching).await.expect("matching material proves the unlock");
+        assert!(!session.is_locked(), "the session stays unlocked");
+
+        let wrong_token = VaultReleased {
+            refresh_token: "another-refresh".to_owned(),
+            user_key: user_key.clone(),
+        };
+        let refused = session.unlock_with_released(wrong_token).await;
+        assert!(matches!(refused, Err(VaultError::ReleaseRefused)), "{refused:?}");
+
+        let wrong_key = VaultReleased {
+            refresh_token: "test-refresh".to_owned(),
+            user_key: "not-the-key".to_owned(),
+        };
+        let refused = session.unlock_with_released(wrong_key).await;
+        assert!(matches!(refused, Err(VaultError::ReleaseRefused)), "{refused:?}");
+
+        if let Some(tokens) = session.state.write().tokens.as_mut() {
+            tokens.refresh = None;
+        }
+        let no_token = VaultReleased { refresh_token: "test-refresh".to_owned(), user_key };
+        let refused = session.unlock_with_released(no_token).await;
+        assert!(matches!(refused, Err(VaultError::ReleaseRefused)), "{refused:?}");
+        assert!(!session.is_locked(), "a refused release leaves the session open");
+    }
+
+    /// An already-unlocked release is audited by its door and outcome, the
+    /// same shape the redemption path keeps.
+    #[tokio::test]
+    async fn an_already_unlocked_release_is_audited_by_door_and_outcome() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let session = test_session(&config(), Some(dir.path()), "store").expect("a session");
+        let key = crypto::make_symmetric_key();
+        test_install_unlocked(
+            &session,
+            Unlocked {
+                user_key: key.clone(),
+                private_key: None,
+                org_keys: std::collections::HashMap::new(),
+                failed_orgs: Vec::new(),
+                user_key_fingerprint: String::new(),
+            },
+        );
+        let user_key = key.to_base64().to_string();
+
+        session
+            .unlock_with_released(VaultReleased {
+                refresh_token: "test-refresh".to_owned(),
+                user_key: user_key.clone(),
+            })
+            .await
+            .expect("matching material proves the unlock");
+        let _ = session
+            .unlock_with_released(VaultReleased { refresh_token: "wrong".to_owned(), user_key })
+            .await;
+
+        let events = audit_events(&dir);
+        let lines: Vec<&serde_json::Value> =
+            events.iter().filter(|line| line["event"] == "unlock").collect();
+        assert_eq!(lines.len(), 2, "{events:?}");
+        assert_eq!(lines[0]["door"], "released");
+        assert_eq!(lines[0]["outcome"], "ok");
+        assert_eq!(lines[1]["door"], "released");
+        assert_eq!(lines[1]["outcome"], "failed");
+        assert_eq!(lines[1]["reason"], "release_refused");
     }
 
     /// A lock clears the reveal directory: a plaintext written for an

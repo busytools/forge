@@ -282,6 +282,14 @@ fn browser_text(parts: &[forge_primitives::browser::BrowserPart]) -> String {
 /// client's wire field names: the token a claim answers is the vault's.
 const VAULT_PURPOSE: &str = "vault";
 
+/// The refusal an enrolment answers on a connection that has not proved a
+/// person-present unlock of the shared vault.
+pub(crate) const VAULT_UNLOCK_FIRST_ENROL: &str = "the vault must be unlocked on this connection first: unlock it with the master password or its enrolled gesture, then enrol this device";
+
+/// The refusal a revoke answers on a connection that has not proved a
+/// person-present unlock of the shared vault.
+pub(crate) const VAULT_UNLOCK_FIRST_REVOKE: &str = "the vault must be unlocked on this connection first: lock and unlock it here with the master password or its enrolled gesture, then revoke";
+
 /// An unlocked vault session over no network, for this crate's test suites.
 #[cfg(test)]
 pub(crate) fn test_unlocked_vault_session() -> Result<Arc<VaultSession>, VaultError> {
@@ -435,10 +443,93 @@ impl Workspace {
 
     /// The material a client wraps to enrol this device, from the shared
     /// session - or `None` when it is locked or no `[vault]` is configured.
+    /// The command arm gates this read on the connection's vault enrolment
+    /// grant; this helper answers only the session's own lock state.
     pub(crate) fn vault_enrolment_material(
         &self,
     ) -> Option<forge_primitives::vault::VaultReleased> {
         self.vault.read().as_ref()?.enrolment_material()
+    }
+
+    /// Grant `connection` the right to read the vault enrolment material
+    /// and enrol one device, after a verified unlock on that connection.
+    pub(crate) fn grant_vault_enrolment(&self, connection: u64) {
+        self.vault_enrol_grants.lock().insert(connection);
+    }
+
+    /// Whether `initiator` holds a vault enrolment grant for the live
+    /// session. A missing or locked session clears every grant and answers
+    /// false: a grant never outlives the unlock that earned it.
+    pub(crate) fn vault_enrolment_granted(&self, initiator: Option<u64>) -> bool {
+        let Some(connection) = initiator else {
+            return false;
+        };
+        let locked = match self.vault.read().clone() {
+            Some(session) => session.is_locked(),
+            None => true,
+        };
+        if locked {
+            self.clear_all_vault_grants();
+            return false;
+        }
+        self.vault_enrol_grants.lock().contains(&connection)
+    }
+
+    /// Spend `initiator`'s vault enrolment grant: one unlock enrols one
+    /// device.
+    pub(crate) fn consume_vault_enrolment_grant(&self, initiator: Option<u64>) {
+        if let Some(connection) = initiator {
+            self.vault_enrol_grants.lock().remove(&connection);
+        }
+    }
+
+    /// Record that `initiator` claimed, released or enrolled `id`, so a
+    /// revoke of that enrolment clears the connection's grant.
+    pub(crate) fn link_vault_enrolment(&self, initiator: Option<u64>, id: uuid::Uuid) {
+        if let Some(connection) = initiator {
+            self.vault_enrol_links.lock().entry(connection).or_default().insert(id);
+        }
+    }
+
+    /// Drop the grant of every connection whose links contain `id`: a
+    /// revoked device's open connection cannot re-enrol or revoke again.
+    pub(crate) fn clear_vault_grants_for_enrolment(&self, id: uuid::Uuid) {
+        let mut links = self.vault_enrol_links.lock();
+        let mut grants = self.vault_enrol_grants.lock();
+        links.retain(|connection, linked| {
+            if linked.remove(&id) {
+                grants.remove(connection);
+            }
+            !linked.is_empty()
+        });
+    }
+
+    /// Drop every vault enrolment grant: a lock, a rebuilt `[vault]` session
+    /// or a revoked enrolment must not leave authority behind.
+    pub(crate) fn clear_all_vault_grants(&self) {
+        self.vault_enrol_grants.lock().clear();
+    }
+
+    /// Drop a closed connection's grant and its enrolment links.
+    pub fn forget_vault_connection(&self, connection: u64) {
+        self.vault_enrol_grants.lock().remove(&connection);
+        self.vault_enrol_links.lock().remove(&connection);
+    }
+
+    /// Record that `connection` named `enrolment` in a claim. A claim is a
+    /// routing signal, not proof of possession; the link is what makes a
+    /// later revoke of that enrolment clear this connection's grant.
+    pub fn vault_record_enrolment_claim(&self, connection: u64, enrolment: &str) {
+        if let Ok(id) = uuid::Uuid::parse_str(enrolment.trim()) {
+            self.link_vault_enrolment(Some(connection), id);
+        }
+    }
+
+    /// Install a vault enrolment grant for `connection` in tests, where the
+    /// unlock round-trip is not what the test exercises.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn test_grant_vault_enrolment(&self, connection: u64) {
+        self.grant_vault_enrolment(connection);
     }
 
     /// **An enrolment claim**: `Some` whenever this device's vault purpose
@@ -462,9 +553,10 @@ impl Workspace {
     /// can name it; what the claim adds is the core's purpose row check, and
     /// what bounds it is the socket's bind (TLS and authorisation are row
     /// ab4a02a7). The token is the session's current one; the enrolment
-    /// material command hands the same refresh token and user key to a client
-    /// while the session is unlocked, so the claim is bounded by the purpose
-    /// row check and the socket's bind, not by token exclusivity.
+    /// material command now answers only a connection holding a
+    /// person-present unlock grant, so the claim stays the wider door: it
+    /// hands the current refresh token to a connection naming an existing
+    /// enrolment id while the socket is unauthenticated.
     pub fn vault_enrolment_claim(&self, enrolment: &str, _purpose: &str) -> Option<VaultClaim> {
         let id = uuid::Uuid::parse_str(enrolment.trim()).ok()?;
         if !self.biometric_holds_purpose(id, VAULT_PURPOSE) {

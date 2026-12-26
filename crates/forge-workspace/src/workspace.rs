@@ -871,6 +871,14 @@ pub struct Workspace {
     /// Shared (`Arc`) with the family's ask registry, which stamps every
     /// parked card from the live session on each read.
     pub(crate) vault: Arc<parking_lot::RwLock<Option<Arc<forge_tools::vault::VaultSession>>>>,
+    /// Connections that proved a person-present unlock of the shared vault.
+    /// A grant lets its connection read the enrolment material and enrol
+    /// one device; a lock, a config reload that rebuilds the session, a
+    /// revoke of a linked enrolment and the connection's end clear it.
+    pub(crate) vault_enrol_grants: parking_lot::Mutex<HashSet<u64>>,
+    /// The enrolment ids each connection claimed, released or enrolled, so
+    /// a revoke of one clears that connection's grant.
+    pub(crate) vault_enrol_links: parking_lot::Mutex<HashMap<u64, HashSet<uuid::Uuid>>>,
     /// Vault calls held for the reader's approval. The family owns the
     /// registry; the workspace holds it because the dispatch arms and the
     /// teardown sweep route through it, and registers it as one of the ask
@@ -3031,6 +3039,8 @@ impl Workspace {
             next_terminal_id: std::sync::atomic::AtomicU16::new(1),
             settings_writes,
             vault,
+            vault_enrol_grants: Mutex::new(HashSet::new()),
+            vault_enrol_links: Mutex::new(HashMap::new()),
             vault_asks,
             vault_ports,
             ask_sources,
@@ -3225,6 +3235,9 @@ impl Workspace {
             }
             *self.systemone.write() = systemone;
             *self.vault.write() = vault;
+            // A rebuilt `[vault]` session is a new lock state: every
+            // connection must prove a fresh person-present unlock.
+            self.clear_all_vault_grants();
             // The subsystem keeps its own copy of `[[slack]]` because its
             // idle window and stale age read it, so a reload has to move
             // both. Two locks cannot be one write; the window between them
@@ -9312,13 +9325,29 @@ impl Workspace {
                     };
                     self.push_task(task);
                 }
-                Command::BiometricEnrol { enrolment, device, purpose, blob, respond } => {
+                Command::BiometricEnrol {
+                    enrolment,
+                    device,
+                    purpose,
+                    blob,
+                    respond,
+                    initiator,
+                } => {
+                    if !self.vault_enrolment_granted(initiator) {
+                        return Err(DispatchError::BiometricRefused {
+                            reason: crate::vault_host::VAULT_UNLOCK_FIRST_ENROL.to_owned(),
+                        });
+                    }
                     // The write's own answer rides the reply: `false` is what
                     // a rotation rewrite turns into a lock (decision 15), and
                     // a refusal is a dispatch error so the two cannot be
                     // mistaken for each other.
                     self.enrol_biometric(enrolment, &device, &purpose, &blob)
                         .map_err(|reason| DispatchError::BiometricRefused { reason })?;
+                    // One unlock enrols one device; the link lets a later
+                    // revoke of that enrolment clear this connection's grant.
+                    self.consume_vault_enrolment_grant(initiator);
+                    self.link_vault_enrolment(initiator, enrolment);
                     if let Some(respond) = respond {
                         let _ = respond.send(true);
                     }
@@ -9334,7 +9363,13 @@ impl Workspace {
                         let _ = respond.send(replaced);
                     }
                 }
-                Command::BiometricRelease { enrolment, purpose, respond } => {
+                Command::BiometricRelease { enrolment, purpose, respond, initiator } => {
+                    // **The link is recorded before the release answers**: a
+                    // revoke of this enrolment clears the grant of every
+                    // connection that claimed, released or enrolled it. No
+                    // gate: the blob is wrapped and the base row was already
+                    // exposed.
+                    self.link_vault_enrolment(initiator, enrolment);
                     // The wait the transport answered: a store failure is a
                     // dispatch refusal, so it surfaces as a refusal rather
                     // than as `null` - the answer that means "not enrolled"
@@ -9346,9 +9381,17 @@ impl Workspace {
                         let _ = respond.send(answer);
                     }
                 }
-                Command::BiometricRevoke { enrolment, purpose } => {
+                Command::BiometricRevoke { enrolment, purpose, initiator } => {
+                    if !self.vault_enrolment_granted(initiator) {
+                        return Err(DispatchError::BiometricRefused {
+                            reason: crate::vault_host::VAULT_UNLOCK_FIRST_REVOKE.to_owned(),
+                        });
+                    }
                     self.revoke_biometric(enrolment, purpose.as_deref())
                         .map_err(|reason| DispatchError::BiometricRefused { reason })?;
+                    // A revoked enrolment's connections lose any grant they
+                    // held; an unrelated connection keeps its own.
+                    self.clear_vault_grants_for_enrolment(enrolment);
                 }
                 // The shared vault's lock is workspace state, never agent
                 // traffic; the dispatch is answered by the re-stamped cards,
@@ -9356,19 +9399,24 @@ impl Workspace {
                 Command::VaultLock => {
                     self.lock_vault();
                 }
-                Command::VaultEnrolmentMaterial { respond } => {
-                    // The material rides the reply alone: a locked session
-                    // answers `null`, which is the state a device cannot
-                    // enrol from.
-                    let material = self.vault_enrolment_material();
+                Command::VaultEnrolmentMaterial { respond, initiator } => {
+                    // The material rides the reply alone: a locked session or
+                    // an ungranted connection answers `null`, which is the
+                    // state a device cannot enrol from. The read does not
+                    // spend the grant.
+                    let material = if self.vault_enrolment_granted(initiator) {
+                        self.vault_enrolment_material()
+                    } else {
+                        None
+                    };
                     if let Some(respond) = respond {
                         let _ = respond.send(material);
                     }
                 }
                 // The client's own direct unlock: the session's network work
                 // runs in its spawned task and the outcome rides the reply.
-                Command::VaultUnlock { password, two_factor, released, respond } => {
-                    self.start_vault_unlock(password, two_factor, released, respond);
+                Command::VaultUnlock { password, two_factor, released, respond, initiator } => {
+                    self.start_vault_unlock(password, two_factor, released, respond, initiator);
                 }
                 // **The socket's own.** A file upload's registry, its
                 // partials and its inbox write live on the transport,

@@ -255,6 +255,8 @@ impl Workspace {
     ///
     /// `false` when no vault is configured.
     pub(crate) fn lock_vault(&self) -> bool {
+        // A lock ends every connection's proof of a person-present unlock.
+        self.clear_all_vault_grants();
         let session = self.vault.read().clone();
         let Some(session) = session else {
             tracing::debug!(
@@ -279,14 +281,23 @@ impl Workspace {
     /// does, and the task is bounded by the vault client's own request bounds
     /// so a hung endpoint cannot park the dialog past its own bound.
     pub(crate) fn start_vault_unlock(
-        &self,
+        self: &Arc<Self>,
         password: Option<String>,
         two_factor: Option<String>,
         released: Option<forge_primitives::vault::VaultReleased>,
         respond: Option<tokio::sync::oneshot::Sender<forge_primitives::vault::VaultUnlockOutcome>>,
+        initiator: Option<u64>,
     ) {
         let password = password.map(Zeroizing::new);
         let two_factor = two_factor.map(Zeroizing::new);
+        // The door this call asked, read before the secrets move into the
+        // task: either verified door grants vault enrolment on the connection
+        // that asked, and an empty or absent one grants nothing.
+        let door = match (&released, password.as_deref()) {
+            (Some(_), _) => Some("released"),
+            (None, Some(password)) if !password.trim().is_empty() => Some("password"),
+            _ => None,
+        };
         let session = self.vault.read().clone();
         // **A direct unlock reaches the cards parked behind it**: each is an
         // ordinary approve card from here, and a client that already drew one
@@ -300,6 +311,7 @@ impl Workspace {
             }
             return;
         };
+        let workspace = Arc::downgrade(self);
         tokio::spawn(async move {
             let unlock = tokio::time::timeout(forge_tools::vault::UNLOCK_BOUND, async move {
                 match (released, password.filter(|password| !password.trim().is_empty())) {
@@ -336,6 +348,14 @@ impl Workspace {
             };
             if matches!(answer, forge_primitives::vault::VaultUnlockOutcome::Unlocked) {
                 asks.rebase();
+                // The reply lets the connection use the grant at once, so it
+                // lands before the answer is sent.
+                if door.is_some()
+                    && let Some(connection) = initiator
+                    && let Some(workspace) = workspace.upgrade()
+                {
+                    workspace.grant_vault_enrolment(connection);
+                }
             }
             if let Some(respond) = respond {
                 let _ = respond.send(answer);
@@ -382,6 +402,32 @@ mod tests {
 
     fn blob(bytes: &[u8]) -> String {
         BiometricBlob::encode(bytes).blob
+    }
+
+    /// Install an unlocked vault session on `workspace`, so an enrolment
+    /// grant passes the live-session check.
+    fn install_unlocked_vault(workspace: &Workspace) {
+        use forge_tools::vault::VaultConfig;
+        use forge_tools::vault::crypto::{Unlocked, make_symmetric_key};
+        use forge_tools::vault::session::{test_install_unlocked, test_session};
+
+        let config = VaultConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            email: "vault@example.com".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(test_session(&config, None, "test").expect("a session"));
+        test_install_unlocked(
+            &session,
+            Unlocked {
+                user_key: make_symmetric_key(),
+                private_key: None,
+                org_keys: std::collections::HashMap::new(),
+                failed_orgs: Vec::new(),
+                user_key_fingerprint: String::new(),
+            },
+        );
+        workspace.test_install_vault_session(session);
     }
 
     /// **The vault unlock bound is one number on both sides.** The client pins
@@ -536,7 +582,7 @@ mod tests {
         let (id, _held) = workspace.vault_asks.register(&seat, draft, true);
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        workspace.start_vault_unlock(Some("open sesame".to_owned()), None, None, Some(tx));
+        workspace.start_vault_unlock(Some("open sesame".to_owned()), None, None, Some(tx), Some(7));
         let outcome = rx.await.expect("the unlock answers");
         assert!(matches!(outcome, VaultUnlockOutcome::Unlocked), "{outcome:?}");
 
@@ -596,6 +642,8 @@ mod tests {
     #[test]
     fn the_enrol_command_stores_the_purpose() {
         let (workspace, _dir) = workspace();
+        install_unlocked_vault(&workspace);
+        workspace.test_grant_vault_enrolment(7);
         let id = Uuid::new_v4();
         let (sender, mut receiver) = tokio::sync::oneshot::channel();
         workspace
@@ -605,6 +653,7 @@ mod tests {
                 purpose: "vault".to_owned(),
                 blob: blob(b"wrapped"),
                 respond: Some(sender),
+                initiator: Some(7),
             })
             .expect("the enrol routes");
         assert!(receiver.try_recv().expect("answered"), "the write answers true");
@@ -615,12 +664,14 @@ mod tests {
         assert_eq!(enrolments[0].device, "this device");
         assert_eq!(enrolment_purposes(&enrolments[0]), vec!["vault".to_owned()]);
 
+        workspace.test_grant_vault_enrolment(8);
         let refused = workspace.dispatch(crate::protocol::Command::BiometricEnrol {
             enrolment: Uuid::new_v4(),
             device: "this device".to_owned(),
             purpose: "vault".to_owned(),
             blob: "not base64!".to_owned(),
             respond: None,
+            initiator: Some(8),
         });
         assert!(refused.is_err(), "a store refusal is a dispatch error, never `false`");
         assert_eq!(workspace.biometric_enrolments().expect("read").len(), 1, "nothing was stored");
@@ -840,21 +891,25 @@ mod tests {
     #[test]
     fn the_revoke_command_drops_the_purpose() {
         let (workspace, _dir) = workspace();
+        install_unlocked_vault(&workspace);
         let id = Uuid::new_v4();
         workspace.enrol_biometric(id, "phone", "vault", &blob(b"wrapped")).expect("enrol");
 
+        workspace.test_grant_vault_enrolment(7);
         workspace
             .dispatch(crate::protocol::Command::BiometricRevoke {
                 enrolment: id,
                 purpose: Some("vault".to_owned()),
+                initiator: Some(7),
             })
             .expect("the revoke routes");
 
         assert!(workspace.biometric_enrolments().expect("read").is_empty(), "the row is gone");
     }
 
-    /// The enrolment material answered through the command is the session's,
-    /// and a locked or absent session answers `null`.
+    /// The enrolment material answered through the command is the session's
+    /// only on a connection holding a vault enrolment grant; an ungranted
+    /// connection, a locked session and an absent session answer `null`.
     #[test]
     fn the_enrolment_material_command_answers_the_session_or_nothing() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -863,7 +918,10 @@ mod tests {
 
         let (sender, mut receiver) = tokio::sync::oneshot::channel();
         workspace
-            .dispatch(crate::protocol::Command::VaultEnrolmentMaterial { respond: Some(sender) })
+            .dispatch(crate::protocol::Command::VaultEnrolmentMaterial {
+                respond: Some(sender),
+                initiator: Some(7),
+            })
             .expect("the command routes");
         assert!(receiver.try_recv().expect("answered").is_none(), "no [vault] means no material");
 
@@ -889,7 +947,23 @@ mod tests {
 
         let (sender, mut receiver) = tokio::sync::oneshot::channel();
         workspace
-            .dispatch(crate::protocol::Command::VaultEnrolmentMaterial { respond: Some(sender) })
+            .dispatch(crate::protocol::Command::VaultEnrolmentMaterial {
+                respond: Some(sender),
+                initiator: None,
+            })
+            .expect("the command routes");
+        assert!(
+            receiver.try_recv().expect("answered").is_none(),
+            "an unlocked session answers an ungranted connection nothing",
+        );
+
+        workspace.test_grant_vault_enrolment(7);
+        let (sender, mut receiver) = tokio::sync::oneshot::channel();
+        workspace
+            .dispatch(crate::protocol::Command::VaultEnrolmentMaterial {
+                respond: Some(sender),
+                initiator: Some(7),
+            })
             .expect("the command routes");
         let material = receiver.try_recv().expect("answered").expect("the material");
         assert_eq!(material.refresh_token, "test-refresh");
@@ -899,17 +973,21 @@ mod tests {
 
         let (sender, mut receiver) = tokio::sync::oneshot::channel();
         workspace
-            .dispatch(crate::protocol::Command::VaultEnrolmentMaterial { respond: Some(sender) })
+            .dispatch(crate::protocol::Command::VaultEnrolmentMaterial {
+                respond: Some(sender),
+                initiator: Some(7),
+            })
             .expect("the command routes");
         assert!(
             receiver.try_recv().expect("answered").is_none(),
-            "a locked session means no material",
+            "a locked session means no material, even for a previously granted connection",
         );
     }
 
     /// A direct unlock from the client: no session refuses by name; an
-    /// unlocked session answers `Unlocked` at once (the unlock is idempotent);
-    /// an empty password refuses before a network call.
+    /// already-unlocked session verifies the password at the identity server,
+    /// so an unreachable or refusing server refuses; an empty password
+    /// refuses before a network call.
     #[tokio::test]
     async fn the_unlock_command_answers_the_session_or_a_refusal() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -923,6 +1001,7 @@ mod tests {
                 two_factor: None,
                 released: None,
                 respond: Some(sender),
+                initiator: Some(7),
             })
             .expect("the command routes");
         let answer = tokio::time::timeout(std::time::Duration::from_secs(5), receiver)
@@ -958,6 +1037,9 @@ mod tests {
         );
         *workspace.vault.write() = Some(session);
 
+        // **An already-unlocked session verifies the password rather than
+        // answering the open state back.** This session's identity server is
+        // unreachable, so the verification refuses.
         let (sender, receiver) = tokio::sync::oneshot::channel();
         workspace
             .dispatch(crate::protocol::Command::VaultUnlock {
@@ -965,13 +1047,24 @@ mod tests {
                 two_factor: None,
                 released: None,
                 respond: Some(sender),
+                initiator: Some(7),
             })
             .expect("the command routes");
         let answer = tokio::time::timeout(std::time::Duration::from_secs(5), receiver)
             .await
             .expect("answered in time")
             .expect("answered");
-        assert!(matches!(answer, forge_primitives::vault::VaultUnlockOutcome::Unlocked));
+        match answer {
+            forge_primitives::vault::VaultUnlockOutcome::Refused { reason } => {
+                assert!(
+                    reason.contains("request failed"),
+                    "the refused verification names its failure: {reason}"
+                );
+            }
+            forge_primitives::vault::VaultUnlockOutcome::Unlocked => {
+                panic!("an unverified password answered Unlocked")
+            }
+        }
 
         let (sender, receiver) = tokio::sync::oneshot::channel();
         workspace
@@ -980,6 +1073,7 @@ mod tests {
                 two_factor: None,
                 released: None,
                 respond: Some(sender),
+                initiator: Some(7),
             })
             .expect("the command routes");
         let answer = tokio::time::timeout(std::time::Duration::from_secs(5), receiver)
@@ -994,6 +1088,7 @@ mod tests {
                 panic!("an empty password answered Unlocked")
             }
         }
+        assert!(!workspace.vault_enrolment_granted(Some(7)), "a refused unlock grants nothing");
     }
 
     /// **A released unlock opens the session too**: the gesture door sends the
@@ -1046,6 +1141,7 @@ mod tests {
                     user_key: user_key.0.to_base64().to_string(),
                 }),
                 respond: Some(sender),
+                initiator: Some(7),
             })
             .expect("the command routes");
         let answer = tokio::time::timeout(std::time::Duration::from_secs(5), receiver)
@@ -1054,6 +1150,18 @@ mod tests {
             .expect("answered");
         assert!(matches!(answer, VaultUnlockOutcome::Unlocked), "{answer:?}");
         assert!(!session.is_locked(), "the released material opened the session");
+        assert!(
+            workspace.vault_enrolment_granted(Some(7)),
+            "the verified released unlock grants the initiating connection",
+        );
+        assert!(
+            !workspace.vault_enrolment_granted(Some(8)),
+            "another connection is not granted by it",
+        );
+        assert!(
+            !workspace.vault_enrolment_granted(None),
+            "a command with no connection is never granted",
+        );
     }
 
     /// A blob that is not base64, an empty one, an oversized one and a
@@ -1169,6 +1277,7 @@ mod tests {
                 enrolment: id,
                 purpose: "vault".to_owned(),
                 respond: Some(respond),
+                initiator: None,
             })
             .expect("the release routes");
         assert_eq!(
@@ -1183,6 +1292,7 @@ mod tests {
                 enrolment: id,
                 purpose: "sso".to_owned(),
                 respond: Some(respond),
+                initiator: None,
             })
             .expect("the release routes");
         assert_eq!(
@@ -1206,9 +1316,266 @@ mod tests {
             enrolment: Uuid::new_v4(),
             purpose: "vault".to_owned(),
             respond: Some(respond),
+            initiator: None,
         });
         assert!(refused.is_err(), "a closed store is a dispatch refusal");
         assert!(answered.try_recv().is_err(), "and nothing is answered on the responder");
+    }
+
+    /// **An ungranted connection cannot enrol a device.** The open shared
+    /// vault is not enough: the connection must prove a person-present
+    /// unlock, and the refusal names what to do.
+    #[test]
+    fn an_ungranted_enrol_is_refused_and_stores_nothing() {
+        let (workspace, _dir) = workspace();
+        install_unlocked_vault(&workspace);
+        let refused = workspace.dispatch(crate::protocol::Command::BiometricEnrol {
+            enrolment: Uuid::new_v4(),
+            device: "this device".to_owned(),
+            purpose: "vault".to_owned(),
+            blob: blob(b"wrapped"),
+            respond: None,
+            initiator: Some(7),
+        });
+        match refused {
+            Err(crate::protocol::DispatchError::BiometricRefused { reason }) => {
+                assert!(reason.contains("unlock it with the master password"), "{reason}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert!(workspace.biometric_enrolments().expect("read").is_empty(), "nothing was stored");
+    }
+
+    /// **An ungranted connection cannot revoke a device.** The refusal names
+    /// what to do and the row stays.
+    #[test]
+    fn an_ungranted_revoke_is_refused_and_keeps_the_row() {
+        let (workspace, _dir) = workspace();
+        install_unlocked_vault(&workspace);
+        let id = Uuid::new_v4();
+        workspace.enrol_biometric(id, "phone", "vault", &blob(b"wrapped")).expect("enrol");
+        let refused = workspace.dispatch(crate::protocol::Command::BiometricRevoke {
+            enrolment: id,
+            purpose: Some("vault".to_owned()),
+            initiator: Some(7),
+        });
+        match refused {
+            Err(crate::protocol::DispatchError::BiometricRefused { reason }) => {
+                assert!(reason.contains("lock and unlock it here"), "{reason}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert_eq!(workspace.biometric_enrolments().expect("read").len(), 1, "the row stays");
+    }
+
+    /// **One unlock enrols one device.** A successful enrol spends the
+    /// connection's grant, so a second enrol from it is refused and stores
+    /// nothing.
+    #[test]
+    fn a_successful_enrol_consumes_its_grant() {
+        let (workspace, _dir) = workspace();
+        install_unlocked_vault(&workspace);
+        workspace.test_grant_vault_enrolment(7);
+        workspace
+            .dispatch(crate::protocol::Command::BiometricEnrol {
+                enrolment: Uuid::new_v4(),
+                device: "this device".to_owned(),
+                purpose: "vault".to_owned(),
+                blob: blob(b"one"),
+                respond: None,
+                initiator: Some(7),
+            })
+            .expect("the granted enrol lands");
+        let refused = workspace.dispatch(crate::protocol::Command::BiometricEnrol {
+            enrolment: Uuid::new_v4(),
+            device: "second device".to_owned(),
+            purpose: "vault".to_owned(),
+            blob: blob(b"two"),
+            respond: None,
+            initiator: Some(7),
+        });
+        assert!(refused.is_err(), "the grant is spent by the first enrol");
+        assert_eq!(
+            workspace.biometric_enrolments().expect("read").len(),
+            1,
+            "the second enrol stored nothing",
+        );
+    }
+
+    /// **A revoke clears the grant of every connection linked to the
+    /// enrolment** - the one that enrolled it, the one that released its
+    /// blob and the one that claimed it - while a connection that unlocked
+    /// and revoked an unrelated device keeps its own grant.
+    #[test]
+    fn a_revoke_clears_the_grant_of_a_linked_connection() {
+        let (workspace, _dir) = workspace();
+        install_unlocked_vault(&workspace);
+        let id = Uuid::new_v4();
+        workspace.test_grant_vault_enrolment(7);
+        workspace
+            .dispatch(crate::protocol::Command::BiometricEnrol {
+                enrolment: id,
+                device: "this device".to_owned(),
+                purpose: "vault".to_owned(),
+                blob: blob(b"wrapped"),
+                respond: None,
+                initiator: Some(7),
+            })
+            .expect("the granted enrol lands");
+        let (sender, mut receiver) = tokio::sync::oneshot::channel();
+        workspace
+            .dispatch(crate::protocol::Command::BiometricRelease {
+                enrolment: id,
+                purpose: "vault".to_owned(),
+                respond: Some(sender),
+                initiator: Some(8),
+            })
+            .expect("the release routes");
+        let _ = receiver.try_recv().expect("answered");
+        workspace.vault_record_enrolment_claim(10, &id.to_string());
+
+        workspace.test_grant_vault_enrolment(7);
+        workspace.test_grant_vault_enrolment(8);
+        workspace.test_grant_vault_enrolment(9);
+        workspace.test_grant_vault_enrolment(10);
+        workspace
+            .dispatch(crate::protocol::Command::BiometricRevoke {
+                enrolment: id,
+                purpose: Some("vault".to_owned()),
+                initiator: Some(9),
+            })
+            .expect("the granted revoke lands");
+
+        assert!(
+            !workspace.vault_enrolment_granted(Some(7)),
+            "the enrolling connection lost its grant",
+        );
+        assert!(
+            !workspace.vault_enrolment_granted(Some(8)),
+            "the releasing connection lost its grant",
+        );
+        assert!(
+            !workspace.vault_enrolment_granted(Some(10)),
+            "the claiming connection lost its grant",
+        );
+        assert!(
+            workspace.vault_enrolment_granted(Some(9)),
+            "an unrelated revoking connection keeps its own grant",
+        );
+    }
+
+    /// **A lock clears every enrolment grant**, and a missing session
+    /// answers no grant at all: authority never outlives the unlock that
+    /// earned it.
+    #[test]
+    fn a_lock_clears_every_enrolment_grant() {
+        let (granted, _dir) = workspace();
+        install_unlocked_vault(&granted);
+        granted.test_grant_vault_enrolment(7);
+        assert!(granted.vault_enrolment_granted(Some(7)));
+
+        granted.dispatch(crate::protocol::Command::VaultLock).expect("the lock routes");
+        install_unlocked_vault(&granted);
+        assert!(
+            !granted.vault_enrolment_granted(Some(7)),
+            "the lock cleared the grant even after the session opened again",
+        );
+
+        let (empty, _other) = workspace();
+        empty.test_grant_vault_enrolment(5);
+        assert!(!empty.vault_enrolment_granted(Some(5)), "no vault session means no grant");
+    }
+
+    /// **Forgetting a connection drops its grant and its links**: another
+    /// connection's revoke no longer reaches a closed connection, and a
+    /// reused connection id inherits nothing.
+    #[test]
+    fn forgetting_a_connection_drops_its_grant_and_links() {
+        let (workspace, _dir) = workspace();
+        install_unlocked_vault(&workspace);
+        let id = Uuid::new_v4();
+        workspace.test_grant_vault_enrolment(7);
+        workspace.link_vault_enrolment(Some(7), id);
+
+        workspace.forget_vault_connection(7);
+
+        assert!(
+            !workspace.vault_enrolment_granted(Some(7)),
+            "the closed connection holds no grant",
+        );
+        workspace.test_grant_vault_enrolment(7);
+        workspace.test_grant_vault_enrolment(9);
+        workspace
+            .dispatch(crate::protocol::Command::BiometricRevoke {
+                enrolment: id,
+                purpose: Some("vault".to_owned()),
+                initiator: Some(9),
+            })
+            .expect("the granted revoke lands");
+        assert!(
+            workspace.vault_enrolment_granted(Some(7)),
+            "the forgotten connection's link was dropped, so the revoke does not clear a new grant on its id",
+        );
+    }
+
+    /// **A verified password unlock grants the initiating connection only.**
+    /// A refused unlock grants nothing.
+    #[tokio::test]
+    async fn a_verified_password_unlock_grants_the_initiating_connection_only() {
+        use forge_primitives::vault::VaultUnlockOutcome;
+        use forge_tools::vault::VaultConfig;
+        use forge_tools::vault::crypto::derive_master_key;
+        use forge_tools::vault::models::Prelogin;
+        use forge_tools::vault::session::test_session;
+
+        let pre =
+            Prelogin { kdf: 0, kdf_iterations: 100_000, kdf_memory: None, kdf_parallelism: None };
+        let master_key =
+            derive_master_key("open sesame", "vault@example.com", &pre).expect("the master key");
+        let (_user_key, wrapped) = master_key.make_user_key().expect("the user key");
+        let token = serde_json::json!({
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "Key": wrapped.to_string(),
+        })
+        .to_string();
+        let address = serve_unlock(token).await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _updates) =
+            Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "vault@example.com".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(test_session(&config, None, "test").expect("a session"));
+        *workspace.vault.write() = Some(Arc::clone(&session));
+        assert!(session.is_locked(), "precondition: the session starts locked");
+
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        workspace
+            .dispatch(crate::protocol::Command::VaultUnlock {
+                password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+                respond: Some(sender),
+                initiator: Some(7),
+            })
+            .expect("the command routes");
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(5), receiver)
+            .await
+            .expect("answered in time")
+            .expect("answered");
+        assert!(matches!(answer, VaultUnlockOutcome::Unlocked), "{answer:?}");
+        assert!(
+            workspace.vault_enrolment_granted(Some(7)),
+            "the verified password unlock grants the initiating connection",
+        );
+        assert!(!workspace.vault_enrolment_granted(Some(8)), "another connection is not granted");
+        assert!(
+            !workspace.vault_enrolment_granted(None),
+            "a command with no connection is never granted",
+        );
     }
 
     fn enrolment_purposes(enrolment: &BiometricEnrolment) -> Vec<String> {

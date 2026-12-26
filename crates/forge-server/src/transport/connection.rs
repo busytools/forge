@@ -3624,6 +3624,20 @@ struct SettingsPush {
     sent: Option<Arc<str>>,
 }
 
+/// Clears a connection's vault enrolment grant and links when the connection
+/// ends, however it ends: a clean close, a failed read and a watchdog drop
+/// all run the drop guard.
+struct ForgetVaultConnection {
+    surface: Arc<ViewSurface>,
+    connection: u64,
+}
+
+impl Drop for ForgetVaultConnection {
+    fn drop(&mut self) {
+        self.surface.forget_vault_connection(self.connection);
+    }
+}
+
 async fn run_connection<S>(
     socket: &mut ClientSocket<S>,
     state: &Arc<TransportState>,
@@ -3646,6 +3660,8 @@ where
     let AnswerLanes { reads, answers } = lanes;
     let SettingsPush { receiver: settings, sent: sent_settings } = settings_push;
     let me = caller.id;
+    let _forget_vault_connection =
+        ForgetVaultConnection { surface: Arc::clone(&state.surface), connection: me };
     let mut held = Batch::default();
     // The client's id-less answers, released in the order their asks were
     // read however the tasks serving them interleave.
@@ -4591,6 +4607,31 @@ fn stamp(command: Command, me: u64) -> Command {
         Command::RespondTerminalHandOff { key, id, mut answer } => {
             answer.client = Some(me);
             Command::RespondTerminalHandOff { key, id, answer }
+        }
+        // The vault's enrolment doors are connection-scoped: the grant and
+        // the links key on this id, and a client cannot name another's
+        // because the field never crosses the wire.
+        Command::VaultUnlock { password, two_factor, released, respond, .. } => {
+            Command::VaultUnlock { password, two_factor, released, respond, initiator: Some(me) }
+        }
+        Command::VaultEnrolmentMaterial { respond, .. } => {
+            Command::VaultEnrolmentMaterial { respond, initiator: Some(me) }
+        }
+        Command::BiometricEnrol { enrolment, device, purpose, blob, respond, .. } => {
+            Command::BiometricEnrol {
+                enrolment,
+                device,
+                purpose,
+                blob,
+                respond,
+                initiator: Some(me),
+            }
+        }
+        Command::BiometricRevoke { enrolment, purpose, .. } => {
+            Command::BiometricRevoke { enrolment, purpose, initiator: Some(me) }
+        }
+        Command::BiometricRelease { enrolment, purpose, respond, .. } => {
+            Command::BiometricRelease { enrolment, purpose, respond, initiator: Some(me) }
         }
         other => other,
     }
@@ -7477,7 +7518,7 @@ where
             // rotation for the common locked-then-unlocked start. A matched
             // claim that has a token is handed it now. A refused one is
             // silence: the client's next start falls back to the password.
-            if let Some(claim) = state.surface.vault_enrolment_claim(&enrolment, &purpose) {
+            if let Some(claim) = state.surface.vault_enrolment_claim(me, &enrolment, &purpose) {
                 // The workspace matched this id to its vault row; the id is
                 // what each later rotation's re-check names.
                 watching.vault_claimant = Some(enrolment.trim().to_owned());
@@ -9648,15 +9689,22 @@ fn dispatch_answering(
             };
             answered(state, command, to, rx, reply_tx);
         }
-        Command::BiometricRelease { enrolment, purpose, .. } => {
-            let (tx, rx) = oneshot::channel();
-            let command = Command::BiometricRelease { enrolment, purpose, respond: Some(tx) };
-            answered(state, command, to, rx, reply_tx);
-        }
-        Command::BiometricEnrol { enrolment, device, purpose, blob, .. } => {
+        Command::BiometricRelease { enrolment, purpose, initiator, .. } => {
             let (tx, rx) = oneshot::channel();
             let command =
-                Command::BiometricEnrol { enrolment, device, purpose, blob, respond: Some(tx) };
+                Command::BiometricRelease { enrolment, purpose, respond: Some(tx), initiator };
+            answered(state, command, to, rx, reply_tx);
+        }
+        Command::BiometricEnrol { enrolment, device, purpose, blob, initiator, .. } => {
+            let (tx, rx) = oneshot::channel();
+            let command = Command::BiometricEnrol {
+                enrolment,
+                device,
+                purpose,
+                blob,
+                respond: Some(tx),
+                initiator,
+            };
             answered(state, command, to, rx, reply_tx);
         }
         Command::BiometricRewrite { enrolment, purpose, blob, .. } => {
@@ -9664,15 +9712,20 @@ fn dispatch_answering(
             let command = Command::BiometricRewrite { enrolment, purpose, blob, respond: Some(tx) };
             answered(state, command, to, rx, reply_tx);
         }
-        Command::VaultEnrolmentMaterial { .. } => {
+        Command::VaultEnrolmentMaterial { initiator, .. } => {
             let (tx, rx) = oneshot::channel();
-            let command = Command::VaultEnrolmentMaterial { respond: Some(tx) };
+            let command = Command::VaultEnrolmentMaterial { respond: Some(tx), initiator };
             answered(state, command, to, rx, reply_tx);
         }
-        Command::VaultUnlock { password, two_factor, released, .. } => {
+        Command::VaultUnlock { password, two_factor, released, initiator, .. } => {
             let (tx, rx) = oneshot::channel();
-            let command =
-                Command::VaultUnlock { password, two_factor, released, respond: Some(tx) };
+            let command = Command::VaultUnlock {
+                password,
+                two_factor,
+                released,
+                respond: Some(tx),
+                initiator,
+            };
             answered(state, command, to, rx, reply_tx);
         }
         // Every other command is fire-and-forget: success sends nothing
@@ -12568,20 +12621,38 @@ fn answered<T: serde::Serialize + Send + 'static>(
     // write the store refused (`false`, `null`) leaves the words in the seat
     // (#2283). Every other reply-carrying command answers later, on its own
     // task, and spends nothing.
-    if let Ok(reply) = answer.try_recv() {
-        let body = match outcome {
-            Ok(()) => serde_json::to_value(&reply).unwrap_or_else(|_| {
-                serde_json::Value::String("the answer could not be encoded".to_owned())
-            }),
-            Err(refusal) => serde_json::Value::String(refusal.to_string()),
-        };
-        if let Some(sent) = &sent
-            && (sent.landed)(&body)
-        {
-            Live::lock(&state.live).composer_sent(&sent.seat, &sent.words);
+    match answer.try_recv() {
+        Ok(reply) => {
+            let body = match outcome {
+                Ok(()) => serde_json::to_value(&reply).unwrap_or_else(|_| {
+                    serde_json::Value::String("the answer could not be encoded".to_owned())
+                }),
+                Err(refusal) => serde_json::Value::String(refusal.to_string()),
+            };
+            if let Some(sent) = &sent
+                && (sent.landed)(&body)
+            {
+                Live::lock(&state.live).composer_sent(&sent.seat, &sent.words);
+            }
+            let _ =
+                reply_tx.send(Answer::Reply(Box::new(ServerMessage::Reply { reply_to: to, body })));
+            return;
         }
-        let _ = reply_tx.send(Answer::Reply(Box::new(ServerMessage::Reply { reply_to: to, body })));
-        return;
+        Err(oneshot::error::TryRecvError::Empty) => {}
+        Err(oneshot::error::TryRecvError::Closed) => {
+            // **A closed answer is not an empty one.** `try_recv` clears the
+            // receiver on `Closed`, so awaiting it afterwards would panic; a
+            // dispatch refusal that dropped its sender answers here instead.
+            let body = match outcome {
+                Ok(()) => {
+                    serde_json::Value::String("the session closed before answering".to_owned())
+                }
+                Err(refusal) => serde_json::Value::String(refusal.to_string()),
+            };
+            let _ =
+                reply_tx.send(Answer::Reply(Box::new(ServerMessage::Reply { reply_to: to, body })));
+            return;
+        }
     }
     tokio::spawn(async move {
         let body = match (outcome, answer.await) {
@@ -13002,6 +13073,30 @@ mod tests {
         );
     }
 
+    /// Install an unlocked vault session on `workspace`, so an enrolment
+    /// grant passes the live-session check.
+    fn install_unlocked_vault(workspace: &forge_workspace::Workspace) {
+        let config = forge_tools::vault::VaultConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            email: "vault@example.com".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(
+            forge_tools::vault::session::test_session(&config, None, "test").expect("a session"),
+        );
+        forge_tools::vault::session::test_install_unlocked(
+            &session,
+            forge_tools::vault::crypto::Unlocked {
+                user_key: forge_tools::vault::crypto::make_symmetric_key(),
+                private_key: None,
+                org_keys: std::collections::HashMap::new(),
+                failed_orgs: Vec::new(),
+                user_key_fingerprint: String::new(),
+            },
+        );
+        workspace.test_install_vault_session(session);
+    }
+
     /// **The biometric reply routes answer through their reply route.** A
     /// release's blob is the only place the unlock card learns what the gate
     /// holds, so a release the set does not name would be refused before
@@ -13017,6 +13112,8 @@ mod tests {
         let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
             .expect("the fleet builds");
         let workspace = fleet.workspace();
+        install_unlocked_vault(&workspace);
+        workspace.test_grant_vault_enrolment(7);
         let transport = a_transport(&workspace);
         let enrolment = uuid::Uuid::new_v4();
         let blob = base64::engine::general_purpose::STANDARD.encode(b"sealed");
@@ -13027,6 +13124,7 @@ mod tests {
                 purpose: "vault".to_owned(),
                 blob: blob.clone(),
                 respond: None,
+                initiator: Some(7),
             })
             .expect("the enrolment lands");
         assert!(
@@ -13034,6 +13132,7 @@ mod tests {
                 enrolment: uuid::Uuid::new_v4(),
                 purpose: "vault".to_owned(),
                 respond: None,
+                initiator: None,
             }),
             "the release reports through its reply",
         );
@@ -13100,6 +13199,8 @@ mod tests {
         let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
             .expect("the fleet builds");
         let workspace = fleet.workspace();
+        install_unlocked_vault(&workspace);
+        workspace.test_grant_vault_enrolment(7);
         let transport = a_transport(&workspace);
         let enrolment = uuid::Uuid::new_v4();
         let blob = base64::engine::general_purpose::STANDARD.encode(b"sealed");
@@ -13110,6 +13211,7 @@ mod tests {
                 purpose: "vault".to_owned(),
                 blob: blob.clone(),
                 respond: None,
+                initiator: None,
             }),
             "the enrol reports through its reply",
         );
@@ -13123,6 +13225,7 @@ mod tests {
                 purpose: "vault".to_owned(),
                 blob,
                 respond: None,
+                initiator: Some(7),
             },
             7,
             &tx,
@@ -13143,8 +13246,9 @@ mod tests {
     /// **The material request answers through the reply route.** Missing from
     /// `dispatch_answering` it falls to the fire-and-forget arm with no
     /// sender; missing from `answers_through_a_reply` the transport refuses
-    /// it before dispatch. A locked or absent session answers `null`; an
-    /// unlocked one hands over the session's material.
+    /// it before dispatch. An absent session, an ungranted connection and a
+    /// locked session answer `null`; a connected connection holding a vault
+    /// enrolment grant hands over the session's material.
     #[tokio::test]
     async fn a_vault_enrolment_material_answers_through_its_reply() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -13153,12 +13257,20 @@ mod tests {
         let workspace = fleet.workspace();
         let transport = a_transport(&workspace);
         assert!(
-            answers_through_a_reply(&Command::VaultEnrolmentMaterial { respond: None }),
+            answers_through_a_reply(&Command::VaultEnrolmentMaterial {
+                respond: None,
+                initiator: None,
+            }),
             "the material request reports through its reply",
         );
 
         let (tx, mut rx) = mpsc::unbounded_channel();
-        dispatch_answering(&transport, Command::VaultEnrolmentMaterial { respond: None }, 7, &tx);
+        dispatch_answering(
+            &transport,
+            Command::VaultEnrolmentMaterial { respond: None, initiator: None },
+            7,
+            &tx,
+        );
         let Some(Answer::Reply(message)) = rx.try_recv().ok() else {
             panic!("the material answer is written inside its dispatch");
         };
@@ -13168,32 +13280,35 @@ mod tests {
         assert_eq!(reply_to, 7);
         assert_eq!(body, serde_json::Value::Null, "no [vault] answers null");
 
-        let config = forge_tools::vault::VaultConfig {
-            url: "http://127.0.0.1:1".to_owned(),
-            email: "vault@example.com".to_owned(),
-            idle_minutes: None,
-        };
-        let session = Arc::new(
-            forge_tools::vault::session::test_session(&config, None, "test").expect("a session"),
-        );
-        forge_tools::vault::session::test_install_unlocked(
-            &session,
-            forge_tools::vault::crypto::Unlocked {
-                user_key: forge_tools::vault::crypto::make_symmetric_key(),
-                private_key: None,
-                org_keys: std::collections::HashMap::new(),
-                failed_orgs: Vec::new(),
-                user_key_fingerprint: String::new(),
-            },
-        );
-        workspace.test_install_vault_session(session);
+        install_unlocked_vault(&workspace);
 
-        dispatch_answering(&transport, Command::VaultEnrolmentMaterial { respond: None }, 8, &tx);
+        dispatch_answering(
+            &transport,
+            Command::VaultEnrolmentMaterial { respond: None, initiator: None },
+            8,
+            &tx,
+        );
         let Some(Answer::Reply(message)) = rx.try_recv().ok() else {
-            panic!("the unlocked material answer is written inside its dispatch");
+            panic!("the ungranted material answer is written inside its dispatch");
         };
         let ServerMessage::Reply { reply_to, body } = *message else {
-            panic!("the unlocked material answer is not a reply");
+            panic!("the ungranted material answer is not a reply");
+        };
+        assert_eq!(reply_to, 8);
+        assert_eq!(body, serde_json::Value::Null, "an ungranted connection answers null");
+
+        workspace.test_grant_vault_enrolment(8);
+        dispatch_answering(
+            &transport,
+            Command::VaultEnrolmentMaterial { respond: None, initiator: Some(8) },
+            8,
+            &tx,
+        );
+        let Some(Answer::Reply(message)) = rx.try_recv().ok() else {
+            panic!("the granted material answer is written inside its dispatch");
+        };
+        let ServerMessage::Reply { reply_to, body } = *message else {
+            panic!("the granted material answer is not a reply");
         };
         assert_eq!(reply_to, 8);
         assert_eq!(body["refresh_token"], "test-refresh", "the session's token rides the reply");
@@ -13204,7 +13319,12 @@ mod tests {
 
         workspace.dispatch(Command::VaultLock).expect("the lock lands");
 
-        dispatch_answering(&transport, Command::VaultEnrolmentMaterial { respond: None }, 9, &tx);
+        dispatch_answering(
+            &transport,
+            Command::VaultEnrolmentMaterial { respond: None, initiator: Some(8) },
+            9,
+            &tx,
+        );
         let Some(Answer::Reply(message)) = rx.try_recv().ok() else {
             panic!("the locked material answer is written inside its dispatch");
         };
@@ -13213,6 +13333,299 @@ mod tests {
         };
         assert_eq!(reply_to, 9);
         assert_eq!(body, serde_json::Value::Null, "a locked session answers null");
+    }
+
+    /// Wait for the reply to `ask` and return its body.
+    async fn awaited_reply(fed: &Arc<Mutex<Vec<Message>>>, ask: u64) -> serde_json::Value {
+        assert!(
+            until_frame(fed, |message| matches!(
+                message,
+                ServerMessage::Reply { reply_to, .. } if *reply_to == ask
+            ))
+            .await,
+            "the reply to ask {ask} crossed",
+        );
+        let frames = fed.lock().expect("the frame log");
+        frames
+            .iter()
+            .find_map(|frame| match frame {
+                Message::Text(text) => match serde_json::from_str::<ServerMessage>(text).ok() {
+                    Some(ServerMessage::Reply { reply_to, body }) if reply_to == ask => Some(body),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("the reply is in the frame log")
+    }
+
+    /// Serve the vault unlock's HTTP answers in order: a wrong password's
+    /// prelogin and 400 login, a full unlock's prelogin, login token and
+    /// sync, and an already-unlocked verification's prelogin and login.
+    async fn serve_vault_unlock(token: String) -> std::net::SocketAddr {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();
+        let sync = r#"{"profile":{},"folders":[],"ciphers":[]}"#.to_owned();
+        let answers: Vec<(&str, String)> = vec![
+            ("200 OK", prelogin.clone()),
+            ("400 Bad Request", r#"{"error":"invalid"}"#.to_owned()),
+            ("200 OK", prelogin.clone()),
+            ("200 OK", token.clone()),
+            ("200 OK", sync),
+            ("200 OK", prelogin),
+            ("200 OK", token),
+        ];
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            for (status, body) in answers {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let mut buffer = [0u8; 8192];
+                let _ = socket.read(&mut buffer).await;
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        address
+    }
+
+    /// **A connection must prove a person-present unlock before the vault's
+    /// enrolment doors open.** Over the wire: an ungranted connection reads
+    /// `null` material and is refused an enrol; a refused unlock grants
+    /// nothing; a verified unlock grants that connection, after which the
+    /// material carries the session's refresh token and user key and one
+    /// enrol lands; the spent grant refuses further enrols and revokes.
+    #[tokio::test]
+    async fn a_connection_must_prove_an_unlock_before_the_vault_enrolment_doors_open() {
+        use forge_tools::vault::crypto::derive_master_key;
+        use forge_tools::vault::models::Prelogin;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
+            .expect("the fleet builds");
+        let workspace = fleet.workspace();
+        let pre =
+            Prelogin { kdf: 0, kdf_iterations: 100_000, kdf_memory: None, kdf_parallelism: None };
+        let master_key =
+            derive_master_key("open sesame", "vault@example.com", &pre).expect("the master key");
+        let (user_key, wrapped) = master_key.make_user_key().expect("the user key");
+        let token = serde_json::json!({
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "Key": wrapped.to_string(),
+        })
+        .to_string();
+        let address = serve_vault_unlock(token).await;
+        let config = forge_tools::vault::VaultConfig {
+            url: format!("http://{address}"),
+            email: "vault@example.com".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(
+            forge_tools::vault::session::test_session(&config, None, "test").expect("a session"),
+        );
+        workspace.test_install_vault_session(Arc::clone(&session));
+        assert!(session.is_locked(), "precondition: the session starts locked");
+        let state = Arc::new(TransportState::for_workspace(&workspace));
+        let (to_server, fed, driven) = a_driven_connection(&state);
+        let ask_command = |ask: u64, command: Command| {
+            Message::Text(
+                serde_json::to_string(&ClientMessage::Command {
+                    command: Box::new(command),
+                    reply_to: Some(ask),
+                })
+                .expect("the command encodes")
+                .into(),
+            )
+        };
+        let revoke = |enrolment: uuid::Uuid| {
+            Message::Text(
+                serde_json::to_string(&ClientMessage::Command {
+                    command: Box::new(Command::BiometricRevoke {
+                        enrolment,
+                        purpose: Some("vault".to_owned()),
+                        initiator: None,
+                    }),
+                    reply_to: None,
+                })
+                .expect("the revoke encodes")
+                .into(),
+            )
+        };
+        let id = uuid::Uuid::new_v4();
+        let blob = base64::engine::general_purpose::STANDARD.encode(b"sealed");
+
+        to_server
+            .send(ask_command(
+                1,
+                Command::VaultEnrolmentMaterial { respond: None, initiator: None },
+            ))
+            .expect("the material ask goes");
+        assert_eq!(
+            awaited_reply(&fed, 1).await,
+            serde_json::Value::Null,
+            "an ungranted connection reads no material",
+        );
+
+        to_server
+            .send(ask_command(
+                2,
+                Command::BiometricEnrol {
+                    enrolment: id,
+                    device: "this device".to_owned(),
+                    purpose: "vault".to_owned(),
+                    blob: blob.clone(),
+                    respond: None,
+                    initiator: None,
+                },
+            ))
+            .expect("the enrol ask goes");
+        let refused = awaited_reply(&fed, 2).await;
+        assert!(
+            refused.as_str().is_some_and(|why| why.contains("unlock it with the master password")),
+            "the ungranted enrol is refused by name: {refused}",
+        );
+        assert!(workspace.biometric_enrolments().expect("read").is_empty(), "nothing was stored");
+
+        to_server
+            .send(ask_command(
+                3,
+                Command::VaultUnlock {
+                    password: Some("wrong password".to_owned()),
+                    two_factor: None,
+                    released: None,
+                    respond: None,
+                    initiator: None,
+                },
+            ))
+            .expect("the refused unlock goes");
+        let refused = awaited_reply(&fed, 3).await;
+        assert_eq!(refused["outcome"], "refused", "a wrong password is refused: {refused}");
+        to_server
+            .send(ask_command(
+                4,
+                Command::VaultEnrolmentMaterial { respond: None, initiator: None },
+            ))
+            .expect("the material ask goes");
+        assert_eq!(
+            awaited_reply(&fed, 4).await,
+            serde_json::Value::Null,
+            "a refused unlock granted nothing",
+        );
+
+        to_server
+            .send(ask_command(
+                5,
+                Command::VaultUnlock {
+                    password: Some("open sesame".to_owned()),
+                    two_factor: None,
+                    released: None,
+                    respond: None,
+                    initiator: None,
+                },
+            ))
+            .expect("the verified unlock goes");
+        let answer = awaited_reply(&fed, 5).await;
+        assert_eq!(answer["outcome"], "unlocked", "the password unlocked the session: {answer}");
+
+        to_server
+            .send(ask_command(
+                6,
+                Command::VaultEnrolmentMaterial { respond: None, initiator: None },
+            ))
+            .expect("the material ask goes");
+        let material = awaited_reply(&fed, 6).await;
+        assert_eq!(
+            material["refresh_token"], "refresh",
+            "the session's refresh token rides: {material}"
+        );
+        assert_eq!(
+            material["user_key"],
+            user_key.0.to_base64().to_string(),
+            "the account's user key rides with it: {material}",
+        );
+
+        to_server
+            .send(ask_command(
+                7,
+                Command::BiometricEnrol {
+                    enrolment: id,
+                    device: "this device".to_owned(),
+                    purpose: "vault".to_owned(),
+                    blob,
+                    respond: None,
+                    initiator: None,
+                },
+            ))
+            .expect("the granted enrol goes");
+        assert_eq!(
+            awaited_reply(&fed, 7).await,
+            serde_json::json!(true),
+            "the grant lets one enrol through",
+        );
+        assert_eq!(workspace.biometric_enrolments().expect("read").len(), 1, "the row landed");
+
+        to_server
+            .send(ask_command(
+                8,
+                Command::BiometricEnrol {
+                    enrolment: uuid::Uuid::new_v4(),
+                    device: "second device".to_owned(),
+                    purpose: "vault".to_owned(),
+                    blob: base64::engine::general_purpose::STANDARD.encode(b"sealed-2"),
+                    respond: None,
+                    initiator: None,
+                },
+            ))
+            .expect("the second enrol goes");
+        let refused = awaited_reply(&fed, 8).await;
+        assert!(
+            refused.as_str().is_some_and(|why| why.contains("unlock it with the master password")),
+            "the spent grant refuses a second enrol: {refused}",
+        );
+
+        to_server.send(revoke(id)).expect("the ungranted revoke goes");
+        assert!(
+            until_frame(&fed, |message| matches!(
+                message,
+                ServerMessage::Error { why, .. } if why.contains("lock and unlock it here")
+            ))
+            .await,
+            "the ungranted revoke is refused by name",
+        );
+        assert_eq!(
+            workspace.biometric_enrolments().expect("read").len(),
+            1,
+            "the ungranted revoke kept the row",
+        );
+
+        to_server
+            .send(ask_command(
+                9,
+                Command::VaultUnlock {
+                    password: Some("open sesame".to_owned()),
+                    two_factor: None,
+                    released: None,
+                    respond: None,
+                    initiator: None,
+                },
+            ))
+            .expect("the verification unlock goes");
+        let answer = awaited_reply(&fed, 9).await;
+        assert_eq!(
+            answer["outcome"], "unlocked",
+            "the already-unlocked session verified the password: {answer}"
+        );
+        to_server.send(revoke(id)).expect("the granted revoke goes");
+        until(
+            || workspace.biometric_enrolments().expect("read").is_empty(),
+            "the granted revoke dropped the row",
+        )
+        .await;
+        drop(to_server);
+        let _ = driven.await;
     }
 
     /// **The unlock answers through the reply route.** Missing from
@@ -13235,6 +13648,7 @@ mod tests {
                 two_factor: None,
                 released: None,
                 respond: None,
+                initiator: None,
             }),
             "the unlock reports through its reply",
         );
@@ -13247,6 +13661,7 @@ mod tests {
                 two_factor: None,
                 released: None,
                 respond: None,
+                initiator: None,
             },
             7,
             &tx,
@@ -15041,11 +15456,14 @@ mod tests {
     }
 
     /// One enrolled biometric device on `TestOrg/proj`, with the fleet that
-    /// holds its store.
+    /// holds its store. The session is left locked again afterwards, the
+    /// state a common locked start sees, with no grant outstanding.
     fn an_enrolled_device() -> (crate::testing::Fleet, uuid::Uuid) {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         let id = uuid::Uuid::new_v4();
+        install_unlocked_vault(&fleet.workspace());
+        fleet.workspace().test_grant_vault_enrolment(7);
         fleet
             .workspace()
             .dispatch(Command::BiometricEnrol {
@@ -15054,8 +15472,10 @@ mod tests {
                 purpose: "vault".to_owned(),
                 blob: forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
                 respond: None,
+                initiator: Some(7),
             })
             .expect("the enrol lands");
+        fleet.workspace().dispatch(Command::VaultLock).expect("the lock lands");
         (fleet, id)
     }
 
@@ -15187,8 +15607,10 @@ mod tests {
             "the claimed connection heard the first rotation",
         );
 
+        install_unlocked_vault(&workspace);
+        workspace.test_grant_vault_enrolment(7);
         workspace
-            .dispatch(Command::BiometricRevoke { enrolment: id, purpose: None })
+            .dispatch(Command::BiometricRevoke { enrolment: id, purpose: None, initiator: Some(7) })
             .expect("the revoke lands");
         fleet.emit(SessionUpdate::VaultRotated { refresh_token: "second".to_owned() });
         // **The ordering fence**: a lock is every view's news and rides the
