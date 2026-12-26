@@ -462,6 +462,71 @@ fn a_forked_file_skill_keeps_its_deny_disabled_and_ask_gates() {
 }
 
 #[test]
+fn a_forked_bundled_skill_stays_inline_under_the_bundled_kill_switch() {
+    let host = MockHost { bundled_disabled: true, ..MockHost::default() };
+    // The kill switch removes the bundled entry from the registry, so the
+    // ordinary path answers `Unknown skill`.
+    assert!(matches!(
+        forked_launch(&json!({"skill": "code-review"}), &host, None),
+        ForkedLaunch::Inline
+    ));
+    let SkillOutcome::Failed { message } = execute(&json!({"skill": "code-review"}), &host) else {
+        panic!("the forked skill is gone under the kill switch");
+    };
+    assert!(message.contains("Unknown skill: code-review"), "{message}");
+}
+
+#[test]
+fn a_forked_file_skill_under_skill_overrides_off_is_refused() {
+    let root = temp_root("fork-override");
+    let name = format!("overridden-fork-{}", Uuid::new_v4().simple());
+    let (_, row) = write_skill(
+        &root,
+        &name,
+        &format!("---\nname: {name}\ndescription: Probe\ncontext: fork\n---\nBody\n"),
+    );
+    let sentence = forge_skills::runtime::override_sentence(&name, false, false);
+    for state in ["user-invocable-only", "off"] {
+        let host = MockHost {
+            cwd: root.clone(),
+            rows: vec![row.clone()],
+            overrides: Some(json!({&name: state})),
+            ..MockHost::default()
+        };
+        let ForkedLaunch::Result(SkillOutcome::Failed { message }) =
+            forked_launch(&json!({"skill": &name}), &host, None)
+        else {
+            panic!("a forked skill overridden {state} is refused");
+        };
+        assert!(message.contains(&sentence), "{state}: {message}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_allow_rule_lets_a_forked_file_skill_skip_the_ask() {
+    let root = temp_root("fork-allow");
+    let name = format!("allowed-fork-{}", Uuid::new_v4().simple());
+    let (_, mut row) = write_skill(
+        &root,
+        &name,
+        &format!(
+            "---\nname: {name}\ndescription: Probe\ncontext: fork\nallowed-tools: Read\n---\nBody\n"
+        ),
+    );
+    row.asks_permission = true;
+    // The allow rule skips the ask without a granted answer.
+    let host = MockHost {
+        cwd: root.clone(),
+        rows: vec![row],
+        allowed: vec![name.clone()],
+        ..MockHost::default()
+    };
+    assert!(matches!(forked_launch(&json!({"skill": &name}), &host, None), ForkedLaunch::Fork(_)));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn a_directory_skill_serves_its_file_and_grants_its_tools() {
     let root = temp_root("dir");
     // A unique name keeps the suggestion pool from matching another skill.
