@@ -213,6 +213,74 @@ fn monitor_ws_unique_refine_skips_after_an_element_type_failure() {
 }
 
 #[test]
+fn monitor_validation_reports_wrong_types_spread_inputs_and_empty_protocol_tokens() {
+    let invalid = validate_input(&json!({"description": "p", "command": 123}))
+        .expect("the command type issue");
+    assert_eq!(
+        invalid.content,
+        "<tool_use_error>InputValidationError: Monitor failed due to the following issue:\nThe parameter `command` type is expected as `string` but provided as `unknown`</tool_use_error>"
+    );
+    assert_eq!(
+        Value::Array(validation_issues(&json!({"description": "p", "command": 123}))),
+        json!([
+            {"expected": "string", "code": "invalid_type", "path": ["command"], "message": "Invalid input"}
+        ])
+    );
+
+    let invalid =
+        validate_input(&json!({"description": "p", "ws": "x"})).expect("the ws type issue");
+    assert_eq!(
+        invalid.content,
+        "<tool_use_error>InputValidationError: Monitor failed due to the following issue:\nThe parameter `ws` type is expected as `object` but provided as `unknown`</tool_use_error>"
+    );
+    assert_eq!(
+        Value::Array(validation_issues(&json!({"description": "p", "ws": "x"}))),
+        json!([
+            {"expected": "object", "code": "invalid_type", "path": ["ws"], "message": "Invalid input"}
+        ])
+    );
+
+    for input in [json!("ab"), json!([]), json!(5)] {
+        let invalid = validate_input(&input).expect("the spread description issue");
+        assert_eq!(
+            invalid.content,
+            "<tool_use_error>InputValidationError: Monitor failed due to the following issue:\nThe parameter `description` type is expected as `string` but provided as `unknown`</tool_use_error>",
+            "{input}"
+        );
+        assert_eq!(
+            Value::Array(validation_issues(&input)),
+            json!([
+                {"expected": "string", "code": "invalid_type", "path": ["description"], "message": "Invalid input"}
+            ]),
+            "{input}"
+        );
+    }
+
+    let regex_issue = json!({
+        "origin": "string",
+        "code": "invalid_format",
+        "format": "regex",
+        "pattern": "/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/",
+        "path": ["ws", "protocols", 0],
+        "message": "protocol must be an RFC 6455 token",
+    });
+    let empty_protocol = json!({
+        "description": "p",
+        "ws": {"url": "ws://example.com", "protocols": [""]},
+    });
+    let invalid = validate_input(&empty_protocol).expect("the empty protocol issue");
+    assert_eq!(
+        invalid.content,
+        "<tool_use_error>InputValidationError: [\n  {\n    \"origin\": \"string\",\n    \"code\": \"invalid_format\",\n    \"format\": \"regex\",\n    \"pattern\": \"/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/\",\n    \"path\": [\n      \"ws\",\n      \"protocols\",\n      0\n    ],\n    \"message\": \"protocol must be an RFC 6455 token\"\n  }\n]</tool_use_error>"
+    );
+    assert_eq!(
+        invalid.tool_use_result,
+        "InputValidationError: [\n  {\n    \"origin\": \"string\",\n    \"code\": \"invalid_format\",\n    \"format\": \"regex\",\n    \"pattern\": \"/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/\",\n    \"path\": [\n      \"ws\",\n      \"protocols\",\n      0\n    ],\n    \"message\": \"protocol must be an RFC 6455 token\"\n  }\n]"
+    );
+    assert_eq!(Value::Array(validation_issues(&empty_protocol)), json!([regex_issue]));
+}
+
+#[test]
 fn monitor_validation_bounds_timeout_ms() {
     let invalid = validate_input(&json!({
         "description": "probe",
@@ -602,6 +670,41 @@ fn plan_bounds_the_deadline_and_selects_the_source() {
     assert_eq!(invalid.tool_use_result, tool_use_result);
     assert!(invalid.content.starts_with("<tool_use_error>InputValidationError: "));
     assert!(invalid.tool_use_result.starts_with("InputValidationError: "));
+}
+
+#[test]
+fn plan_revalidation_reports_the_ws_protocol_refinements() {
+    let input = json!({
+        "description": "p",
+        "ws": {"url": "ws://example.com", "protocols": ["bad token"]},
+    });
+    let Err(invalid) = plan(&input, false) else {
+        panic!("the invalid protocol token is refused");
+    };
+    assert_eq!(
+        invalid.content,
+        "<tool_use_error>InputValidationError: [\n  {\n    \"origin\": \"string\",\n    \"code\": \"invalid_format\",\n    \"format\": \"regex\",\n    \"pattern\": \"/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/\",\n    \"path\": [\n      \"ws\",\n      \"protocols\",\n      0\n    ],\n    \"message\": \"protocol must be an RFC 6455 token\"\n  }\n]</tool_use_error>"
+    );
+    assert_eq!(
+        invalid.tool_use_result,
+        "InputValidationError: [\n  {\n    \"origin\": \"string\",\n    \"code\": \"invalid_format\",\n    \"format\": \"regex\",\n    \"pattern\": \"/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/\",\n    \"path\": [\n      \"ws\",\n      \"protocols\",\n      0\n    ],\n    \"message\": \"protocol must be an RFC 6455 token\"\n  }\n]"
+    );
+
+    let input = json!({
+        "description": "p",
+        "ws": {"url": "ws://example.com", "protocols": ["v", "v"]},
+    });
+    let Err(invalid) = plan(&input, false) else {
+        panic!("the duplicate protocols are refused");
+    };
+    assert_eq!(
+        invalid.content,
+        "<tool_use_error>InputValidationError: [\n  {\n    \"code\": \"custom\",\n    \"path\": [\n      \"ws\",\n      \"protocols\"\n    ],\n    \"message\": \"protocols must be unique\"\n  }\n]</tool_use_error>"
+    );
+    assert_eq!(
+        invalid.tool_use_result,
+        "InputValidationError: [\n  {\n    \"code\": \"custom\",\n    \"path\": [\n      \"ws\",\n      \"protocols\"\n    ],\n    \"message\": \"protocols must be unique\"\n  }\n]"
+    );
 }
 
 struct CapturedCommand {
