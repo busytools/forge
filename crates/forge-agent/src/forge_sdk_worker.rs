@@ -752,9 +752,13 @@ surfaces in the calling session's row; a thread's row is usually unwatched, \
 so before you call the held tool, tell your orchestrator a card is about to wait - \
 that is a report, not a pre-ask, and the card still waits for the reader. \
 A direct ask or a held tool's card parks the calling session's whole \
-turn, and a seat's scheduled fires wait behind it: a seat that runs \
-unattended must not call a held tool mid-pass - file the ask on its \
-board row (or hand it to your orchestrator) and carry on. \
+turn, and a seat's scheduled fires wait behind it: a seat running \
+unattended - a cron-fired pass, or any turn with no reader watching its \
+row - must not call a held tool or a direct ask mid-pass. Record the need \
+instead and carry on: an orchestrator mints a user wait on the board row \
+for it, and a thread hands the ask to its orchestrator or parks its own \
+row on the orchestrator (`kind: orchestrator`); the approval card itself \
+lands when the tool is next called with the reader present. \
 `AskUserQuestion` is for a choice the card \
 does not ask: which words to use, which of two drafts to compose, whether to \
 use the held tool at all.\n\
@@ -5219,21 +5223,30 @@ mod tests {
     }
 
     /// A held card parks an unattended seat's whole turn and its scheduled
-    /// fires wait behind it, so an unattended pass files the ask on its row
-    /// and carries on instead of calling a held tool.
+    /// fires wait behind it, so an unattended pass records the need on the
+    /// board or with its orchestrator and carries on instead of calling a
+    /// held tool.
     #[test]
     fn the_conduct_block_carries_the_unattended_held_card_rule() {
         let block = FORGE_SESSION_CONDUCT_SYSTEM_PROMPT;
         for (clause, why) in [
             (
                 "A direct ask or a held tool's card parks the calling session's whole turn, \
-                 and a seat's scheduled fires wait behind it",
+                 and a seat's scheduled fires wait behind it: a seat running unattended - a \
+                 cron-fired pass, or any turn with no reader watching its row - must not call \
+                 a held tool or a direct ask mid-pass",
                 "the park cost for an unattended seat's scheduled fires",
             ),
             (
-                "a seat that runs unattended must not call a held tool mid-pass - file the \
-                 ask on its board row (or hand it to your orchestrator) and carry on",
-                "the unattended pass's route",
+                "Record the need instead and carry on: an orchestrator mints a user wait on \
+                 the board row for it, and a thread hands the ask to its orchestrator or parks \
+                 its own row on the orchestrator (`kind: orchestrator`)",
+                "the route per seat",
+            ),
+            (
+                "the approval card itself lands when the tool is next called with the reader \
+                 present",
+                "the card still waits for the reader",
             ),
         ] {
             assert!(block.contains(clause), "the conduct block drops '{clause}' ({why})");
