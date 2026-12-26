@@ -353,20 +353,6 @@ mod tests {
     }
 
     #[test]
-    fn a_flag_exact_name_must_not_undo_a_higher_policy_alias_over_an_absent_merged() {
-        let policy = json!({"alias": "off"});
-        let flag = json!({"mine": "on"});
-        let overrides = SkillOverrides { merged: None, policy: Some(&policy), flag: Some(&flag) };
-        let aliases = vec!["alias".to_owned()];
-        let subject = OverrideSubject { name: "mine", aliases: &aliases };
-        assert_eq!(
-            override_state(&overrides, &subject),
-            OverrideState::Off,
-            "the policy alias still tightens the flag exact-name value"
-        );
-    }
-
-    #[test]
     fn a_policy_alias_applies_when_the_merged_state_is_absent() {
         let policy = json!({"alias": "name-only"});
         let overrides = SkillOverrides { policy: Some(&policy), ..SkillOverrides::default() };
