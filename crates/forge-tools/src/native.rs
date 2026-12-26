@@ -31,8 +31,8 @@ pub mod web;
 mod js;
 mod paths;
 
-/// Wraps a validation or spawn message the way the reference's error block
-/// does.
+/// Wraps a validation, refusal or spawn message the way the reference's
+/// error block does.
 pub(crate) fn wrap_tool_error(message: &str) -> String {
     format!("<tool_use_error>{message}</tool_use_error>")
 }
