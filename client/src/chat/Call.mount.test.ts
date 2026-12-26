@@ -1327,6 +1327,83 @@ describe('the dispatch row, mounted', () => {
     }
   });
 
+  it('fails a loading row with the server sentence on a client_message refusal', () => {
+    const m = mounted();
+    try {
+      m.open();
+      m.stub.send({
+        kind: 'error',
+        what: 'client_message',
+        why: 'that is not a message this server knows',
+        seat: null,
+      });
+      const view = dispatches.view(ORCHESTRATOR, 'toolu_task');
+      expect(view?.state, 'the loading entry fails').toBe('failed');
+      expect(view?.failure, 'carrying the server sentence').toBe(
+        'that is not a message this server knows',
+      );
+      const text = m.row().textContent ?? '';
+      expect(text, 'the row draws the failure').toContain('Could not load the agent transcript');
+      expect(text, 'and the server sentence').toContain('that is not a message this server knows');
+      expect(text, 'not the loading line').not.toContain('Loading agent transcript');
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('keeps a loaded row drawing when a client_message refusal arrives', () => {
+    const m = mounted();
+    try {
+      m.open();
+      answer(m, [dispatchFrame(), prose('p1', 'loaded-line')], 'u:c1');
+      m.stub.send({
+        kind: 'error',
+        what: 'client_message',
+        why: 'that is not a message this server knows',
+        seat: null,
+      });
+      const view = dispatches.view(ORCHESTRATOR, 'toolu_task');
+      expect(view?.state, 'the loaded entry stays ready').toBe('ready');
+      expect(view?.failure ?? null, 'and carries no failure').toBeNull();
+      const text = m.row().textContent ?? '';
+      expect(text, 'the loaded timeline still draws').toContain('loaded-line');
+      expect(text, 'and the failure line does not take the row').not.toContain(
+        'Could not load the agent transcript',
+      );
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('keeps a buffered frame drawing when a client_message refusal arrives', () => {
+    const m = mounted();
+    try {
+      m.open();
+      m.stub.send({
+        kind: 'dispatch_frame',
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        msg: prose('p-live', 'buffered-line'),
+      });
+      m.stub.send({
+        kind: 'error',
+        what: 'client_message',
+        why: 'that is not a message this server knows',
+        seat: null,
+      });
+      const view = dispatches.view(ORCHESTRATOR, 'toolu_task');
+      expect(view?.state, 'the buffered entry stays ready').toBe('ready');
+      expect(view?.failure ?? null, 'and carries no failure').toBeNull();
+      const text = m.row().textContent ?? '';
+      expect(text, 'the buffered frame still draws').toContain('buffered-line');
+      expect(text, 'and the failure line does not take the row').not.toContain(
+        'Could not load the agent transcript',
+      );
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
   it('keeps a buffered frame when the seat refusal lands before the first page', () => {
     const m = mounted();
     try {

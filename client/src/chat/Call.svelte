@@ -884,6 +884,9 @@
   {:else if opened && card !== undefined && view !== undefined && view.state === 'failed'}
     <div class="body">
       <div class="sg-pr">Could not load the agent transcript</div>
+      {#if view.failure !== undefined && view.failure !== null && view.failure !== ''}
+        <div class="sg-pr">{view.failure}</div>
+      {/if}
       {@render dispatchResult()}
     </div>
   {:else if opened && card !== undefined && hasDispatch}

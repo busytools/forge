@@ -37,6 +37,11 @@ export interface DispatchEntryView {
   loaded: boolean;
   /** Why the last earlier-page ask failed, drawn beside Load earlier; `null` when none. */
   earlierError: string | null;
+  /**
+   * The server's sentence when a refusal failed the entry, drawn under the
+   * failed line; `null` or absent when none was given.
+   */
+  failure?: string | null;
 }
 
 /** The words an earlier-page failure draws beside the control. */
@@ -63,6 +68,8 @@ interface Entry extends DispatchEntryView {
   buffered: unknown[];
   /** How many open rows hold this entry; the watch ends at the last close. */
   owners: number;
+  /** The refusal sentence on this entry, always held on the store's own record. */
+  failure: string | null;
 }
 
 /** One dispatch ask in flight on a connection, in the order it was sent. */
@@ -213,6 +220,7 @@ class Dispatches {
         loaded: false,
         earlierInFlight: false,
         earlierError: null,
+        failure: null,
       });
       const sent = askPage(connection, previous.slot, previous.dispatch, null);
       if (sent) {
@@ -228,6 +236,7 @@ class Dispatches {
           this.#entries.set(key, {
             ...current,
             state: current.messages.length > 0 ? 'ready' : 'failed',
+            failure: null,
           });
         }
       }
@@ -252,6 +261,7 @@ class Dispatches {
       earlierError: null,
       buffered: [],
       owners: 1,
+      failure: null,
     });
     this.#attach(connection);
     // **The watch registers before the page is asked for.** The server takes
@@ -266,7 +276,12 @@ class Dispatches {
     if (!sent) {
       const current = this.#entries.get(key);
       if (current !== undefined && current.connection === connection) {
-        this.#entries.set(key, { ...current, state: 'failed', earlierInFlight: false });
+        this.#entries.set(key, {
+          ...current,
+          state: 'failed',
+          earlierInFlight: false,
+          failure: null,
+        });
       }
     }
   }
@@ -362,6 +377,7 @@ class Dispatches {
         earlierInFlight: false,
         earlierError: null,
         buffered: [],
+        failure: null,
       });
       return;
     }
@@ -373,6 +389,7 @@ class Dispatches {
         state: 'ready',
         earlierInFlight: false,
         earlierError: EARLIER_ERROR,
+        failure: null,
       });
       return;
     }
@@ -385,6 +402,7 @@ class Dispatches {
         loaded: true,
         earlierInFlight: false,
         earlierError: null,
+        failure: null,
       });
       return;
     }
@@ -396,6 +414,7 @@ class Dispatches {
       loaded: true,
       earlierInFlight: false,
       earlierError: null,
+      failure: null,
     });
   }
 
@@ -416,6 +435,7 @@ class Dispatches {
         buffered: [...entry.buffered, message.msg],
         messages,
         state: messages.length > 0 ? 'ready' : entry.state,
+        failure: null,
       });
       return;
     }
@@ -426,11 +446,38 @@ class Dispatches {
       // A live frame always draws: it promotes the empty, unavailable and
       // failed states to the timeline (rule 25).
       state: 'ready',
+      failure: null,
     });
   }
 
-  /** A refused seat fails every loading entry for that seat. */
+  /**
+   * A refused seat fails every loading entry for that seat; an ask-free
+   * `client_message` refusal fails every loading entry on the connection.
+   */
   #refusal(connection: Connection, message: Extract<ServerMessage, { kind: 'error' }>): void {
+    if (
+      message.what === 'client_message' &&
+      (message.seat === null || message.seat === undefined)
+    ) {
+      // **A pre-dispatch server refuses the new frames as unknown
+      // `client_message`.** It answers no ask, so the pending queue is left
+      // untouched, and every loading entry holding nothing moves to failed
+      // with the server's sentence. A loaded timeline or buffered frames keep
+      // drawing (rule 25).
+      for (const [key, entry] of [...this.#entries]) {
+        if (entry.connection !== connection) continue;
+        if (entry.loaded) continue;
+        if (entry.buffered.length > 0 || entry.messages.length > 0) continue;
+        this.#entries.set(key, {
+          ...entry,
+          state: 'failed',
+          failure: message.why,
+          earlierInFlight: false,
+          earlierError: null,
+        });
+      }
+      return;
+    }
     if (message.what !== 'dispatch' || message.seat === null || message.seat === undefined) return;
     const seat = subjectKey({ session: message.seat });
     // The refusal answers the oldest dispatch ask for the seat; consuming it
@@ -448,6 +495,7 @@ class Dispatches {
           state: entry.messages.length > 0 ? 'ready' : 'failed',
           earlierInFlight: false,
           earlierError: null,
+          failure: null,
         });
       } else if (entry.earlierInFlight) {
         // A refused earlier-page ask keeps the drawn timeline and cursor; the
