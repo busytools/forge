@@ -1001,6 +1001,31 @@ fn execute_guards_ws_targets_and_threads_the_resolved_dial() {
         assert!(Arc::ptr_eq(&request.notifications, &queue));
     }
 
+    // The validated subprotocols reach the dial request.
+    let input = json!({
+        "description": "probe ws",
+        "timeout_ms": 30000,
+        "ws": {"url": "ws://127.0.0.1:59999", "protocols": ["v1", "v2"]},
+    });
+    let Ok(protocols_plan) = plan(&input, false) else {
+        panic!("the protocols ws plan");
+    };
+    let host = MockHost::new();
+    let outcome = execute(&protocols_plan, &host);
+    let NativeOutcome::Answered(result) = outcome else {
+        panic!("the ws monitor start answers a result");
+    };
+    assert!(!result.is_error);
+    assert_eq!(result.text(), started_content("b12345678", 30_000, false));
+    {
+        let requests = host.ws_requests.lock().expect("the mock ws request log");
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert_eq!(request.url, "ws://127.0.0.1:59999");
+        assert_eq!(request.host_header, None);
+        assert_eq!(request.protocols, vec!["v1".to_owned(), "v2".to_owned()]);
+    }
+
     // A start_ws failure is a wrapped failed result.
     let mut host = MockHost::new();
     host.ws_reply = Err("boom".to_owned());
