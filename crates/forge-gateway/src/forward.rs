@@ -5705,12 +5705,85 @@ mod tests {
         )
     }
 
-    /// The defensive global caps keep the pending rollback map bounded
-    /// after pushes past them, evicting the oldest entries.
+    /// The defensive global record cap keeps the pending rollback map
+    /// bounded when records stack whole segments: the cap trips before
+    /// the segment cap, evicting the oldest record of the oldest segment
+    /// rather than dropping the segment.
     #[test]
     fn the_pending_rollback_map_evicts_the_oldest_past_its_global_caps() {
         let gateway = bare_gateway();
-        let pushes = MAX_PENDING_MODEL_REBIND_RECORDS + 1;
+        let full_segments =
+            MAX_PENDING_MODEL_REBIND_RECORDS / MAX_PENDING_MODEL_REBINDS_PER_SEGMENT;
+        for segment in 0..full_segments {
+            for _ in 0..MAX_PENDING_MODEL_REBINDS_PER_SEGMENT {
+                gateway.push_pending_model_rebind(
+                    ("Busytools".to_owned(), "forge".to_owned(), format!("session-{segment}")),
+                    "m",
+                    Some(AccountKey("A".to_owned())),
+                    AccountKey("B".to_owned()),
+                );
+            }
+        }
+        let oldest = ("Busytools".to_owned(), "forge".to_owned(), "session-0".to_owned());
+        {
+            let pending = gateway.pending_model_rebinds.lock();
+            let total: usize = pending.values().map(Vec::len).sum();
+            assert_eq!(
+                total, MAX_PENDING_MODEL_REBIND_RECORDS,
+                "precondition: the map holds exactly its record cap",
+            );
+            assert_eq!(
+                pending.get(&oldest).map(Vec::len),
+                Some(MAX_PENDING_MODEL_REBINDS_PER_SEGMENT),
+                "precondition: the oldest segment holds a full stack",
+            );
+        }
+        // One more record in a new segment crosses the record cap while
+        // the segment count stays under the segment cap.
+        let newest =
+            ("Busytools".to_owned(), "forge".to_owned(), format!("session-{full_segments}"));
+        gateway.push_pending_model_rebind(
+            newest.clone(),
+            "m",
+            Some(AccountKey("A".to_owned())),
+            AccountKey("B".to_owned()),
+        );
+        let pending = gateway.pending_model_rebinds.lock();
+        let total: usize = pending.values().map(Vec::len).sum();
+        let segments = pending.len();
+        assert_eq!(
+            total, MAX_PENDING_MODEL_REBIND_RECORDS,
+            "the map holds at most {MAX_PENDING_MODEL_REBIND_RECORDS} records, got {total}",
+        );
+        assert_eq!(
+            segments,
+            full_segments + 1,
+            "the record cap tripped before the segment cap: {segments} segments",
+        );
+        let oldest_segment = pending.get(&oldest).expect("the oldest segment survives");
+        assert_eq!(
+            oldest_segment.len(),
+            MAX_PENDING_MODEL_REBINDS_PER_SEGMENT - 1,
+            "the oldest segment survives with its oldest record evicted",
+        );
+        assert_eq!(
+            oldest_segment.first().map(|record| record.sequence),
+            Some(1),
+            "the evicted record is the oldest one",
+        );
+        assert_eq!(
+            pending.get(&newest).map(Vec::len),
+            Some(1),
+            "the new segment keeps its one record",
+        );
+    }
+
+    /// The defensive global segment cap evicts the oldest segment once
+    /// pushes span more distinct segments than it allows.
+    #[test]
+    fn the_pending_rollback_map_evicts_the_oldest_segment_past_its_segment_cap() {
+        let gateway = bare_gateway();
+        let pushes = MAX_PENDING_MODEL_REBIND_SEGMENTS + 1;
         for index in 0..pushes {
             gateway.push_pending_model_rebind(
                 ("Busytools".to_owned(), "forge".to_owned(), format!("session-{index}")),
@@ -5722,8 +5795,8 @@ mod tests {
         let pending = gateway.pending_model_rebinds.lock();
         let segments = pending.len();
         let total: usize = pending.values().map(Vec::len).sum();
-        assert!(
-            segments <= MAX_PENDING_MODEL_REBIND_SEGMENTS,
+        assert_eq!(
+            segments, MAX_PENDING_MODEL_REBIND_SEGMENTS,
             "the map holds at most {MAX_PENDING_MODEL_REBIND_SEGMENTS} segments, got {segments}",
         );
         assert!(
