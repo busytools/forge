@@ -381,11 +381,13 @@ pub enum Command {
     /// **The vault page is its only shipped sender**: a person's press while
     /// the vault is open starts an enrolment, and nothing enrols on its own.
     ///
-    /// **The connection must have proved a person-present unlock of the
-    /// shared vault.** The command refuses without an enrolment grant (one
-    /// unlocked with the master password verified at the identity server or
-    /// the session's own released material on that connection); a successful
-    /// enrol consumes the grant, so one unlock enrols one device.
+    /// **The vault purpose is gated on a person-present unlock.** For
+    /// `purpose == "vault"` the connection must have proved one: the command
+    /// refuses without an enrolment grant (one unlocked with the master
+    /// password verified at the identity server or the session's own released
+    /// material on that connection), and a successful enrol consumes the
+    /// grant, so one unlock enrols one device. Another purpose keeps the
+    /// ungated contract: it neither needs nor spends a grant.
     BiometricEnrol {
         enrolment: uuid::Uuid,
         /// The device's own name for itself; the vault page draws it in the
@@ -447,7 +449,9 @@ pub enum Command {
     /// [`SessionUpdate::BiometricEnrolmentsChanged`].
     ///
     /// **The connection must have proved a person-present unlock of the
-    /// shared vault.** The command refuses without an enrolment grant; a
+    /// shared vault for the vault purpose or a whole-device revoke**:
+    /// `purpose == Some("vault")` and `purpose == None` refuse without an
+    /// enrolment grant, while another purpose keeps the ungated contract. A
     /// successful revoke clears the grant of every connection linked to the
     /// revoked enrolment, so a revoked device's open connection cannot
     /// re-enrol or revoke again until it unlocks again.

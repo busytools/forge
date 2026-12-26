@@ -307,7 +307,7 @@ fn browser_text(parts: &[forge_primitives::browser::BrowserPart]) -> String {
 
 /// The purpose a rotation claim is checked against, whichever purpose the
 /// client's wire field names: the token a claim answers is the vault's.
-const VAULT_PURPOSE: &str = "vault";
+pub(crate) const VAULT_PURPOSE: &str = "vault";
 
 /// The refusal an enrolment answers on a connection that has not proved a
 /// person-present unlock of the shared vault.

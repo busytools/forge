@@ -9394,7 +9394,11 @@ impl Workspace {
                     respond,
                     initiator,
                 } => {
-                    if !self.vault_enrolment_granted(initiator) {
+                    // **The gate is the vault's purpose only**: another
+                    // purpose keeps its ungated contract, since the vault
+                    // material is what the grant protects.
+                    let gated = purpose.trim() == crate::vault_host::VAULT_PURPOSE;
+                    if gated && !self.vault_enrolment_granted(initiator) {
                         return Err(DispatchError::BiometricRefused {
                             reason: crate::vault_host::VAULT_UNLOCK_FIRST_ENROL.to_owned(),
                         });
@@ -9405,10 +9409,13 @@ impl Workspace {
                     // mistaken for each other.
                     self.enrol_biometric(enrolment, &device, &purpose, &blob)
                         .map_err(|reason| DispatchError::BiometricRefused { reason })?;
-                    // One unlock enrols one device; the link lets a later
-                    // revoke of that enrolment clear this connection's grant.
-                    self.consume_vault_enrolment_grant(initiator);
-                    self.link_vault_enrolment(initiator, enrolment);
+                    if gated {
+                        // One unlock enrols one device; the link lets a later
+                        // revoke of that enrolment clear this connection's
+                        // grant. A non-vault enrol neither spends nor links.
+                        self.consume_vault_enrolment_grant(initiator);
+                        self.link_vault_enrolment(initiator, enrolment);
+                    }
                     if let Some(respond) = respond {
                         let _ = respond.send(true);
                     }
@@ -9443,7 +9450,13 @@ impl Workspace {
                     }
                 }
                 Command::BiometricRevoke { enrolment, purpose, initiator } => {
-                    if !self.vault_enrolment_granted(initiator) {
+                    // A whole-device revoke and the vault purpose both close
+                    // the vault's door and take the grant; another purpose
+                    // keeps its ungated contract.
+                    let gated = purpose
+                        .as_deref()
+                        .is_none_or(|purpose| purpose.trim() == crate::vault_host::VAULT_PURPOSE);
+                    if gated && !self.vault_enrolment_granted(initiator) {
                         return Err(DispatchError::BiometricRefused {
                             reason: crate::vault_host::VAULT_UNLOCK_FIRST_REVOKE.to_owned(),
                         });
@@ -9451,7 +9464,8 @@ impl Workspace {
                     self.revoke_biometric(enrolment, purpose.as_deref())
                         .map_err(|reason| DispatchError::BiometricRefused { reason })?;
                     // A revoked enrolment's connections lose any grant they
-                    // held; an unrelated connection keeps its own.
+                    // held, whatever purpose the revoke named; an unrelated
+                    // connection keeps its own.
                     self.clear_vault_grants_for_enrolment(enrolment);
                 }
                 // The shared vault's lock is workspace state, never agent

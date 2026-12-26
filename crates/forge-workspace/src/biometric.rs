@@ -1569,6 +1569,66 @@ email = \"vault@example.com\"
         );
     }
 
+    /// **A non-vault purpose keeps its ungated contract.** An `sso` enrol
+    /// stores without a grant and does not consume or link one; an `sso`
+    /// revoke needs no grant either.
+    #[test]
+    fn a_non_vault_enrol_is_ungated_and_does_not_spend_a_grant() {
+        let (workspace, _dir) = workspace();
+        install_unlocked_vault(&workspace);
+        let first = Uuid::new_v4();
+        workspace
+            .dispatch(crate::protocol::Command::BiometricEnrol {
+                enrolment: first,
+                device: "sso device".to_owned(),
+                purpose: "sso".to_owned(),
+                blob: blob(b"wrapped"),
+                respond: None,
+                initiator: Some(7),
+            })
+            .expect("an sso enrol needs no grant");
+        assert_eq!(workspace.biometric_enrolments().expect("read").len(), 1);
+
+        workspace
+            .dispatch(crate::protocol::Command::BiometricRevoke {
+                enrolment: first,
+                purpose: Some("sso".to_owned()),
+                initiator: Some(8),
+            })
+            .expect("an sso revoke needs no grant");
+        assert!(workspace.biometric_enrolments().expect("read").is_empty());
+
+        workspace.test_grant_vault_enrolment(7);
+        let second = Uuid::new_v4();
+        workspace
+            .dispatch(crate::protocol::Command::BiometricEnrol {
+                enrolment: second,
+                device: "sso device".to_owned(),
+                purpose: "sso".to_owned(),
+                blob: blob(b"wrapped"),
+                respond: None,
+                initiator: Some(7),
+            })
+            .expect("an sso enrol lands with a grant held");
+        assert!(workspace.test_vault_enrolment_granted(7), "an sso enrol does not spend the grant",);
+
+        // Revoking the sso row by a granted connection clears only links to
+        // that row: the sso enrol recorded none, so connection 7 keeps its
+        // grant.
+        workspace.test_grant_vault_enrolment(9);
+        workspace
+            .dispatch(crate::protocol::Command::BiometricRevoke {
+                enrolment: second,
+                purpose: Some("sso".to_owned()),
+                initiator: Some(9),
+            })
+            .expect("the sso revoke lands");
+        assert!(
+            workspace.vault_enrolment_granted(Some(7)),
+            "a non-vault enrol links nothing, so its revoke does not clear another connection",
+        );
+    }
+
     /// **A grant is bound to the unlock generation it was issued under.** A
     /// session-internal lock (the idle bound, a failure) does not notify the
     /// workspace; when another connection unlocks the session again, the
