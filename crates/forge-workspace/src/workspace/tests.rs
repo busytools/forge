@@ -10346,6 +10346,46 @@ fn a_set_model_failed_does_not_overwrite_a_binding_moved_after_the_rebind() {
     );
 }
 
+/// A `SetModelFailed` naming a session id with no pending record does
+/// not touch the current occupant's pending rollback; the failure for
+/// the right session then restores the previous binding.
+#[test]
+fn a_set_model_failed_for_another_session_keeps_the_pending_rollback() {
+    use forge_agent::client::AgentEvent;
+
+    let (workspace, key, _commands) = bound_session_with_two_model_accounts();
+    let segment = key.display();
+    let (mut task, _agent_cmds) = model_switch_task_for(&workspace, &key, &segment);
+    task.execute_command(Command::SetModel { key: key.clone(), model: "claude-opus-5".to_owned() });
+    assert_eq!(
+        workspace.bound_account_for(&key),
+        Some(AccountKey("B".to_owned())),
+        "precondition: the switch rebound the seat to B",
+    );
+
+    let _ = task.translate_event(AgentEvent::SetModelFailed {
+        session_id: "another-session".to_owned(),
+        model: "claude-opus-5".to_owned(),
+        message: "not available".to_owned(),
+    });
+    assert_eq!(
+        workspace.bound_account_for(&key),
+        Some(AccountKey("B".to_owned())),
+        "a failure naming another session leaves the current occupant's binding on B",
+    );
+
+    let _ = task.translate_event(AgentEvent::SetModelFailed {
+        session_id: segment.clone(),
+        model: "claude-opus-5".to_owned(),
+        message: "not available".to_owned(),
+    });
+    assert_eq!(
+        workspace.bound_account_for(&key),
+        Some(AccountKey("A".to_owned())),
+        "the pending rollback was not consumed by the wrong session id, so the right one restores A",
+    );
+}
+
 /// Stub carrying one project, `companies`, whose orchestrator session is
 /// already up: catalogued, pooled, and - because
 /// `install_fake_session_task` stamps it - carrying the

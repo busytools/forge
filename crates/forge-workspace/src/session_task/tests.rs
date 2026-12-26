@@ -14732,3 +14732,68 @@ async fn a_queued_new_session_then_set_model_rebinds_the_new_occupants_segment()
         "the predecessor's segment stays closed and unbound",
     );
 }
+
+/// **A late `SetModelFailed` for the old occupant leaves the respawned
+/// segment alone.** After `/new`, Connected and a `SetModel` on the new
+/// occupant, a failure naming the old occupant's id rolls back nothing;
+/// the failure naming the new occupant still restores its previous
+/// binding.
+#[tokio::test]
+async fn a_late_set_model_failed_for_the_old_occupant_leaves_the_respawned_segment_alone() {
+    let (workspace, _rx) = crate::Workspace::testing_stub();
+    let slot = SessionSlot::thread("Personal", "forge", "model-switch");
+    let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
+    seed_model_switch_accounts(&workspace, &slot, &task.handle, "old-id");
+    task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-id"));
+
+    task.execute_command(Command::NewSession {
+        key: slot.clone(),
+        cwd: "/tmp/forge".to_owned(),
+        launch_settings: forge_agent::client::SessionLaunchSettings::default(),
+        session_id: None,
+        handoff_build: false,
+    });
+    let Some(forge_primitives::AgentCommand::NewSession { session_id, .. }) =
+        agent_rx.try_recv().ok()
+    else {
+        panic!("the task forwards the new-session command to the handle");
+    };
+    let new_id = session_id.expect("`/new` mints a session id");
+    task.translate_event(connected_event(&new_id, "/tmp/forge"));
+    task.execute_command(Command::SetModel {
+        key: slot.clone(),
+        model: "claude-opus-5".to_owned(),
+    });
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Personal", "forge", &new_id),
+        Some(forge_gateway::AccountKey("B".to_owned())),
+        "precondition: the new occupant's segment rebound to B",
+    );
+
+    let _ = task.translate_event(AgentEvent::SetModelFailed {
+        session_id: "old-id".to_owned(),
+        model: "claude-opus-5".to_owned(),
+        message: "not available".to_owned(),
+    });
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Personal", "forge", &new_id),
+        Some(forge_gateway::AccountKey("B".to_owned())),
+        "the old occupant's late failure leaves the new segment's binding on B",
+    );
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Personal", "forge", "old-id"),
+        None,
+        "the old occupant's segment stays closed and unbound",
+    );
+
+    let _ = task.translate_event(AgentEvent::SetModelFailed {
+        session_id: new_id.clone(),
+        model: "claude-opus-5".to_owned(),
+        message: "not available".to_owned(),
+    });
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Personal", "forge", &new_id),
+        Some(forge_gateway::AccountKey("A".to_owned())),
+        "the new occupant's own failure still restores its previous binding",
+    );
+}

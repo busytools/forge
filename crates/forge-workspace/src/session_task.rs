@@ -1200,11 +1200,9 @@ impl SessionTask {
             AgentEvent::SetModeFailed { mode, message, .. } => {
                 self.emit(SessionUpdate::SetModeFailed { key: self.key.clone(), mode, message });
             }
-            AgentEvent::SetModelFailed { model, message, .. } => {
-                if let Some(workspace) = self.workspace.upgrade()
-                    && let Some(session) = self.session_id_string()
-                {
-                    workspace.rollback_model_rebind(&self.key, &session, &model);
+            AgentEvent::SetModelFailed { session_id, model, message } => {
+                if let Some(workspace) = self.workspace.upgrade() {
+                    workspace.rollback_model_rebind(&self.key, &session_id, &model);
                 }
                 self.emit(SessionUpdate::SetModelFailed { key: self.key.clone(), model, message });
             }
