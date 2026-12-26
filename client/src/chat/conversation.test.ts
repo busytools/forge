@@ -6170,6 +6170,31 @@ describe('the conversation the chat draws', () => {
     stop();
   });
 
+  it('does not bump dropped on an occupant swap with no ask outstanding', () => {
+    const server = fakeConnection();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const { chat, stop } = startedChat(server);
+    server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    expect(chat.readOwed(), 'precondition: no ask is in flight').toBe(false);
+    expect(pendingAsksFor(server.connection, key), 'precondition: no ask is owed').toBe(0);
+    expect(get(chat.value).dropped, 'precondition: no ask has been forgotten').toBe(0);
+    expect(get(chat.value).settledAsks, 'precondition: no ask has been settled').toBe(0);
+
+    chat.leaving();
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
+
+    expect(get(chat.value).dropped, 'the swap forgot no ask').toBe(0);
+    expect(get(chat.value).settledAsks, 'and settled none').toBe(0);
+
+    // A swap with an ask still in flight does forget it.
+    server.send(record([turn('n1', 'new'), turn('n2', 'new two')], 'n2'));
+    expect(chat.older(), 'precondition: an older ask goes out').toBe(true);
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'third' } });
+
+    expect(get(chat.value).dropped, 'the swap forgot the ask in flight').toBe(1);
+    stop();
+  });
+
   it('settles a column ask whose superseded tombstone is later refused', () => {
     const { server, chat, stop } = startedChat();
     server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
