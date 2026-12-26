@@ -26,33 +26,44 @@ was revoked, falls back to the Vaultwarden master password and its optional
 2FA code.
 
 **The person-present unlock.** Enrolment material - the shared session's
-current refresh token and the account's user key - is handed only to a
+current refresh token and the account's user key (the account's symmetric
+key that unlocks its vault data) - is handed only to a
 connection that holds a person-present grant: the connection-scoped grant a
 connection earns by proving a person is present, either the master password
 verified at the vault server or the material a platform authenticator
-released from this device's sealed blob (the wrapped blob) matched against
-the session's held refresh token and user key. A connection *claims* an
+released from this device's sealed blob (the wrapped blob), which proves the
+unlock by matching the session's held refresh token and user key when the
+session is already unlocked, or by redeeming at the vault server with the
+user key when it is locked. A connection *claims* an
 enrolment by sending `vault_enrolment_claim` with the device id and purpose
 it sealed, and *releases* the enrolment by reading its sealed blob with
 `biometric_release`. The grant belongs to the connection. A successful
-enrolment consumes it. Every grant is bound to the session lock generation
-its unlock proved and to a workspace epoch: every lock of the session - a
-manual lock, the idle timeout, a refresh or decrypt failure - invalidates
-every earlier grant. An explicit lock, a config reload that rebuilds the
-`[vault]` session, a revoke of an enrolment this connection claimed,
-released or enrolled, and a connection close also clear entries, while an
+vault-purpose enrolment consumes it; an enrolment or revoke for another
+purpose is ungated and neither needs nor spends a grant. Every grant is
+bound to the session instance its unlock proved, the session lock generation
+it proved there and a workspace epoch (a counter bumped whenever every grant
+is cleared): every lock of the session - a manual lock, the idle timeout, a
+token-refresh or key-decryption failure - invalidates earlier grants through
+its generation, and an unlock proof in flight across a clear is refused. An
+explicit lock, a config reload that rebuilds the `[vault]` session, a
+revoke that removes a vault purpose of an enrolment this connection claimed,
+released or enrolled, and a connection close also clear grants, while an
 unrelated config reload that reuses the session does not. An
 unlocked press from a connection that has not proved the unlock receives no
-material and opens the enrol form asking for the master password. A revoke
-without the grant is refused by the core with `the vault must be unlocked
-on this connection first: lock and unlock it here with the master password
-or an enrolled device's gesture, then revoke`; the refusal's lock-first
+material and opens the enrol form asking for the master password. A
+vault-purpose revoke or a whole-device revoke (purpose omitted) without the
+grant is refused by the core with `the vault must be unlocked on this
+connection first: lock and unlock it here with the master password or an
+enrolled device's gesture, then revoke`; a revoke of another purpose is
+ungated and neither needs nor spends a grant. The refusal's lock-first
 wording is advice for this page,
 since a `vault_unlock` with the master password on an already-unlocked
 session also verifies and grants, so a client calling `vault_unlock` need
 not lock first. While a revoke waits, the core's refusal arrives on
 the wire as a `{kind: 'error', what: 'dispatch', seat: null}` frame and is
-drawn in the bad tone under the clients card with its reason; a dispatch
+drawn in the bad tone under the clients card with its reason in every list
+state; a dispatch error carrying a numeric `dispatch_id` (a prompt refusal)
+is ignored by the pending-revoke listener; a dispatch
 that throws or rejects - such as `the socket is not open` - is reported to
 the console (`the revoke was not sent`) and drawn as a bad-tone line under
 the clients card carrying the dispatch error's reason.
@@ -92,7 +103,7 @@ and no lock press. A bound reads `locks after 15 minutes without use`
 | Unavailable | `unavailable`, `cannot use this device's gesture: <reason>` | `unlock` only while locked; its unlock form has no gesture button |
 | Enrolling | `enrolling`, `enrolling this client` | the action is disabled in flight |
 | Failed | `not enrolled`, the bad-tone line `the enrolment did not land: <reason>` | `enrol again` |
-| Failed, no refresh token | `not enrolled`, the bad-tone line `the enrolment did not land: the unlocked vault session holds no refresh token to enrol this client with` (a form submit that unlocked this connection and got no material) | `enrol again` |
+| Failed, no refresh token | `not enrolled`, the bad-tone line `the enrolment did not land: the unlocked vault session holds no refresh token to enrol this client with` (a form submit that unlocked this connection and got no material while the wire still reads unlocked) | `enrol again` |
 | Focus refusal | an already-enrolled client keeps `enrolled` (or `enrolled here`) and a `role="status"` note beside the row carries the platform's own sentence, such as `the page was not focused when the passkey prompt opened; click again with this page focused`; a first press from `not enrolled` lands in the `failed` state with `the enrolment did not land: <reason>` | retry the press; `enrol again` after a first-press refusal |
 
 An enrolment list that could not be read never claims the server row is
@@ -105,21 +116,28 @@ client mints a wrapping key, stores it behind the platform gate, reads the
 vault material with `vault_enrolment_material`, seals the material under the
 key and sends `biometric_enrol`; on success the row moves to `enrolled`, the
 minted id is kept on this machine, the connection claims it, and the
-enrolment consumes the connection's unlock grant. While the vault is locked,
+vault-purpose enrolment consumes the connection's unlock grant. While the
+vault is locked,
 the same action opens the enrol form inside the row card, whose submit
 unlocks the session through `vault_unlock` (proving the person-present
 unlock) and then runs the same flow. An unlocked press that answers no
 enrolment material - a connection that has not proved the unlock - opens
 the enrol form asking for the master password with the refusal `this
 connection has not unlocked the vault: enter the master password to enrol
-this client`.
-The outcomes the row draws: a core that answers no enrolment material keeps
-the form open with that sentence, or `the vault locked again; unlock it to
-enrol` when the session locked again in the meantime; a form submit that
-has just unlocked this connection and then gets no material moves the row to
-`failed` with `the enrolment did not land: the unlocked vault session holds
-no refresh token to enrol this client with` and closes the form, so a
-session that holds no refresh token does not loop; a focus refusal keeps an
+this client` when the wire still reads unlocked, or `the vault locked again;
+unlock it to enrol` when it locked again in the meantime.
+The outcomes the row draws: a core that answers no enrolment material opens
+the enrol form with `this connection has not unlocked the vault: enter the
+master password to enrol this client` when the wire still reads unlocked,
+or `the vault locked again; unlock it to enrol` when the wire says the
+session locked again in the meantime (keeping a form already open); a form
+submit that has just unlocked this connection and then gets no material
+moves the row to `failed` with `the enrolment did not land: the unlocked
+vault session holds no refresh token to enrol this client with` and closes
+the form when the wire still reads unlocked, so a
+session that holds no refresh token does not loop, and otherwise keeps the
+form with `the vault locked again; unlock it to enrol` rather than the
+no-refresh-token failed row; a focus refusal keeps an
 already-enrolled client's `enrolled` (or `enrolled here`) state and draws
 its note, while a first press from `not enrolled` moves the row to `failed`
 with `the enrolment did not land: <reason>`; any other failure moves the row
@@ -212,22 +230,33 @@ that purpose's button reads `revoking...` with `aria-busy="true"` and a busy
 accessible name (`revoking <purpose> on <device>`), and every other revoke
 press and the this-client row action are marked `aria-disabled` and ignore
 presses - the pressed button is not `disabled`, so it keeps the keyboard.
-The wait ends on one of three signals: the home wire's enrolment list no
-longer carries that enrolment with that purpose (success, which folds the
-row away); a `{kind: 'error', what: 'dispatch', seat: null}` frame (the
-core's refusal, drawn in the bad tone with its reason); or a 15-second
-fallback that clears the wait and draws `the revoke did not answer` in the
-bad tone. When the folded-away row is this client's own `vault` purpose -
-the enrolment id is the stored id and the purpose is `vault`, read before
-the dispatch - the page runs the local cleanup once the wire folds the row
-away and never on a throw or refusal: it forgets the stored material and
-rotated token it held (`forgetVaultMaterial`, `forgetVaultRotation`),
-forgets the minted enrolment id and the local gate record
-(`forgetVaultDevice`), sets the row's id to null and re-reads the device
-gate, so the this-client row moves to `not enrolled` with `enrol this
-client` and the clients list row loses its `this client` chip until the
-home wire carries the update. If the keyboard sat on the revoking button as
-its row left, focus moves to the `clients` heading (made focusable with
+While a revoke is pending and the clients list cannot draw the pressed row
+(the read failed or the list is empty), a busy status line
+(`revoking <purpose>...`, `role="status"`, `aria-busy="true"`) names the
+pending revoke in the clients section. The wait ends on one of three
+signals: the home wire's readable enrolment list no longer carries that
+enrolment with that purpose (success, which folds the row away); a
+`{kind: 'error', what: 'dispatch', seat: null}` frame (the core's refusal,
+drawn in the bad tone with its reason); or a 15-second fallback that clears
+the wait and draws `the revoke did not answer` in the bad tone. A dispatch
+error carrying a numeric `dispatch_id` is a prompt refusal, not this
+revoke's, and the pending-revoke listener ignores it. The revoke refusal
+alert draws in the clients section in every list state - failed, empty or
+readable. When the pushed revoke is this client's own `vault` purpose - the
+enrolment id is the stored id and the purpose is `vault`, read before the
+dispatch - the page runs the local cleanup once a readable wire list no
+longer carries that enrolment with that purpose and never on a throw or
+refusal: it forgets the stored material and rotated token it held
+(`forgetVaultMaterial`, `forgetVaultRotation`), forgets the minted
+enrolment id and the local gate record (`forgetVaultDevice`), sets `myId` to
+null and re-reads the device gate, so the this-client row moves to `not
+enrolled` with `enrol this client`; the clients row is removed by the wire's
+own update (a row that stays because the device has other purposes loses
+its `this client` chip because the stored id is gone). A 15-second fallback
+leaves that cleanup owed for an own-device revoke, and it runs when a later
+readable list drops the row - never while the row is present, and never on
+a throw or refusal. If the keyboard sat on the revoking button as its row
+left, focus moves to the `clients` heading (made focusable with
 `tabindex="-1"`), or to the home link when the heading is gone. Revoking
 another device, or another purpose on this client, leaves the local record
 alone. The revoke refusal clears when the home wire's enrolment list
@@ -260,16 +289,21 @@ pending wait clears and no local cleanup runs.
 - **A form open**: the enrol or unlock form inside the this-client row card.
 - **Revoke in flight**: the purpose's button reads `revoking...` with
   `aria-busy="true"` and a busy accessible name; every other revoke press
-  and the this-client row action are `aria-disabled` and ignore presses.
+  and the this-client row action are `aria-disabled` and ignore presses;
+  when the clients list cannot draw the pressed row (read failed or empty),
+  a busy status line `revoking <purpose>...` names the pending revoke in
+  the clients section.
 - **Refusals**: a refused unlock draws in the bad tone under its form; an
   enrolment failure is the row's bad-tone line; a web focus refusal on an
   already-enrolled client is a status note beside the row, and on a first
   press it is the failed row's bad-tone line; a lock or revoke press the
   handler sees fail draws its reason in the bad tone - under the session row
   for `lock`, under the clients card for `revoke`; a pending revoke the core
-  refuses draws the refusal frame's reason under the clients card, and a
-  revoke that never answers draws `the revoke did not answer` after 15
-  seconds.
+  refuses draws the refusal frame's reason under the clients card in every
+  list state, and a revoke that never answers draws `the revoke did not
+  answer` after 15 seconds (an own-device cleanup stays owed and runs when a
+  later readable list drops the row). A dispatch error carrying a numeric
+  `dispatch_id` (a prompt refusal) is ignored by the pending-revoke listener.
 
 ## The pieces it takes from the pages beside it
 
@@ -280,7 +314,8 @@ pending wait clears and no local cleanup runs.
   card's ground as the row and clients card surfaces.
 - The dashed empty box from the models page's own empty treatment.
 - The flat dot discs from the band's state vocabulary.
-- The one-line pending treatment for the reading and no-vault lines.
+- The one-line pending treatment for the reading, no-vault and pending-revoke
+  status lines.
 - The page's rules are one `.vault-page` block in `client/src/assets/web.css`,
   scoped under the root and reading existing tokens only; the component adds
   the aria-disabled dimming for its action and revoke controls.

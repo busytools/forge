@@ -815,7 +815,7 @@
         <p class="note">A revoked device falls back to the Vaultwarden password on its next start until someone enrols it again. The list is the core's runtime state, not a <code>forge.toml</code> key.</p>
       </section>
     </main>
-    <div class="tnote">While a revoke waits, its purpose's button reads <code>revoking...</code> with <code>aria-busy="true"</code> and a busy accessible name (<code>revoking vault on Chrome on macOS (3f2a9c1b)</code>); every other revoke press and the this-client row action are marked <code>aria-disabled</code> and ignore presses. The pressed button is not <code>disabled</code>, so it keeps the keyboard; when the wire folds its row away focus moves to the <code>clients</code> heading.</div>
+    <div class="tnote">While a revoke waits, its purpose's button reads <code>revoking...</code> with <code>aria-busy="true"</code> and a busy accessible name (<code>revoking vault on Chrome on macOS (3f2a9c1b)</code>); every other revoke press and the this-client row action are marked <code>aria-disabled</code> and ignore presses. The pressed button is not <code>disabled</code>, so it keeps the keyboard; when the wire folds its row away focus moves to the <code>clients</code> heading. The wait ends on the wire's readable enrolment list no longer carrying that enrolment with that purpose, a seatless dispatch refusal, or the 15-second fallback that draws <code>the revoke did not answer</code>; when the list cannot draw the pressed row (read failed or empty), a busy status line <code>revoking &lt;purpose&gt;...</code> names the pending revoke in the clients section. A 15-second fallback leaves an own-device cleanup owed for a later readable list, and a dispatch error carrying a numeric <code>dispatch_id</code> (a prompt refusal) is ignored by the pending-revoke listener.</div>
   </div>
 
   <div class="tile">
@@ -838,7 +838,19 @@
         <p class="note">A revoked device falls back to the Vaultwarden password on its next start until someone enrols it again. The list is the core's runtime state, not a <code>forge.toml</code> key.</p>
       </section>
     </main>
-    <div class="tnote">A press whose dispatch throws synchronously or rejects, such as a closed socket's <code>the socket is not open</code>, is reported to the console and drawn as a bad-tone line carrying the dispatch error's reason; it did not cross, so the minted id and gate record are kept for a retry and no local cleanup runs. A pending revoke the core refuses draws its <code>{kind:'error', what:'dispatch', seat:null}</code> frame's reason the same way, and a revoke that never answers draws <code>the revoke did not answer</code> after 15 seconds. This client's own local cleanup runs only when the wire folds the row away, never on a throw or refusal.</div>
+    <div class="tnote">A press whose dispatch throws synchronously or rejects, such as a closed socket's <code>the socket is not open</code>, is reported to the console and drawn as a bad-tone line carrying the dispatch error's reason; it did not cross, so the minted id and gate record are kept for a retry and no local cleanup runs. A pending revoke the core refuses draws its <code>{kind:'error', what:'dispatch', seat:null}</code> frame's reason the same way, in every list state (failed, empty or readable); a dispatch error carrying a numeric <code>dispatch_id</code> (a prompt refusal) is ignored by the pending-revoke listener, and a revoke that never answers draws <code>the revoke did not answer</code> after 15 seconds. This client's own local cleanup runs once a readable wire list no longer carries that enrolment with that purpose, never while the row is present and never on a throw or refusal; a 15-second fallback leaves it owed for a later readable list.</div>
+  </div>
+
+  <div class="tile">
+    <div class="tcap">a revoke in flight while the clients list cannot draw the pressed row: the busy status line names the pending revoke</div>
+    <main class="wrap vault-page">
+      <section class="block" style="margin-bottom: 0">
+        <h2 class="hd4">clients <span class="why">every device the core holds; revoke drops one purpose's blob</span></h2>
+        <p class="refusal">The enrolment list could not be read: the table is down</p>
+        <p class="pending" role="status" aria-busy="true" style="margin-top: 10px">revoking vault...</p>
+      </section>
+    </main>
+    <div class="tnote">While a revoke is pending and the list cannot draw the pressed row (the read failed or the list is empty), a busy status line names the pending revoke in the clients section. The revoke refusal alert draws there in the failed, empty and readable list states alike.</div>
   </div>
 
   <div class="tile">
