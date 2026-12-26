@@ -1317,7 +1317,15 @@ describe('the dispatch row, mounted', () => {
         why: 'forge cannot place this seat',
         seat: ORCHESTRATOR,
       });
-      expect(m.row().textContent ?? '').toContain('Could not load the agent transcript');
+      const view = dispatches.view(ORCHESTRATOR, 'toolu_task');
+      expect(view?.failure, 'the seat refusal sentence is kept on the entry').toBe(
+        'forge cannot place this seat',
+      );
+      const text = m.row().textContent ?? '';
+      expect(text, 'the failure line draws').toContain('Could not load the agent transcript');
+      expect(text, 'and the server sentence draws under it').toContain(
+        'forge cannot place this seat',
+      );
       expect(
         m.row().querySelector('.sg-result')?.textContent ?? '',
         'and the row result prose still draws',
@@ -1451,6 +1459,10 @@ describe('the dispatch row, mounted', () => {
       expect(dispatches.view(ORCHESTRATOR, 'toolu_task')?.state, 'the entry stays ready').toBe(
         'ready',
       );
+      expect(
+        dispatches.view(ORCHESTRATOR, 'toolu_task')?.failure ?? null,
+        'and carries no failure sentence',
+      ).toBeNull();
 
       m.stub.send({
         kind: 'dispatch_frame',

@@ -494,13 +494,14 @@ class Dispatches {
         // **A refusal on an entry that already holds frames keeps drawing
         // them.** A live frame buffered while the first page was in flight is
         // still the transcript the reader is owed (rule 25); only an entry
-        // holding nothing has a failure to state.
+        // holding nothing has a failure to state, with the server's sentence.
+        const failed = entry.messages.length === 0;
         this.#entries.set(key, {
           ...entry,
-          state: entry.messages.length > 0 ? 'ready' : 'failed',
+          state: failed ? 'failed' : 'ready',
           earlierInFlight: false,
           earlierError: null,
-          failure: null,
+          failure: failed ? message.why : null,
         });
       } else if (entry.earlierInFlight) {
         // A refused earlier-page ask keeps the drawn timeline and cursor; the
