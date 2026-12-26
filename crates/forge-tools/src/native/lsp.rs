@@ -48,7 +48,7 @@
 //!   with `is_error: true` and `Unknown LSP operation: '<operation>'`, as
 //!   defence in depth after [`validate_input`] refuses it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -4364,6 +4364,10 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
             if !server.healthy() {
                 return Err(server.cannot_send_sentence().into());
             }
+            // A file write whose sync was cancelled left an open document
+            // with its pre-write text; refresh it from disk before answering
+            // from the tracked copy (F644).
+            flush_cancelled_sync(&mut server, &lexical, &uri).map_err(RequestFailure::from)?;
             if !server.is_file_open(&lexical) {
                 // The size check gates a document the server would have to
                 // read; an already-open document answers from its tracked
@@ -4778,8 +4782,60 @@ pub fn did_change(path: &Path, text: &str, host: &dyn LspHost) -> Result<(), Str
         return Ok(());
     };
     let lexical = resolve_path(&path.to_string_lossy(), host.cwd());
-    let server = acquire(&config, host, baseline)?;
+    let uri = file_uri(&lexical);
+    let server = match acquire(&config, host, baseline) {
+        Ok(server) => server,
+        Err(error) => {
+            // An interrupt that cut the acquire short left the write unsent;
+            // mark the document so the next holder refreshes it from disk
+            // instead of serving stale text (F644).
+            if interrupt_fired_since(baseline) {
+                mark_stale(&uri);
+            }
+            return Err(error);
+        }
+    };
     change_server_document(&server, &lexical, text, policy)
+}
+
+/// File URIs whose write sync was cancelled before it reached the server:
+/// the server still holds the document's pre-write text, so the next holder
+/// refreshes it from disk before answering from the open document (F644).
+static STALE_DOCUMENTS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+fn stale_documents() -> &'static Mutex<HashSet<String>> {
+    STALE_DOCUMENTS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn mark_stale(uri: &str) {
+    stale_documents()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(uri.to_owned());
+}
+
+fn clear_stale(uri: &str) {
+    stale_documents().lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(uri);
+}
+
+/// Consumes the stale marker for `uri`, returning whether one was set.
+fn take_stale(uri: &str) -> bool {
+    stale_documents().lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(uri)
+}
+
+/// Refreshes an open document whose write sync a cancelled wait dropped:
+/// the next holder re-reads the file so the server stops answering from the
+/// pre-write text (F644). A file that can no longer be read leaves the
+/// tracked text in place, as the reference does for an open document.
+fn flush_cancelled_sync(server: &mut Server, lexical: &Path, uri: &str) -> Result<(), String> {
+    if !take_stale(uri) || !server.is_file_open(lexical) {
+        return Ok(());
+    }
+    let Ok(bytes) = std::fs::read(lexical) else {
+        return Ok(());
+    };
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    server.open_file(lexical, &text)
 }
 
 /// Applies a file write to a server's documents under its own lock, without
@@ -4790,11 +4846,19 @@ fn change_server_document(
     text: &str,
     policy: InterruptPolicy,
 ) -> Result<(), String> {
+    let uri = file_uri(lexical);
     let mut server = match lock_server_cancellable(server, policy) {
         Ok(server) => server,
-        Err(failure) => return Err(failure.message),
+        Err(failure) => {
+            // The wait was cancelled before the write reached the server;
+            // the next holder must refresh the document from disk (F644).
+            mark_stale(&uri);
+            return Err(failure.message);
+        }
     };
-    server.change_file(lexical, text)
+    server.change_file(lexical, text)?;
+    clear_stale(&uri);
+    Ok(())
 }
 
 /// A stop request for the tracked worker, with an optional acknowledgement
@@ -6397,6 +6461,85 @@ process.stdin.on("data", (chunk) => {
         // Release the parked request so the test can join it.
         lock_server(&server).dead.store(true, std::sync::atomic::Ordering::SeqCst);
         request.join().expect("the request thread");
+        manager_guard().servers.remove(&project_key(&name));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A file sync cancelled while another call holds the server lock left
+    /// the server's open document stale; the next operation refreshes it
+    /// from disk before answering (F644).
+    #[test]
+    fn a_cancelled_file_sync_refreshes_the_document_before_the_next_operation() {
+        let _manager = manager_test_lock();
+        let root = std::env::temp_dir().join(format!("hp-lsp-sync-stale-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("cwd");
+        install_operation_config(&root);
+        let host = MockHost::new(&root);
+        let path = resolve_path("x.rs", host.cwd());
+        std::fs::write(&path, "fn main() {}\n").expect("source file");
+        let name = "srv".to_owned();
+        let config = operation_config(&root);
+        let (server, replies, frames) = fake_server_for(&config);
+        lock_server(&server)
+            .open_file(&path, "fn old() {}\n")
+            .expect("the pre-write document opens");
+        while frames.try_recv().is_ok() {}
+        manager_guard().servers.insert(project_key(&name), server.clone());
+        // Hold the server lock while the write sync waits; the turn interrupt
+        // cancels the sync before it reaches the server.
+        let held = server.clone();
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let _guard = lock_server(&held);
+            let _ = held_tx.send(());
+            let _ = release_rx.recv();
+        });
+        held_rx.recv_timeout(Duration::from_secs(2)).expect("the server lock is held");
+        // The write already reached the disk; only the server sync is queued.
+        std::fs::write(&path, "fn new() {}\n").expect("the file write");
+        let scope = InterruptScope::new();
+        let turn_scope = scope.clone();
+        let call_root = root.clone();
+        let sync = std::thread::spawn(move || {
+            let host = MockHost::new(&call_root);
+            with_scope(&turn_scope, || did_change(&path, "fn new() {}\n", &host))
+        });
+        std::thread::sleep(Duration::from_millis(150));
+        interrupt(&scope);
+        let failure =
+            sync.join().expect("the sync thread").expect_err("the interrupt cancels the sync");
+        assert!(failure.contains("doesn't want to proceed"), "{failure}");
+        let _ = release_tx.send(());
+        holder.join().expect("the holder thread");
+        assert!(
+            matches!(frames.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
+            "the cancelled sync sent a notification"
+        );
+        // The next hover refreshes the open document from disk: the
+        // didChange frame carries the written text before the hover request.
+        replies
+            .send(json!({"jsonrpc": "2.0", "id": 1, "result": {"contents": "ok"}}))
+            .expect("the hover reply");
+        let input = json!({"operation": "hover", "filePath": "x.rs", "line": 1, "character": 1});
+        let validated = validate(&input, &host).expect("the file validates");
+        let outcome = execute(&input, &validated, &host);
+        let text = outcome_text(outcome);
+        assert!(!text.contains("Error performing"), "{text}");
+        let mut refreshed = false;
+        let mut hovered = false;
+        while let Ok(frame) = frames.try_recv() {
+            match frame["method"].as_str() {
+                Some("textDocument/didChange") => {
+                    refreshed = true;
+                    assert_eq!(frame["params"]["contentChanges"][0]["text"], "fn new() {}\n");
+                }
+                Some("textDocument/hover") => hovered = true,
+                _ => {}
+            }
+        }
+        assert!(refreshed, "the next operation used the stale open document");
+        assert!(hovered, "the hover request was not sent after the refresh");
         manager_guard().servers.remove(&project_key(&name));
         std::fs::remove_dir_all(&root).ok();
     }
