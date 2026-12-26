@@ -3947,6 +3947,9 @@ class CheckCacheTest(unittest.TestCase):
                 self.assertTrue(meta.is_file(), "source meta missing")
                 lock = cache / "t" / f".lock.{key}"
                 lock.mkdir(parents=True)
+                (lock / "pid").write_text(
+                    f"{os.getpid()}\n{self.ps_start_token(os.getpid())}\n"
+                )
                 healthy = self.clone_tree(f"malformed-healthy-{label}")
                 try:
                     healthy_build = self.shell_run(healthy, cache, "cargo", "build")
