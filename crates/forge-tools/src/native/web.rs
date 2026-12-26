@@ -23,7 +23,6 @@ mod turndown;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::io::Read;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -1430,61 +1429,679 @@ fn first_text_block(blocks: &[Value]) -> Option<String> {
     blocks.first().and_then(|block| block["text"].as_str().map(str::to_owned))
 }
 
-/// The page body decoded per its `content-encoding` header, matching the
-/// reference's axios node adapter: the trimmed, lowercased value selects one
-/// decoder. `gzip`/`x-gzip`/`compress`/`x-compress` unzip through Node's
-/// `zlib.createUnzip` (gzip or zlib auto-detected), `deflate` prepends a zlib
-/// header when the first byte is not `0x78` (raw deflate) and unzips, and
-/// `br` uses brotli. A composite list (`gzip, deflate`), `identity`, an empty
-/// value or any unknown token leaves the bytes untouched. Decoder failures
-/// carry the reference's Node zlib/brotli sentences.
-fn decode_content_encoding(header: &str, body: Vec<u8>) -> Result<Vec<u8>, &'static str> {
+/// The scratch buffer each streaming decoder feeds inflate from; the decoded
+/// output itself is capped at MAX_BODY, the compressed bytes are never
+/// accumulated.
+const DECODE_SCRATCH: usize = 16 * 1024;
+
+/// The content-coding token the axios adapter decodes, or `None` for the
+/// values it passes through unchanged (composite lists, `identity`, an empty
+/// value and unknown tokens).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ContentCodec {
+    Unzip,
+    Deflate,
+    Brotli,
+}
+
+fn content_codec(header: &str) -> Option<ContentCodec> {
     match header.trim().to_ascii_lowercase().as_str() {
-        "gzip" | "x-gzip" | "compress" | "x-compress" => {
-            unzip(&body).map_err(|()| "incorrect header check")
+        "gzip" | "x-gzip" | "compress" | "x-compress" => Some(ContentCodec::Unzip),
+        "deflate" => Some(ContentCodec::Deflate),
+        "br" => Some(ContentCodec::Brotli),
+        _ => None,
+    }
+}
+
+/// One response body's decoder: the page body's `content-encoding` decode cut
+/// into the incremental form axios's `maxContentLength` applies, so a
+/// decompression bomb stops as soon as the decoded output crosses MAX_BODY
+/// and the compressed bytes are fed a chunk at a time rather than buffered.
+enum BodyDecoder {
+    PassThrough(Vec<u8>),
+    Flate(FlateDecoder),
+    Brotli(Box<BrotliDecoder>),
+}
+
+impl BodyDecoder {
+    fn new(header: &str) -> Self {
+        match content_codec(header) {
+            Some(ContentCodec::Unzip) => Self::Flate(FlateDecoder::new(FlateMode::Unzip)),
+            Some(ContentCodec::Deflate) => Self::Flate(FlateDecoder::new(FlateMode::Deflate)),
+            Some(ContentCodec::Brotli) => Self::Brotli(Box::new(BrotliDecoder::new())),
+            None => Self::PassThrough(Vec::new()),
         }
-        "deflate" => {
-            // The reference's invalid-deflate path is nondeterministic (the
-            // r485 probe excluded it); this is the sentence it emitted when
-            // it answered.
-            inflate_deflate(&body).map_err(|()| "invalid code lengths set")
+    }
+
+    fn push(&mut self, chunk: &[u8]) -> Result<(), String> {
+        match self {
+            Self::PassThrough(bytes) => {
+                if bytes.len() + chunk.len() > MAX_BODY {
+                    return Err(max_content_sentence());
+                }
+                bytes.extend_from_slice(chunk);
+                Ok(())
+            }
+            Self::Flate(decoder) => decoder.push(chunk),
+            Self::Brotli(decoder) => decoder.push(chunk),
         }
-        "br" => brotli_decompress(&body).map_err(|()| "Decompression failed"),
-        _ => Ok(body),
+    }
+
+    fn finish(self) -> Result<Vec<u8>, String> {
+        match self {
+            Self::PassThrough(bytes) => Ok(bytes),
+            Self::Flate(decoder) => decoder.finish(),
+            Self::Brotli(decoder) => decoder.finish(),
+        }
     }
 }
 
-/// The axios adapter prepends a zlib header (`0x78 0x9c`) when the body does
-/// not start with `0x78`, so a raw deflate stream goes through the zlib
-/// inflater. Node finishes with `Z_SYNC_FLUSH`, which ends a raw stream
-/// without its Adler-32 trailer, so the non-`0x78` path reads the body as raw
-/// deflate.
-fn inflate_deflate(body: &[u8]) -> Result<Vec<u8>, ()> {
-    let mut decoded = Vec::new();
-    if body.first() == Some(&0x78) {
-        flate2::read::ZlibDecoder::new(body).read_to_end(&mut decoded).map_err(|_| ())?;
-    } else {
-        flate2::read::DeflateDecoder::new(body).read_to_end(&mut decoded).map_err(|_| ())?;
-    }
-    Ok(decoded)
+/// The framing a flate2 inflater sits in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FlateMode {
+    /// `gzip`-family tokens: `zlib.createUnzip`, which accepts gzip or zlib
+    /// and keeps reading members after a gzip member.
+    Unzip,
+    /// `deflate`: the axios adapter prepends `78 9c` to a raw stream.
+    Deflate,
 }
 
-/// `zlib.createUnzip` with `windowBits + 32`: a gzip magic header takes the
-/// gzip decoder (every member decoded), any other body the zlib inflater.
-fn unzip(body: &[u8]) -> Result<Vec<u8>, ()> {
-    let mut decoded = Vec::new();
-    if body.starts_with(&[0x1f, 0x8b]) {
-        flate2::read::MultiGzDecoder::new(body).read_to_end(&mut decoded).map_err(|_| ())?;
-    } else {
-        flate2::read::ZlibDecoder::new(body).read_to_end(&mut decoded).map_err(|_| ())?;
-    }
-    Ok(decoded)
+/// The flate2 decoder's streaming state: the framing headers and trailers are
+/// parsed here (flate2's read decoders give no control over the finish flush
+/// and report every data error with one code), while the deflate payload
+/// itself goes through `flate2::Decompress` with `FlushDecompress::Sync`.
+struct FlateDecoder {
+    mode: FlateMode,
+    state: FlateState,
+    /// Bytes a fixed-size header or trailer was missing, carried to the next
+    /// chunk; never more than a trailer's eight bytes.
+    pending: Vec<u8>,
+    /// Decoded output so far, at most MAX_BODY bytes.
+    out: Vec<u8>,
+    scratch: Vec<u8>,
+    /// A gzip member was seen, so each finished member is followed by
+    /// another auto-detected gzip/zlib stream until EOF.
+    loop_members: bool,
 }
 
-fn brotli_decompress(body: &[u8]) -> Result<Vec<u8>, ()> {
-    let mut decoded = Vec::new();
-    brotli_decompressor::Decompressor::new(body, 4096).read_to_end(&mut decoded).map_err(|_| ())?;
-    Ok(decoded)
+enum FlateState {
+    /// `deflate` mode: the first body byte picks a zlib header (`0x78`) or
+    /// raw deflate behind the adapter's implicit `78 9c` header.
+    Start,
+    /// A member start waiting for the two bytes that pick gzip or zlib.
+    Detect,
+    /// A zlib stream's two-byte header.
+    ZlibHeader,
+    /// A gzip member's header fields.
+    GzipHeader(GzipHeader),
+    /// Inflating the current member's deflate payload.
+    Inflate(Inflating),
+    /// Reading the gzip member's CRC-32 and ISIZE trailer.
+    GzipTrailer { crc: u32, isize_len: u64 },
+    /// Reading the zlib stream's Adler-32 trailer.
+    ZlibTrailer { adler: u32 },
+    /// The stream is complete; any further bytes are ignored.
+    Done,
+}
+
+struct Inflating {
+    decompress: flate2::Decompress,
+    /// The first deflate byte of the member, to name the corrupt-block cause
+    /// when inflate reports a data error.
+    first_byte: Option<u8>,
+    checksum: MemberChecksum,
+    /// Raw deflate (no zlib header): the adapter's implicit header still
+    /// expects an Adler-32 trailer when one follows the stream.
+    raw_deflate: bool,
+}
+
+impl Inflating {
+    fn new(checksum: MemberChecksum, raw_deflate: bool) -> Self {
+        Self { decompress: flate2::Decompress::new(false), first_byte: None, checksum, raw_deflate }
+    }
+}
+
+enum MemberChecksum {
+    Gzip { crc: flate2::Crc, len: u64 },
+    Zlib { a: u32, b: u32 },
+}
+
+impl MemberChecksum {
+    fn gzip() -> Self {
+        Self::Gzip { crc: flate2::Crc::new(), len: 0 }
+    }
+
+    fn zlib() -> Self {
+        Self::Zlib { a: 1, b: 0 }
+    }
+
+    fn update(&mut self, data: &[u8]) {
+        match self {
+            Self::Gzip { crc, len } => {
+                crc.update(data);
+                *len = len.wrapping_add(data.len() as u64);
+            }
+            Self::Zlib { a, b } => {
+                // Adler-32, deferred modulo every 5552 bytes as zlib does.
+                const BASE: u32 = 65521;
+                const NMAX: usize = 5552;
+                let mut low = *a;
+                let mut high = *b;
+                for block in data.chunks(NMAX) {
+                    for &byte in block {
+                        low += u32::from(byte);
+                        high += low;
+                    }
+                    low %= BASE;
+                    high %= BASE;
+                }
+                *a = low;
+                *b = high;
+            }
+        }
+    }
+
+    fn check(&self, raw_deflate: bool) -> TrailerCheck {
+        match self {
+            Self::Gzip { crc, len } => TrailerCheck::Gzip { crc: crc.sum(), isize_len: *len },
+            Self::Zlib { a, b } => {
+                let adler = (*b << 16) | *a;
+                if raw_deflate { TrailerCheck::Raw } else { TrailerCheck::Zlib { adler } }
+            }
+        }
+    }
+}
+
+/// The checksum values a completed member's trailer must carry.
+enum TrailerCheck {
+    Gzip { crc: u32, isize_len: u64 },
+    Zlib { adler: u32 },
+    Raw,
+}
+
+enum FlateFeed {
+    StreamEnd {
+        consumed: usize,
+        check: TrailerCheck,
+    },
+    NeedInput,
+    /// The deflate stream is corrupt; carries the first deflate byte for
+    /// cause classification.
+    DataError(Option<u8>),
+    /// The decoded output would pass MAX_BODY.
+    Overflow,
+}
+
+impl FlateMode {
+    /// The decoder-failure sentence for this framing.
+    fn error_sentence(self) -> String {
+        match self {
+            Self::Unzip => "incorrect header check".to_owned(),
+            Self::Deflate => "invalid code lengths set".to_owned(),
+        }
+    }
+}
+
+impl FlateDecoder {
+    fn new(mode: FlateMode) -> Self {
+        Self {
+            mode,
+            state: match mode {
+                FlateMode::Unzip => FlateState::Detect,
+                FlateMode::Deflate => FlateState::Start,
+            },
+            pending: Vec::new(),
+            out: Vec::new(),
+            scratch: vec![0; DECODE_SCRATCH],
+            loop_members: false,
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8]) -> Result<(), String> {
+        if self.pending.is_empty() {
+            self.process(chunk, false)
+        } else {
+            let mut input = std::mem::take(&mut self.pending);
+            input.extend_from_slice(chunk);
+            self.process(&input, false)
+        }
+    }
+
+    fn finish(mut self) -> Result<Vec<u8>, String> {
+        let input = std::mem::take(&mut self.pending);
+        self.process(&input, true)?;
+        Ok(self.out)
+    }
+
+    fn process(&mut self, input: &[u8], eof: bool) -> Result<(), String> {
+        let FlateDecoder { mode, state, loop_members, pending, out, scratch } = self;
+        let mut at = 0usize;
+        loop {
+            match state {
+                FlateState::Done => return Ok(()),
+                FlateState::Start => {
+                    let Some(&first) = input.get(at) else {
+                        if eof {
+                            return Err(mode.error_sentence());
+                        }
+                        return Ok(());
+                    };
+                    if first == 0x78 {
+                        *state = FlateState::ZlibHeader;
+                    } else {
+                        // Implicit `78 9c` header: raw deflate from this byte.
+                        *state = FlateState::Inflate(Inflating::new(MemberChecksum::zlib(), true));
+                    }
+                }
+                FlateState::Detect => {
+                    if input.len() - at < 2 {
+                        if eof {
+                            if *loop_members && at == input.len() {
+                                *state = FlateState::Done;
+                                return Ok(());
+                            }
+                            return Err(mode.error_sentence());
+                        }
+                        pending.extend_from_slice(&input[at..]);
+                        return Ok(());
+                    }
+                    if input[at] == 0x1f && input[at + 1] == 0x8b {
+                        *loop_members = true;
+                        at += 2;
+                        *state = FlateState::GzipHeader(GzipHeader::new());
+                    } else {
+                        *state = FlateState::ZlibHeader;
+                    }
+                }
+                FlateState::ZlibHeader => {
+                    if input.len() - at < 2 {
+                        if eof {
+                            return Err(mode.error_sentence());
+                        }
+                        pending.extend_from_slice(&input[at..]);
+                        return Ok(());
+                    }
+                    if zlib_header_error(input[at], input[at + 1]).is_some() {
+                        return Err(mode.error_sentence());
+                    }
+                    at += 2;
+                    *state = FlateState::Inflate(Inflating::new(MemberChecksum::zlib(), false));
+                }
+                FlateState::GzipHeader(header) => {
+                    let (consumed, complete, error) = header.consume(&input[at..]);
+                    at += consumed;
+                    if error.is_some() {
+                        return Err(mode.error_sentence());
+                    }
+                    if !complete {
+                        if eof {
+                            return Err(mode.error_sentence());
+                        }
+                        return Ok(());
+                    }
+                    *state = FlateState::Inflate(Inflating::new(MemberChecksum::gzip(), false));
+                }
+                FlateState::Inflate(inflating) => {
+                    let feed = feed_flate(inflating, &input[at..], out, scratch);
+                    match feed {
+                        FlateFeed::StreamEnd { consumed, check } => {
+                            at += consumed;
+                            *state = match check {
+                                TrailerCheck::Gzip { crc, isize_len } => {
+                                    FlateState::GzipTrailer { crc, isize_len }
+                                }
+                                TrailerCheck::Zlib { adler } => FlateState::ZlibTrailer { adler },
+                                TrailerCheck::Raw => FlateState::Done,
+                            };
+                        }
+                        FlateFeed::NeedInput => {
+                            if eof {
+                                return Err(mode.error_sentence());
+                            }
+                            return Ok(());
+                        }
+                        FlateFeed::DataError(_first_byte) => {
+                            return Err(mode.error_sentence());
+                        }
+                        FlateFeed::Overflow => return Err(max_content_sentence()),
+                    }
+                }
+                FlateState::GzipTrailer { crc, isize_len } => {
+                    if input.len() - at < 8 {
+                        if eof {
+                            return Err(mode.error_sentence());
+                        }
+                        pending.extend_from_slice(&input[at..]);
+                        return Ok(());
+                    }
+                    let trailer_crc = u32::from_le_bytes([
+                        input[at],
+                        input[at + 1],
+                        input[at + 2],
+                        input[at + 3],
+                    ]);
+                    let trailer_len = u32::from_le_bytes([
+                        input[at + 4],
+                        input[at + 5],
+                        input[at + 6],
+                        input[at + 7],
+                    ]);
+                    if trailer_crc != *crc || u64::from(trailer_len) != (*isize_len & 0xffff_ffff) {
+                        return Err(mode.error_sentence());
+                    }
+                    at += 8;
+                    if *loop_members {
+                        *state = FlateState::Detect;
+                    } else {
+                        *state = FlateState::Done;
+                    }
+                }
+                FlateState::ZlibTrailer { adler } => {
+                    if input.len() - at < 4 {
+                        if eof {
+                            return Err(mode.error_sentence());
+                        }
+                        pending.extend_from_slice(&input[at..]);
+                        return Ok(());
+                    }
+                    let trailer = u32::from_be_bytes([
+                        input[at],
+                        input[at + 1],
+                        input[at + 2],
+                        input[at + 3],
+                    ]);
+                    if trailer != *adler {
+                        return Err(mode.error_sentence());
+                    }
+                    at += 4;
+                    if *loop_members {
+                        *state = FlateState::Detect;
+                    } else {
+                        *state = FlateState::Done;
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Feeds `input` to the member's raw-deflate decoder, appending decoded
+/// output up to MAX_BODY.
+fn feed_flate(
+    inflating: &mut Inflating,
+    input: &[u8],
+    out: &mut Vec<u8>,
+    scratch: &mut [u8],
+) -> FlateFeed {
+    let mut at = 0usize;
+    loop {
+        let room = MAX_BODY + 1 - out.len();
+        let size = scratch.len().min(room);
+        if size == 0 {
+            return FlateFeed::Overflow;
+        }
+        if inflating.first_byte.is_none() {
+            inflating.first_byte = input.get(at).copied();
+        }
+        let before_in = inflating.decompress.total_in();
+        let before_out = inflating.decompress.total_out();
+        let Ok(status) = inflating.decompress.decompress(
+            &input[at..],
+            &mut scratch[..size],
+            flate2::FlushDecompress::Sync,
+        ) else {
+            return FlateFeed::DataError(inflating.first_byte);
+        };
+        let consumed =
+            usize::try_from(inflating.decompress.total_in() - before_in).unwrap_or(usize::MAX);
+        let produced =
+            usize::try_from(inflating.decompress.total_out() - before_out).unwrap_or(usize::MAX);
+        at = at.saturating_add(consumed);
+        if out.len().saturating_add(produced) > MAX_BODY {
+            return FlateFeed::Overflow;
+        }
+        let produced_bytes = &scratch[..produced];
+        out.extend_from_slice(produced_bytes);
+        inflating.checksum.update(produced_bytes);
+        match status {
+            flate2::Status::StreamEnd => {
+                return FlateFeed::StreamEnd {
+                    consumed: at,
+                    check: inflating.checksum.check(inflating.raw_deflate),
+                };
+            }
+            flate2::Status::Ok | flate2::Status::BufError => {
+                if consumed == 0 && produced == 0 {
+                    return FlateFeed::NeedInput;
+                }
+            }
+        }
+    }
+}
+
+/// The gzip header parser: consumes a byte at a time so a long FNAME,
+/// FCOMMENT or FEXTRA field is skipped without buffering it. Validation
+/// errors carry Node's zlib sentences.
+struct GzipHeader {
+    crc: flate2::Crc,
+    flags: u8,
+    stage: GzipStage,
+    extra_lo: u8,
+    header_crc_lo: u8,
+}
+
+enum GzipStage {
+    Cm,
+    Flags,
+    Fixed(u8),
+    ExtraLenLo,
+    ExtraLenHi,
+    Extra(u32),
+    Name,
+    Comment,
+    HeaderCrcLo,
+    HeaderCrcHi,
+    Done,
+}
+
+impl GzipHeader {
+    fn new() -> Self {
+        let mut crc = flate2::Crc::new();
+        crc.update(&[0x1f, 0x8b]);
+        Self { crc, flags: 0, stage: GzipStage::Cm, extra_lo: 0, header_crc_lo: 0 }
+    }
+
+    /// Consumes header bytes from `input`: returns the bytes consumed,
+    /// whether the header is complete, and the first validation error.
+    fn consume(&mut self, input: &[u8]) -> (usize, bool, Option<&'static str>) {
+        let mut at = 0;
+        while at < input.len() {
+            let byte = input[at];
+            match self.stage {
+                GzipStage::Cm => {
+                    if byte != 8 {
+                        return (at, false, Some("unknown compression method"));
+                    }
+                    self.crc.update(&[byte]);
+                    self.stage = GzipStage::Flags;
+                }
+                GzipStage::Flags => {
+                    if byte & 0xe0 != 0 {
+                        return (at, false, Some("unknown header flags set"));
+                    }
+                    self.flags = byte;
+                    self.crc.update(&[byte]);
+                    self.stage = GzipStage::Fixed(6);
+                }
+                GzipStage::Fixed(remaining) => {
+                    self.crc.update(&[byte]);
+                    self.stage = if remaining > 1 {
+                        GzipStage::Fixed(remaining - 1)
+                    } else {
+                        self.next_field()
+                    };
+                }
+                GzipStage::ExtraLenLo => {
+                    self.extra_lo = byte;
+                    self.crc.update(&[byte]);
+                    self.stage = GzipStage::ExtraLenHi;
+                }
+                GzipStage::ExtraLenHi => {
+                    self.crc.update(&[byte]);
+                    let len = u32::from(u16::from_le_bytes([self.extra_lo, byte]));
+                    self.stage = if len == 0 { self.next_field() } else { GzipStage::Extra(len) };
+                }
+                GzipStage::Extra(remaining) => {
+                    self.crc.update(&[byte]);
+                    self.stage = if remaining > 1 {
+                        GzipStage::Extra(remaining - 1)
+                    } else {
+                        self.next_field()
+                    };
+                }
+                GzipStage::Name | GzipStage::Comment => {
+                    self.crc.update(&[byte]);
+                    if byte == 0 {
+                        self.stage = self.next_field();
+                    }
+                }
+                GzipStage::HeaderCrcLo => {
+                    self.header_crc_lo = byte;
+                    self.stage = GzipStage::HeaderCrcHi;
+                }
+                GzipStage::HeaderCrcHi => {
+                    let expected = u16::from_le_bytes([self.header_crc_lo, byte]);
+                    if u16::try_from(self.crc.sum() & 0xffff).unwrap_or_default() != expected {
+                        return (at, false, Some("header crc mismatch"));
+                    }
+                    self.stage = GzipStage::Done;
+                }
+                GzipStage::Done => break,
+            }
+            at += 1;
+        }
+        (at, matches!(self.stage, GzipStage::Done), None)
+    }
+
+    fn next_field(&mut self) -> GzipStage {
+        if self.flags & 0x04 != 0 {
+            self.flags &= !0x04;
+            GzipStage::ExtraLenLo
+        } else if self.flags & 0x08 != 0 {
+            self.flags &= !0x08;
+            GzipStage::Name
+        } else if self.flags & 0x10 != 0 {
+            self.flags &= !0x10;
+            GzipStage::Comment
+        } else if self.flags & 0x02 != 0 {
+            self.flags &= !0x02;
+            GzipStage::HeaderCrcLo
+        } else {
+            GzipStage::Done
+        }
+    }
+}
+
+/// The zlib header checks in zlib's `inflate` order, with the Node sentences.
+fn zlib_header_error(cmf: u8, flg: u8) -> Option<&'static str> {
+    if ((u16::from(cmf) << 8) | u16::from(flg)) % 31 != 0 {
+        return Some("incorrect header check");
+    }
+    if cmf & 0x0f != 8 {
+        return Some("unknown compression method");
+    }
+    if cmf >> 4 > 7 {
+        return Some("invalid window size");
+    }
+    if flg & 0x20 != 0 {
+        return Some("Missing dictionary");
+    }
+    None
+}
+
+struct BrotliDecoder {
+    state: brotli_decompressor::BrotliState<
+        brotli_decompressor::StandardAlloc,
+        brotli_decompressor::StandardAlloc,
+        brotli_decompressor::StandardAlloc,
+    >,
+    out: Vec<u8>,
+    scratch: Vec<u8>,
+    /// `ResultSuccess` was reached; trailing bytes are ignored as Node does.
+    done: bool,
+}
+
+impl BrotliDecoder {
+    fn new() -> Self {
+        Self {
+            state: brotli_decompressor::BrotliState::new(
+                brotli_decompressor::StandardAlloc::default(),
+                brotli_decompressor::StandardAlloc::default(),
+                brotli_decompressor::StandardAlloc::default(),
+            ),
+            out: Vec::new(),
+            scratch: vec![0; DECODE_SCRATCH],
+            done: false,
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8]) -> Result<(), String> {
+        if self.done {
+            return Ok(());
+        }
+        let BrotliDecoder { state, out, scratch, done } = self;
+        let mut available_in = chunk.len();
+        let mut input_offset = 0usize;
+        loop {
+            let room = MAX_BODY + 1 - out.len();
+            let size = scratch.len().min(room);
+            if size == 0 {
+                return Err(max_content_sentence());
+            }
+            let before = input_offset;
+            let mut available_out = size;
+            let mut output_offset = 0usize;
+            let mut total_out = 0usize;
+            let result = brotli_decompressor::BrotliDecompressStream(
+                &mut available_in,
+                &mut input_offset,
+                chunk,
+                &mut available_out,
+                &mut output_offset,
+                &mut scratch[..size],
+                &mut total_out,
+                state,
+            );
+            if out.len().saturating_add(output_offset) > MAX_BODY {
+                return Err(max_content_sentence());
+            }
+            out.extend_from_slice(&scratch[..output_offset]);
+            match result {
+                brotli_decompressor::BrotliResult::ResultSuccess => {
+                    *done = true;
+                    return Ok(());
+                }
+                brotli_decompressor::BrotliResult::ResultFailure => {
+                    return Err("Decompression failed".to_owned());
+                }
+                brotli_decompressor::BrotliResult::NeedsMoreOutput => {}
+                brotli_decompressor::BrotliResult::NeedsMoreInput => {
+                    if input_offset >= chunk.len() || (input_offset == before && output_offset == 0)
+                    {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+
+    fn finish(mut self) -> Result<Vec<u8>, String> {
+        if !self.done {
+            return Err("Decompression failed".to_owned());
+        }
+        Ok(std::mem::take(&mut self.out))
+    }
 }
 
 /// Runs one `WebFetch` call: the URL checks, the fetch, and the model answer.
@@ -1669,21 +2286,19 @@ pub async fn fetch(web: &dyn WebHost, input: &Value) -> NativeOutcome {
             .map(|value| value.to_str().unwrap_or_default())
             .collect::<Vec<_>>()
             .join(", ");
-        // `maxContentLength`: axios has no Content-Length precheck; its only
-        // check is on the accumulated bytes, so a declared oversized length
-        // that delivers less and closes surfaces as an aborted read. The
-        // capped loop below is that same accumulated-bytes check.
+        // `maxContentLength`: axios has no Content-Length precheck and caps
+        // the decompressed stream, so the decoder applies MAX_BODY to the
+        // decoded bytes as they arrive and never buffers the compressed body.
         let mut response = response;
-        let mut body: Vec<u8> = Vec::new();
-        loop {
+        let mut decoder = BodyDecoder::new(&content_encoding);
+        let body: Result<Vec<u8>, String> = loop {
             match response.chunk().await {
                 Ok(Some(chunk)) => {
-                    if body.len() + chunk.len() > MAX_BODY {
-                        return failed(max_content_sentence());
+                    if let Err(message) = decoder.push(&chunk) {
+                        break Err(message);
                     }
-                    body.extend_from_slice(&chunk);
                 }
-                Ok(None) => break,
+                Ok(None) => break decoder.finish(),
                 Err(error) => {
                     if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                         return failed(deadline_sentence(deadline_ms));
@@ -1691,16 +2306,11 @@ pub async fn fetch(web: &dyn WebHost, input: &Value) -> NativeOutcome {
                     return failed(transport_error(web, &error, &url));
                 }
             }
-        }
-        let body = match decode_content_encoding(&content_encoding, body) {
-            Ok(decoded) => decoded,
-            Err(message) => return failed(message.to_owned()),
         };
-        // `maxContentLength` applies to the decoded body: axios caps the
-        // decompressed stream, so an expansion past 10 MiB fails here too.
-        if body.len() > MAX_BODY {
-            return failed(max_content_sentence());
-        }
+        let body = match body {
+            Ok(body) => body,
+            Err(message) => return failed(message),
+        };
         let bytes = body.len() as u64;
         // `Hpt`: a body that is not text-like is saved to the session's
         // tool-results directory, and the result names the file.

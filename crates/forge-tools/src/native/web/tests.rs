@@ -418,6 +418,25 @@ fn the_summarizer_content_caps_match_the_reference() {
     );
 }
 
+/// The compressed fixtures all decode to `PLAIN`: gzip, brotli, a
+/// zlib-wrapped deflate stream and a raw deflate stream.
+const PLAIN: &[u8] = b"<p>hello</p>";
+const GZIP: &[u8] = &[
+    31, 139, 8, 0, 0, 0, 0, 0, 0, 19, 179, 41, 176, 203, 72, 205, 201, 201, 183, 209, 47, 176, 3,
+    0, 68, 251, 174, 210, 12, 0, 0, 0,
+];
+const BROTLI: &[u8] = &[139, 5, 128, 60, 112, 62, 104, 101, 108, 108, 111, 60, 47, 112, 62, 3];
+const ZLIB_DEFLATE: &[u8] =
+    &[120, 156, 179, 41, 176, 203, 72, 205, 201, 201, 183, 209, 47, 176, 3, 0, 27, 42, 4, 24];
+const RAW_DEFLATE: &[u8] = &[179, 41, 176, 203, 72, 205, 201, 201, 183, 209, 47, 176, 3, 0];
+
+/// Decodes one body through the streaming decoder, feeding it in one chunk.
+fn decode(header: &str, body: &[u8]) -> Result<Vec<u8>, String> {
+    let mut decoder = BodyDecoder::new(header);
+    decoder.push(body)?;
+    decoder.finish()
+}
+
 /// The page body's `content-encoding` decode: trimmed and lowercased single
 /// tokens select the gzip-family, br or deflate decoder, while a composite
 /// list, identity, an empty value and unknown tokens pass the bytes through.
@@ -425,17 +444,9 @@ fn the_summarizer_content_caps_match_the_reference() {
 /// zlib-wrapped body, and deflate prepends a zlib header to a raw stream.
 #[test]
 fn content_encoding_tokens_decode_or_pass_the_page_body_through() {
-    const GZIP: &[u8] = &[
-        31, 139, 8, 0, 0, 0, 0, 0, 0, 19, 179, 41, 176, 203, 72, 205, 201, 201, 183, 209, 47, 176,
-        3, 0, 68, 251, 174, 210, 12, 0, 0, 0,
-    ];
-    const BROTLI: &[u8] = &[139, 5, 128, 60, 112, 62, 104, 101, 108, 108, 111, 60, 47, 112, 62, 3];
-    const ZLIB_DEFLATE: &[u8] =
-        &[120, 156, 179, 41, 176, 203, 72, 205, 201, 201, 183, 209, 47, 176, 3, 0, 27, 42, 4, 24];
-    const RAW_DEFLATE: &[u8] = &[179, 41, 176, 203, 72, 205, 201, 201, 183, 209, 47, 176, 3, 0];
-    let plain = b"<p>hello</p>".to_vec();
+    let plain = PLAIN.to_vec();
     let decoded = |header: &str, body: &[u8]| {
-        decode_content_encoding(header, body.to_vec()).expect("a decodable body")
+        decode(header, body).unwrap_or_else(|error| panic!("{header}: {error}"))
     };
     for header in ["gzip", " GZIP ", "x-gzip", "compress", "x-compress"] {
         assert_eq!(decoded(header, GZIP), plain, "{header}");
@@ -446,23 +457,59 @@ fn content_encoding_tokens_decode_or_pass_the_page_body_through() {
     assert_eq!(decoded("deflate", ZLIB_DEFLATE), plain);
     assert_eq!(decoded("deflate", RAW_DEFLATE), plain);
     for header in ["", "identity", "foo", "gzip, deflate", "gzip, br"] {
-        assert_eq!(decode_content_encoding(header, plain.clone()), Ok(plain.clone()), "{header:?}");
+        assert_eq!(decode(header, PLAIN), Ok(plain.clone()), "{header:?}");
     }
 }
 
 /// A decode failure carries the reference's Node zlib/brotli sentence.
 #[test]
 fn content_encoding_decode_failures_carry_the_reference_sentences() {
-    let plain = b"<p>hello</p>".to_vec();
+    let plain = PLAIN.to_vec();
     for header in ["gzip", " x-gzip ", "GZIP", "compress", "x-compress"] {
-        assert_eq!(
-            decode_content_encoding(header, plain.clone()),
-            Err("incorrect header check"),
-            "{header:?}"
-        );
+        assert_eq!(decode(header, &plain), Err("incorrect header check".to_owned()), "{header:?}");
     }
-    assert_eq!(decode_content_encoding("br", plain.clone()), Err("Decompression failed"));
-    assert_eq!(decode_content_encoding("deflate", plain), Err("invalid code lengths set"));
+    assert_eq!(decode("br", &plain), Err("Decompression failed".to_owned()));
+    assert_eq!(decode("deflate", &plain), Err("invalid code lengths set".to_owned()));
+}
+
+/// The decoded bytes, not the compressed ones, are capped: a gzip body that
+/// expands past MAX_BODY reports the max-content sentence, and the decode
+/// stops as soon as the decoded length crosses the cap.
+#[test]
+fn content_encoding_gzip_bomb_fails_at_the_decoded_cap() {
+    use std::io::Write as _;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let zeros = vec![0u8; 64 * 1024];
+    let mut written = 0usize;
+    while written < MAX_BODY + 1024 * 1024 {
+        encoder.write_all(&zeros).expect("write zeros");
+        written += zeros.len();
+    }
+    let bomb = encoder.finish().expect("finish gzip");
+    assert!(bomb.len() < MAX_BODY, "the compressed bomb is small: {}", bomb.len());
+    assert_eq!(decode("gzip", &bomb), Err(max_content_sentence()));
+}
+
+/// Compressed bytes slightly over MAX_BODY that decode under the cap are
+/// accepted: the cap is on the decoded stream, and the compressed body is
+/// consumed chunk by chunk rather than buffered.
+#[test]
+fn content_encoding_accepts_compressed_bytes_over_the_cap_when_decoded_fits() {
+    // A gzip comment pads the compressed bytes past MAX_BODY while the
+    // decoded body stays the 12-byte PLAIN page.
+    let mut padded = Vec::with_capacity(MAX_BODY + 64);
+    padded.extend_from_slice(&GZIP[..10]);
+    padded[3] = 0x10;
+    let comment_start = padded.len();
+    padded.resize(comment_start + MAX_BODY + 1, b'a');
+    padded.push(0);
+    padded.extend_from_slice(&GZIP[10..]);
+    assert!(padded.len() > MAX_BODY);
+    let mut decoder = BodyDecoder::new("gzip");
+    for chunk in padded.chunks(64 * 1024) {
+        decoder.push(chunk).expect("the comment is skipped incrementally");
+    }
+    assert_eq!(decoder.finish(), Ok(PLAIN.to_vec()));
 }
 
 #[tokio::test]
