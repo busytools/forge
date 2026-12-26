@@ -33,7 +33,9 @@ deletion of device enrolment rows through `biometric_enrol` and
 present and issues the grant. What remains socket-trust until authenticated
 sockets land:
 `vault_enrolment_claim` hands the current refresh token to a connection
-naming an existing enrolment id; `biometric_release` returns the wrapped
+naming a device whose enrolment row carries the vault purpose, while the
+session holds a refresh token (a locked session answers the claim with no
+token); `biometric_release` returns the wrapped
 blob (the enrolment bytes sealed under the device's key) for an existing
 row; `biometric_rewrite` updates an existing row; and `vault_rotated` goes
 to claimed connections (connections that sent `vault_enrolment_claim` for
@@ -868,8 +870,9 @@ When the session's refresh token rotates - its own refresh, or a release that
 redeems it - the core pushes the slot-less `vault_rotated` with the new
 token to **claimed connections only**: a client that holds an enrolment
 sends `vault_enrolment_claim` with the device id and purpose it sealed, the
-core checks the row, marks the connection even while the vault is locked,
-and hands it the token the session holds now when it has one. A client
+core checks the vault purpose row, marks the connection even while the
+vault is locked, and hands it the token the session holds now when it has
+one. A client
 holding this run's material rewrites its blob through the update-only
 `biometric_rewrite`; one that restarted without material keeps the token for
 its next release, which seals the blob it opens; one that never releases
