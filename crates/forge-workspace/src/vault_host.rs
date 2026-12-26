@@ -711,18 +711,19 @@ impl Workspace {
             }
         };
         drop(state);
-        match refused {
-            Some(cause) => tracing::debug!(
+        if let Some(cause) = refused {
+            tracing::debug!(
                 event_name = "vault_enrol_grant_restore_refused",
                 connection = taken.connection,
                 cause,
                 "a taken vault enrolment grant was not restored"
-            ),
-            None => tracing::debug!(
+            );
+        } else {
+            tracing::debug!(
                 event_name = "vault_enrol_grant_restored",
                 connection = taken.connection,
                 "a taken vault enrolment grant was restored"
-            ),
+            );
         }
     }
 
