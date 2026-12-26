@@ -67,35 +67,52 @@ pub trait WebHost: Send + Sync {
     /// The mechanical nested call's `thinking` field (the reference's
     /// `jR`/`Dle` builder, shared by the WebFetch summarizer and the
     /// WebSearch request): `Some({"type": "disabled"})` when the call carries
-    /// disabled thinking, `None` to omit the key (a model that rejects
-    /// disabled thinking, an unknown model, or
-    /// `CLAUDE_CODE_DISABLE_THINKING`).
+    /// disabled thinking, `None` to omit the key. `None` covers a
+    /// non-first-party (gateway) provider, `CLAUDE_CODE_DISABLE_THINKING`, a
+    /// model without thinking support (the `claude-3-*` family), and a model
+    /// that rejects disabled thinking (`opus-5-5`, an unknown model).
     fn nested_thinking(&self) -> Option<Value>;
 
-    /// The WebFetch summarizer request's `output_config`:
-    /// `Some({"effort": ...})` is the session model's default effort (`max`
-    /// in the port), overridden only by `CLAUDE_CODE_EFFORT_LEVEL` (the
-    /// session's `--effort` and `settings.effortLevel` do not reach this
-    /// side call); `None` when that env names `auto`/`unset` or carries a
-    /// numeric budget.
+    /// The WebFetch summarizer request's `output_config`. The effort is the
+    /// shared `jR`/`Dle` resolution: the model catalogue default, overridden
+    /// by `CLAUDE_CODE_EFFORT_LEVEL` (the session's `--effort` and
+    /// `settings.effortLevel` do not reach this side call), capped by the
+    /// model's capability and clamped to `high` when the shared builder
+    /// sends the disabled thinking block and the effort is `xhigh` or `max`
+    /// (so `claude-opus-4-7` yields `high`, and env `xhigh`/`max` on
+    /// `claude-sonnet-5`, `claude-opus-5` or `claude-opus-4-7` yields
+    /// `high`); with no effort layer configured, a resolved effort that
+    /// equals the catalogue default is sent as the generic `max`. `None`
+    /// when the env names `auto`/`unset` or a numeric budget, and for a
+    /// model with no effort support (`claude-haiku-4-5`,
+    /// `claude-sonnet-4-0`/`4-5`, the `claude-3-*` family) whenever any
+    /// effort layer is in force, including a levelled
+    /// `CLAUDE_CODE_EFFORT_LEVEL`; such a model yields the generic `max`
+    /// only when no layer is configured.
     fn summarizer_output_config(&self) -> Option<Value>;
 
-    /// The WebSearch nested request's `tool_choice`: `{"type": "tool",
-    /// "name": "web_search"}` when the nested call carries the disabled
-    /// thinking block on the wire (`nested_thinking()` is `Some`), and
-    /// `{"type": "auto"}` when thinking is enabled/adaptive, or when the
-    /// wire thinking is absent and the model rejects disabled thinking
-    /// (`opus-5-5`, an unknown model, including under
-    /// `CLAUDE_CODE_DISABLE_THINKING`).
+    /// The WebSearch nested request's `tool_choice`: `{"type": "auto"}`
+    /// only when the wire carries no disabled thinking block
+    /// (`nested_thinking()` is `None`) and the model rejects disabled
+    /// thinking (`opus-5-5`, an unknown model on a first-party provider,
+    /// including under `CLAUDE_CODE_DISABLE_THINKING`); every other case
+    /// forces `{"type": "tool", "name": "web_search"}`, including a
+    /// catalogue accepting model such as `sonnet-5` under
+    /// `CLAUDE_CODE_DISABLE_THINKING=1`, where the wire omits the thinking
+    /// key.
     fn web_search_tool_choice(&self) -> Value;
 
-    /// The WebSearch nested request's `output_config`: the session's effort
-    /// (`CLAUDE_CODE_EFFORT_LEVEL`, `--effort` and `settings.effortLevel`
-    /// all apply) clamped to `high` when the nested call carries the
-    /// disabled thinking block on the wire (`nested_thinking()` returns
-    /// `Some({"type": "disabled"})`) and the effort exceeds it. When the
-    /// thinking key is omitted (`CLAUDE_CODE_DISABLE_THINKING=1`) there is
-    /// no clamp.
+    /// The WebSearch nested request's `output_config`. With a session
+    /// effort layer configured (`CLAUDE_CODE_EFFORT_LEVEL`, `--effort` or
+    /// `settings.effortLevel`), the resolved session effort is sent, clamped
+    /// to `high` when the wire carries the disabled thinking block
+    /// (`nested_thinking()` returns `Some({"type": "disabled"})`) and the
+    /// effort is `xhigh` or `max`. With no effort layer configured the
+    /// model catalogue default governs first: a default of `xhigh`
+    /// (`claude-opus-4-7`) clamps to `high` while the wire carries the
+    /// block, and any other catalogue default or a no-effort model yields
+    /// the generic `{"effort": "max"}` unclamped. When the thinking key is
+    /// omitted (`CLAUDE_CODE_DISABLE_THINKING=1`) there is no clamp.
     fn web_search_output_config(&self) -> Option<Value>;
 
     /// The calling turn is the built-in `web-fetch` agent.
