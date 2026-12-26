@@ -200,6 +200,20 @@ fn foreign_content_anchors_render_as_plain_text() {
     assert_eq!(turndown(r"<svg><script>s</script><text>t</text></svg>").as_deref(), Some("t"));
 }
 
+/// The reference's block, void and blank-exempt checks compare `nodeName`
+/// case-sensitively against uppercase tag lists, and only HTML-namespace
+/// elements carry the uppercase name. A foreign block tag (SVG `<audio>`)
+/// stays inline, and a foreign void tag (SVG `<input>`) does not reset the
+/// whitespace collapse's after-void state.
+#[test]
+fn foreign_content_block_and_void_tags_keep_their_own_treatment() {
+    assert_eq!(turndown(r"<svg><audio>a</audio><text>b</text></svg>").as_deref(), Some("ab"));
+    assert_eq!(turndown(r"<svg><input> x</svg>").as_deref(), Some("x"));
+    // HTML-namespace controls keep the block and void treatment.
+    assert_eq!(turndown("<audio>a</audio><div>d</div>").as_deref(), Some("a\n\nd"));
+    assert_eq!(turndown("<p><input> x</p>").as_deref(), Some(" x"));
+}
+
 /// A frameset-first page makes the HTML parser replace the body and detach
 /// the `turndown-root` wrapper, so the root lookup finds nothing and the
 /// conversion reports no result; content before a frameset leaves the
