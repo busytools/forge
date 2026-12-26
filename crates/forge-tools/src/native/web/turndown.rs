@@ -209,6 +209,12 @@ fn is_html_element(node: &Handle) -> bool {
     matches!(&node.data, NodeData::Element { name, .. } if name.ns == html5ever::ns!(html))
 }
 
+/// Membership in the reference's uppercase `nodeName` lists: only an HTML
+/// element carries the uppercased name, so a foreign element never matches.
+fn is_html_tag(node: &Handle, tags: &[&str]) -> bool {
+    is_html_element(node) && tag(node).is_some_and(|name| tags.contains(&name.as_str()))
+}
+
 fn attribute(node: &Handle, name: &str) -> Option<String> {
     let NodeData::Element { attrs, .. } = &node.data else {
         return None;
@@ -297,11 +303,11 @@ fn has_descendant_in(node: &Handle, tags: &[&str]) -> bool {
 }
 
 fn is_block(node: &Handle) -> bool {
-    tag(node).is_some_and(|name| BLOCK_TAGS.contains(&name.as_str()))
+    is_html_tag(node, BLOCK_TAGS)
 }
 
 fn is_void(node: &Handle) -> bool {
-    tag(node).is_some_and(|name| VOID_TAGS.contains(&name.as_str()))
+    is_html_tag(node, VOID_TAGS)
 }
 
 fn is_pre(node: &Handle) -> bool {
@@ -324,7 +330,7 @@ fn is_code(node: &Handle) -> bool {
 
 fn is_blank(node: &Handle) -> bool {
     !is_void(node)
-        && !tag(node).is_some_and(|name| BLANK_EXEMPT.contains(&name.as_str()))
+        && !is_html_tag(node, BLANK_EXEMPT)
         && js_trim(&text_content(node)).is_empty()
         && !has_descendant_in(node, VOID_TAGS)
         && !has_descendant_in(node, BLANK_EXEMPT)
@@ -520,7 +526,7 @@ fn collapse_whitespace(root: &Handle) {
             set_text_data(&node, collapsed);
             last_text = Some(node.clone());
         } else if tag(&node).is_some() {
-            if is_block(&node) || tag(&node).as_deref() == Some("br") {
+            if is_block(&node) || (is_html_element(&node) && tag(&node).as_deref() == Some("br")) {
                 if let Some(text) = &last_text {
                     let data = text_data(text).unwrap_or_default();
                     if data.ends_with(' ') {
