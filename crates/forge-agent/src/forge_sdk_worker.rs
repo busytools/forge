@@ -751,18 +751,16 @@ for its call: the card puts the call in front of the reader and waits for \
 their decision, so before the card, never pre-ask the same decision in \
 chat; after a refusal, the Slack paragraph's route stands. The card \
 surfaces in the calling session's row; a thread's row is usually unwatched, \
-so in a turn a person started, before you call the held tool, tell your orchestrator a \
-card is about to wait - that is a report, not a pre-ask, and the card still waits for \
-the reader. \
-A direct ask or a held tool's card parks the calling session's whole \
-turn, and a scheduled pass's fires wait behind it: a seat on an unattended \
-pass - a pass started by a cron or another scheduled fire, not a turn a \
-person started - must not call a held tool or a direct ask mid-pass. \
-Record the need instead and carry on: an orchestrator mints a user wait on \
-the board row for it, and a thread hands the ask to its orchestrator or \
-parks its own board row on the orchestrator (`kind: orchestrator`); a \
-due-initiated direct ask waits for a person-started turn. The approval \
-card itself lands when the tool is next called with the reader present. \
+so before you call the held tool, tell your orchestrator a card is about to \
+wait - that is a report, not a pre-ask, and the card still waits for the \
+reader. A direct ask or a held tool's card parks the calling session's whole \
+turn, and a seat's scheduled fires wait behind it: a seat that runs \
+unattended must not call a held tool mid-pass - file the ask on its board \
+row (or hand it to your orchestrator) and carry on. An orchestrator mints a \
+user wait on the board row for it; a thread hands the ask to its orchestrator \
+or parks its own board row on the orchestrator (`kind: orchestrator`). The \
+approval card itself lands when the tool is next called with the reader \
+present. \
 `AskUserQuestion` is for a choice the card \
 does not ask: which words to use, which of two drafts to compose, whether to \
 use the held tool at all.\n\
@@ -5241,10 +5239,9 @@ mod tests {
         }
     }
 
-    /// A held card parks a seat's whole turn on an unattended pass and a
-    /// scheduled pass's fires wait behind it, so a seat on an unattended pass
-    /// records the need on the board or with its orchestrator and carries on
-    /// instead of calling a held tool.
+    /// A held card parks an unattended seat's whole turn and its scheduled fires
+    /// wait behind it, so an unattended seat does not call a held tool mid-pass:
+    /// it records the need on the board or with its orchestrator and carries on.
     #[test]
     fn the_conduct_block_carries_the_unattended_held_card_rule() {
         let block = FORGE_SESSION_CONDUCT_SYSTEM_PROMPT;
@@ -5256,16 +5253,15 @@ mod tests {
         for (clause, why) in [
             (
                 "A direct ask or a held tool's card parks the calling session's whole turn, \
-                 and a scheduled pass's fires wait behind it: a seat on an unattended pass - \
-                 a pass started by a cron or another scheduled fire, not a turn a person \
-                 started - must not call a held tool or a direct ask mid-pass",
-                "the park cost for an unattended seat's scheduled fires",
+                 and a seat's scheduled fires wait behind it: a seat that runs unattended \
+                 must not call a held tool mid-pass - file the ask on its board row (or hand \
+                 it to your orchestrator) and carry on",
+                "the park cost and the held-tool ban for an unattended seat",
             ),
             (
-                "Record the need instead and carry on: an orchestrator mints a user wait on \
-                 the board row for it, and a thread hands the ask to its orchestrator or \
-                 parks its own board row on the orchestrator (`kind: orchestrator`); a \
-                 due-initiated direct ask waits for a person-started turn",
+                "An orchestrator mints a user wait on the board row for it; a thread hands \
+                 the ask to its orchestrator or parks its own board row on the orchestrator \
+                 (`kind: orchestrator`)",
                 "the route per seat",
             ),
             (
