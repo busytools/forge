@@ -748,7 +748,7 @@ impl Tool for Spawn {
          automatically - its resume would have nowhere to start - so it \
          stops being offered until the worktree is back; passing \
          `resume_session` recreates that worktree and brings it back. \
-         A fresh spawn after a despawn that kept `worktree-<label>` (the \
+         A spawn without `resume_session` after a despawn that kept `worktree-<label>` (the \
          `branch_cleanup_warning` `agents__despawn` returned names the old \
          tip) recreates the worktree and RESETS that branch to the repo \
          default-branch tip (`origin/<default-branch>`, or local HEAD when no \
@@ -2390,8 +2390,9 @@ mod tests {
         }
     }
 
-    /// A fresh spawn after a despawn that kept `worktree-<label>` resets the
-    /// branch to the default-branch tip. The instruction is executable: spawn
+    /// A spawn without `resume_session` after a despawn that kept
+    /// `worktree-<label>` resets the branch to the default-branch tip. The
+    /// instruction is executable: spawn
     /// without a kick, check and restore while the branch sits at that tip,
     /// never over the new session's own commits, then kick with the old tip.
     #[test]
@@ -2402,7 +2403,7 @@ mod tests {
         let despawn =
             Despawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
         for clause in [
-            "A fresh spawn after a despawn that kept `worktree-<label>` (the \
+            "A spawn without `resume_session` after a despawn that kept `worktree-<label>` (the \
              `branch_cleanup_warning` `agents__despawn` returned names the old tip) recreates \
              the worktree and RESETS that branch to the repo default-branch tip \
              (`origin/<default-branch>`, or local HEAD when no origin default resolves), \
