@@ -1183,6 +1183,95 @@ describe('the dispatch row, mounted', () => {
     }
   });
 
+  it('returns a failed dispatch row to loading on a reconnect refetch', () => {
+    const m = mounted();
+    try {
+      m.open();
+      m.stub.send({
+        kind: 'error',
+        what: 'dispatch',
+        why: 'forge cannot place this seat',
+        seat: ORCHESTRATOR,
+      });
+      expect(m.row().textContent ?? '', 'precondition: the failure drew').toContain(
+        'forge cannot place this seat',
+      );
+
+      m.stub.status('closed');
+      m.stub.status('open');
+      const loading = m.row().textContent ?? '';
+      expect(loading, 'the row draws the loading line again').toContain('Loading agent transcript');
+      expect(loading, 'not the old failure line').not.toContain(
+        'Could not load the agent transcript',
+      );
+      expect(loading, 'nor the old server sentence').not.toContain('forge cannot place this seat');
+
+      answer(m, [dispatchFrame(), prose('p1', 'refetched-after-failure')], null);
+      expect(m.row().textContent ?? '', 'the refetched page draws').toContain(
+        'refetched-after-failure',
+      );
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('returns empty and unavailable dispatch rows to loading on a reconnect refetch', () => {
+    for (const state of ['empty', 'unavailable'] as const) {
+      const m = mounted();
+      try {
+        m.open();
+        answer(m, [], null, state);
+        const stateWords =
+          state === 'empty' ? 'No agent transcript yet' : 'Agent transcript not available';
+        expect(m.row().textContent ?? '', `precondition: ${state} drew`).toContain(stateWords);
+
+        m.stub.status('closed');
+        m.stub.status('open');
+        const loading = m.row().textContent ?? '';
+        expect(loading, 'the row draws the loading line again').toContain(
+          'Loading agent transcript',
+        );
+        expect(loading, `not the old ${state} state`).not.toContain(stateWords);
+        expect(dispatches.view(ORCHESTRATOR, 'toolu_task')?.state, 'and the entry is loading').toBe(
+          'loading',
+        );
+      } finally {
+        void unmount(m.app);
+      }
+    }
+  });
+
+  it('clears the old failure sentence when the reconnect resend cannot cross', () => {
+    const m = mounted();
+    try {
+      m.open();
+      m.stub.send({
+        kind: 'error',
+        what: 'dispatch',
+        why: 'forge cannot place this seat',
+        seat: ORCHESTRATOR,
+      });
+      expect(m.row().textContent ?? '', 'precondition: the failure drew').toContain(
+        'forge cannot place this seat',
+      );
+
+      m.stub.refusePage(true);
+      m.stub.status('closed');
+      m.stub.status('open');
+      const text = m.row().textContent ?? '';
+      expect(text, 'the row still says it could not load').toContain(
+        'Could not load the agent transcript',
+      );
+      expect(text, 'without the old server sentence').not.toContain('forge cannot place this seat');
+      expect(
+        dispatches.view(ORCHESTRATOR, 'toolu_task')?.failure ?? null,
+        'and the entry carries no old failure',
+      ).toBeNull();
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
   it('collapse sends watch false and drops the entry; re-expand asks again', () => {
     const m = mounted();
     try {

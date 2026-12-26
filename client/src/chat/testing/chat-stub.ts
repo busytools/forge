@@ -31,6 +31,7 @@ export function chatStub(conversation: SessionSlot): {
   page: (turns: unknown[]) => void;
   send: (message: ServerMessage) => void;
   status: (next: ConnectionStatus) => void;
+  refusePage: (next: boolean) => void;
   asks: {
     dispatchPage: DispatchPageAsk[];
     watchDispatch: WatchDispatchAsk[];
@@ -45,6 +46,7 @@ export function chatStub(conversation: SessionSlot): {
     order: [] as DispatchAskOrder[],
   };
   let open = true;
+  let refusePages = false;
   const connection = {
     subscribe: () => ({ state: () => ({ kind: 'ready' as const }) }),
     unsubscribe: () => undefined,
@@ -52,7 +54,7 @@ export function chatStub(conversation: SessionSlot): {
     dispatch: () => null,
     more: () => true,
     dispatchPage: (at: SessionSlot, dispatch: string, before: string | null) => {
-      if (!open) return false;
+      if (!open || refusePages) return false;
       asks.dispatchPage.push({ conversation: at, dispatch, before });
       asks.order.push({ kind: 'page', before });
       return true;
@@ -88,6 +90,9 @@ export function chatStub(conversation: SessionSlot): {
       open = next === 'open';
       for (const fn of watchers) fn(next);
       flushSync();
+    },
+    refusePage(next: boolean): void {
+      refusePages = next;
     },
     page(turns: unknown[]): void {
       send({ kind: 'page', conversation, turns, cursor: null });

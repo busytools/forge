@@ -518,7 +518,10 @@ class Dispatches {
   /**
    * A reconnect is a new server-side watch list: every entry's watch is
    * re-registered, its newest page asked again under a fresh generation, and
-   * the next page answers as the first.
+   * the next page answers as the first. The refetch returns a terminal state
+   * to in-flight drawing and clears its failure, so an empty, unavailable or
+   * failed row does not keep drawing the old server's sentence until the new
+   * page answers.
    */
   #status(connection: Connection, status: ConnectionStatus): void {
     if (status !== 'open') {
@@ -554,6 +557,12 @@ class Dispatches {
         earlierInFlight: false,
         earlierError: null,
         cursor: null,
+        failure: null,
+        state: isTerminal(entry.state)
+          ? entry.messages.length > 0
+            ? 'ready'
+            : 'loading'
+          : entry.state,
       });
       // The watch first, as on the first open: the server's page boundary is
       // the watch registration when one is held.
@@ -574,6 +583,7 @@ class Dispatches {
             ...current,
             state: current.messages.length > 0 ? 'ready' : 'failed',
             earlierInFlight: false,
+            failure: null,
           });
         }
       }
