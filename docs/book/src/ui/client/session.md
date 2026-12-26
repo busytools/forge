@@ -292,8 +292,8 @@ of its own.
   sidecar), then the oldest non-witness own frames once no parented frame is
   left (keeping the newest), and never the call frame: the sidecar can serve
   the parented frames again, while the task lifecycle own frames exist only
-  in the store. Under the seat's byte cap the store trims the dispatch entry
-  holding the most charged bytes a frame at a time. When the
+  in the store. Over the seat's byte cap the store trims the droppable
+  dispatch entry holding the most charged bytes, a frame at a time. When the
   seat's store is still over its byte cap with only call-frame-only entries
   left, the store evicts those entries whole (heaviest first), subtracting
   their charge from the store and the total budget, and a later read falls
@@ -382,7 +382,9 @@ of its own.
   when the last of them collapses. Collapsing the row sends the watch false
   and drops the fetched frames; opening it again asks for the newest page
   again, and a reconnect re-arms the watch and refetches the newest page for
-  every open row.
+  every open row, returning a terminal empty, unavailable or failed row
+  without frames to the loading line and clearing its failure until the new
+  page answers.
 - **An open agent row draws its own states, and pages older frames on
   request.** While the first page is out and no frame has arrived the row
   draws `Loading agent transcript...`; when it lands, the expansion draws the
@@ -417,14 +419,19 @@ of its own.
   budget, an unreadable sidecar, a malformed dispatch or cursor, or a read
   that did not finish - draws
   `Agent transcript not available`; a dispatch error for the
-  seat on a loading entry (a seat forge holds no session for), an ask-free
-  `client_message` refusal (a pre-dispatch server refusing the frames as
-  unknown), or a send the connection could not take draws `Could not load the
-  agent transcript` in an alert - with the server's own sentence as a second
-  line when the refusal carried one (`client_message` or `dispatch`) - and an
-  ask-free `client_message` refusal fails every loading entry on the
-  connection while a seat-scoped `dispatch` refusal fails that seat's; an
-  entry that already holds frames keeps drawing them. That is the dispatch
+  seat on a loading entry (a seat forge holds no session for), an ask-less
+  `client_message` refusal that echoes no ask (a pre-dispatch server refusing
+  the frames as unknown; reached only on a server predating protocol 65), or
+  a send the connection could not take draws `Could not load the agent
+  transcript` in an alert - with the server's own sentence as a second line
+  when the refusal carried one (`client_message` or `dispatch`) - and that
+  ask-less `client_message` refusal fails every loading entry on the
+  connection and drops their queued asks only on a server predating protocol
+  65 (a pre-dispatch server that refuses the dispatch frames as unknown); on
+  a protocol-65 server the refusal is for another frame, so a loading entry
+  keeps its ask and a later genuine `dispatch_page` answer still draws, while
+  a seat-scoped `dispatch` refusal fails that seat's; an entry that already
+  holds frames keeps drawing them. That is the dispatch
   read's own failure, not a refused seat read (the server turning the seat's
   subscription down). While older frames remain, a `Load
   earlier` button above the timeline asks for the page above by the server's
