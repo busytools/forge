@@ -120,23 +120,38 @@ impl NativeResult {
     }
 }
 
-/// A validation refusal: the wrapped `<tool_use_error>` result content and
-/// the `tool_use_result` string the invalid call records. That string has
-/// two shapes, chosen by the producer: a schema refusal from
-/// [`lsp::validate_input`] or [`web::validate`] is
-/// `InputValidationError: <pretty JSON issue array>`, while a refusal of the
-/// input's resolved value - the path check in [`lsp::validate`], and
-/// [`web::validate`]'s `WebSearch` domain conflict, whose message already
-/// begins with `Error: ` so the prefix appears twice - is `Error: <message>`.
+/// A validation refusal: the result content block and the `tool_use_result`
+/// string the invalid call records.
+///
+/// `content` is the rendered result block content verbatim: normally
+/// `<tool_use_error>`-wrapped, with [`monitor::plan`]'s both/neither
+/// refusal the one bare exception.
+///
+/// `tool_use_result` has two shapes, chosen by the producer:
+///
+/// - a schema refusal from [`lsp::validate_input`], [`web::validate`],
+///   [`monitor::validate_input`], [`monitor::plan`]'s `ws` refinement or
+///   [`task_stop::validate_input`] is
+///   `InputValidationError: <pretty JSON issue array>`;
+/// - a value refusal is `Error: <message>`: [`lsp::validate`]'s path check,
+///   [`web::validate`]'s `WebSearch` domain conflict (whose message already
+///   begins with `Error: ` so the prefix appears twice),
+///   [`monitor::plan`]'s exactly-one refusal, and
+///   [`task_stop::validate_input`]'s missing-parameter refusal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeInvalid {
-    /// The `<tool_use_error>`-wrapped content block the result carries.
+    /// The rendered result content block, verbatim: normally
+    /// `<tool_use_error>`-wrapped; [`monitor::plan`]'s both/neither refusal
+    /// is bare (`exactly one of command or ws is required`).
     pub content: String,
     /// The `tool_use_result` string: `InputValidationError: <pretty JSON
     /// issue array>` for a schema refusal ([`lsp::validate_input`],
-    /// [`web::validate`]) and `Error: <message>` for a value refusal
-    /// ([`lsp::validate`]'s path check, [`web::validate`]'s `WebSearch`
-    /// domain conflict).
+    /// [`web::validate`], [`monitor::validate_input`], [`monitor::plan`]'s
+    /// `ws` refinement, [`task_stop::validate_input`]) and
+    /// `Error: <message>` for a value refusal ([`lsp::validate`]'s path
+    /// check, [`web::validate`]'s `WebSearch` domain conflict,
+    /// [`monitor::plan`]'s exactly-one refusal, [`task_stop::validate_input`]'s
+    /// missing-parameter refusal).
     pub tool_use_result: String,
 }
 
