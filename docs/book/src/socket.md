@@ -835,8 +835,14 @@ grant of every connection that
 claimed, released or enrolled the revoked enrolment - the initiator included
 when it claimed or released it - while a connection that unlocked and
 revokes an unrelated device keeps its grant; revoking the last purpose drops
-the device's row. A vault lock, a config reload that rebuilds the `[vault]`
-session, and the connection's close also clear the connection's grant.
+the device's row. **Each grant is bound to the session lock generation its
+unlock proved and to a workspace epoch**: every lock of the session - a
+manual lock, the idle timeout, a refresh or decrypt failure - bumps the
+generation and makes every earlier grant invalid. An explicit lock, a config
+reload that rebuilds the `[vault]` session, a revoke of a linked enrolment,
+a successful enrol (one-shot) and the connection's close also clear
+entries, while an unrelated config reload that reuses the same `[vault]`
+session does not.
 **A rewrite is update-only**: `biometric_rewrite {enrolment, purpose, blob}`
 replaces an existing row's blob and answers `false` when the id or the
 purpose is gone, so a revoked device cannot re-register itself.
@@ -1723,8 +1729,13 @@ unlock (the master password verified at the vault server, or the session's
 own released material), else `null`; `biometric_enrol` and the
 fire-and-forget `biometric_revoke` refuse without the grant with the two
 sentences [the vault enrolment section](#vault-enrolment) quotes; one successful enrol consumes
-the grant; a vault lock, a connection close, and a revoke of an enrolment
-the connection claimed, released or enrolled clear it; and `vault_unlock`
+the grant; every lock of the session (a manual lock, the idle timeout, a
+refresh or decrypt failure) invalidates earlier grants, since each grant is
+bound to the session lock generation its unlock proved and to a workspace
+epoch; an explicit lock, a config reload that rebuilds the `[vault]`
+session, a revoke of an enrolment the connection claimed, released or
+enrolled, and a connection close also clear entries, while an unrelated
+reload that reuses the session does not; and `vault_unlock`
 verifies the password even when the session is already unlocked and matches
 released material against the session's own material when unlocked.
 

@@ -35,8 +35,13 @@ the session's held refresh token and user key. A connection *claims* an
 enrolment by sending `vault_enrolment_claim` with the device id and purpose
 it sealed, and *releases* the enrolment by reading its sealed blob with
 `biometric_release`. The grant belongs to the connection. A successful
-enrolment consumes it; a vault lock, a connection close, and a revoke of an
-enrolment this connection claimed, released or enrolled all clear it. An
+enrolment consumes it. Every grant is bound to the session lock generation
+its unlock proved and to a workspace epoch: every lock of the session - a
+manual lock, the idle timeout, a refresh or decrypt failure - invalidates
+every earlier grant. An explicit lock, a config reload that rebuilds the
+`[vault]` session, a revoke of an enrolment this connection claimed,
+released or enrolled, and a connection close also clear entries, while an
+unrelated config reload that reuses the session does not. An
 unlocked press from a connection that has not proved the unlock receives no
 material and opens the enrol form asking for the master password. A revoke
 without the grant is refused by the core with `the vault must be unlocked
