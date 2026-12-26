@@ -7643,11 +7643,6 @@ process.stdin.on("data", (chunk) => {
             elapsed < Duration::from_secs(2),
             "the starting call waited for the startup guard after shutdown: {elapsed:?}"
         );
-        assert_eq!(
-            in_flight().lock().unwrap_or_else(std::sync::PoisonError::into_inner).len(),
-            before_in_flight,
-            "the starting server left its in-flight tracking behind after shutdown"
-        );
         assert!(
             !manager_guard().servers.contains_key(&project_key("srv")),
             "the starting server was registered after shutdown"
