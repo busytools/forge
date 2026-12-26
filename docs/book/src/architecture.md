@@ -133,9 +133,8 @@ migrations ahead of the domain items below.
    WebFetch, WebSearch, Monitor and TaskStop today) goes in
    `forge-tools`'s `native` module behind a host port the connector
    implements, not through `forge-mcp`'s `ToolProvider`, which is the MCP
-   seam. The settings and
-   documents MCP families sit here on the same terms: the tool text and
-   the facade trait with its mock live in
+   seam. The settings and documents MCP families sit here on the same
+   terms: the tool text and the facade trait with its mock live in
    `forge-tools`, and only the host side that reads forge's own state
    stays in the workspace's `mcp_host` module. The browser, terminal and
    systemone families live in their owning crates' `tools` modules
