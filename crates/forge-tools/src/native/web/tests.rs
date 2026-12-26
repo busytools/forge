@@ -442,6 +442,34 @@ async fn the_summarizer_streams_its_request() {
     );
 }
 
+#[tokio::test]
+async fn the_summarizer_request_carries_tools_and_the_hosts_thinking_and_effort() {
+    let mut host = MockWebHost::new();
+    host.stream_content = vec![json!({"type": "text", "text": "summary"})];
+    host.nested_thinking = Some(json!({"type": "disabled"}));
+    host.summarizer_output_config = Some(json!({"effort": "max"}));
+    summarize(&host, "what is it", "page content", false).await.expect("summary");
+    {
+        let requests = host.requests.lock().expect("the mock request log");
+        let request = requests.last().expect("the summarizer request");
+        assert_eq!(request["tools"], json!([]));
+        assert_eq!(request["thinking"], json!({"type": "disabled"}));
+        assert_eq!(request["output_config"], json!({"effort": "max"}));
+    }
+    // A host that answers no thinking or effort omits both keys rather than
+    // sending nulls; the empty tools list is always sent.
+    let empty = MockWebHost::new();
+    summarize(&empty, "what is it", "page content", false).await.expect("fallback");
+    {
+        let requests = empty.requests.lock().expect("the mock request log");
+        let request = requests.last().expect("the summarizer request");
+        let object = request.as_object().expect("a request object");
+        assert_eq!(object.get("tools"), Some(&json!([])));
+        assert!(!object.contains_key("thinking"), "{request}");
+        assert!(!object.contains_key("output_config"), "{request}");
+    }
+}
+
 #[test]
 fn preapproved_hosts_and_paths_match_the_reference() {
     // A hostname-only entry.
@@ -899,7 +927,10 @@ struct MockWebHost {
     stream_content: Vec<Value>,
     stream_usage: Option<Value>,
     skip_preflight: bool,
-    output_config: Value,
+    nested_thinking: Option<Value>,
+    summarizer_output_config: Option<Value>,
+    web_search_tool_choice: Value,
+    web_search_output_config: Option<Value>,
     search_calls: std::sync::atomic::AtomicU64,
     json_string_override: Option<fn(&Value) -> String>,
 }
@@ -916,7 +947,10 @@ impl MockWebHost {
             stream_content: Vec::new(),
             stream_usage: None,
             skip_preflight: true,
-            output_config: Value::Null,
+            nested_thinking: None,
+            summarizer_output_config: None,
+            web_search_tool_choice: json!({"type": "auto"}),
+            web_search_output_config: None,
             search_calls: std::sync::atomic::AtomicU64::new(0),
             json_string_override: None,
         }
@@ -957,8 +991,20 @@ impl WebHost for MockWebHost {
         4096
     }
 
-    fn session_output_config(&self) -> Value {
-        self.output_config.clone()
+    fn nested_thinking(&self) -> Option<Value> {
+        self.nested_thinking.clone()
+    }
+
+    fn summarizer_output_config(&self) -> Option<Value> {
+        self.summarizer_output_config.clone()
+    }
+
+    fn web_search_tool_choice(&self) -> Value {
+        self.web_search_tool_choice.clone()
+    }
+
+    fn web_search_output_config(&self) -> Option<Value> {
+        self.web_search_output_config.clone()
     }
 
     fn is_agent_fetch(&self) -> bool {
@@ -1127,7 +1173,7 @@ fn outcome_text(outcome: &NativeOutcome) -> String {
 #[tokio::test]
 async fn search_maps_the_nested_request_and_result_through_the_host() {
     let mut host = MockWebHost::new();
-    host.output_config = json!({"effort": "low"});
+    host.web_search_output_config = Some(json!({"effort": "low"}));
     host.stream_usage = Some(json!({"input_tokens": 5}));
     host.stream_content = vec![
         json!({"type": "server_tool_use"}),
@@ -1167,6 +1213,34 @@ async fn search_maps_the_nested_request_and_result_through_the_host() {
     host.env.insert("CLAUDE_CODE_MAX_WEB_SEARCHES_PER_SESSION".to_owned(), "0".to_owned());
     let outcome = search(&host, &input).await;
     assert!(outcome_text(&outcome).contains("this session has used its web search budget"));
+}
+
+#[tokio::test]
+async fn the_search_request_carries_the_hosts_thinking_tool_choice_and_effort() {
+    let mut host = MockWebHost::new();
+    host.nested_thinking = Some(json!({"type": "disabled"}));
+    host.web_search_tool_choice = json!({"type": "tool", "name": "web_search"});
+    host.web_search_output_config = Some(json!({"effort": "high"}));
+    search(&host, &json!({"query": "rust"})).await;
+    {
+        let requests = host.requests.lock().expect("the mock request log");
+        let request = requests.last().expect("the nested search request");
+        assert_eq!(request["thinking"], json!({"type": "disabled"}));
+        assert_eq!(request["tool_choice"], json!({"type": "tool", "name": "web_search"}));
+        assert_eq!(request["output_config"], json!({"effort": "high"}));
+    }
+    // Thinking active: the host answers auto, with no thinking block and no
+    // effort; both keys are omitted rather than sent as null.
+    let active = MockWebHost::new();
+    search(&active, &json!({"query": "rust"})).await;
+    {
+        let requests = active.requests.lock().expect("the mock request log");
+        let request = requests.last().expect("the nested search request");
+        let object = request.as_object().expect("a request object");
+        assert!(!object.contains_key("thinking"), "{request}");
+        assert_eq!(object.get("tool_choice"), Some(&json!({"type": "auto"})));
+        assert!(!object.contains_key("output_config"), "{request}");
+    }
 }
 
 #[tokio::test]
