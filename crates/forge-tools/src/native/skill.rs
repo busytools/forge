@@ -29,7 +29,7 @@
 //! connector supplies the port-only extras through the host.
 
 use std::cell::{Cell, RefCell};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub use forge_skills::runtime::frontmatter_model;
 use forge_skills::runtime::{
@@ -134,6 +134,26 @@ pub trait SkillHost: Send + Sync {
     fn permission_ask(&self) -> bool;
 }
 
+/// What kind of command registry row a [`SkillRow`] is: a file-backed
+/// directory or plugin skill, a project or user workflow, or a built-in
+/// command row the suggestion fallback names.
+#[derive(Clone, Debug, Default)]
+pub enum SkillRowKind {
+    /// A directory or plugin skill whose prompt is read from a Markdown file.
+    File {
+        /// The Markdown file the skill reads its prompt from.
+        path: PathBuf,
+        /// `Base directory for this skill:` for a skill-kind row; a command
+        /// file has none.
+        base_dir: Option<PathBuf>,
+    },
+    /// A project or user workflow (`.claude/workflows/*.js`).
+    Workflow,
+    /// A built-in command row, which only the suggestion fallback names.
+    #[default]
+    BuiltinCommand,
+}
+
 /// One command registry row the Skill tool resolves against: a directory,
 /// plugin or workflow skill, or a built-in command row the suggestion
 /// fallback names.
@@ -143,12 +163,8 @@ pub struct SkillRow {
     pub name: String,
     /// The row's aliases.
     pub aliases: Vec<String>,
-    /// The Markdown file a directory or plugin skill reads its prompt from;
-    /// `None` for a workflow or a built-in command row.
-    pub file: Option<std::path::PathBuf>,
-    /// `Base directory for this skill:` for a skill-kind row; a command file
-    /// has none.
-    pub base_dir: Option<std::path::PathBuf>,
+    /// What kind of row this is.
+    pub kind: SkillRowKind,
     /// The frontmatter `allowed-tools`, which the Skill tool grants.
     pub allowed_tools: Vec<String>,
     /// The frontmatter `when_to_use`, typed: the workflow prompt carries it.
@@ -169,8 +185,29 @@ pub struct SkillRow {
     /// A skill's validated frontmatter `hooks` map, registered into the
     /// session when the Skill tool launches it.
     pub skill_hooks: Option<Value>,
-    /// The row is a project or user workflow (`.claude/workflows/*.js`).
-    pub workflow: bool,
+}
+
+impl SkillRow {
+    /// The Markdown file a file-backed skill reads its prompt from, with its
+    /// optional base directory; `None` for a workflow or built-in command row.
+    fn file_parts(&self) -> Option<(&Path, Option<&Path>)> {
+        match &self.kind {
+            SkillRowKind::File { path, base_dir } => Some((path, base_dir.as_deref())),
+            SkillRowKind::Workflow | SkillRowKind::BuiltinCommand => None,
+        }
+    }
+
+    /// The `Base directory for this skill:` directory, for a file-backed
+    /// skill row.
+    fn base_dir(&self) -> Option<&Path> {
+        self.file_parts().and_then(|(_, base_dir)| base_dir)
+    }
+
+    /// Whether the Skill tool resolves this row by name: a file-backed skill
+    /// or a workflow. A built-in command row only feeds the suggestion pool.
+    fn resolvable(&self) -> bool {
+        !matches!(self.kind, SkillRowKind::BuiltinCommand)
+    }
 }
 
 /// One MCP-sourced skill (`io.modelcontextprotocol/skills`) as the Skill tool
@@ -566,15 +603,14 @@ pub fn forked_launch(
         None
     } else {
         match resolve_skill(name, host) {
-            Some(item) if item.file.is_some() => Some(item),
+            Some(item) if item.file_parts().is_some() => Some(item),
             _ => None,
         }
     };
     let forks = bundled
         || file.as_ref().is_some_and(|item| {
-            item.file
-                .as_ref()
-                .and_then(|path| host.read_text_lossy(path).ok())
+            item.file_parts()
+                .and_then(|(path, _)| host.read_text_lossy(path).ok())
                 .is_some_and(|text| declared_fork_context(&text))
         });
     if !forks {
@@ -626,11 +662,10 @@ pub fn forked_launch(
     }
     let prompt = match &file {
         Some(item) => {
-            let text = item
-                .file
-                .as_ref()
-                .and_then(|path| host.read_text_lossy(path).ok())
-                .unwrap_or_default();
+            let Some((path, base_dir)) = item.file_parts() else {
+                return ForkedLaunch::Inline;
+            };
+            let text = host.read_text_lossy(path).ok().unwrap_or_default();
             let shell_disabled = host.skill_shell_disabled();
             let runner = |pattern: &str, command: &str| {
                 host.run_skill_block(SkillBlock { pattern, command, effort: None })
@@ -644,7 +679,7 @@ pub fn forked_launch(
             };
             match file_prompt(
                 &text,
-                item.base_dir.as_deref(),
+                base_dir,
                 input["args"].as_str().unwrap_or_default(),
                 &prompt_context,
             ) {
@@ -712,7 +747,7 @@ fn launch_file_skill(
         }
         return SkillOutcome::UserRejected { name: name.to_owned() };
     }
-    if item.workflow {
+    if matches!(item.kind, SkillRowKind::Workflow) {
         let mut data = Map::new();
         data.insert("success".to_owned(), json!(true));
         data.insert("commandName".to_owned(), json!(name));
@@ -726,11 +761,11 @@ fn launch_file_skill(
                 authoring_skill,
             ),
             hooks: item.skill_hooks.clone(),
-            skill_root: item.base_dir.as_ref().map(|path| path.to_string_lossy().into_owned()),
+            skill_root: None,
             canonical_name: item.name.clone(),
         });
     }
-    let Some(path) = &item.file else {
+    let Some((path, base_dir)) = item.file_parts() else {
         return SkillOutcome::Failed {
             message: wrap_tool_error(&format!("Unknown skill: {name}")),
         };
@@ -787,7 +822,7 @@ fn launch_file_skill(
     };
     let mut served = match file_prompt(
         &text,
-        item.base_dir.as_deref(),
+        base_dir,
         input["args"].as_str().unwrap_or_default(),
         &prompt_context,
     ) {
@@ -816,7 +851,7 @@ fn launch_file_skill(
         tool_use_result: Value::Object(data),
         follow_up: served,
         hooks: item.skill_hooks.clone(),
-        skill_root: item.base_dir.as_ref().map(|path| path.to_string_lossy().into_owned()),
+        skill_root: base_dir.map(|path| path.to_string_lossy().into_owned()),
         canonical_name: item.name.clone(),
     })
 }
@@ -864,7 +899,7 @@ fn launch_mcp_skill(
 /// The `allowed-tools` entries after `oSt`'s substitutions. The reference
 /// expands the skill directory and the project directory here.
 pub fn expand_allowed_tools(item: &SkillRow, project: &Path) -> Vec<String> {
-    expand_tool_entries(&item.allowed_tools, item.base_dir.as_deref(), project)
+    expand_tool_entries(&item.allowed_tools, item.base_dir(), project)
 }
 
 /// `oSt`: the directory variables in an `allowed-tools` entry, substituted
@@ -983,8 +1018,7 @@ fn resolve_skill(name: &str, host: &dyn SkillHost) -> Option<SkillRow> {
 }
 
 fn resolve_skill_in(name: &str, items: Vec<SkillRow>) -> Option<SkillRow> {
-    let file_items: Vec<SkillRow> =
-        items.into_iter().filter(|item| item.file.is_some() || item.workflow).collect();
+    let file_items: Vec<SkillRow> = items.into_iter().filter(SkillRow::resolvable).collect();
     if let Some(item) = file_items.iter().find(|item| item.name == name) {
         return Some(item.clone());
     }

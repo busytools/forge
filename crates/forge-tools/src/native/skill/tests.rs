@@ -226,8 +226,7 @@ fn write_skill(root: &Path, name: &str, body: &str) -> (PathBuf, SkillRow) {
     std::fs::write(&file, body).expect("skill file");
     let row = SkillRow {
         name: name.to_owned(),
-        file: Some(file),
-        base_dir: Some(dir.clone()),
+        kind: SkillRowKind::File { path: file, base_dir: Some(dir.clone()) },
         ..SkillRow::default()
     };
     (dir, row)
@@ -752,7 +751,7 @@ fn an_allowed_tools_file_skill_asks_before_loading() {
     // The workflow prompt carries the same row description.
     let workflow_row = SkillRow {
         name: "derived-flow".to_owned(),
-        workflow: true,
+        kind: SkillRowKind::Workflow,
         prompt_description: Some("Derived heading".to_owned()),
         ..SkillRow::default()
     };
@@ -842,7 +841,7 @@ fn a_project_workflow_serves_the_reference_prompt() {
     let root = temp_root("project-wf");
     let row = SkillRow {
         name: "meta-flow".to_owned(),
-        workflow: true,
+        kind: SkillRowKind::Workflow,
         asks_permission: true,
         prompt_description: Some("A project workflow".to_owned()),
         when_to_use: Some("Use for flows".to_owned()),
@@ -876,7 +875,7 @@ fn a_workflow_asks_and_a_settings_rule_answers_for_it() {
     let root = temp_root("wf-ask");
     let row = SkillRow {
         name: "ask-flow".to_owned(),
-        workflow: true,
+        kind: SkillRowKind::Workflow,
         asks_permission: true,
         prompt_description: Some("A project workflow".to_owned()),
         ..SkillRow::default()
@@ -922,7 +921,8 @@ fn a_workflow_asks_and_a_settings_rule_answers_for_it() {
 
 #[test]
 fn a_workflow_serves_the_reference_prompt() {
-    let mut item = SkillRow { name: "p:flow".to_owned(), workflow: true, ..SkillRow::default() };
+    let mut item =
+        SkillRow { name: "p:flow".to_owned(), kind: SkillRowKind::Workflow, ..SkillRow::default() };
     item.prompt_description = Some("Flow description".to_owned());
     item.when_to_use = Some("Use for flows".to_owned());
     // The authoring sentence is the reference's `$me(options.tools)` gate:
@@ -951,7 +951,10 @@ fn allowed_tools_expand_skill_and_project_paths() {
             "Read(${CLAUDE_SKILL_DIR}/c)".to_owned(),
             "Read(${CLAUDE_PROJECT_DIR}/d)".to_owned(),
         ],
-        base_dir: Some(std::path::PathBuf::from("/skill")),
+        kind: SkillRowKind::File {
+            path: PathBuf::from("/probe/SKILL.md"),
+            base_dir: Some(PathBuf::from("/skill")),
+        },
         ..SkillRow::default()
     };
     assert_eq!(
@@ -1014,7 +1017,10 @@ fn an_unknown_skill_falls_back_to_the_registry_suggestion() {
     let host = MockHost {
         rows: vec![SkillRow {
             name: "my-custom-skill".to_owned(),
-            file: Some(std::path::PathBuf::from("/probe/SKILL.md")),
+            kind: SkillRowKind::File {
+                path: std::path::PathBuf::from("/probe/SKILL.md"),
+                base_dir: None,
+            },
             ..SkillRow::default()
         }],
         mcp_prompt_names: vec!["srv:my-prompt".to_owned()],
@@ -1106,7 +1112,10 @@ fn a_file_skill_read_failure_is_named() {
     let host = MockHost {
         rows: vec![SkillRow {
             name: "missing-skill".to_owned(),
-            file: Some(PathBuf::from("/nonexistent/skill/SKILL.md")),
+            kind: SkillRowKind::File {
+                path: PathBuf::from("/nonexistent/skill/SKILL.md"),
+                base_dir: None,
+            },
             ..SkillRow::default()
         }],
         ..MockHost::default()
