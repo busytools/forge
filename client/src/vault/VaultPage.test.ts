@@ -553,6 +553,18 @@ describe('the clients block', () => {
     ).toBe(true);
     expect(forget.material, 'held material is forgotten').toHaveBeenCalled();
     expect(forget.rotation, 'any kept rotation is forgotten').toHaveBeenCalled();
+    expect(
+      globalThis.localStorage.getItem(ENROLMENT_KEY),
+      'the minted enrolment id is forgotten with the record',
+    ).toBeNull();
+    const row = [...host.querySelectorAll<HTMLElement>('.rowcard')][1];
+    expect(text(row ?? host)).toContain('not enrolled');
+    expect(button(host, 'enrol this client'), 'the row offers enrol').not.toBeNull();
+    expect(button(host, 'unlock'), 'the gesture unlock press is gone').toBeNull();
+    const client = host.querySelector<HTMLElement>('.client');
+    expect(client, 'the clients list row stays until the wire folds').not.toBeNull();
+    expect(text(client ?? host)).toContain('Chrome on macOS (3f2a9c1b)');
+    expect(client?.querySelector('.mine'), 'the this-client mark is dropped').toBeNull();
   });
 
   it('leaves the local record alone when revoking another purpose on this client', async () => {

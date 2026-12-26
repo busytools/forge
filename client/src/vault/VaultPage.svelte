@@ -1,11 +1,12 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
 
-  import { reasonOf, remove } from '../biometric';
+  import { reasonOf } from '../biometric';
   import { readDeviceGate, type DeviceGate } from '../biometric/device';
   import {
     enrolVault,
     enrolmentIdIfMinted,
+    forgetVaultDevice,
     forgetVaultMaterial,
     forgetVaultRotation,
     releaseVaultMaterial,
@@ -372,9 +373,10 @@
     if (purpose === VAULT_PURPOSE && enrolment === enrolmentIdIfMinted()) {
       forgetVaultMaterial();
       forgetVaultRotation();
-      void remove(VAULT_PURPOSE)
-        .catch(() => {})
-        .then(refreshDevice);
+      void forgetVaultDevice().then(() => {
+        myId = enrolmentIdIfMinted();
+        return refreshDevice();
+      });
     }
   }
 </script>
