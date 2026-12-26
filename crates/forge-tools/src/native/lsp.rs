@@ -2738,8 +2738,14 @@ struct PendingStart {
 }
 
 impl PendingStart {
-    fn new(server: std::sync::Arc<Mutex<Server>>, abort_baseline: InterruptBaseline) -> Self {
-        let in_flight = InFlightGuard::new(&server);
+    /// Wraps a server whose in-flight guard is already held, so the guard
+    /// `Server::start` acquired before its handshake is handed straight to
+    /// the pending start with no untracked gap (F644).
+    fn from_guard(
+        server: std::sync::Arc<Mutex<Server>>,
+        in_flight: InFlightGuard,
+        abort_baseline: InterruptBaseline,
+    ) -> Self {
         Self { server, _in_flight: in_flight, armed: true, abort_baseline }
     }
 
@@ -3457,7 +3463,7 @@ impl Server {
         config: &ServerConfig,
         host: &dyn LspHost,
         baseline: InterruptBaseline,
-    ) -> Result<std::sync::Arc<Mutex<Server>>, String> {
+    ) -> Result<PendingStart, String> {
         let spawned = spawn_process(config, host)?;
         let server = std::sync::Arc::new(Mutex::new(Server {
             child: spawned.child,
@@ -3477,8 +3483,10 @@ impl Server {
             crash_recorded: false,
         }));
         // A starting server is not in the registry yet; track it so a
-        // teardown joins its handshake and reaps the child.
-        let _in_flight = InFlightGuard::new(&server);
+        // teardown joins its handshake and reaps the child, and carry the
+        // same guard into the returned pending start so the handoff leaves
+        // no untracked gap a shutdown snapshot could miss (F644).
+        let in_flight = InFlightGuard::new(&server);
         let outcome = {
             let mut locked = lock_server(&server);
             // Every Err path from the handshake shuts the child down: a child
@@ -3495,7 +3503,7 @@ impl Server {
                 Ok(())
             }
         };
-        outcome.map(|()| server)
+        outcome.map(|()| PendingStart::from_guard(server, in_flight, baseline))
     }
 
     /// The reference's `start()`: returns immediately for a running server;
@@ -4663,8 +4671,7 @@ fn acquire(
         return Err(interrupted_request(&config.name, "initialize").message);
     }
     // Spawn and handshake outside the registry lock.
-    let started = Server::start(config, host, baseline)?;
-    let mut started = PendingStart::new(started, baseline);
+    let mut started = Server::start(config, host, baseline)?;
     if interrupt_epoch().shutdown != baseline.shutdown {
         started.discard();
         return Err(interrupted_request(&config.name, "initialize").message);
@@ -7209,7 +7216,8 @@ process.stdin.on("data", (chunk) => {
             &host,
             interrupt_epoch(),
         )
-        .expect("the server starts");
+        .expect("the server starts")
+        .into_registered();
         let mut server = lock_server(&server_arc);
         let failure = server
             .request_with_timeout(
@@ -7239,7 +7247,8 @@ process.stdin.on("data", (chunk) => {
             &host,
             interrupt_epoch(),
         )
-        .expect("the server starts");
+        .expect("the server starts")
+        .into_registered();
         let mut server = lock_server(&server_arc);
         let failure = server
             .request_with_timeout(
@@ -7653,6 +7662,57 @@ process.stdin.on("data", (chunk) => {
             !methods.iter().any(|method| method == "textDocument/hover"),
             "the call ran an exchange after the shutdown: {methods:?}"
         );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// `Server::start` hands its in-flight tracking to the returned pending
+    /// start with no gap: a `shutdown` landing right after the start returns
+    /// joins and reaps the child before `shutdown` itself returns (F644).
+    #[test]
+    fn a_shutdown_after_a_started_return_reaps_the_handed_off_server() {
+        let _manager = manager_test_lock();
+        let root = std::env::temp_dir().join(format!("hp-lsp-handoff-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("fixture dir");
+        let script = write_recording_lsp_script(&root);
+        let log = root.join("server.log");
+        let config = ServerConfig {
+            scope: ConfigScope::Project,
+            name: format!("hp-handoff-{}", uuid::Uuid::new_v4()),
+            command: "node".to_owned(),
+            args: vec![script.to_string_lossy().into_owned(), log.to_string_lossy().into_owned()],
+            env: Vec::new(),
+            languages: vec![(".rs".to_owned(), "rust".to_owned())],
+            workspace_folder: None,
+            initialization_options: Value::Null,
+            settings: None,
+            startup_timeout: Some(Duration::from_secs(5)),
+            shutdown_timeout: Some(Duration::from_millis(200)),
+            restart_on_crash: None,
+            max_restarts: None,
+        };
+        let started = Server::start(&config, &MockHost::new(&root), interrupt_epoch())
+            .expect("the recording server starts");
+        let pid = read_json_log(&log)
+            .iter()
+            .find_map(|entry| entry["pid"].as_u64())
+            .expect("the recording server logged its pid");
+        assert!(
+            in_flight()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .any(|tracked| std::sync::Arc::ptr_eq(&tracked.server, &started.server)),
+            "the returned pending start is tracked in flight across the handoff"
+        );
+        let alive = |pid: u64| {
+            i32::try_from(pid).is_ok_and(|raw| {
+                rustix::process::Pid::from_raw(raw)
+                    .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
+            })
+        };
+        assert!(alive(pid), "the started server's child {pid} is alive before the shutdown");
+        shutdown();
+        assert!(!alive(pid), "the started server's child {pid} survived the shutdown return");
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -8233,6 +8293,7 @@ process.stdin.resume();
         let started = Instant::now();
         let failure = match Server::start(&config, &MockHost::new(&dir), interrupt_epoch()) {
             Ok(server) => {
+                let server = server.into_registered();
                 lock_server(&server).shutdown();
                 panic!("a server that never answers initialize started anyway");
             }
@@ -8294,6 +8355,7 @@ process.stdin.resume();
         TEST_REQUEST_GUARD.with(|cell| cell.set(None));
         let failure = match result {
             Ok(server) => {
+                let server = server.into_registered();
                 lock_server(&server).shutdown();
                 panic!("a server that never answers initialize started anyway");
             }
@@ -8375,7 +8437,8 @@ process.stdin.on("data", (chunk) => {
             max_restarts: None,
         };
         let server_arc = Server::start(&config, &MockHost::new(&dir), interrupt_epoch())
-            .expect("the fake server starts");
+            .expect("the fake server starts")
+            .into_registered();
         let deadline = Instant::now() + Duration::from_secs(5);
         while !pid_file.exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
@@ -9578,7 +9641,8 @@ process.stdin.on("data", (chunk) => {
             max_restarts: None,
         };
         let server_arc = Server::start(&config, &MockHost::new(&root), interrupt_epoch())
-            .expect("the crash server starts");
+            .expect("the crash server starts")
+            .into_registered();
         let mut server = lock_server(&server_arc);
         let failure = server
             .request_with_timeout(
