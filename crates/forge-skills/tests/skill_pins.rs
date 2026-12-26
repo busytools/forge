@@ -2777,6 +2777,25 @@ fn the_lifecycle_skills_carry_the_purpose_rule() {
     );
 }
 
+/// A despawn that kept `worktree-<label>` needs the spawn-without-kick
+/// order: the skill must not tell the orchestrator to open with a kick
+/// when the kept-branch reset has to run first.
+#[test]
+fn the_lifecycle_skill_carries_the_kept_branch_spawn_exception() {
+    let lifecycle = body("forge-thread-lifecycle").expect("forge-thread-lifecycle ships SKILL.md");
+    for clause in [
+        "After a despawn that kept `worktree-<label>` (a `branch_cleanup_warning`), open \
+         without `kick`, run the kept-branch reset and check in `agents__spawn` before the \
+         new session commits, then send the kick naming the old tip",
+        "the kick (after the kept-branch check when one applies)",
+    ] {
+        assert!(
+            lifecycle.contains(clause),
+            "forge-thread-lifecycle drops the kept-branch spawn exception ({clause}): {lifecycle}",
+        );
+    }
+}
+
 /// **No shipped skill offers a lite track.** `forge-thread` no longer has
 /// one, but `forge-router` is the classifier every session runs first and
 /// it must route a fix to the full track too - a track named in any other
