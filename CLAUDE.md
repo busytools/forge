@@ -180,11 +180,14 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   claude-headless port) implements, while the connector keeps the tool
   order and advertisement, the schema coercions, the permission gate and
   its ask frames, the hooks, the tool context and the engine dispatch. The
-  first moved families are `native::lsp` (the LSP tool, behind `LspHost`)
-  and `native::web` (WebFetch and WebSearch, with their HTML-to-markdown
-  and fence helpers, behind `WebHost`); they are not MCP tools and are not
-  registered through `forge-mcp`'s `ToolProvider`. No generic connector
-  trait: the variety is still small, and a trait waits until it is real.
+  moved families are `native::lsp` (the LSP tool, behind `LspHost`),
+  `native::web` (WebFetch and WebSearch, with their HTML-to-markdown and
+  fence helpers, behind `WebHost`), `native::monitor` (the Monitor tool,
+  its ws target guard and notification texts, behind `MonitorHost`) and
+  `native::task_stop` (TaskStop and its id display, behind `TaskStopHost`);
+  they are not MCP tools and are not registered through `forge-mcp`'s
+  `ToolProvider`. No generic connector trait: the variety is still small,
+  and a trait waits until it is real.
 - **`forge-sdk`** - owns the agent subprocess (the certified
   `claude-headless` port, or the `claude` CLI when the `cli` engine is
   named): stream-json codec, transport, control dispatch, in-process MCP
@@ -383,10 +386,10 @@ ahead of the domain items below.
    `CronHost` and `CronFacadeHost`, the vault family's `VaultHost` and
    `VaultEmit`). A family's tools are described
    through `forge-mcp`'s `ToolProvider`, never built against forge-sdk.
-   A native tool moved out of the claude-headless port (LSP, WebFetch and
-   WebSearch today) goes in `forge-tools`'s `native` module behind a host
-   port the connector implements, not through `forge-mcp`'s
-   `ToolProvider`, which is the MCP seam.
+   A native tool moved out of the claude-headless port (LSP, WebFetch,
+   WebSearch, Monitor and TaskStop today) goes in `forge-tools`'s
+   `native` module behind a host port the connector implements, not
+   through `forge-mcp`'s `ToolProvider`, which is the MCP seam.
    Two of the small families belong here on the same terms - settings and
    documents: the tool text, the facade trait and its mock live in
    `forge-tools`, and the workspace keeps only the host impl in its

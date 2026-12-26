@@ -1164,7 +1164,9 @@ async fn fetch_reports_pre_transport_failures_from_the_moved_checks() {
 fn outcome_text(outcome: &NativeOutcome) -> String {
     match outcome {
         NativeOutcome::Answered(result) => result.text(),
-        other @ (NativeOutcome::Invalid(_) | NativeOutcome::Interrupted { .. }) => {
+        other @ (NativeOutcome::Invalid(_)
+        | NativeOutcome::Thrown { .. }
+        | NativeOutcome::Interrupted { .. }) => {
             panic!("a tool answer, got {other:?}")
         }
     }
