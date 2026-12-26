@@ -521,6 +521,10 @@ fn the_monitor_texts_follow_the_measured_contracts() {
     assert_eq!(short_duration(86_399_600), "1d");
     assert_eq!(short_duration(90_060_000), "1d 1h 1m");
     assert_eq!(short_duration(3_661_000), "1h 1m 1s");
+    assert_eq!(short_duration(3_660_000), "1h 1m");
+    assert_eq!(short_duration(3_605_000), "1h 0m 5s");
+    assert_eq!(short_duration(86_460_000), "1d 0h 1m");
+    assert_eq!(short_duration(500), "0s");
     assert_eq!(
         started_content("t", 300_000, true),
         "Monitor started (task t, persistent \u{2014} runs until TaskStop or session end). You will be notified on each event. Keep working \u{2014} do not poll or sleep. Events may arrive while you are waiting for the user \u{2014} an event is not their reply."
