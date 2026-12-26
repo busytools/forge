@@ -281,8 +281,8 @@ vault biometric enrolment and revoke commands are back - the app-level
 `vault_unlock` commands - and the home read carries `biometric` (the
 enrolment list) and `vault` (the shared session's lock state and idle bound)
 again; the enrolment doors are gated by the connection-scoped person-present
-unlock grant the vault enrolment section describes, and their wire JSON is
-unchanged; the two updates `biometric_enrolments_changed` and
+unlock grant [the vault enrolment section](#vault-enrolment) describes, and
+their wire JSON is unchanged; the two updates `biometric_enrolments_changed` and
 `vault_lock_changed` move those home fields again, so a home subscriber is
 sent the patch when either moves. A v64 server refuses the four commands and
 the `dispatch` and `watch_dispatch` messages as unknown, and a v64 client
@@ -783,6 +783,8 @@ vault ask gate re-prepare a batch `get`'s stale reveal directory (including a
 lock during or after the post-unlock refill) parks the destination
 confirmation card above naming the new destination before the batch runs;
 when no destination changed there is no second card.
+
+### Vault enrolment
 
 **A device's vault enrolment is created by a person's press and kept
 current over the socket.** Enrolment is never automatic: the
@@ -1701,12 +1703,12 @@ three file uploads. Their outcome rides the reply and no update carries it,
 so a client that omitted `reply_to` would not be declining a reply - it
 would be declining to learn whether the work happened. **The vault enrolment
 commands are scoped to one connection's person-present unlock grant**
-(described in the vault enrolment section): `vault_enrolment_material`
+(described in [the vault enrolment section](#vault-enrolment)): `vault_enrolment_material`
 answers `VaultReleased` only on a connection that proved a person-present
 unlock (the master password verified at the vault server, or the session's
 own released material), else `null`; `biometric_enrol` and the
 fire-and-forget `biometric_revoke` refuse without the grant with the two
-sentences the vault enrolment section quotes; one successful enrol consumes
+sentences [the vault enrolment section](#vault-enrolment) quotes; one successful enrol consumes
 the grant; a vault lock, a connection close, and a revoke of an enrolment
 the connection claimed, released or enrolled clear it; and `vault_unlock`
 verifies the password even when the session is already unlocked and matches
