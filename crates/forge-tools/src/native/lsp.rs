@@ -1208,6 +1208,28 @@ fn plural(count: usize, word: &str) -> String {
     if count == 1 { word.to_owned() } else { format!("{word}s") }
 }
 
+/// The reference reads a symbol's kind as a JS number and looks it up among
+/// the integer kinds, so a JSON float such as `12.0` is the integer 12 while
+/// a fractional kind is no known kind.
+fn symbol_kind(value: Option<&Value>) -> i64 {
+    let Some(Value::Number(number)) = value else {
+        return 0;
+    };
+    if let Some(kind) = number.as_i64() {
+        return kind;
+    }
+    let Some(kind) = number.as_f64().filter(|kind| kind.fract() == 0.0) else {
+        return 0;
+    };
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "an integral JSON float converts exactly within the i64 range; out-of-range values saturate to an unknown kind"
+    )]
+    {
+        kind as i64
+    }
+}
+
 fn kind_name(kind: i64) -> &'static str {
     match kind {
         1 => "File",
@@ -1416,7 +1438,7 @@ fn symbol_lines(symbol: &Value, depth: usize, out: &mut Vec<String>) -> Result<(
     let mut line = format!(
         "{indent}{} ({})",
         js_interpolate(symbol, "name"),
-        kind_name(symbol.get("kind").and_then(Value::as_i64).unwrap_or(0))
+        kind_name(symbol_kind(symbol.get("kind")))
     );
     if let Some(detail) =
         symbol.get("detail").and_then(Value::as_str).filter(|detail| !detail.is_empty())
@@ -1545,7 +1567,7 @@ fn format_workspace_symbols(value: Option<&Value>, cwd: Option<&Path>) -> Result
             let mut line = format!(
                 "  {} ({}) - Line {line_no}",
                 js_interpolate(symbol, "name"),
-                kind_name(symbol.get("kind").and_then(Value::as_i64).unwrap_or(0))
+                kind_name(symbol_kind(symbol.get("kind")))
             );
             if let Some(container) = symbol
                 .get("containerName")
@@ -1565,7 +1587,7 @@ fn call_hierarchy_label(item: &Value, cwd: Option<&Path>) -> Result<String, Stri
         return Err("null is not an object (evaluating 'e.uri')".to_owned());
     }
     let name = js_interpolate(item, "name");
-    let kind = kind_name(item.get("kind").and_then(Value::as_i64).unwrap_or(0));
+    let kind = kind_name(symbol_kind(item.get("kind")));
     let Some(uri) = item.get("uri").and_then(Value::as_str).filter(|uri| !uri.is_empty()) else {
         return Ok(format!("{name} ({kind}) - <unknown location>"));
     };
@@ -1677,7 +1699,7 @@ fn format_incoming_calls(value: Option<&Value>, cwd: Option<&Path>) -> Result<St
             let mut line = format!(
                 "  {} ({}) - Line {line_no}",
                 js_interpolate(from, "name"),
-                kind_name(from.get("kind").and_then(Value::as_i64).unwrap_or(0))
+                kind_name(symbol_kind(from.get("kind")))
             );
             if let Some(ranges) =
                 call.get("fromRanges").and_then(Value::as_array).filter(|ranges| !ranges.is_empty())
@@ -1736,7 +1758,7 @@ fn format_outgoing_calls(value: Option<&Value>, cwd: Option<&Path>) -> Result<St
             let mut line = format!(
                 "  {} ({}) - Line {line_no}",
                 js_interpolate(to, "name"),
-                kind_name(to.get("kind").and_then(Value::as_i64).unwrap_or(0))
+                kind_name(symbol_kind(to.get("kind")))
             );
             let places = from_ranges(call);
             if !places.is_empty() {
@@ -6958,6 +6980,58 @@ process.stdin.on("data", (chunk) => {
         assert_eq!(
             format_document_symbols(Some(&json!([])), Some(cwd)).expect("valid formatting"),
             "No symbols found in document. This may occur if the file is empty, not supported by the LSP server, or if the server has not fully indexed the file."
+        );
+    }
+
+    /// Measured 2026-12-26 (F677): the reference reads a symbol's kind as a
+    /// JS number, so a JSON `12.0` renders as Function and `13.0` as
+    /// Variable while a fractional kind matches no entry and renders Unknown.
+    #[test]
+    fn float_symbol_kinds_render_as_integral_kinds() {
+        let cwd = Path::new("/work");
+        let location = json!({"uri": "file:///work/a.rs", "range": {"start": {"line": 0}}});
+        let document = json!([
+            {"name": "run", "kind": 12.0, "range": {"start": {"line": 0}}},
+            {"name": "half", "kind": 12.5, "range": {"start": {"line": 1}}},
+            {"name": "plain", "kind": 13, "range": {"start": {"line": 2}}},
+            {"name": "missing", "range": {"start": {"line": 3}}}
+        ]);
+        assert_eq!(
+            format_document_symbols(Some(&document), Some(cwd)).expect("valid formatting"),
+            "Document symbols:\nrun (Function) - Line 1\nhalf (Unknown) - Line 2\nplain (Variable) - Line 3\nmissing (Unknown) - Line 4"
+        );
+        let workspace = json!([
+            {"name": "run", "kind": 13.0, "location": location},
+            {"name": "half", "kind": 12.5, "location": location}
+        ]);
+        assert_eq!(
+            format_workspace_symbols(Some(&workspace), Some(cwd)).expect("valid formatting"),
+            "Found 2 symbols in workspace:\n\na.rs:\n  run (Variable) - Line 1\n  half (Unknown) - Line 1"
+        );
+        let prepared = json!([{
+            "name": "main",
+            "kind": 12.0,
+            "uri": "file:///work/a.rs",
+            "range": {"start": {"line": 0}}
+        }]);
+        assert_eq!(
+            format_call_hierarchy(Some(&prepared), Some(cwd)).expect("valid formatting"),
+            "Call hierarchy item: main (Function) - a.rs:1"
+        );
+        let incoming = json!([
+            {"from": {"name": "run", "kind": 12.0, "uri": "file:///work/main.rs", "range": {"start": {"line": 9}}}, "fromRanges": []},
+            {"from": {"name": "half", "kind": 12.5, "uri": "file:///work/main.rs", "range": {"start": {"line": 10}}}, "fromRanges": []}
+        ]);
+        assert_eq!(
+            format_incoming_calls(Some(&incoming), Some(cwd)).expect("valid formatting"),
+            "Found 2 incoming calls:\n\nmain.rs:\n  run (Function) - Line 10\n  half (Unknown) - Line 11"
+        );
+        let outgoing = json!([
+            {"to": {"name": "helper", "kind": 13.0, "uri": "file:///work/out.rs", "range": {"start": {"line": 1}}}, "fromRanges": []}
+        ]);
+        assert_eq!(
+            format_outgoing_calls(Some(&outgoing), Some(cwd)).expect("valid formatting"),
+            "Found 1 outgoing call:\n\nout.rs:\n  helper (Variable) - Line 2"
         );
     }
 
