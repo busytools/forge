@@ -23,6 +23,7 @@ mod turndown;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -1429,6 +1430,63 @@ fn first_text_block(blocks: &[Value]) -> Option<String> {
     blocks.first().and_then(|block| block["text"].as_str().map(str::to_owned))
 }
 
+/// The page body decoded per its `content-encoding` header, matching the
+/// reference's axios node adapter: the trimmed, lowercased value selects one
+/// decoder. `gzip`/`x-gzip`/`compress`/`x-compress` unzip through Node's
+/// `zlib.createUnzip` (gzip or zlib auto-detected), `deflate` prepends a zlib
+/// header when the first byte is not `0x78` (raw deflate) and unzips, and
+/// `br` uses brotli. A composite list (`gzip, deflate`), `identity`, an empty
+/// value or any unknown token leaves the bytes untouched. Decoder failures
+/// carry the reference's Node zlib/brotli sentences.
+fn decode_content_encoding(header: &str, body: Vec<u8>) -> Result<Vec<u8>, &'static str> {
+    match header.trim().to_ascii_lowercase().as_str() {
+        "gzip" | "x-gzip" | "compress" | "x-compress" => {
+            unzip(&body).map_err(|()| "incorrect header check")
+        }
+        "deflate" => {
+            // The reference's invalid-deflate path is nondeterministic (the
+            // r485 probe excluded it); this is the sentence it emitted when
+            // it answered.
+            inflate_deflate(&body).map_err(|()| "invalid code lengths set")
+        }
+        "br" => brotli_decompress(&body).map_err(|()| "Decompression failed"),
+        _ => Ok(body),
+    }
+}
+
+/// The axios adapter prepends a zlib header (`0x78 0x9c`) when the body does
+/// not start with `0x78`, so a raw deflate stream goes through the zlib
+/// inflater. Node finishes with `Z_SYNC_FLUSH`, which ends a raw stream
+/// without its Adler-32 trailer, so the non-`0x78` path reads the body as raw
+/// deflate.
+fn inflate_deflate(body: &[u8]) -> Result<Vec<u8>, ()> {
+    let mut decoded = Vec::new();
+    if body.first() == Some(&0x78) {
+        flate2::read::ZlibDecoder::new(body).read_to_end(&mut decoded).map_err(|_| ())?;
+    } else {
+        flate2::read::DeflateDecoder::new(body).read_to_end(&mut decoded).map_err(|_| ())?;
+    }
+    Ok(decoded)
+}
+
+/// `zlib.createUnzip` with `windowBits + 32`: a gzip magic header takes the
+/// gzip decoder (every member decoded), any other body the zlib inflater.
+fn unzip(body: &[u8]) -> Result<Vec<u8>, ()> {
+    let mut decoded = Vec::new();
+    if body.starts_with(&[0x1f, 0x8b]) {
+        flate2::read::MultiGzDecoder::new(body).read_to_end(&mut decoded).map_err(|_| ())?;
+    } else {
+        flate2::read::ZlibDecoder::new(body).read_to_end(&mut decoded).map_err(|_| ())?;
+    }
+    Ok(decoded)
+}
+
+fn brotli_decompress(body: &[u8]) -> Result<Vec<u8>, ()> {
+    let mut decoded = Vec::new();
+    brotli_decompressor::Decompressor::new(body, 4096).read_to_end(&mut decoded).map_err(|_| ())?;
+    Ok(decoded)
+}
+
 /// Runs one `WebFetch` call: the URL checks, the fetch, and the model answer.
 /// The connector runs the permission gate before calling this.
 pub async fn fetch(web: &dyn WebHost, input: &Value) -> NativeOutcome {
@@ -1602,6 +1660,15 @@ pub async fn fetch(web: &dyn WebHost, input: &Value) -> NativeOutcome {
             .and_then(|value| value.to_str().ok())
             .unwrap_or_default()
             .to_owned();
+        // Node joins repeated header values with ", ", so two encoding
+        // headers form a composite list and pass the body through.
+        let content_encoding = response
+            .headers()
+            .get_all("content-encoding")
+            .iter()
+            .map(|value| value.to_str().unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join(", ");
         // `maxContentLength`: axios has no Content-Length precheck; its only
         // check is on the accumulated bytes, so a declared oversized length
         // that delivers less and closes surfaces as an aborted read. The
@@ -1624,6 +1691,15 @@ pub async fn fetch(web: &dyn WebHost, input: &Value) -> NativeOutcome {
                     return failed(transport_error(web, &error, &url));
                 }
             }
+        }
+        let body = match decode_content_encoding(&content_encoding, body) {
+            Ok(decoded) => decoded,
+            Err(message) => return failed(message.to_owned()),
+        };
+        // `maxContentLength` applies to the decoded body: axios caps the
+        // decompressed stream, so an expansion past 10 MiB fails here too.
+        if body.len() > MAX_BODY {
+            return failed(max_content_sentence());
         }
         let bytes = body.len() as u64;
         // `Hpt`: a body that is not text-like is saved to the session's

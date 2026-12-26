@@ -39,9 +39,14 @@ base64 = { workspace = true }
 # is accepted for the vault family per the approved plan; see Cargo.toml's
 # [workspace.metadata] note.
 bitwarden-crypto = "4.0.0"
+# The WebFetch page body's Content-Encoding decode: the decoder-only brotli
+# crate from the maintained rust-brotli project, and flate2 (already the
+# workspace's zlib reader) for gzip and deflate.
+brotli-decompressor = "6.4"
 chrono = { workspace = true }
 croner = { workspace = true }
 data-encoding = "2"
+flate2 = { workspace = true }
 form_urlencoded = "1.2"
 futures = { workspace = true }
 # The native web tools' HTML-to-markdown conversion and its fence escape:

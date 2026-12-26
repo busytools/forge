@@ -418,6 +418,53 @@ fn the_summarizer_content_caps_match_the_reference() {
     );
 }
 
+/// The page body's `content-encoding` decode: trimmed and lowercased single
+/// tokens select the gzip-family, br or deflate decoder, while a composite
+/// list, identity, an empty value and unknown tokens pass the bytes through.
+/// The gzip-family tokens use `zlib.createUnzip`, which also accepts a
+/// zlib-wrapped body, and deflate prepends a zlib header to a raw stream.
+#[test]
+fn content_encoding_tokens_decode_or_pass_the_page_body_through() {
+    const GZIP: &[u8] = &[
+        31, 139, 8, 0, 0, 0, 0, 0, 0, 19, 179, 41, 176, 203, 72, 205, 201, 201, 183, 209, 47, 176,
+        3, 0, 68, 251, 174, 210, 12, 0, 0, 0,
+    ];
+    const BROTLI: &[u8] = &[139, 5, 128, 60, 112, 62, 104, 101, 108, 108, 111, 60, 47, 112, 62, 3];
+    const ZLIB_DEFLATE: &[u8] =
+        &[120, 156, 179, 41, 176, 203, 72, 205, 201, 201, 183, 209, 47, 176, 3, 0, 27, 42, 4, 24];
+    const RAW_DEFLATE: &[u8] = &[179, 41, 176, 203, 72, 205, 201, 201, 183, 209, 47, 176, 3, 0];
+    let plain = b"<p>hello</p>".to_vec();
+    let decoded = |header: &str, body: &[u8]| {
+        decode_content_encoding(header, body.to_vec()).expect("a decodable body")
+    };
+    for header in ["gzip", " GZIP ", "x-gzip", "compress", "x-compress"] {
+        assert_eq!(decoded(header, GZIP), plain, "{header}");
+        assert_eq!(decoded(header, ZLIB_DEFLATE), plain, "{header}");
+    }
+    assert_eq!(decoded("br", BROTLI), plain);
+    assert_eq!(decoded(" BR ", BROTLI), plain);
+    assert_eq!(decoded("deflate", ZLIB_DEFLATE), plain);
+    assert_eq!(decoded("deflate", RAW_DEFLATE), plain);
+    for header in ["", "identity", "foo", "gzip, deflate", "gzip, br"] {
+        assert_eq!(decode_content_encoding(header, plain.clone()), Ok(plain.clone()), "{header:?}");
+    }
+}
+
+/// A decode failure carries the reference's Node zlib/brotli sentence.
+#[test]
+fn content_encoding_decode_failures_carry_the_reference_sentences() {
+    let plain = b"<p>hello</p>".to_vec();
+    for header in ["gzip", " x-gzip ", "GZIP", "compress", "x-compress"] {
+        assert_eq!(
+            decode_content_encoding(header, plain.clone()),
+            Err("incorrect header check"),
+            "{header:?}"
+        );
+    }
+    assert_eq!(decode_content_encoding("br", plain.clone()), Err("Decompression failed"));
+    assert_eq!(decode_content_encoding("deflate", plain), Err("invalid code lengths set"));
+}
+
 #[tokio::test]
 async fn the_summarizer_streams_its_request() {
     let mut host = MockWebHost::new();
