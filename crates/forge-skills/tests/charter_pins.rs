@@ -1765,6 +1765,15 @@ fn the_charter_checks_a_respawned_worktrees_lineage() {
         "the recovery from a stale tree preserves both lineages without a PR branch: \
          {DEFAULT_ORCHESTRATOR_CHARTER}",
     );
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER.contains(
+            "The fresh spawn path resets a kept branch to that same tip instead of \
+             re-attaching it (see `agents__spawn`'s kept-branch check), so a kept branch's \
+             ref is not proof of its commits either."
+        ),
+        "the kept-branch fresh-spawn reset is pinned beside the lineage check: \
+         {DEFAULT_ORCHESTRATOR_CHARTER}",
+    );
 }
 
 /// #3395: the two delegation seams the Boundaries under-specified. An
