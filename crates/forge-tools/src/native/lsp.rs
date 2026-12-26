@@ -167,8 +167,11 @@ const MAX_FILE_SIZE: u64 = 10_000_000;
 /// A guard for a server that never answers: the reference has no request
 /// timeout, but a hung language server must not hang the session forever
 /// (recorded port guard; the initialize handshake has its own, shorter one).
-/// Each exchange gets its own full guard once it holds the reply queue; the
-/// wait for that queue is bounded separately and never evicts the server.
+/// A queued call waits up to one guard for the reply queue and each exchange
+/// then gets its own full guard once it holds the queue, so a call can block
+/// for up to 2x REQUEST_GUARD (queue wait plus one exchange), or 3x for the
+/// two-exchange call-hierarchy operations, plus the startup handshake's own
+/// guard. The queue wait never evicts the server.
 const REQUEST_GUARD: Duration = Duration::from_secs(600);
 /// The default bound on a server's `initialize` handshake. The reference has
 /// no startup timeout of its own, but a server that accepts the process and
@@ -303,8 +306,10 @@ thread_local! {
 /// turn's epoch rather than a process-global one. The previous scope returns
 /// however `run` ends - a normal return, a nested [`with_scope`], or a panic
 /// unwinding through it. The scope is thread-local, so `run` must do the
-/// tool's blocking work on this thread: [`execute`] blocks for up to the
-/// request guard, and a wait offloaded to another thread would see no scope.
+/// tool's blocking work on this thread: [`execute`] can block through the
+/// queue wait and each exchange's guard (up to 2x `REQUEST_GUARD`, or 3x for
+/// the two-exchange call-hierarchy operations, plus the startup handshake),
+/// and a wait offloaded to another thread would see no scope.
 pub fn with_scope<T>(scope: &std::sync::Arc<InterruptScope>, run: impl FnOnce() -> T) -> T {
     struct Restore(Option<std::sync::Arc<InterruptScope>>);
     impl Drop for Restore {
@@ -4213,11 +4218,14 @@ pub fn validate(input: &Value, host: &dyn LspHost) -> Result<Validated, NativeIn
 /// Runs one validated LSP call, after the connector's read permission gate
 /// allowed it.
 ///
-/// `execute` blocks for up to the request guard while it waits on the
-/// server's replies, so the connector must call it on the thread that
-/// installed the turn's interrupt scope through [`with_scope`], never
-/// offloaded to another thread: the scope is a thread-local. A panic in
-/// `run` restores the previous scope.
+/// `execute` blocks across waits that each take up to the request guard: a
+/// queued call waits up to one guard for the reply queue and each exchange
+/// takes its own full guard, so the call can block for up to 2x
+/// `REQUEST_GUARD` (queue wait plus one exchange), or 3x for the
+/// two-exchange call-hierarchy operations, plus the startup handshake. The
+/// connector must call it on the thread that installed the turn's interrupt
+/// scope through [`with_scope`], never offloaded to another thread: the
+/// scope is a thread-local. A panic in `run` restores the previous scope.
 pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> NativeOutcome {
     // Sample the turn's interrupt epoch before any wait (config reads, the
     // startup handshake, the document open): an interrupt during startup
@@ -4786,11 +4794,13 @@ pub fn did_change(path: &Path, text: &str, host: &dyn LspHost) -> Result<(), Str
     let server = match acquire(&config, host, baseline) {
         Ok(server) => server,
         Err(error) => {
-            // An interrupt that cut the acquire short left the write unsent;
-            // mark the document so the next holder refreshes it from disk
-            // instead of serving stale text (F644).
             if interrupt_fired_since(baseline) {
+                // A start or restart that fails after an interrupt reports
+                // the interruption, matching `failed_startup` and the public
+                // interrupt docs (F644). The write is unsent too, so mark
+                // the document for the next holder to refresh from disk.
                 mark_stale(&uri);
+                return Err(interrupted_request(&config.name, "initialize").message);
             }
             return Err(error);
         }
@@ -6749,6 +6759,61 @@ process.stdin.on("data", (chunk) => {
             .find(|entry| entry["method"] == "textDocument/didOpen")
             .expect("the written document opened");
         assert_eq!(opened["languageId"], "rust", "{opened}");
+        stop_registered_servers();
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A file write whose server start fails after the turn interrupted
+    /// reports the interruption, as the public interrupt docs state (F644).
+    #[test]
+    fn a_file_write_start_failing_after_an_interrupt_reports_the_interruption() {
+        let _manager = manager_test_lock();
+        let root =
+            std::env::temp_dir().join(format!("hp-lsp-write-interrupt-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join(".claude")).expect("project config dir");
+        let script = write_held_init_lsp_script(&root);
+        let log = root.join("server.log");
+        let release = root.join("release");
+        std::fs::write(&log, "").expect("empty log");
+        let server = json!({
+            "command": "node",
+            "args": [
+                script.to_string_lossy(),
+                log.to_string_lossy(),
+                release.to_string_lossy(),
+            ],
+            "extensionToLanguage": {".rs": "rust"},
+            "startupTimeout": 200,
+            "shutdownTimeout": 100,
+        });
+        std::fs::write(root.join(".claude/lsp.json"), json!({"srv": server}).to_string())
+            .expect("lsp config");
+        let source = root.join("x.rs");
+        std::fs::write(&source, "fn main() {}\n").expect("source file");
+        let scope = InterruptScope::new();
+        let turn_scope = scope.clone();
+        let call_root = root.clone();
+        let started = Instant::now();
+        let call = std::thread::spawn(move || {
+            let host = MockHost::new(&call_root);
+            with_scope(&turn_scope, || did_change(&source, "fn written() {}\n", &host))
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !std::fs::read_to_string(&log).is_ok_and(|text| text.contains("\"initialize\"")) {
+            assert!(Instant::now() < deadline, "the server was never spawned into initialize");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        interrupt(&scope);
+        let failure = call
+            .join()
+            .expect("the call thread")
+            .expect_err("the startup fails after the interrupt");
+        assert!(failure.contains("doesn't want to proceed"), "{failure}");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the interrupted startup held {:?}",
+            started.elapsed()
+        );
         stop_registered_servers();
         std::fs::remove_dir_all(&root).ok();
     }
