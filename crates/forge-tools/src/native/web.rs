@@ -73,10 +73,11 @@ pub trait WebHost: Send + Sync {
     fn nested_thinking(&self) -> Option<Value>;
 
     /// The WebFetch summarizer request's `output_config`:
-    /// `Some({"effort": ...})` resolved from the model's default effort
-    /// overridden only by `CLAUDE_CODE_EFFORT_LEVEL` (the session's
-    /// `--effort` and `settings.effortLevel` do not reach this call), and
-    /// `None` for a model with no effort.
+    /// `Some({"effort": ...})` is the session model's default effort (`max`
+    /// in the port), overridden only by `CLAUDE_CODE_EFFORT_LEVEL` (the
+    /// session's `--effort` and `settings.effortLevel` do not reach this
+    /// side call); `None` when that env names `auto`/`unset` or carries a
+    /// numeric budget.
     fn summarizer_output_config(&self) -> Option<Value>;
 
     /// The WebSearch nested request's `tool_choice`: `{"type": "tool",
