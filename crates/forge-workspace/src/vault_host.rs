@@ -813,8 +813,9 @@ impl Workspace {
     /// not proof of possession.** The enrolment id rides every
     /// `BiometricEnrolmentsChanged` frame to every view, so any socket peer
     /// can name it; what the claim adds is the core's purpose row check, and
-    /// what bounds it is the socket's bind (TLS and authorisation are row
-    /// ab4a02a7). The token is the session's current one; the enrolment
+    /// what bounds it is the socket's bind: the socket is unauthenticated and
+    /// authorisation is not implemented. The token is the session's current
+    /// one; the enrolment
     /// material command now answers only a connection holding a
     /// person-present unlock grant, so the claim stays the wider door: it
     /// hands the current refresh token to a connection naming an existing
