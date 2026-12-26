@@ -831,6 +831,71 @@ describe('the clients block', () => {
   });
 });
 
+describe('stale refusals', () => {
+  it("clears the lock refusal when the wire's lock state changes", async () => {
+    const { host, setWire } = openLive(wireWith(UNLOCKED, []), {
+      dispatch: () => {
+        throw new Error('the socket is not open');
+      },
+    });
+    await settled();
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      button(host, 'lock')?.click();
+      await settled();
+      expect(host.querySelector('section.block .refusal')?.textContent).toBe(
+        'the socket is not open',
+      );
+
+      setWire(wireWith(UNLOCKED, []));
+      await settled();
+      expect(
+        host.querySelector('section.block .refusal')?.textContent,
+        'a wire with the same lock state keeps the refusal',
+      ).toBe('the socket is not open');
+
+      setWire(wireWith(LOCKED, []));
+      await settled();
+      expect(
+        host.querySelector('section.block .refusal'),
+        'the lock refusal clears when the lock state moves',
+      ).toBeNull();
+    } finally {
+      warned.mockRestore();
+    }
+  });
+
+  it("clears the revoke refusal when the wire's biometric list changes", async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const own = enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]);
+    const other = enrolment('other-id', 'macOS app (7d1e4f20)', [{ purpose: 'vault' }]);
+    const { host, setWire } = openLive(wireWith(LOCKED, [own, other]), {
+      dispatch: () => {
+        throw new Error('the socket is not open');
+      },
+    });
+    await settled();
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      host.querySelector<HTMLButtonElement>('.client button.rev')?.click();
+      await settled();
+      expect(clientsRefusal(host)).toBe('the socket is not open');
+
+      setWire(wireWith(LOCKED, [own, other]));
+      await settled();
+      expect(clientsRefusal(host), 'a wire with the same list keeps the refusal').toBe(
+        'the socket is not open',
+      );
+
+      setWire(wireWith(LOCKED, [own]));
+      await settled();
+      expect(clientsRefusal(host), 'the revoke refusal clears when the list changes').toBeNull();
+    } finally {
+      warned.mockRestore();
+    }
+  });
+});
+
 describe('the page clock', () => {
   it('re-ages the enrolled and last-used stamps as the clock moves', async () => {
     vi.useFakeTimers();

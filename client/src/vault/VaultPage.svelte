@@ -233,6 +233,52 @@
     void completeRevoke(pending);
   });
 
+  /** A stable signature of the wire's biometric list, to notice when it moves. */
+  function listSignature(biometric: HomeWire['biometric'] | null): string {
+    if (biometric === null) return 'none';
+    if (biometric.outcome !== 'read') return `failed:${biometric.value}`;
+    return JSON.stringify(
+      biometric.value.map((entry) => [
+        entry.id,
+        entry.device,
+        entry.purposes.map((purpose) => [
+          purpose.purpose,
+          purpose.last_used_at?.secs_since_epoch ?? null,
+        ]),
+      ]),
+    );
+  }
+
+  // A refusal describes the wire it was refused against; once that state moves
+  // it is stale, so the lines clear with the lock state and the clients list.
+  let seenLocked: boolean | undefined;
+  let lockSeen = false;
+  $effect(() => {
+    const locked = wire?.vault?.locked;
+    if (!lockSeen) {
+      lockSeen = true;
+      seenLocked = locked;
+      return;
+    }
+    if (locked === seenLocked) return;
+    seenLocked = locked;
+    lockRefusal = null;
+  });
+
+  let seenList: string | null = null;
+  let listSeen = false;
+  $effect(() => {
+    const signature = listSignature(wire?.biometric ?? null);
+    if (!listSeen) {
+      listSeen = true;
+      seenList = signature;
+      return;
+    }
+    if (signature === seenList) return;
+    seenList = signature;
+    revokeRefusal = null;
+  });
+
   /** Put the keyboard where the opened form begins. */
   async function focusForm(kind: 'enrol' | 'unlock'): Promise<void> {
     await tick();
