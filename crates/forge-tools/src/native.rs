@@ -11,8 +11,8 @@
 //! captured copies of the descriptions and schemas from its tool table,
 //! with its own month and cache-TTL rewrites, and calls this module only
 //! for validation, execution and the rule, host and formatting helpers (the
-//! builders are exercised by this crate's tests). The connector keeps which
-//! tools are advertised and their order, the schema coercions, the
+//! web builders are exercised by this crate's tests). The connector keeps
+//! which tools are advertised and their order, the schema coercions, the
 //! permission gate and its ask frames, the hooks, the `ToolContext` and the
 //! engine dispatch; a permission decision is therefore the host's, and
 //! nothing here builds a second permission engine.
