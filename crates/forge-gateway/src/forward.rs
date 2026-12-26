@@ -914,7 +914,8 @@ const REBIND_CAS_ATTEMPTS: usize = 4;
 
 /// The account a pending `/model` switch moved a session off, kept until
 /// the CLI answers the switch so a failed model restores the previous
-/// binding.
+/// binding. `previous` is `None` when the switch bound an open unbound
+/// segment, so the rollback unbinds it again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PendingModelRebind {
     model: String,
@@ -1213,7 +1214,8 @@ impl Gateway {
     /// the org's walk declaring it, so a Loading or Bailed declarer still
     /// takes the switch. `NoDeclarer` leaves the binding where it was
     /// (unbound or on the current account); a closed segment returns
-    /// `Closed`.
+    /// `Closed`; concurrent writers that keep moving the binding across
+    /// every attempt return `Contended`, which binds and records nothing.
     pub fn rebind_session_for_model(
         &self,
         org: &str,
@@ -1914,7 +1916,7 @@ impl RouteHandler for Gateway {
         // named in its path; the selection failure names both. A binding
         // another writer landed between the read and this route's insert
         // wins, so the bound-model gate judges that account too.
-        let (account, freshly_selected) = match self.bindings.binding_for(org, project, session) {
+        let (account, freshly_bound) = match self.bindings.binding_for(org, project, session) {
             Some(bound) if self.pool.declares(&bound, &model) => (bound, false),
             Some(bound) => {
                 return Self::undeclared_model_response(&bound, org, project, session, &model);
@@ -2012,12 +2014,12 @@ impl RouteHandler for Gateway {
         // A config reload can remove the model's declaration from the
         // account after the gate or selection read it; re-read it here
         // so the request never reaches an upstream on an account that
-        // no longer declares the model. A binding this request selected
+        // no longer declares the model. A binding this request inserted
         // is this request's own: clear it before refusing, so the next
         // request selects again rather than landing on the stale account.
         // An earlier binding stays where it was.
         if !self.pool.declares(&account, &model) {
-            if freshly_selected {
+            if freshly_bound {
                 self.bindings.unbind_if_account(org, project, session, &account);
             }
             return Self::undeclared_model_response(&account, org, project, session, &model);
