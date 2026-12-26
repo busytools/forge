@@ -369,15 +369,30 @@ fn the_monitor_texts_follow_the_measured_contracts() {
 #[test]
 fn a_queued_notification_carries_its_push_instant_once() {
     let queue = Arc::new(Mutex::new(Vec::new()));
-    let block = notification_block("b1", "d", &["a".to_owned()]);
+    let first = notification_block("b1", "d", &["a".to_owned()]);
+    let second = notification_block("b2", "d", &["b".to_owned()]);
+    let first_before = Instant::now();
     {
         let mut guard = queue.lock().expect("queue");
-        guard.push(block.clone());
+        guard.push(first.clone());
         record_queued(&queue, &guard);
     }
+    let first_after = Instant::now();
+    let second_before = Instant::now();
+    {
+        let mut guard = queue.lock().expect("queue");
+        guard.push(second.clone());
+        record_queued(&queue, &guard);
+    }
+    let second_after = Instant::now();
     let drained = drain_queued(&queue);
-    assert_eq!(drained.len(), 1);
-    assert_eq!(drained[0].0, block);
+    assert_eq!(drained.len(), 2);
+    assert_eq!(drained[0].0, first);
+    assert_eq!(drained[1].0, second);
+    assert!(drained[0].1 >= first_before && drained[0].1 <= first_after);
+    assert!(drained[1].1 >= second_before && drained[1].1 <= second_after);
+    // Two pushes yield push-ordered instants rather than a drain-time stamp.
+    assert!(drained[1].1 >= drained[0].1);
     // The timestamp rode the queue drain; a second drain is empty.
     assert!(drain_queued(&queue).is_empty());
 
@@ -389,22 +404,92 @@ fn a_queued_notification_carries_its_push_instant_once() {
         let mut guard = queue.lock().expect("queue");
         guard.push("D".to_owned());
         record_queued(&queue, &guard);
+    }
+    let second_d_before = Instant::now();
+    {
+        let mut guard = queue.lock().expect("queue");
         guard.push("D".to_owned());
         record_queued(&queue, &guard);
     }
+    let second_d_after = Instant::now();
     // Simulate the between-turn take removing the first block.
     {
         let mut guard = queue.lock().expect("queue");
         guard.remove(0);
     }
+    let e_before = Instant::now();
     {
         let mut guard = queue.lock().expect("queue");
         guard.push("E".to_owned());
         record_queued(&queue, &guard);
     }
+    let e_after = Instant::now();
     let drained = drain_queued(&queue);
     let texts: Vec<&str> = drained.iter().map(|(block, _)| block.as_str()).collect();
     assert_eq!(texts, vec!["D", "E"]);
+    // The surviving duplicate carries its own later push instant, and E
+    // carries its own push instant.
+    assert!(
+        drained[0].1 >= second_d_before && drained[0].1 <= second_d_after,
+        "the surviving D must carry the second push's instant"
+    );
+    assert!(drained[1].1 >= e_before && drained[1].1 <= e_after);
+    assert!(drained[1].1 >= drained[0].1);
+}
+
+#[test]
+fn reconcile_times_fast_drains_a_suffix_queue() {
+    let t_a = Instant::now();
+    let t_b = t_a + std::time::Duration::from_secs(1);
+    let mut entries = VecDeque::from([("A".to_owned(), t_a), ("B".to_owned(), t_b)]);
+    reconcile_times(&mut entries, &["B".to_owned()]);
+    assert_eq!(entries, VecDeque::from([("B".to_owned(), t_b)]));
+}
+
+#[test]
+fn reconcile_times_rebuilds_a_reordered_queue_with_each_blocks_instant() {
+    let t_a = Instant::now();
+    let t_b = t_a + std::time::Duration::from_secs(1);
+    let mut entries = VecDeque::from([("A".to_owned(), t_a), ("B".to_owned(), t_b)]);
+    reconcile_times(&mut entries, &["B".to_owned(), "A".to_owned()]);
+    assert_eq!(entries, VecDeque::from([("B".to_owned(), t_b), ("A".to_owned(), t_a)]));
+}
+
+#[test]
+fn reconcile_times_stamps_an_absent_block_with_now() {
+    let t_a = Instant::now();
+    let mut entries = VecDeque::from([("A".to_owned(), t_a)]);
+    let before = Instant::now();
+    reconcile_times(&mut entries, &["A".to_owned(), "C".to_owned()]);
+    let after = Instant::now();
+    let texts: Vec<&str> = entries.iter().map(|(text, _)| text.as_str()).collect();
+    assert_eq!(texts, vec!["A", "C"]);
+    assert_eq!(entries[0].1, t_a);
+    assert!(entries[1].1 >= before && entries[1].1 <= after);
+}
+
+#[test]
+fn drain_queued_without_recorded_entries_stamps_instants_within_the_drain_window() {
+    let queue = Arc::new(Mutex::new(vec!["A".to_owned(), "B".to_owned()]));
+    let before = Instant::now();
+    let drained = drain_queued(&queue);
+    let after = Instant::now();
+    let texts: Vec<&str> = drained.iter().map(|(block, _)| block.as_str()).collect();
+    assert_eq!(texts, vec!["A", "B"]);
+    for (block, at) in &drained {
+        assert!(*at >= before && *at <= after, "{block}");
+    }
+    assert!(queue.lock().expect("queue").is_empty());
+}
+
+#[test]
+fn record_queued_on_an_empty_queue_is_a_no_op() {
+    let queue: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let key = Arc::as_ptr(&queue) as usize;
+    record_queued(&queue, &[]);
+    assert!(queue.lock().expect("queue").is_empty());
+    assert!(!queue_times().lock().expect("the queue times map").contains_key(&key));
+    assert!(drain_queued(&queue).is_empty());
 }
 
 #[test]
