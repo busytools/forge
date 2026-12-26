@@ -14,16 +14,22 @@ impl ViewSurface {
 
     /// **An enrolment claim**: `Some` whenever this device's purpose row
     /// exists, carrying the refresh token the session holds now when it holds
-    /// one. The claiming connection is linked to the enrolment before the
-    /// row check, so a later revoke clears that connection's grant.
+    /// one. The claiming connection is linked to the enrolment after the row
+    /// matches, so a later revoke of that enrolment clears its grant.
     pub fn vault_enrolment_claim(
         &self,
         connection: u64,
         enrolment: &str,
         purpose: &str,
     ) -> Option<forge_workspace::VaultClaim> {
+        let claim = self.workspace.vault_enrolment_claim(enrolment, purpose)?;
         self.workspace.vault_record_enrolment_claim(connection, enrolment);
-        self.workspace.vault_enrolment_claim(enrolment, purpose)
+        Some(claim)
+    }
+
+    /// Record a connection as open, so a grant may be issued to it.
+    pub fn register_vault_connection(&self, connection: u64) {
+        self.workspace.register_vault_connection(connection);
     }
 
     /// Drop a closed connection's vault enrolment grant and links.

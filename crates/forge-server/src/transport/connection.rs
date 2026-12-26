@@ -3632,6 +3632,15 @@ struct ForgetVaultConnection {
     connection: u64,
 }
 
+impl ForgetVaultConnection {
+    /// Register the connection open at its start, so a grant may be issued
+    /// to it; the drop below forgets it.
+    fn new(surface: Arc<ViewSurface>, connection: u64) -> Self {
+        surface.register_vault_connection(connection);
+        Self { surface, connection }
+    }
+}
+
 impl Drop for ForgetVaultConnection {
     fn drop(&mut self) {
         self.surface.forget_vault_connection(self.connection);
@@ -3660,8 +3669,7 @@ where
     let AnswerLanes { reads, answers } = lanes;
     let SettingsPush { receiver: settings, sent: sent_settings } = settings_push;
     let me = caller.id;
-    let _forget_vault_connection =
-        ForgetVaultConnection { surface: Arc::clone(&state.surface), connection: me };
+    let _forget_vault_connection = ForgetVaultConnection::new(Arc::clone(&state.surface), me);
     let mut held = Batch::default();
     // The client's id-less answers, released in the order their asks were
     // read however the tasks serving them interleave.

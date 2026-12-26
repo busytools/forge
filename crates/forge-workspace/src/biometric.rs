@@ -1139,6 +1139,7 @@ mod tests {
         let session = Arc::new(test_session(&config, None, "test").expect("a session"));
         *workspace.vault.write() = Some(Arc::clone(&session));
         assert!(session.is_locked(), "precondition: the session starts locked");
+        workspace.register_vault_connection(7);
 
         let (sender, receiver) = tokio::sync::oneshot::channel();
         workspace
@@ -1569,6 +1570,40 @@ email = \"vault@example.com\"
         );
     }
 
+    /// **A closed connection is granted nothing.** A grant insert checks the
+    /// connection is still open, so a detached unlock task cannot write
+    /// authority past the connection's end; an open connection is granted at
+    /// the live generation only.
+    #[test]
+    fn a_grant_for_a_closed_connection_is_refused() {
+        let (workspace, _dir) = workspace();
+        install_unlocked_vault(&workspace);
+        let session = workspace.vault.read().clone().expect("the session");
+        let generation = session.approval_generation();
+
+        workspace.register_vault_connection(7);
+        workspace.forget_vault_connection(7);
+        workspace.grant_vault_enrolment(7, generation);
+        assert!(
+            !workspace.test_vault_enrolment_granted(7),
+            "a closed connection is granted nothing",
+        );
+        assert!(!workspace.vault_enrolment_granted(Some(7)));
+
+        workspace.register_vault_connection(8);
+        workspace.grant_vault_enrolment(8, generation + 1);
+        assert!(
+            !workspace.test_vault_enrolment_granted(8),
+            "a moved generation is granted nothing",
+        );
+
+        workspace.grant_vault_enrolment(8, generation);
+        assert!(
+            workspace.vault_enrolment_granted(Some(8)),
+            "an open connection is granted at the live generation",
+        );
+    }
+
     /// **A non-vault purpose keeps its ungated contract.** An `sso` enrol
     /// stores without a grant and does not consume or link one; an `sso`
     /// revoke needs no grant either.
@@ -1759,6 +1794,7 @@ email = \"vault@example.com\"
         let session = Arc::new(test_session(&config, None, "test").expect("a session"));
         *workspace.vault.write() = Some(Arc::clone(&session));
         assert!(session.is_locked(), "precondition: the session starts locked");
+        workspace.register_vault_connection(7);
 
         let (sender, receiver) = tokio::sync::oneshot::channel();
         workspace
