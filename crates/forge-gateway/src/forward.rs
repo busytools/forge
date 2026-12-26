@@ -879,6 +879,11 @@ const MAX_PENDING_MODEL_REBINDS_PER_SEGMENT: usize = 8;
 const MAX_PENDING_MODEL_REBIND_SEGMENTS: usize = 256;
 const MAX_PENDING_MODEL_REBIND_RECORDS: usize = 1024;
 
+/// How many times a rebind re-reads the binding when `replace_if`
+/// refuses because a concurrent route, rotation or respawn moved it. The
+/// loop is bounded so a triple that keeps moving cannot spin.
+const REBIND_CAS_ATTEMPTS: usize = 4;
+
 /// The account a pending `/model` switch moved a session off, kept until
 /// the CLI answers the switch so a failed model restores the previous
 /// binding.
@@ -1168,36 +1173,44 @@ impl Gateway {
         model: &str,
     ) -> ModelRebind {
         let _switch = self.model_switch_lock.lock();
-        let Some(bound) = self.bindings.binding_for(org, project, session) else {
-            return ModelRebind::NoBinding;
-        };
         let key = (org.to_owned(), project.to_owned(), session.to_owned());
-        if self.pool.declares(&bound, model) {
-            // A switch the binding already serves supersedes pending
-            // records for other models, but a same-model duplicate submit
-            // must keep the rollback an earlier rebind still owes.
-            let mut pending = self.pending_model_rebinds.lock();
-            if let Some(stack) = pending.get_mut(&key) {
-                stack.retain(|record| record.model == model);
-                if stack.is_empty() {
-                    pending.remove(&key);
+        for _ in 0..REBIND_CAS_ATTEMPTS {
+            let Some(bound) = self.bindings.binding_for(org, project, session) else {
+                return ModelRebind::NoBinding;
+            };
+            if self.pool.declares(&bound, model) {
+                // A switch the binding already serves supersedes pending
+                // records for other models, but a same-model duplicate submit
+                // must keep the rollback an earlier rebind still owes.
+                let mut pending = self.pending_model_rebinds.lock();
+                if let Some(stack) = pending.get_mut(&key) {
+                    stack.retain(|record| record.model == model);
+                    if stack.is_empty() {
+                        pending.remove(&key);
+                    }
                 }
+                return ModelRebind::Kept;
             }
-            return ModelRebind::Kept;
+            let target = self
+                .select_for(org, model)
+                .ok()
+                .or_else(|| self.cooling_account_serving(org, model))
+                .or_else(|| self.first_declaring_account(org, model));
+            let Some(target) = target else {
+                return ModelRebind::NoDeclarer;
+            };
+            // Bind only while the live binding still names `bound`, so a
+            // route or rotation bind that moved it in between is never
+            // clobbered; a moved binding is re-read and re-evaluated.
+            if self.bindings.replace_if(org, project, session, &bound, target.clone()) {
+                self.push_pending_model_rebind(key.clone(), model, bound.clone(), target.clone());
+                return ModelRebind::Rebound { from: bound, to: target };
+            }
+            if self.bindings.is_closed(org, project, session) {
+                return ModelRebind::Closed;
+            }
         }
-        let target = self
-            .select_for(org, model)
-            .ok()
-            .or_else(|| self.cooling_account_serving(org, model))
-            .or_else(|| self.first_declaring_account(org, model));
-        let Some(target) = target else {
-            return ModelRebind::NoDeclarer;
-        };
-        if !self.bindings.bind(org, project, session, target.clone()) {
-            return ModelRebind::Closed;
-        }
-        self.push_pending_model_rebind(key, model, bound.clone(), target.clone());
-        ModelRebind::Rebound { from: bound, to: target }
+        ModelRebind::Closed
     }
 
     /// Record a pending `/model` rollback for the segment triple, keeping
@@ -1292,14 +1305,16 @@ impl Gateway {
             }
             failed
         };
-        let still_bound = self
-            .bindings
-            .binding_for(org, project, session)
-            .is_some_and(|bound| bound == failed.rebound_to);
-        if !still_bound {
-            return None;
-        }
-        if !self.bindings.bind(org, project, session, failed.previous.clone()) {
+        // Restore only while the live binding still names the account the
+        // switch moved to and the segment is open, so a binding that moved
+        // after the rebind is never clobbered.
+        if !self.bindings.replace_if(
+            org,
+            project,
+            session,
+            &failed.rebound_to,
+            failed.previous.clone(),
+        ) {
             return None;
         }
         Some((failed.rebound_to, failed.previous))
@@ -5616,6 +5631,46 @@ mod tests {
             harness.gateway.bindings.binding_for("Busytools", "forge", "new-session"),
             Some(AccountKey("B".to_owned())),
             "the new segment stays bound to the respawn's account",
+        );
+    }
+
+    /// A binding moved after a rebind is never overwritten by the
+    /// rollback: the failed switch's restore is a compare-and-swap on the
+    /// account the rebind moved to.
+    #[tokio::test]
+    async fn a_rollback_does_not_overwrite_a_binding_moved_after_the_rebind() {
+        let harness = harness(Duration::ZERO).await;
+        replace_with_model_accounts(&harness, &[("A", &["m1"]), ("B", &["m2"]), ("C", &["m1"])]);
+        mark_ready(&harness, &["A", "B", "C"]);
+        set_pin(&harness, &["A", "B", "C"], &[]);
+        assert!(harness.gateway.bindings.bind(
+            "Busytools",
+            "forge",
+            "session-1",
+            AccountKey("A".to_owned()),
+        ));
+        assert_eq!(
+            harness.gateway.rebind_session_for_model("Busytools", "forge", "session-1", "m2"),
+            ModelRebind::Rebound {
+                from: AccountKey("A".to_owned()),
+                to: AccountKey("B".to_owned()),
+            },
+        );
+        assert!(harness.gateway.bindings.bind(
+            "Busytools",
+            "forge",
+            "session-1",
+            AccountKey("C".to_owned()),
+        ));
+        assert_eq!(
+            harness.gateway.rollback_model_rebind("Busytools", "forge", "session-1", "m2"),
+            None,
+            "the rollback refuses a binding that moved off the rebound account",
+        );
+        assert_eq!(
+            harness.gateway.bindings.binding_for("Busytools", "forge", "session-1"),
+            Some(AccountKey("C".to_owned())),
+            "the binding stays on C, not overwritten with A",
         );
     }
 

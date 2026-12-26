@@ -289,6 +289,28 @@ impl Bindings {
         true
     }
 
+    /// Replace the binding for the three routing segments only when it
+    /// still names `expected` and the triple is not closed, under one
+    /// state lock. A rebind or rollback uses this so a respawn or route
+    /// bind that moved the binding in between is never clobbered. Returns
+    /// whether `new` was bound.
+    pub fn replace_if(
+        &self,
+        org: &str,
+        project: &str,
+        session: &str,
+        expected: &AccountKey,
+        new: AccountKey,
+    ) -> bool {
+        let segments = (org.to_owned(), project.to_owned(), session.to_owned());
+        let mut state = self.state.lock();
+        if state.closed.contains(&segments) || state.by_session.get(&segments) != Some(expected) {
+            return false;
+        }
+        state.by_session.insert(segments, new);
+        true
+    }
+
     /// Drop the binding and close the triple, so a late request cannot
     /// re-bind a released session. A fresh registration or respawn for
     /// that triple clears the mark; the set keeps the most recent 4096
@@ -648,6 +670,54 @@ mod tests {
             bindings.binding_for("Busytools", "forge", "session-1"),
             None,
             "the cleared binding is gone",
+        );
+    }
+
+    #[test]
+    fn replace_if_binds_only_while_the_binding_still_matches() {
+        let bindings = Bindings::default();
+        let bound = AccountKey("OpenRouter".to_owned());
+        let next = AccountKey("Anthropic".to_owned());
+        bindings.bind("Busytools", "forge", "session-1", bound.clone());
+        assert!(
+            bindings.replace_if("Busytools", "forge", "session-1", &bound, next.clone()),
+            "a matching binding is replaced",
+        );
+        assert_eq!(
+            bindings.binding_for("Busytools", "forge", "session-1"),
+            Some(next.clone()),
+            "the replacement lands",
+        );
+        assert!(
+            !bindings.replace_if(
+                "Busytools",
+                "forge",
+                "session-1",
+                &bound,
+                AccountKey("Third".to_owned()),
+            ),
+            "a stale expectation is refused",
+        );
+        assert_eq!(
+            bindings.binding_for("Busytools", "forge", "session-1"),
+            Some(next.clone()),
+            "the refused replace leaves the live binding",
+        );
+        bindings.close("Busytools", "forge", "session-1");
+        assert!(
+            !bindings.replace_if(
+                "Busytools",
+                "forge",
+                "session-1",
+                &next,
+                AccountKey("Third".to_owned()),
+            ),
+            "a closed triple refuses the replace",
+        );
+        assert_eq!(
+            bindings.binding_for("Busytools", "forge", "session-1"),
+            None,
+            "the closed triple stays unbound",
         );
     }
 

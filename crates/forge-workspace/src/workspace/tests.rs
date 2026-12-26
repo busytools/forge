@@ -10312,6 +10312,40 @@ fn a_set_model_failed_after_a_rebind_restores_the_previous_binding() {
     );
 }
 
+/// A `SetModelFailed` never clobbers a binding the seat moved off the
+/// rebound account: the restore is a compare-and-swap on the account the
+/// switch moved to.
+#[test]
+fn a_set_model_failed_does_not_overwrite_a_binding_moved_after_the_rebind() {
+    use forge_agent::client::AgentEvent;
+
+    let (workspace, key, _commands) = bound_session_with_two_model_accounts();
+    let segment = key.display();
+    let (mut task, _agent_cmds) = model_switch_task_for(&workspace, &key, &segment);
+    task.execute_command(Command::SetModel { key: key.clone(), model: "claude-opus-5".to_owned() });
+    assert_eq!(
+        workspace.bound_account_for(&key),
+        Some(AccountKey("B".to_owned())),
+        "precondition: the switch rebound the seat to B",
+    );
+    assert!(
+        workspace.gateway.bindings.bind("Personal", "forge", &segment, AccountKey("C".to_owned()),),
+        "an external route bind moves the live binding to C",
+    );
+
+    let _ = task.translate_event(AgentEvent::SetModelFailed {
+        session_id: segment.clone(),
+        model: "claude-opus-5".to_owned(),
+        message: "not available".to_owned(),
+    });
+
+    assert_eq!(
+        workspace.gateway.bindings.binding_for("Personal", "forge", &segment),
+        Some(AccountKey("C".to_owned())),
+        "the failed switch does not overwrite a binding that moved to C",
+    );
+}
+
 /// Stub carrying one project, `companies`, whose orchestrator session is
 /// already up: catalogued, pooled, and - because
 /// `install_fake_session_task` stamps it - carrying the
