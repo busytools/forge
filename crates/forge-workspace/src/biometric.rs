@@ -317,6 +317,7 @@ impl Workspace {
         };
         let workspace = Arc::downgrade(self);
         tokio::spawn(async move {
+            let unlock_session = Arc::clone(&session);
             let unlock = tokio::time::timeout(forge_tools::vault::UNLOCK_BOUND, async move {
                 match (released, password.filter(|password| !password.trim().is_empty())) {
                     (Some(released), _) => session
@@ -342,7 +343,11 @@ impl Workspace {
                     // **A timed-out unlock is forge's own problem**: the
                     // caller was left waiting for the full bound with nothing
                     // else naming why, so the log carries the bound and the
-                    // purpose beside the refusal the reader sees.
+                    // purpose beside the refusal the reader sees. The audit
+                    // records the failed attempt under the door it entered.
+                    if let Some(door) = door {
+                        unlock_session.record_unlock_timeout(door);
+                    }
                     tracing::warn!(
                         event_name = "vault_unlock_timed_out",
                         bound_secs = forge_tools::vault::UNLOCK_BOUND.as_secs(),

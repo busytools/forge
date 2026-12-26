@@ -322,6 +322,15 @@ impl VaultSession {
         }
     }
 
+    /// Record an unlock attempt that ran past `UNLOCK_BOUND` without an
+    /// answer: its door and the timeout reason, never a secret.
+    pub fn record_unlock_timeout(&self, door: &str) {
+        self.audit_event(
+            "unlock",
+            serde_json::json!({ "door": door, "outcome": "failed", "reason": "timeout" }),
+        );
+    }
+
     /// Derive the master key and unlock the account, storing the tokens and
     /// the user/private/organization keys. Idempotent: a session another
     /// card already unlocked is left alone.
@@ -2176,6 +2185,23 @@ mod tests {
         assert_eq!(line["outcome"], "failed");
         assert_eq!(line["reason"], "login_refused", "the class, never the message");
         assert!(!line.to_string().contains("wrong password"), "no password in the audit");
+    }
+
+    /// **A timed-out unlock is audited as a failed unlock**: its door and the
+    /// timeout reason, never a secret.
+    #[test]
+    fn a_timed_out_unlock_is_audited_with_the_timeout_reason() {
+        for door in ["password", "released"] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let session = test_session(&config(), Some(dir.path()), "store").expect("a session");
+            session.record_unlock_timeout(door);
+            let events = audit_events(&dir);
+            let line =
+                events.iter().find(|line| line["event"] == "unlock").expect("an unlock line");
+            assert_eq!(line["door"], door);
+            assert_eq!(line["outcome"], "failed");
+            assert_eq!(line["reason"], "timeout");
+        }
     }
 
     /// A released-material unlock is the same event under its own door, and
