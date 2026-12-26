@@ -78,6 +78,11 @@ pub struct VaultSession {
     /// Serializes unlocks, so two parked cards that both carry a password
     /// cannot race: the first wins and the second reads an unlocked session.
     unlock_gate: tokio::sync::Mutex<()>,
+    /// How many callers are waiting on the unlock gate. Test-only, so a
+    /// queued test waits on the observable gate state rather than a fixed
+    /// yield count.
+    #[cfg(any(test, feature = "testing"))]
+    unlock_waiters: std::sync::atomic::AtomicUsize,
     /// Serializes refreshes. A rotating refresh token is spent once, so two
     /// concurrent 401s must not both redeem it; the second reads the token
     /// the first stored.
@@ -132,6 +137,8 @@ impl VaultSession {
             email: config.email.clone(),
             state: parking_lot::RwLock::new(SessionState::default()),
             unlock_gate: tokio::sync::Mutex::new(()),
+            #[cfg(any(test, feature = "testing"))]
+            unlock_waiters: std::sync::atomic::AtomicUsize::new(0),
             refresh_gate: tokio::sync::Mutex::new(()),
             emit,
             idle_minutes: config.idle_minutes,
@@ -159,6 +166,12 @@ impl VaultSession {
     /// proof that held an older generation is stale.
     pub fn approval_generation(&self) -> u64 {
         self.lock_generation.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The number of callers currently waiting to acquire the unlock gate.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn test_unlock_waiters(&self) -> usize {
+        self.unlock_waiters.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Clear the seat's cached read approvals on any seat release: a despawn,
@@ -466,7 +479,11 @@ impl VaultSession {
         password: &str,
         two_factor: Option<&str>,
     ) -> Result<u64, VaultError> {
+        #[cfg(any(test, feature = "testing"))]
+        self.unlock_waiters.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let _gate = self.unlock_gate.lock().await;
+        #[cfg(any(test, feature = "testing"))]
+        self.unlock_waiters.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         if self.is_locked() {
             return self.unlock_locked(password, two_factor).await;
         }
@@ -515,7 +532,11 @@ impl VaultSession {
         refresh_token: &str,
         user_key: &str,
     ) -> Result<u64, VaultError> {
+        #[cfg(any(test, feature = "testing"))]
+        self.unlock_waiters.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let _gate = self.unlock_gate.lock().await;
+        #[cfg(any(test, feature = "testing"))]
+        self.unlock_waiters.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         if self.is_locked() {
             return self.unlock_released_locked(refresh_token, user_key).await;
         }
@@ -580,7 +601,11 @@ impl VaultSession {
         refresh_token: &str,
         user_key: &str,
     ) -> Result<(), VaultError> {
+        #[cfg(any(test, feature = "testing"))]
+        self.unlock_waiters.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let _gate = self.unlock_gate.lock().await;
+        #[cfg(any(test, feature = "testing"))]
+        self.unlock_waiters.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         if !self.is_locked() {
             return Ok(());
         }
@@ -1463,6 +1488,18 @@ mod tests {
             .expect("the clock is older than the test's span")
     }
 
+    /// Wait until a caller is parked on the session's unlock gate, bounded so
+    /// a missed wake fails clearly rather than hanging.
+    async fn wait_for_unlock_waiter(session: &VaultSession) {
+        for _ in 0..10_000 {
+            if session.test_unlock_waiters() >= 1 {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("the queued caller never reached the unlock gate");
+    }
+
     /// A released-material unlock announces only a moved token, so the client
     /// rewrites its blob with the lineage the redemption returned; a
     /// redemption that answers the released token again is not a rotation.
@@ -1811,8 +1848,6 @@ mod tests {
     /// server rather than reading the open state back as its own.
     #[tokio::test]
     async fn a_wrong_password_queued_behind_an_unlock_is_refused() {
-        use tokio::io::AsyncWriteExt;
-
         let pre =
             Prelogin { kdf: 0, kdf_iterations: 100_000, kdf_memory: None, kdf_parallelism: None };
         let master_key = crypto::derive_master_key("open sesame", "vault@example.com", &pre)
@@ -1826,41 +1861,21 @@ mod tests {
         })
         .to_string();
         let sync = r#"{"profile":{},"folders":[],"ciphers":[]}"#.to_owned();
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let address = listener.local_addr().expect("addr");
-        let (sync_seen, sync_seen_rx) = tokio::sync::oneshot::channel();
-        let (release, released) = tokio::sync::oneshot::channel();
-        tokio::spawn(async move {
-            let answers: Vec<(u16, String)> = vec![
-                (200, prelogin),
-                (200, token),
-                (200, sync),
+        let (address, seen, release) = serve_held(
+            vec![
+                response("200 OK", &prelogin),
+                response("200 OK", &token),
+                response("200 OK", &sync),
                 // The queued caller's own verification, once the first unlock is done.
-                (200, serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string()),
-                (400, r#"{"error":"invalid"}"#.to_owned()),
-            ];
-            let mut sync_seen = Some(sync_seen);
-            let mut released = Some(released);
-            for (index, (status, body)) in answers.into_iter().enumerate() {
-                let (mut socket, _) = listener.accept().await.expect("accept");
-                let _ = read_request(&mut socket).await;
-                if index == 2 {
-                    if let Some(signal) = sync_seen.take() {
-                        let _ = signal.send(());
-                    }
-                    if let Some(held) = released.take() {
-                        let _ = held.await;
-                    }
-                }
-                let reason = if status == 200 { "OK" } else { "Bad Request" };
-                let reply = format!(
-                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = socket.write_all(reply.as_bytes()).await;
-            }
-        });
+                response(
+                    "200 OK",
+                    &serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string(),
+                ),
+                response("400 Bad Request", r#"{"error":"invalid"}"#),
+            ],
+            2,
+        )
+        .await;
 
         let session = std::sync::Arc::new(
             test_session(
@@ -1880,22 +1895,89 @@ mod tests {
         let first = tokio::spawn(async move {
             first_session.unlock_with_password("open sesame".to_owned(), None).await
         });
-        sync_seen_rx.await.expect("the first unlock reached its sync");
+        seen.await.expect("the first unlock reached its sync");
 
         let second_session = std::sync::Arc::clone(&session);
         let second = tokio::spawn(async move {
             second_session.unlock_with_password("wrong password".to_owned(), None).await
         });
-        // Let the queued call reach the gate before the first unlock finishes.
-        for _ in 0..20 {
-            tokio::task::yield_now().await;
-        }
-        let _ = release.send(());
+        wait_for_unlock_waiter(session.as_ref()).await;
+        release.send(()).expect("release the held sync answer");
         first.await.expect("the first unlock finishes").expect("the right password unlocks");
         let refused = second.await.expect("the second unlock finishes");
         assert!(
             matches!(refused, Err(VaultError::LoginRefused)),
             "the queued wrong password is refused by the identity server: {refused:?}",
+        );
+        assert!(!session.is_locked(), "the first unlock left the session open");
+    }
+
+    /// **Stale released material queued behind a legitimate unlock is
+    /// refused.** The queued caller's released material is checked against
+    /// the session the first unlock installed, so material from before is
+    /// refused rather than inheriting the first caller's unlock.
+    #[tokio::test]
+    async fn stale_released_material_queued_behind_an_unlock_is_refused() {
+        let pre =
+            Prelogin { kdf: 0, kdf_iterations: 100_000, kdf_memory: None, kdf_parallelism: None };
+        let master_key = crypto::derive_master_key("open sesame", "vault@example.com", &pre)
+            .expect("the master key");
+        let (_user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
+        let stale_key = crypto::make_symmetric_key();
+        let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();
+        let token = serde_json::json!({
+            "access_token": "access",
+            "refresh_token": "fresh-refresh",
+            "Key": wrapped_user_key.to_string(),
+        })
+        .to_string();
+        let sync = r#"{"profile":{},"folders":[],"ciphers":[]}"#.to_owned();
+        let (address, seen, release) = serve_held(
+            vec![
+                response("200 OK", &prelogin),
+                response("200 OK", &token),
+                response("200 OK", &sync),
+            ],
+            2,
+        )
+        .await;
+
+        let session = std::sync::Arc::new(
+            test_session(
+                &VaultConfig {
+                    url: format!("http://{address}"),
+                    email: "vault@example.com".to_owned(),
+                    idle_minutes: None,
+                },
+                None,
+                "test",
+            )
+            .expect("a session"),
+        );
+        assert!(session.is_locked(), "precondition: the session starts locked");
+
+        let first_session = std::sync::Arc::clone(&session);
+        let first = tokio::spawn(async move {
+            first_session.unlock_with_password("open sesame".to_owned(), None).await
+        });
+        seen.await.expect("the first unlock reached its sync");
+
+        let second_session = std::sync::Arc::clone(&session);
+        let second = tokio::spawn(async move {
+            second_session
+                .unlock_with_released(VaultReleased {
+                    refresh_token: "stale-refresh".to_owned(),
+                    user_key: stale_key.to_base64().to_string(),
+                })
+                .await
+        });
+        wait_for_unlock_waiter(session.as_ref()).await;
+        release.send(()).expect("release the held sync answer");
+        first.await.expect("the first unlock finishes").expect("the right password unlocks");
+        let refused = second.await.expect("the queued released unlock finishes");
+        assert!(
+            matches!(refused, Err(VaultError::ReleaseRefused)),
+            "the stale released proof is refused: {refused:?}",
         );
         assert!(!session.is_locked(), "the first unlock left the session open");
     }
@@ -2415,6 +2497,39 @@ mod tests {
             }
         });
         (address, handle)
+    }
+
+    /// Serve `responses` in order, one request per response, holding the
+    /// response at `hold_index` until `release` is sent and signalling `seen`
+    /// when that request arrives.
+    async fn serve_held(
+        responses: Vec<String>,
+        hold_index: usize,
+    ) -> (std::net::SocketAddr, tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>)
+    {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let mut seen = Some(seen_tx);
+            let mut release = Some(release_rx);
+            for (index, response) in responses.into_iter().enumerate() {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let _ = read_request(&mut socket).await;
+                if index == hold_index {
+                    if let Some(signal) = seen.take() {
+                        let _ = signal.send(());
+                    }
+                    if let Some(held) = release.take() {
+                        let _ = held.await;
+                    }
+                }
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        (address, seen_rx, release_tx)
     }
 
     fn response(status: &str, body: &str) -> String {
