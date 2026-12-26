@@ -871,14 +871,15 @@ pub struct Workspace {
     /// Shared (`Arc`) with the family's ask registry, which stamps every
     /// parked card from the live session on each read.
     pub(crate) vault: Arc<parking_lot::RwLock<Option<Arc<forge_tools::vault::VaultSession>>>>,
-    /// Connections that proved a person-present unlock of the shared vault.
-    /// A grant lets its connection read the enrolment material and enrol
-    /// one device; a lock, a config reload that rebuilds the session, a
-    /// revoke of a linked enrolment and the connection's end clear it.
-    pub(crate) vault_enrol_grants: parking_lot::Mutex<HashSet<u64>>,
-    /// The enrolment ids each connection claimed, released or enrolled, so
-    /// a revoke of one clears that connection's grant.
-    pub(crate) vault_enrol_links: parking_lot::Mutex<HashMap<u64, HashSet<uuid::Uuid>>>,
+    /// Connections that proved a person-present unlock of the shared vault,
+    /// with the session lock generation and workspace epoch each grant rests
+    /// on. A grant lets its connection read the enrolment material and enrol
+    /// one device; it stops being honoured when the session generation moves
+    /// (an internal idle or failure lock included) or when a clear bumps the
+    /// workspace epoch (a lock, a rebuilt session, a linked revoke), not only
+    /// when a lock reaches the workspace. A connection's end drops its grant
+    /// and links.
+    pub(crate) vault_enrol: parking_lot::Mutex<crate::vault_host::VaultEnrolState>,
     /// Vault calls held for the reader's approval. The family owns the
     /// registry; the workspace holds it because the dispatch arms and the
     /// teardown sweep route through it, and registers it as one of the ask
@@ -3039,8 +3040,7 @@ impl Workspace {
             next_terminal_id: std::sync::atomic::AtomicU16::new(1),
             settings_writes,
             vault,
-            vault_enrol_grants: Mutex::new(HashSet::new()),
-            vault_enrol_links: Mutex::new(HashMap::new()),
+            vault_enrol: Mutex::new(crate::vault_host::VaultEnrolState::default()),
             vault_asks,
             vault_ports,
             ask_sources,

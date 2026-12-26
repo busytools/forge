@@ -255,17 +255,21 @@ impl Workspace {
     ///
     /// `false` when no vault is configured.
     pub(crate) fn lock_vault(&self) -> bool {
-        // A lock ends every connection's proof of a person-present unlock.
-        self.clear_all_vault_grants();
         let session = self.vault.read().clone();
-        let Some(session) = session else {
+        if let Some(session) = &session {
+            session.lock();
+        }
+        // **The lock lands before the clear**: a grant insert racing the
+        // clear sees the bumped session generation and refuses, and the
+        // clear then bumps the workspace epoch so nothing outlives the lock.
+        self.clear_all_vault_grants();
+        let Some(_session) = session else {
             tracing::debug!(
                 event_name = "vault_lock_without_session",
                 "a lock arrived with no [vault] configured",
             );
             return false;
         };
-        session.lock();
         self.rebase_vault_asks();
         tracing::info!(event_name = "vault_locked", "the vault locked");
         true
@@ -327,8 +331,12 @@ impl Workspace {
                 }
             })
             .await;
+            let mut proved = None;
             let answer = match unlock {
-                Ok(Ok(())) => forge_primitives::vault::VaultUnlockOutcome::Unlocked,
+                Ok(Ok(generation)) => {
+                    proved = Some(generation);
+                    forge_primitives::vault::VaultUnlockOutcome::Unlocked
+                }
                 Ok(Err(reason)) => forge_primitives::vault::VaultUnlockOutcome::Refused { reason },
                 Err(_) => {
                     // **A timed-out unlock is forge's own problem**: the
@@ -349,12 +357,13 @@ impl Workspace {
             if matches!(answer, forge_primitives::vault::VaultUnlockOutcome::Unlocked) {
                 asks.rebase();
                 // The reply lets the connection use the grant at once, so it
-                // lands before the answer is sent.
-                if door.is_some()
-                    && let Some(connection) = initiator
+                // lands before the answer is sent. The grant is stamped with
+                // the generation the proof held at, so a lock that landed
+                // after it is answered is not granted on.
+                if let (Some(generation), Some(connection), Some(_door)) = (proved, initiator, door)
                     && let Some(workspace) = workspace.upgrade()
                 {
-                    workspace.grant_vault_enrolment(connection);
+                    workspace.grant_vault_enrolment(connection, generation);
                 }
             }
             if let Some(respond) = respond {
@@ -1484,6 +1493,71 @@ mod tests {
         let (empty, _other) = workspace();
         empty.test_grant_vault_enrolment(5);
         assert!(!empty.vault_enrolment_granted(Some(5)), "no vault session means no grant");
+    }
+
+    /// **A grant is bound to the unlock generation it was issued under.** A
+    /// session-internal lock (the idle bound, a failure) does not notify the
+    /// workspace; when another connection unlocks the session again, the
+    /// connection that held the old grant must not regain authority.
+    #[tokio::test]
+    async fn a_grant_does_not_survive_a_session_lock_and_re_unlock() {
+        use forge_tools::vault::VaultConfig;
+        use forge_tools::vault::crypto::{Unlocked, derive_master_key, make_symmetric_key};
+        use forge_tools::vault::models::Prelogin;
+        use forge_tools::vault::session::{
+            test_install_unlocked, test_session, test_set_last_used,
+        };
+
+        let pre =
+            Prelogin { kdf: 0, kdf_iterations: 100_000, kdf_memory: None, kdf_parallelism: None };
+        let master_key =
+            derive_master_key("open sesame", "vault@example.com", &pre).expect("the master key");
+        let (_user_key, wrapped) = master_key.make_user_key().expect("the user key");
+        let token = serde_json::json!({
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "Key": wrapped.to_string(),
+        })
+        .to_string();
+        let address = serve_unlock(token).await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _updates) =
+            Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "vault@example.com".to_owned(),
+            idle_minutes: Some(30),
+        };
+        let session = Arc::new(test_session(&config, None, "test").expect("a session"));
+        test_install_unlocked(
+            &session,
+            Unlocked {
+                user_key: make_symmetric_key(),
+                private_key: None,
+                org_keys: std::collections::HashMap::new(),
+                failed_orgs: Vec::new(),
+                user_key_fingerprint: String::new(),
+            },
+        );
+        *workspace.vault.write() = Some(Arc::clone(&session));
+        workspace.test_grant_vault_enrolment(7);
+        assert!(workspace.vault_enrolment_granted(Some(7)));
+
+        // The idle bound locks the session under the workspace's feet: no
+        // workspace clear runs, only the session's own lock.
+        let stale = std::time::SystemTime::now()
+            .checked_sub(std::time::Duration::from_secs(31 * 60))
+            .expect("the clock is older than the test's span");
+        test_set_last_used(&session, stale);
+        assert!(session.is_locked(), "the idle bound locked the session");
+
+        // Another connection unlocks the session again.
+        session.unlock_with_password("open sesame".to_owned(), None).await.expect("the re-unlock");
+        assert!(!session.is_locked(), "the re-unlock opened the session");
+        assert!(
+            !workspace.vault_enrolment_granted(Some(7)),
+            "the grant from before the internal lock is stale after the re-unlock",
+        );
     }
 
     /// **Forgetting a connection drops its grant and its links**: another

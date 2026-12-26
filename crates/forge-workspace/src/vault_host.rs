@@ -11,7 +11,7 @@
 //! are handles the workspace owns, and the family reads them through the
 //! seams.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -46,6 +46,33 @@ impl std::fmt::Debug for VaultClaim {
             .finish()
     }
 }
+
+/// The workspace's vault-enrolment authority, under one lock: the epoch a
+/// clear bumps, each connection's grant with the epochs it rests on, and the
+/// enrolments each connection is linked to.
+#[derive(Default)]
+pub(crate) struct VaultEnrolState {
+    /// Bumped whenever every grant is cleared, so a grant inserted across a
+    /// clear cannot be honoured later.
+    pub(crate) workspace_epoch: u64,
+    /// The grant each connection holds: the session lock generation its
+    /// unlock proved and the workspace epoch it was issued under.
+    pub(crate) grants: HashMap<u64, VaultEnrolGrant>,
+    /// The enrolment ids each connection claimed, released or enrolled, so a
+    /// revoke of one clears that connection's grant.
+    pub(crate) links: HashMap<u64, HashSet<uuid::Uuid>>,
+}
+
+/// One connection's vault enrolment grant: both epochs must still match at
+/// use, or the grant is stale and pruned.
+pub(crate) struct VaultEnrolGrant {
+    pub(crate) session_epoch: u64,
+    pub(crate) workspace_epoch: u64,
+}
+
+/// The most enrolments one connection may link to; a defensive cap because
+/// the ids are client-supplied.
+const MAX_VAULT_ENROL_LINKS: usize = 64;
 
 /// The family's updates mapped onto the workspace's wire, plus the ask
 /// numbering its registry reports through.
@@ -452,19 +479,35 @@ impl Workspace {
     }
 
     /// Grant `connection` the right to read the vault enrolment material
-    /// and enrol one device, after a verified unlock on that connection.
-    pub(crate) fn grant_vault_enrolment(&self, connection: u64) {
-        self.vault_enrol_grants.lock().insert(connection);
+    /// and enrol one device, after a verified unlock on that connection that
+    /// proved the session at `session_epoch`. Inserted only while the open
+    /// session is unlocked and still at that generation; a missing session, a
+    /// locked one or a moved generation grants nothing. The grant records the
+    /// workspace epoch it was issued under and is honoured only while that
+    /// epoch still matches.
+    pub(crate) fn grant_vault_enrolment(&self, connection: u64, session_epoch: u64) {
+        let Some(session) = self.vault.read().clone() else { return };
+        if session.is_locked() || session.approval_generation() != session_epoch {
+            return;
+        }
+        let mut state = self.vault_enrol.lock();
+        let workspace_epoch = state.workspace_epoch;
+        state.grants.insert(connection, VaultEnrolGrant { session_epoch, workspace_epoch });
     }
 
     /// Whether `initiator` holds a vault enrolment grant for the live
     /// session. A missing or locked session clears every grant and answers
-    /// false: a grant never outlives the unlock that earned it.
+    /// false. A grant is honoured only while its session generation equals
+    /// the session's current approval generation and its workspace epoch
+    /// equals the state's; any mismatch is pruned, so a grant never revives
+    /// after a lock the workspace did not see or a clear that bumped the
+    /// epoch.
     pub(crate) fn vault_enrolment_granted(&self, initiator: Option<u64>) -> bool {
         let Some(connection) = initiator else {
             return false;
         };
-        let locked = match self.vault.read().clone() {
+        let session = self.vault.read().clone();
+        let locked = match &session {
             Some(session) => session.is_locked(),
             None => true,
         };
@@ -472,30 +515,41 @@ impl Workspace {
             self.clear_all_vault_grants();
             return false;
         }
-        self.vault_enrol_grants.lock().contains(&connection)
+        let generation = session.as_ref().map(|session| session.approval_generation()).unwrap_or(0);
+        let mut state = self.vault_enrol.lock();
+        let workspace_epoch = state.workspace_epoch;
+        state.grants.retain(|_, grant| {
+            grant.session_epoch == generation && grant.workspace_epoch == workspace_epoch
+        });
+        state.grants.contains_key(&connection)
     }
 
     /// Spend `initiator`'s vault enrolment grant: one unlock enrols one
     /// device.
     pub(crate) fn consume_vault_enrolment_grant(&self, initiator: Option<u64>) {
         if let Some(connection) = initiator {
-            self.vault_enrol_grants.lock().remove(&connection);
+            self.vault_enrol.lock().grants.remove(&connection);
         }
     }
 
     /// Record that `initiator` claimed, released or enrolled `id`, so a
     /// revoke of that enrolment clears the connection's grant.
     pub(crate) fn link_vault_enrolment(&self, initiator: Option<u64>, id: uuid::Uuid) {
-        if let Some(connection) = initiator {
-            self.vault_enrol_links.lock().entry(connection).or_default().insert(id);
+        let Some(connection) = initiator else {
+            return;
+        };
+        let mut state = self.vault_enrol.lock();
+        let links = state.links.entry(connection).or_default();
+        if links.contains(&id) || links.len() < MAX_VAULT_ENROL_LINKS {
+            links.insert(id);
         }
     }
 
     /// Drop the grant of every connection whose links contain `id`: a
     /// revoked device's open connection cannot re-enrol or revoke again.
     pub(crate) fn clear_vault_grants_for_enrolment(&self, id: uuid::Uuid) {
-        let mut links = self.vault_enrol_links.lock();
-        let mut grants = self.vault_enrol_grants.lock();
+        let mut state = self.vault_enrol.lock();
+        let VaultEnrolState { grants, links, .. } = &mut *state;
         links.retain(|connection, linked| {
             if linked.remove(&id) {
                 grants.remove(connection);
@@ -504,16 +558,21 @@ impl Workspace {
         });
     }
 
-    /// Drop every vault enrolment grant: a lock, a rebuilt `[vault]` session
-    /// or a revoked enrolment must not leave authority behind.
+    /// Drop every vault enrolment grant and bump the workspace epoch, so a
+    /// grant inserted across the clear is not honoured later. Called by a
+    /// lock (after the session locks), a rebuilt `[vault]` session and an
+    /// observed locked session.
     pub(crate) fn clear_all_vault_grants(&self) {
-        self.vault_enrol_grants.lock().clear();
+        let mut state = self.vault_enrol.lock();
+        state.workspace_epoch = state.workspace_epoch.wrapping_add(1);
+        state.grants.clear();
     }
 
     /// Drop a closed connection's grant and its enrolment links.
     pub fn forget_vault_connection(&self, connection: u64) {
-        self.vault_enrol_grants.lock().remove(&connection);
-        self.vault_enrol_links.lock().remove(&connection);
+        let mut state = self.vault_enrol.lock();
+        state.grants.remove(&connection);
+        state.links.remove(&connection);
     }
 
     /// Record that `connection` named `enrolment` in a claim. A claim is a
@@ -526,10 +585,23 @@ impl Workspace {
     }
 
     /// Install a vault enrolment grant for `connection` in tests, where the
-    /// unlock round-trip is not what the test exercises.
+    /// unlock round-trip is not what the test exercises. The grant carries
+    /// the live session's current generation and the workspace epoch; with no
+    /// session installed nothing is inserted.
     #[cfg(any(test, feature = "testing"))]
     pub fn test_grant_vault_enrolment(&self, connection: u64) {
-        self.grant_vault_enrolment(connection);
+        let session_epoch = self.vault.read().as_ref().map(|session| session.approval_generation());
+        let Some(session_epoch) = session_epoch else { return };
+        let mut state = self.vault_enrol.lock();
+        let workspace_epoch = state.workspace_epoch;
+        state.grants.insert(connection, VaultEnrolGrant { session_epoch, workspace_epoch });
+    }
+
+    /// Whether `connection` holds a raw grant entry, without consulting the
+    /// session - for tests that pin a clear or a closing connection.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn test_vault_enrolment_granted(&self, connection: u64) -> bool {
+        self.vault_enrol.lock().grants.contains_key(&connection)
     }
 
     /// **An enrolment claim**: `Some` whenever this device's vault purpose

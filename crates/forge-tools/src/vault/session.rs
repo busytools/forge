@@ -154,8 +154,10 @@ impl VaultSession {
         &self.approval_cache
     }
 
-    /// The generation a cache entry must carry to be used or recorded.
-    pub(crate) fn approval_generation(&self) -> u64 {
+    /// The generation a cache entry or an unlock grant must carry to be used
+    /// or recorded. Every lock bumps it before clearing the session, so a
+    /// proof that held an older generation is stale.
+    pub fn approval_generation(&self) -> u64 {
         self.lock_generation.load(std::sync::atomic::Ordering::SeqCst)
     }
 
@@ -304,9 +306,9 @@ impl VaultSession {
 
     /// One unlock, recorded by its door and its outcome. A failure's class
     /// is recorded, never its message, which can carry a server body.
-    fn audit_unlock(&self, door: &str, result: &Result<(), VaultError>) {
+    fn audit_unlock<T>(&self, door: &str, result: &Result<T, VaultError>) {
         match result {
-            Ok(()) => {
+            Ok(_) => {
                 self.audit_event("unlock", serde_json::json!({ "door": door, "outcome": "ok" }));
             }
             Err(error) => self.audit_event(
@@ -328,12 +330,14 @@ impl VaultSession {
         password: &str,
         two_factor: Option<&str>,
     ) -> Result<(), VaultError> {
-        let result = self.unlock_inner(password, two_factor).await;
+        let result = self.unlock_held(password, two_factor).await;
         self.audit_unlock("password", &result);
         result
     }
 
-    async fn unlock_inner(
+    /// The held-card door with the gate held: an open session is left alone,
+    /// so this path proves nothing and grants nothing.
+    async fn unlock_held(
         &self,
         password: &str,
         two_factor: Option<&str>,
@@ -342,6 +346,17 @@ impl VaultSession {
         if !self.is_locked() {
             return Ok(());
         }
+        self.unlock_locked(password, two_factor).await.map(|_| ())
+    }
+
+    /// One locked-session unlock with the gate held: capture the generation,
+    /// do the network work, and install the keys only if no lock overtook it.
+    /// The returned generation is the one the proof held at.
+    async fn unlock_locked(
+        &self,
+        password: &str,
+        two_factor: Option<&str>,
+    ) -> Result<u64, VaultError> {
         let generation = self.lock_generation.load(std::sync::atomic::Ordering::SeqCst);
 
         let (master_key, mut token) = self.password_login(password, two_factor).await?;
@@ -371,7 +386,7 @@ impl VaultSession {
         drop(state);
         self.touch();
         let _ = self.emit.emit(VaultUpdate::LockChanged { locked: false });
-        Ok(())
+        Ok(generation)
     }
 
     /// The identity server's password login, shared by a locked unlock and
@@ -417,24 +432,43 @@ impl VaultSession {
     /// here**, because this crate owns the secret discipline the held-call
     /// path already keeps.
     ///
-    /// A locked session opens exactly as the held-call door does. An
-    /// already-unlocked session verifies the password at the identity
-    /// server without disturbing its state: a wrong password answers
-    /// `LoginRefused`, so a caller cannot claim an unlock it never proved.
+    /// The gate is taken before the branch: a locked session opens exactly as
+    /// the held-call door does, and an already-unlocked session verifies this
+    /// caller's password at the identity server under the same gate. A wrong
+    /// password answers `LoginRefused`, so a caller cannot claim an unlock it
+    /// never proved. `Ok` carries the lock generation the proof held at; a
+    /// lock that moved the generation during the network work answers
+    /// `Locked`.
     pub async fn unlock_with_password(
         &self,
         password: String,
         two_factor: Option<String>,
-    ) -> Result<(), VaultError> {
+    ) -> Result<u64, VaultError> {
         let password = Zeroizing::new(password);
         let two_factor = two_factor.map(Zeroizing::new);
         let two_factor = two_factor.as_deref().map(String::as_str).filter(|code| !code.is_empty());
-        if self.is_locked() {
-            return self.unlock(password.as_str(), two_factor).await;
-        }
-        let result = self.verify_password(password.as_str(), two_factor).await;
+        let result = self.unlock_password_gated(password.as_str(), two_factor).await;
         self.audit_unlock("password", &result);
         result
+    }
+
+    async fn unlock_password_gated(
+        &self,
+        password: &str,
+        two_factor: Option<&str>,
+    ) -> Result<u64, VaultError> {
+        let _gate = self.unlock_gate.lock().await;
+        if self.is_locked() {
+            return self.unlock_locked(password, two_factor).await;
+        }
+        let generation = self.lock_generation.load(std::sync::atomic::Ordering::SeqCst);
+        let verified = self.verify_password(password, two_factor).await;
+        if self.lock_generation.load(std::sync::atomic::Ordering::SeqCst) != generation
+            || self.is_locked()
+        {
+            return Err(VaultError::Locked);
+        }
+        verified.map(|()| generation)
     }
 
     /// Verify a master password without touching the session: the same
@@ -454,18 +488,36 @@ impl VaultSession {
     /// The direct unlock's gesture door: material a client released through
     /// its platform authenticator.
     ///
-    /// A locked session redeems the material exactly as the held-call door
-    /// does. An already-unlocked session never trusts supplied material: it
+    /// The gate is taken before the branch: a locked session redeems the
+    /// material exactly as the held-call door does, and an already-unlocked
+    /// session verifies this caller's own material under the same gate. It
     /// must match the session's own held refresh token and user key, or the
-    /// door refuses with [`VaultError::ReleaseRefused`], so a caller cannot
-    /// claim an unlock with material the session does not hold.
-    pub async fn unlock_with_released(&self, released: VaultReleased) -> Result<(), VaultError> {
-        if self.is_locked() {
-            return self.unlock_released(&released.refresh_token, &released.user_key).await;
-        }
-        let result = self.verify_released_unlocked(&released.refresh_token, &released.user_key);
+    /// door refuses with [`VaultError::ReleaseRefused`]. `Ok` carries the
+    /// lock generation the proof held at; a lock that moved it answers
+    /// `Locked`.
+    pub async fn unlock_with_released(&self, released: VaultReleased) -> Result<u64, VaultError> {
+        let result = self.unlock_released_gated(&released.refresh_token, &released.user_key).await;
         self.audit_unlock("released", &result);
         result
+    }
+
+    async fn unlock_released_gated(
+        &self,
+        refresh_token: &str,
+        user_key: &str,
+    ) -> Result<u64, VaultError> {
+        let _gate = self.unlock_gate.lock().await;
+        if self.is_locked() {
+            return self.unlock_released_locked(refresh_token, user_key).await;
+        }
+        let generation = self.lock_generation.load(std::sync::atomic::Ordering::SeqCst);
+        let verified = self.verify_released_unlocked(refresh_token, user_key);
+        if self.lock_generation.load(std::sync::atomic::Ordering::SeqCst) != generation
+            || self.is_locked()
+        {
+            return Err(VaultError::Locked);
+        }
+        verified.map(|()| generation)
     }
 
     /// Whether released material matches the session's own held state: the
@@ -507,12 +559,14 @@ impl VaultSession {
         refresh_token: &str,
         user_key: &str,
     ) -> Result<(), VaultError> {
-        let result = self.unlock_released_inner(refresh_token, user_key).await;
+        let result = self.unlock_released_held(refresh_token, user_key).await;
         self.audit_unlock("released", &result);
         result
     }
 
-    async fn unlock_released_inner(
+    /// The held-card gesture door with the gate held: an open session is left
+    /// alone, so this path proves nothing and grants nothing.
+    async fn unlock_released_held(
         &self,
         refresh_token: &str,
         user_key: &str,
@@ -521,6 +575,14 @@ impl VaultSession {
         if !self.is_locked() {
             return Ok(());
         }
+        self.unlock_released_locked(refresh_token, user_key).await.map(|_| ())
+    }
+
+    async fn unlock_released_locked(
+        &self,
+        refresh_token: &str,
+        user_key: &str,
+    ) -> Result<u64, VaultError> {
         let generation = self.lock_generation.load(std::sync::atomic::Ordering::SeqCst);
 
         // The token is spent once and the endpoint rotates it; the response's
@@ -573,7 +635,7 @@ impl VaultSession {
         if let Some(refresh_token) = rotated {
             self.announce_rotation(refresh_token.as_str());
         }
-        Ok(())
+        Ok(generation)
     }
 
     /// The current access token, or `Locked` when there is none. The clone is
@@ -1730,6 +1792,163 @@ mod tests {
         let refused = unlocking.await.expect("the unlock finishes");
 
         assert!(matches!(refused, Err(VaultError::Locked)), "the lock wins: {refused:?}");
+        assert!(session.is_locked(), "the session stays locked");
+    }
+
+    /// **A wrong password queued behind a legitimate unlock is refused.** The
+    /// direct door chooses its branch under the unlock gate: the second caller
+    /// arrives while the first unlock is still out, waits on the gate, and once
+    /// the session is open must still prove its own password at the identity
+    /// server rather than reading the open state back as its own.
+    #[tokio::test]
+    async fn a_wrong_password_queued_behind_an_unlock_is_refused() {
+        use tokio::io::AsyncWriteExt;
+
+        let pre =
+            Prelogin { kdf: 0, kdf_iterations: 100_000, kdf_memory: None, kdf_parallelism: None };
+        let master_key = crypto::derive_master_key("open sesame", "vault@example.com", &pre)
+            .expect("the master key");
+        let (_user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
+        let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();
+        let token = serde_json::json!({
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "Key": wrapped_user_key.to_string(),
+        })
+        .to_string();
+        let sync = r#"{"profile":{},"folders":[],"ciphers":[]}"#.to_owned();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let (sync_seen, sync_seen_rx) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let answers: Vec<(u16, String)> = vec![
+                (200, prelogin),
+                (200, token),
+                (200, sync),
+                // The queued caller's own verification, once the first unlock is done.
+                (200, serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string()),
+                (400, r#"{"error":"invalid"}"#.to_owned()),
+            ];
+            let mut sync_seen = Some(sync_seen);
+            let mut released = Some(released);
+            for (index, (status, body)) in answers.into_iter().enumerate() {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let _ = read_request(&mut socket).await;
+                if index == 2 {
+                    if let Some(signal) = sync_seen.take() {
+                        let _ = signal.send(());
+                    }
+                    if let Some(held) = released.take() {
+                        let _ = held.await;
+                    }
+                }
+                let reason = if status == 200 { "OK" } else { "Bad Request" };
+                let reply = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+
+        let session = std::sync::Arc::new(
+            test_session(
+                &VaultConfig {
+                    url: format!("http://{address}"),
+                    email: "vault@example.com".to_owned(),
+                    idle_minutes: None,
+                },
+                None,
+                "test",
+            )
+            .expect("a session"),
+        );
+        assert!(session.is_locked(), "precondition: the session starts locked");
+
+        let first_session = std::sync::Arc::clone(&session);
+        let first = tokio::spawn(async move {
+            first_session.unlock_with_password("open sesame".to_owned(), None).await
+        });
+        sync_seen_rx.await.expect("the first unlock reached its sync");
+
+        let second_session = std::sync::Arc::clone(&session);
+        let second = tokio::spawn(async move {
+            second_session.unlock_with_password("wrong password".to_owned(), None).await
+        });
+        // Let the queued call reach the gate before the first unlock finishes.
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        let _ = release.send(());
+        first.await.expect("the first unlock finishes").expect("the right password unlocks");
+        let refused = second.await.expect("the second unlock finishes");
+        assert!(
+            matches!(refused, Err(VaultError::LoginRefused)),
+            "the queued wrong password is refused by the identity server: {refused:?}",
+        );
+        assert!(!session.is_locked(), "the first unlock left the session open");
+    }
+
+    /// **A lock landing during a password verification wins.** The verification
+    /// captures the session's generation before its network work and answers
+    /// `Locked` when the generation moved, so a lock the person pressed (or the
+    /// idle bound fired) is never answered as a proven unlock.
+    #[tokio::test]
+    async fn a_lock_during_a_password_verification_wins() {
+        use tokio::io::AsyncWriteExt;
+
+        let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();
+        let token = r#"{"access_token":"other","refresh_token":"other"}"#.to_owned();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let (login_seen, login_seen_rx) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let mut login_seen = Some(login_seen);
+            let mut released = Some(released);
+            for index in 0..2 {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let _ = read_request(&mut socket).await;
+                let body = if index == 0 {
+                    prelogin.clone()
+                } else {
+                    if let Some(signal) = login_seen.take() {
+                        let _ = signal.send(());
+                    }
+                    if let Some(held) = released.take() {
+                        let _ = held.await;
+                    }
+                    token.clone()
+                };
+                let reply = response("200 OK", &body);
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+        let session = std::sync::Arc::new(
+            test_session(
+                &VaultConfig {
+                    url: format!("http://{address}"),
+                    email: "vault@example.com".to_owned(),
+                    idle_minutes: None,
+                },
+                None,
+                "test",
+            )
+            .expect("a session"),
+        );
+        test_install_unlocked(&session, unlocked_keys());
+        let held = std::sync::Arc::clone(&session);
+        let verifying =
+            tokio::spawn(
+                async move { held.unlock_with_password("open sesame".to_owned(), None).await },
+            );
+        login_seen_rx.await.expect("the verification reached its login");
+        session.lock();
+        let _ = release.send(());
+        let answer = verifying.await.expect("the verification finishes");
+        assert!(matches!(answer, Err(VaultError::Locked)), "the lock wins: {answer:?}");
         assert!(session.is_locked(), "the session stays locked");
     }
 
