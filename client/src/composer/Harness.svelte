@@ -76,4 +76,7 @@
   };
 </script>
 
-<Composer {...held} />
+<!-- The page hands the composer the same connection object it hands the chat
+     column (Shell keeps it raw); a spread would instead pass a $state proxy of
+     it, a different identity the peer lookup does not match. -->
+<Composer {...held} connection={wire.connection} />

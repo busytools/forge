@@ -132,6 +132,8 @@ import FilePrompt from '../components/FilePrompt.svelte';
 import Harness from './Harness.svelte';
 import { encodeFrame } from './capture.svelte';
 import Chat from '../chat/Chat.svelte';
+import { conversationsFor } from '../chat/conversations';
+import type { Chat as ChatStore } from '../chat/conversation';
 import Queue from '../chat/Queue.svelte';
 import type { Connection } from '../socket';
 import { Stores } from '../stores';
@@ -18741,5 +18743,50 @@ describe('dictation in the vault send-back', () => {
     expect(drawn(), 'the vault busy line outlived its prompt').not.toContain(
       'the microphone is in use',
     );
+  });
+});
+
+/**
+ * **A prompt answered from a takeover is the reader asking for the latest.**
+ * The composer's own answer paths - the browser hand-off on the takeover bar
+ * and the terminal hand-off on its deck - dispatch a respond_* command while
+ * the chat column is drawn (under the surface). The seat's chat is armed the
+ * same way the dock arms it, so the answer and the turn's new frames land at
+ * the foot.
+ */
+describe('a prompt answered from a takeover arms the follow', () => {
+  /** A stand-in chat behind the shared connection, watching its follow arm. */
+  function watching(shared: Wire): ReturnType<typeof vi.fn> {
+    const following = vi.fn();
+    conversationsFor(shared.connection as unknown as Connection).live.set(boxKey(SLOT), {
+      connection: shared.connection as unknown as Connection,
+      chat: { following } as unknown as ChatStore,
+      stop: () => {},
+    });
+    return following;
+  }
+
+  it('arms the seat chat follow when the takeover bar answers a browser hand-off', async () => {
+    const shared = wire();
+    const following = watching(shared);
+    open({ record: record({ pending_asks: [browserHandOffAsk()] }) }, shared);
+
+    action('Open browser').click();
+    await raised();
+    barAction('Done').click();
+
+    await vi.waitFor(() => expect(following).toHaveBeenCalledWith(true, true));
+  });
+
+  it('arms the seat chat follow when the terminal deck answers a hand-off', async () => {
+    const shared = wire();
+    const following = watching(shared);
+    open({ record: record({ pending_asks: [terminalHandOffAsk()] }) }, shared);
+    const current = handOff.current;
+    if (current === null) throw new Error('the composer parked no terminal hand-off');
+    terminalSurface.phase = 'live';
+    current.respond('done');
+
+    await vi.waitFor(() => expect(following).toHaveBeenCalledWith(true, true));
   });
 });

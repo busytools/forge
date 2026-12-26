@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
   import Prose from '../chat/Prose.svelte';
+  import { followAnswer } from '../chat/conversations';
   import { NO_WORD_AFTER_MS } from '../chat/queue';
   import { availability, reasonOf, type Availability } from '../biometric';
   import {
@@ -777,10 +778,16 @@
   function answer(command: Command, onfail: () => void): boolean {
     try {
       const crossing = connection.dispatch(command, slot);
-      void crossing.catch((error: unknown) => {
-        report('the answer was not sent', error);
-        onfail();
-      });
+      void crossing.then(
+        () => {
+          // The answer crossed: the reader asked for the latest.
+          followAnswer(connection, slot);
+        },
+        (error: unknown) => {
+          report('the answer was not sent', error);
+          onfail();
+        },
+      );
       return true;
     } catch (error) {
       report('the answer was not sent', error);
@@ -1379,7 +1386,11 @@
     let bound: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race<'sent' | 'timeout'>([
-        connection.dispatch(command, slot).then(() => 'sent' as const),
+        connection.dispatch(command, slot).then(() => {
+          // The answer crossed: the reader asked for the latest.
+          followAnswer(connection, slot);
+          return 'sent' as const;
+        }),
         new Promise<'timeout'>((resolve) => {
           bound = setTimeout(() => {
             resolve('timeout');

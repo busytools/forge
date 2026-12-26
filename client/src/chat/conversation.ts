@@ -375,14 +375,15 @@ export interface Conversation {
    */
   sessionId: string | null;
   /**
-   * Whether the reader's OWN send is what armed the follow.
+   * Whether the reader's own act - their send, or their answer to a prompt -
+   * is what armed the follow.
    *
-   * **The one arm that may move a reader who is not at the foot**: a send puts
-   * the foot under their eyes wherever they were, and every other arm - the
-   * entry, a return to the foot, the fit - happens with the reader already
-   * there. The fold is where a frame is known to be the reader's own, so the
-   * mark lives on the record and the column reads it as the pin's exception.
-   * Any other arm, and every scroll away, clears it.
+   * **The one arm that may move a reader who is not at the foot**: the
+   * reader has just asked for something to arrive, so the foot goes under
+   * their eyes wherever they were, and every other arm - the entry, a return
+   * to the foot, the fit - happens with the reader already there. The mark
+   * lives on the record and the column reads it as the pin's exception. Any
+   * other arm, and every scroll away, clears it.
    */
   send_armed: boolean;
   /**
@@ -3577,8 +3578,8 @@ export class Chat {
    * move under them. A threshold here would pull them down mid-sentence.
    *
    * `bySend` marks the one arm that may move a reader who is not at the foot:
-   * the frame carries their own words, so the foot goes under their eyes
-   * wherever they were.
+   * the reader's own act - their send, or their answer to a prompt - so the
+   * foot goes under their eyes wherever they were.
    */
   following(follows: boolean, bySend = false): void {
     const armed = follows && bySend;

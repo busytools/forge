@@ -33,7 +33,9 @@
 import { SvelteMap } from 'svelte/reactivity';
 
 import { clearJournal, openJournal } from '../eviction-journal';
+import { subjectKey } from '../protocol';
 import type { Connection } from '../socket';
+import type { SessionSlot } from '../wire/types';
 import type { Anchor } from './anchor';
 import type { Chat, Conversation } from './conversation';
 import { sizes, type RowSizes } from './row-sizes';
@@ -223,6 +225,25 @@ export function conversationsFor(connection: Connection): Conversations {
   };
   HELD.set(connection, fresh);
   return fresh;
+}
+
+/**
+ * The reader answered a prompt for `seat` from this client.
+ *
+ * An answer is the reader's own act the way their own send is: the ask clears
+ * and the turn resumes with the answer and the frames it draws after it, so
+ * the column goes to the foot for them - a reader parked above it is carried
+ * down, and one already at it follows on. A seat whose column holds no live
+ * conversation has nothing to move, so this does nothing.
+ *
+ * `connection` is any handle on the connection the page is built on - the
+ * whole `Connection`, or a component's narrowed Pick of the same object,
+ * which is the identity the store is keyed by.
+ */
+export function followAnswer(connection: object, seat: SessionSlot): void {
+  conversationsFor(connection as Connection)
+    .live.get(subjectKey({ session: seat }))
+    ?.chat.following(true, true);
 }
 
 /** The shown-or-visited seat's measured turn heights; survives switches. */
