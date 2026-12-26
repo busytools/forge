@@ -4665,13 +4665,29 @@ pub fn has_server_for(path: &Path, host: &dyn LspHost) -> bool {
 /// an unchanged text) then `didSave`, and an unopened served file gets
 /// `didOpen` at version 1 (measured 2026-12-25, F632/F633).
 pub fn did_change(path: &Path, text: &str, host: &dyn LspHost) -> Result<(), String> {
+    let baseline = interrupt_epoch();
+    let policy = InterruptPolicy::hold(baseline);
     let Some(config) = config_for(path, &server_configs(host)) else {
         return Ok(());
     };
     let lexical = resolve_path(&path.to_string_lossy(), host.cwd());
-    let server = acquire(&config, host, interrupt_epoch())?;
-    let mut server = lock_server(&server);
-    server.change_file(&lexical, text)
+    let server = acquire(&config, host, baseline)?;
+    change_server_document(&server, &lexical, text, policy)
+}
+
+/// Applies a file write to a server's documents under its own lock, without
+/// waiting past the caller's turn interrupt or the session shutdown.
+fn change_server_document(
+    server: &std::sync::Arc<Mutex<Server>>,
+    lexical: &Path,
+    text: &str,
+    policy: InterruptPolicy,
+) -> Result<(), String> {
+    let mut server = match lock_server_cancellable(server, policy) {
+        Ok(server) => server,
+        Err(failure) => return Err(failure.message),
+    };
+    server.change_file(lexical, text)
 }
 
 /// A stop request for the tracked worker, with an optional acknowledgement
@@ -5885,6 +5901,64 @@ process.stdin.on("data", (chunk) => {
         lock_server(&server).dead.store(true, std::sync::atomic::Ordering::SeqCst);
         request.join().expect("the request thread");
         manager_guard().servers.remove(&project_key(&name));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A file sync's wait on the server's own lock cancels promptly on the
+    /// caller's turn interrupt instead of parking behind the holder (F644).
+    #[test]
+    fn a_file_sync_server_lock_wait_cancels_on_the_turn_interrupt() {
+        let _manager = manager_test_lock();
+        let root =
+            std::env::temp_dir().join(format!("hp-lsp-sync-cancel-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("cwd");
+        let name = format!("hp-sync-cancel-{}", uuid::Uuid::new_v4());
+        let (server, _replies, frames) = fake_server(&name);
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let held = server.clone();
+        let holder = std::thread::spawn(move || {
+            let _guard = lock_server(&held);
+            let _ = held_tx.send(());
+            let _ = release_rx.recv();
+        });
+        held_rx.recv_timeout(Duration::from_secs(2)).expect("the server lock is held");
+        let scope = InterruptScope::new();
+        let turn_scope = scope.clone();
+        let server_arc = server.clone();
+        let lexical = root.join("x.rs");
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            with_scope(&turn_scope, || {
+                let policy = InterruptPolicy::hold(interrupt_epoch());
+                let _ = started_tx.send(());
+                change_server_document(&server_arc, &lexical, "fn changed() {}\n", policy)
+            })
+        });
+        started_rx.recv_timeout(Duration::from_secs(2)).expect("the sync started");
+        std::thread::sleep(Duration::from_millis(150));
+        let started = Instant::now();
+        interrupt(&scope);
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        while !waiter.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let finished = waiter.is_finished();
+        let _ = release_tx.send(());
+        holder.join().expect("the holder thread");
+        let result = waiter.join().expect("the sync thread");
+        assert!(finished, "the file sync's server-lock wait ignored the turn interrupt");
+        let failure = result.expect_err("the turn interrupt refuses the queued file sync");
+        assert!(failure.contains("doesn't want to proceed"), "{failure}");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "the queued file sync held {:?}",
+            started.elapsed()
+        );
+        assert!(
+            matches!(frames.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
+            "the cancelled file sync sent a notification"
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 
