@@ -750,7 +750,8 @@ impl Tool for Spawn {
          `resume_session` recreates that worktree and brings it back. \
          A spawn without `resume_session` after a despawn that kept `worktree-<label>` (the \
          `branch_cleanup_warning` `agents__despawn` returned names the old \
-         tip) recreates the worktree and RESETS that branch to the base the \
+         tip when it verified the count; when it names none, read it from \
+         `git reflog show worktree-<label>`) recreates the worktree and RESETS that branch to the base the \
          engine cuts from (`origin/<current-branch>` when it resolves, else \
          local HEAD), dropping the thread's unlanded commits from \
          the ref. Spawn without a `kick` (the thread waits), then before the \
@@ -1122,8 +1123,9 @@ impl Tool for Despawn {
          A later fresh spawn of that label recreates the worktree and resets \
          `worktree-<label>` to that base, so the spawn \
          description's kept-branch check applies: spawn without a `kick`, \
-         check `git -C <worktree> log --oneline -1` against the tip this \
-         warning named, restore the branch with `git -C <worktree> reset \
+         check `git -C <worktree> log --oneline -1` against the old tip - the \
+         tip this warning named when it verified the count, else read it from \
+         `git reflog show worktree-<label>`, restore the branch with `git -C <worktree> reset \
          --hard <old-tip>` while it sits at that base tip (never over \
          the new session's own commits), and name that tip in the spawn's \
          `kick`. \
@@ -2404,7 +2406,8 @@ mod tests {
             Despawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
         for clause in [
             "A spawn without `resume_session` after a despawn that kept `worktree-<label>` (the \
-             `branch_cleanup_warning` `agents__despawn` returned names the old tip) recreates \
+             `branch_cleanup_warning` `agents__despawn` returned names the old tip when it verified the count; when it names none, read it from \
+             `git reflog show worktree-<label>`) recreates \
              the worktree and RESETS that branch to the base the engine cuts from \
              (`origin/<current-branch>` when it resolves, else local HEAD), dropping the \
              thread's unlanded commits from the ref",
@@ -2433,7 +2436,9 @@ mod tests {
              `worktree-<label>` to that base",
             "the spawn description's kept-branch check applies",
             "spawn without a `kick`",
-            "check `git -C <worktree> log --oneline -1` against the tip this warning named",
+            "check `git -C <worktree> log --oneline -1` against the old tip - the tip this \
+             warning named when it verified the count, else read it from `git reflog show \
+             worktree-<label>`",
             "restore the branch with `git -C <worktree> reset --hard <old-tip>` while it sits \
              at that base tip (never over the new session's own commits)",
             "name that tip in the spawn's `kick`",
