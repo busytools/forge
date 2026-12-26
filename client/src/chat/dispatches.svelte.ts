@@ -47,6 +47,15 @@ export interface DispatchEntryView {
 /** The words an earlier-page failure draws beside the control. */
 const EARLIER_ERROR = 'Could not load earlier frames';
 
+/**
+ * The protocol that added dispatch client frames and page answers.
+ *
+ * A server older than this refuses `dispatch`/`watch_dispatch` as unknown
+ * `client_message`; a server at or past it sends that error for some other
+ * frame and must not spend the page ask.
+ */
+const DISPATCH_PROTOCOL = 65;
+
 /** The four things a row's column hands it for its dispatch. */
 export interface DispatchAccess {
   open(id: string): void;
@@ -451,19 +460,25 @@ class Dispatches {
   }
 
   /**
-   * A refused seat fails every loading entry for that seat; an ask-free
-   * `client_message` refusal fails every loading entry on the connection.
+   * A refused seat fails every loading entry for that seat; on a server that
+   * predates dispatch frames, an ask-free `client_message` refusal fails every
+   * loading entry on the connection.
    */
   #refusal(connection: Connection, message: Extract<ServerMessage, { kind: 'error' }>): void {
     if (
       message.what === 'client_message' &&
       (message.seat === null || message.seat === undefined)
     ) {
-      // **A pre-dispatch server refuses the new frames as unknown
+      // **Only a pre-65 server refuses the dispatch frames as unknown
       // `client_message`.** It answers no ask, so the pending ask each failed
       // entry sent is consumed here - left queued, collapse could not detach
       // and a re-open would pair its answer with a stale ask and drop it. A
-      // loaded timeline or buffered frames keep drawing (rule 25).
+      // 65+ server's `client_message` error is for another frame; spending the
+      // page ask here would leave the later genuine `dispatch_page` answer
+      // paired with no ask and dropped. A loaded timeline or buffered frames
+      // keep drawing (rule 25).
+      const protocol = connection.serverProtocol();
+      if (protocol === null || protocol >= DISPATCH_PROTOCOL) return;
       for (const [key, entry] of [...this.#entries]) {
         if (entry.connection !== connection) continue;
         if (entry.loaded) continue;

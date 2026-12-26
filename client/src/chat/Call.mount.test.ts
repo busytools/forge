@@ -8,7 +8,7 @@ import type { ToolLeaf } from './leaves';
 import { leafOf } from './leaves';
 import { outputs } from './outputs.svelte';
 import { subagents } from './subagents.svelte';
-import { chatStub } from './testing/chat-stub';
+import { chatStub, type ChatStubOptions } from './testing/chat-stub';
 import Refold from './testing/call-refold.svelte';
 import type { SubagentCard } from '../session/wire';
 import type { SessionSlot } from '../wire/types';
@@ -871,8 +871,8 @@ describe('the dispatch row, mounted', () => {
   }
 
   /** Mount one dispatch row over a stub connection and its dispatch binding. */
-  function mounted(openFirst = false): Mounted {
-    const stub = chatStub(ORCHESTRATOR);
+  function mounted(openFirst = false, options: ChatStubOptions = {}): Mounted {
+    const stub = chatStub(ORCHESTRATOR, options);
     subagents.sync([card]);
     const binding: DispatchAccess = {
       open: (id) => dispatches.open(stub.connection, ORCHESTRATOR, id),
@@ -1448,7 +1448,7 @@ describe('the dispatch row, mounted', () => {
   });
 
   it('fails a loading row with the server sentence on a client_message refusal', () => {
-    const m = mounted();
+    const m = mounted(false, { protocol: 64 });
     try {
       m.open();
       m.stub.send({
@@ -1472,7 +1472,7 @@ describe('the dispatch row, mounted', () => {
   });
 
   it('re-opens a fresh entry after a client_message refusal', () => {
-    const m = mounted();
+    const m = mounted(false, { protocol: 64 });
     try {
       m.open();
       m.stub.send({
@@ -1491,6 +1491,40 @@ describe('the dispatch row, mounted', () => {
       expect(m.row().textContent ?? '', 'the re-open page draws').toContain('fresh-after-refusal');
     } finally {
       void unmount(m.app);
+    }
+  });
+
+  it('keeps a loading row and its ask on a client_message refusal from a protocol 65 server', () => {
+    for (const protocol of [65, null] as const) {
+      const m = mounted(false, { protocol });
+      try {
+        m.open();
+        expect(
+          m.stub.asks.dispatchPage,
+          `precondition: the ask went out (${protocol})`,
+        ).toHaveLength(1);
+        m.stub.send({
+          kind: 'error',
+          what: 'client_message',
+          why: 'another frame could not be decoded',
+          seat: null,
+        });
+        const view = dispatches.view(ORCHESTRATOR, 'toolu_task');
+        expect(view?.state, `the loading entry stays loading (${protocol})`).toBe('loading');
+        expect(view?.failure ?? null, `and carries no failure (${protocol})`).toBeNull();
+        expect(m.row().textContent ?? '', `the loading line still draws (${protocol})`).toContain(
+          'Loading agent transcript',
+        );
+        expect(m.stub.asks.dispatchPage, `no re-ask is sent (${protocol})`).toHaveLength(1);
+
+        answer(m, [dispatchFrame(), prose('p1', 'page-after-refusal')], null);
+        expect(
+          m.row().textContent ?? '',
+          `the genuine page answer applies (${protocol})`,
+        ).toContain('page-after-refusal');
+      } finally {
+        void unmount(m.app);
+      }
     }
   });
 
