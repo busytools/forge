@@ -333,46 +333,45 @@ describe('the session row and lock action', () => {
     expect(dispatched).toEqual(['vault_lock']);
   });
 
-  it('draws the refusal instead of throwing when the lock press finds a closed socket', async () => {
-    const { host } = open({
-      wire: wireWith(UNLOCKED),
-      dispatch: () => {
-        throw new Error('the socket is not open');
+  it('draws the refusal instead of throwing when the lock dispatch fails', async () => {
+    const shapes: { name: string; dispatch: () => Promise<unknown> }[] = [
+      {
+        name: 'a synchronous throw',
+        dispatch: () => {
+          throw new Error('the socket is not open');
+        },
       },
-    });
-    await settled();
-    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    try {
-      expect(() => button(host, 'lock')?.click()).not.toThrow();
+      {
+        name: 'a rejected promise',
+        dispatch: () => Promise.reject(new Error('the socket is not open')),
+      },
+    ];
+    for (const shape of shapes) {
+      const page = open({ wire: wireWith(UNLOCKED), dispatch: shape.dispatch });
       await settled();
+      const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        expect(
+          () => button(page.host, 'lock')?.click(),
+          `${shape.name} does not escape the press`,
+        ).not.toThrow();
+        await settled();
 
-      expect(host.querySelector('.refusal')?.textContent).toBe('the socket is not open');
-      expect(
-        warned.mock.calls.some((call) => String(call[0]).includes('the vault lock was not sent')),
-        'the closed socket is reported',
-      ).toBe(true);
-    } finally {
-      warned.mockRestore();
-    }
-  });
-
-  it('draws the refusal when the lock dispatch rejects', async () => {
-    const { host } = open({
-      wire: wireWith(UNLOCKED),
-      dispatch: () => Promise.reject(new Error('the socket is not open')),
-    });
-    await settled();
-    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    try {
-      button(host, 'lock')?.click();
-      await settled();
-
-      expect(host.querySelector('.refusal')?.textContent).toBe('the socket is not open');
-      expect(
-        warned.mock.calls.some((call) => String(call[0]).includes('the vault lock was not sent')),
-      ).toBe(true);
-    } finally {
-      warned.mockRestore();
+        expect(page.host.querySelector('.refusal')?.textContent, shape.name).toBe(
+          'the socket is not open',
+        );
+        expect(
+          warned.mock.calls.some((call) => String(call[0]).includes('the vault lock was not sent')),
+          `${shape.name} is reported`,
+        ).toBe(true);
+      } finally {
+        warned.mockRestore();
+      }
+      if (app !== null) await unmount(app);
+      app = null;
+      page.host.remove();
+      host = null;
+      document.body.innerHTML = '';
     }
   });
 });
@@ -1243,7 +1242,7 @@ describe('the clients block', () => {
     }
   });
 
-  it('clears the owed own-device cleanup when a refused repeat press names the same row', async () => {
+  it('runs the owed own-device cleanup when a refused repeat press names the same row', async () => {
     vi.useFakeTimers();
     try {
       globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
@@ -1275,18 +1274,88 @@ describe('the clients block', () => {
       });
       flushSync();
       expect(clientsRefusal(host)).toBe('the connection has not unlocked the vault');
+      expect(
+        button(host, 'revoking...'),
+        'the refused repeat press settles its own pending state',
+      ).toBeNull();
 
       setWire(wireWith(LOCKED, []));
       await settleTimers(
-        () => button(host, 'enrol again') !== null,
-        'the list to draw the gone row',
+        () => forget.material.mock.calls.length > 0 && button(host, 'enrol this client') !== null,
+        'the owed cleanup after the own fold',
       );
 
-      expect(globalThis.localStorage.getItem(ENROLMENT_KEY)).toBe(LOCAL_ID);
-      expect(forget.material).not.toHaveBeenCalled();
-      expect(forget.rotation).not.toHaveBeenCalled();
-      expect(platform.calls.some((call) => call.method === 'biometricRemove')).toBe(false);
+      expect(forget.material, 'held material is forgotten on the late fold').toHaveBeenCalled();
+      expect(forget.rotation, 'the kept rotation is forgotten too').toHaveBeenCalled();
+      expect(
+        platform.calls.some(
+          (call) => call.method === 'biometricRemove' && call.args[0] === 'vault',
+        ),
+        'the gate record is dropped on the late fold',
+      ).toBe(true);
+      expect(globalThis.localStorage.getItem(ENROLMENT_KEY)).toBeNull();
+      const clientRow = [...host.querySelectorAll<HTMLElement>('.rowcard')][1];
+      expect(text(clientRow ?? host)).toContain('not enrolled');
+      expect(button(host, 'enrol this client')).not.toBeNull();
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a newer revoke press pending when an earlier timed-out press rejects late', async () => {
+    vi.useFakeTimers();
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+      const rejects: ((why: Error) => void)[] = [];
+      const { host } = openLive(
+        wireWith(LOCKED, [
+          enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
+        ]),
+        {
+          dispatch: () => {
+            let reject = (_: Error) => {};
+            const promise = new Promise<never>((_, no) => {
+              reject = no;
+            });
+            rejects.push(reject);
+            return promise;
+          },
+        },
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+
+      host.querySelector<HTMLButtonElement>('.client button.rev')?.click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      expect(rejects).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(15_000);
+      flushSync();
+      expect(clientsRefusal(host)).toBe('the revoke did not answer');
+
+      host.querySelector<HTMLButtonElement>('.client button.rev')?.click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      expect(rejects).toHaveLength(2);
+      expect(button(host, 'revoking...'), 'the repeat press holds').not.toBeNull();
+
+      rejects[0]?.(new Error('the socket is not open'));
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+
+      expect(
+        button(host, 'revoking...'),
+        'the earlier press rejecting late leaves the newer press pending',
+      ).not.toBeNull();
+      expect(clientsRefusal(host), 'and writes no refusal over the newer press').toBeNull();
+
+      await vi.advanceTimersByTimeAsync(15_000);
+      flushSync();
+      expect(button(host, 'revoking...'), 'the newer press still owns its answer timer').toBeNull();
+      expect(clientsRefusal(host)).toBe('the revoke did not answer');
+    } finally {
+      warned.mockRestore();
       vi.useRealTimers();
     }
   });

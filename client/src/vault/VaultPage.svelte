@@ -76,14 +76,15 @@
   /**
    * The revoke press waiting on its wire answer, if any. A revoke command is
    * fire-and-forget, so this holds from the press until the list folds the
-   * row away, a refusal lands, or the bounded fallback gives up.
+   * row away, a refusal lands, or the bounded fallback gives up. Raw state so
+   * each press record keeps its own identity across comparisons.
    */
-  let pendingRevoke = $state<PendingRevoke | null>(null);
+  let pendingRevoke = $state.raw<PendingRevoke | null>(null);
   /**
    * The own-device cleanup still owed after the revoke's answer timer gave up.
    * Kept separate from `pendingRevoke` so a late wire fold still runs it.
    */
-  let owedOwnCleanup = $state<PendingRevoke | null>(null);
+  let owedOwnCleanup = $state.raw<PendingRevoke | null>(null);
   /** The bounded wait for a revoke's answer, cleared when it settles. */
   let revokeTimer: ReturnType<typeof setTimeout> | null = null;
   /** The refusal a failed lock press draws under the session row. */
@@ -180,20 +181,21 @@
       if (message.seat !== null && message.seat !== undefined) return;
       // A prompt refusal names the dispatch it answered; it is not this revoke's.
       if (typeof message.dispatch_id === 'number') return;
-      if (pendingRevoke === null && owedOwnCleanup === null) return;
       if (pendingRevoke !== null) {
         const settled = pendingRevoke;
         clearPendingRevoke();
         revokeRefusal = message.why;
         // The refusal answers this record only; an unrelated owed cleanup
         // stands for its own wire fold.
-        if (owedFor(settled)) owedOwnCleanup = null;
+        if (owedOwnCleanup === settled) owedOwnCleanup = null;
         clearRevokePress(settled);
         return;
       }
+      const owed = owedOwnCleanup;
+      if (owed === null) return;
       owedOwnCleanup = null;
       revokeRefusal = message.why;
-      clearRevokePress();
+      clearRevokePress(owed);
     });
     return () => {
       clearInterval(clock);
@@ -215,24 +217,6 @@
     clearRevokeTimer();
   }
 
-  /** Whether two revoke records name the same enrolment purpose. */
-  function sameRevoke(
-    a: { enrolment: string; purpose: string },
-    b: { enrolment: string; purpose: string },
-  ): boolean {
-    return a.enrolment === b.enrolment && a.purpose === b.purpose;
-  }
-
-  /** Whether the pending revoke still names the same row. */
-  function samePending(pending: PendingRevoke): boolean {
-    return pendingRevoke !== null && sameRevoke(pendingRevoke, pending);
-  }
-
-  /** Whether the owed own-device cleanup is still for this revoke. */
-  function owedFor(pending: PendingRevoke): boolean {
-    return owedOwnCleanup !== null && sameRevoke(owedOwnCleanup, pending);
-  }
-
   /** Whether the read list no longer carries the given enrolment purpose. */
   function revokedOnWire(revoke: { enrolment: string; purpose: string }): boolean {
     if (list === null || list.outcome !== 'read') return false;
@@ -244,18 +228,18 @@
   }
 
   /**
-   * The revoke control the user pressed, kept while its row or card can still
-   * leave the DOM so the removal can note whether the keyboard sat on it.
+   * The revoke press and control the user pressed, kept while its row or card
+   * can still leave the DOM so the removal can note whether the keyboard sat on
+   * it.
    */
-  let revokePress: { enrolment: string; purpose: string; control: HTMLElement | null } | null =
-    null;
+  let revokePress: { press: PendingRevoke; control: HTMLElement | null } | null = null;
 
   /** Whether the pressed revoke control held the keyboard as its row/card left. */
   let revokeFocusLeaves = false;
 
-  /** Forget the tracked revoke press; `match` narrows it to one enrolment purpose. */
-  function clearRevokePress(match?: { enrolment: string; purpose: string }): void {
-    if (match !== undefined && (revokePress === null || !sameRevoke(revokePress, match))) return;
+  /** Forget the tracked revoke press; `match` narrows it to that exact press. */
+  function clearRevokePress(match?: PendingRevoke): void {
+    if (match !== undefined && revokePress?.press !== match) return;
     revokePress = null;
   }
 
@@ -279,11 +263,11 @@
 
   /** The wire folded the pending row away: clear it and drop this client's own record. */
   async function completeRevoke(pending: PendingRevoke): Promise<void> {
-    if (!samePending(pending)) return;
+    if (pendingRevoke !== pending) return;
     const handoff = revokeFocusLeaves;
     revokeFocusLeaves = false;
     clearPendingRevoke();
-    if (owedFor(pending)) owedOwnCleanup = null;
+    if (owedOwnCleanup === pending) owedOwnCleanup = null;
     clearRevokePress(pending);
     if (handoff) focusAfterRowRemoval();
     if (!pending.mine) return;
@@ -292,7 +276,7 @@
 
   /** Run the own-device cleanup the answer timer left owed once the late fold lands. */
   async function completeOwedCleanup(owed: PendingRevoke): Promise<void> {
-    if (owedOwnCleanup === null || !sameRevoke(owedOwnCleanup, owed)) return;
+    if (owedOwnCleanup !== owed) return;
     const handoff = revokeFocusLeaves;
     revokeFocusLeaves = false;
     owedOwnCleanup = null;
@@ -308,7 +292,7 @@
     const unread = list === null || list.outcome !== 'read';
     const press = revokePress;
     if (press === null || press.control === null) return;
-    if (!unread && !revokedOnWire(press)) return;
+    if (!unread && !revokedOnWire(press.press)) return;
     if (document.activeElement === press.control) revokeFocusLeaves = true;
   });
 
@@ -326,7 +310,7 @@
     const press = revokePress;
     if (press === null) return;
     const unread = list === null || list.outcome !== 'read';
-    if (!revokeFocusLeaves || (!unread && !revokedOnWire(press))) return;
+    if (!revokeFocusLeaves || (!unread && !revokedOnWire(press.press))) return;
     revokeFocusLeaves = false;
     clearRevokePress();
     focusAfterRowRemoval();
@@ -645,16 +629,15 @@
     const mine = purpose === VAULT_PURPOSE && enrolment === enrolmentIdIfMinted();
     const pending: PendingRevoke = { enrolment, purpose, mine };
     revokePress = {
-      enrolment,
-      purpose,
+      press: pending,
       control: control instanceof HTMLElement ? control : null,
     };
     pendingRevoke = pending;
-    if (mine) owedOwnCleanup = pending;
+    if (mine && owedOwnCleanup === null) owedOwnCleanup = pending;
     revokeRefusal = null;
     revokeTimer = setTimeout(() => {
       revokeTimer = null;
-      if (pendingRevoke === null) return;
+      if (pendingRevoke !== pending) return;
       clearPendingRevoke();
       revokeRefusal = 'the revoke did not answer';
     }, REVOKE_ANSWER_MS);
@@ -662,8 +645,8 @@
       await connection.dispatch({ biometric_revoke: { enrolment, purpose } });
     } catch (why) {
       report('the revoke was not sent', why);
-      if (owedFor(pending)) owedOwnCleanup = null;
-      if (!samePending(pending)) {
+      if (owedOwnCleanup === pending) owedOwnCleanup = null;
+      if (pendingRevoke !== pending) {
         clearRevokePress(pending);
         return;
       }
