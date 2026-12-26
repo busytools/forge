@@ -755,7 +755,7 @@ impl Tool for Spawn {
          origin default resolves), dropping the thread's unlanded commits from \
          the ref. Spawn without a `kick` (the thread waits), then before the \
          new session commits check `git -C <worktree> log --oneline -1` - \
-         `<worktree>` is the path the spawn returns - against that tip, and \
+         `<worktree>` is the path the spawn returns - against the old tip, and \
          restore with `git -C <worktree> reset --hard <old-tip>` when the \
          branch sits at the default-branch tip; never run it over the new \
          session's own commits. Then send the kick naming the old tip so the \
@@ -2410,7 +2410,7 @@ mod tests {
              dropping the thread's unlanded commits from the ref",
             "Spawn without a `kick` (the thread waits), then before the new session commits \
              check `git -C <worktree> log --oneline -1` - `<worktree>` is the path the spawn \
-             returns - against that tip",
+             returns - against the old tip",
             "restore with `git -C <worktree> reset --hard <old-tip>` when the branch sits at \
              the default-branch tip; never run it over the new session's own commits",
             "Then send the kick naming the old tip so the thread knows which commit it \
