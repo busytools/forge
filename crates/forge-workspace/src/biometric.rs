@@ -262,7 +262,7 @@ impl Workspace {
         // **The lock lands before the clear**: a grant insert racing the
         // clear sees the bumped session generation and refuses, and the
         // clear then bumps the workspace epoch so nothing outlives the lock.
-        self.clear_all_vault_grants();
+        self.clear_all_vault_grants("lock");
         let Some(_session) = session else {
             tracing::debug!(
                 event_name = "vault_lock_without_session",
@@ -365,10 +365,16 @@ impl Workspace {
                 // lands before the answer is sent. The grant is stamped with
                 // the generation the proof held at, so a lock that landed
                 // after it is answered is not granted on.
-                if let (Some(generation), Some(connection), Some(_door)) = (proved, initiator, door)
+                if let (Some(generation), Some(connection), Some(door)) = (proved, initiator, door)
                     && let Some(workspace) = workspace.upgrade()
+                    && workspace.grant_vault_enrolment(connection, generation)
                 {
-                    workspace.grant_vault_enrolment(connection, generation);
+                    tracing::info!(
+                        event_name = "vault_enrol_grant_issued",
+                        connection,
+                        door,
+                        "a connection was granted vault enrolment after a proved unlock"
+                    );
                 }
             }
             if let Some(respond) = respond {

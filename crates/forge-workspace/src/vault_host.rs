@@ -496,17 +496,18 @@ impl Workspace {
     /// moved generation grants nothing. The grant records the workspace epoch
     /// it was issued under and is honoured only while that epoch still
     /// matches.
-    pub(crate) fn grant_vault_enrolment(&self, connection: u64, session_epoch: u64) {
-        let Some(session) = self.vault.read().clone() else { return };
+    pub(crate) fn grant_vault_enrolment(&self, connection: u64, session_epoch: u64) -> bool {
+        let Some(session) = self.vault.read().clone() else { return false };
         if session.is_locked() || session.approval_generation() != session_epoch {
-            return;
+            return false;
         }
         let mut state = self.vault_enrol.lock();
         if !state.open.contains(&connection) {
-            return;
+            return false;
         }
         let workspace_epoch = state.workspace_epoch;
         state.grants.insert(connection, VaultEnrolGrant { session_epoch, workspace_epoch });
+        true
     }
 
     /// Whether `initiator` holds a vault enrolment grant for the live
@@ -526,7 +527,7 @@ impl Workspace {
             None => true,
         };
         if locked {
-            self.clear_all_vault_grants();
+            self.clear_all_vault_grants("locked-observe");
             return false;
         }
         let generation = session.as_ref().map(|session| session.approval_generation()).unwrap_or(0);
@@ -541,8 +542,14 @@ impl Workspace {
     /// Spend `initiator`'s vault enrolment grant: one unlock enrols one
     /// device.
     pub(crate) fn consume_vault_enrolment_grant(&self, initiator: Option<u64>) {
-        if let Some(connection) = initiator {
-            self.vault_enrol.lock().grants.remove(&connection);
+        if let Some(connection) = initiator
+            && self.vault_enrol.lock().grants.remove(&connection).is_some()
+        {
+            tracing::debug!(
+                event_name = "vault_enrol_grant_consumed",
+                connection,
+                "a vault enrolment grant was spent"
+            );
         }
     }
 
@@ -563,31 +570,57 @@ impl Workspace {
     /// revoked device's open connection cannot re-enrol or revoke again.
     pub(crate) fn clear_vault_grants_for_enrolment(&self, id: uuid::Uuid) {
         let mut state = self.vault_enrol.lock();
+        let mut cleared = Vec::new();
         let VaultEnrolState { grants, links, .. } = &mut *state;
         links.retain(|connection, linked| {
-            if linked.remove(&id) {
-                grants.remove(connection);
+            if linked.remove(&id) && grants.remove(connection).is_some() {
+                cleared.push(*connection);
             }
             !linked.is_empty()
         });
+        drop(state);
+        for connection in cleared {
+            tracing::debug!(
+                event_name = "vault_enrol_grant_cleared",
+                cause = "linked-revoke",
+                connection,
+                enrolment = %id,
+                "a vault enrolment grant was cleared"
+            );
+        }
     }
 
     /// Drop every vault enrolment grant and bump the workspace epoch, so a
     /// grant inserted across the clear is not honoured later. Called by a
     /// lock (after the session locks), a rebuilt `[vault]` session and an
     /// observed locked session.
-    pub(crate) fn clear_all_vault_grants(&self) {
+    pub(crate) fn clear_all_vault_grants(&self, cause: &str) {
         let mut state = self.vault_enrol.lock();
         state.workspace_epoch = state.workspace_epoch.wrapping_add(1);
         state.grants.clear();
+        drop(state);
+        tracing::debug!(
+            event_name = "vault_enrol_grant_cleared",
+            cause,
+            "every vault enrolment grant was cleared"
+        );
     }
 
     /// Drop a closed connection's grant, its links and its open mark.
     pub fn forget_vault_connection(&self, connection: u64) {
         let mut state = self.vault_enrol.lock();
         state.open.remove(&connection);
-        state.grants.remove(&connection);
-        state.links.remove(&connection);
+        let had_grant = state.grants.remove(&connection).is_some();
+        let had_links = state.links.remove(&connection).is_some();
+        drop(state);
+        if had_grant || had_links {
+            tracing::debug!(
+                event_name = "vault_enrol_grant_cleared",
+                cause = "connection-close",
+                connection,
+                "a closing connection's vault enrolment state was cleared"
+            );
+        }
     }
 
     /// Record that `connection` named a matched `enrolment` in a claim; the

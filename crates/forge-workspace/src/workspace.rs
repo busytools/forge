@@ -3243,7 +3243,7 @@ impl Workspace {
             // connection must prove a fresh person-present unlock. An
             // unchanged section keeps the same session, so its grants stand.
             if vault_rebuilt {
-                self.clear_all_vault_grants();
+                self.clear_all_vault_grants("rebuild");
             }
             // The subsystem keeps its own copy of `[[slack]]` because its
             // idle window and stale age read it, so a reload has to move
@@ -9399,6 +9399,12 @@ impl Workspace {
                     // material is what the grant protects.
                     let gated = purpose.trim() == crate::vault_host::VAULT_PURPOSE;
                     if gated && !self.vault_enrolment_granted(initiator) {
+                        tracing::debug!(
+                            event_name = "vault_enrol_gate_refused",
+                            connection = ?initiator,
+                            command = "biometric_enrol",
+                            "a vault enrolment command was refused: the connection holds no grant"
+                        );
                         return Err(DispatchError::BiometricRefused {
                             reason: crate::vault_host::VAULT_UNLOCK_FIRST_ENROL.to_owned(),
                         });
@@ -9458,6 +9464,12 @@ impl Workspace {
                         .as_deref()
                         .is_none_or(|purpose| purpose.trim() == crate::vault_host::VAULT_PURPOSE);
                     if gated && !self.vault_enrolment_granted(initiator) {
+                        tracing::debug!(
+                            event_name = "vault_enrol_gate_refused",
+                            connection = ?initiator,
+                            command = "biometric_revoke",
+                            "a vault enrolment command was refused: the connection holds no grant"
+                        );
                         return Err(DispatchError::BiometricRefused {
                             reason: crate::vault_host::VAULT_UNLOCK_FIRST_REVOKE.to_owned(),
                         });
