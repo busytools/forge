@@ -25,15 +25,22 @@ enrolled device unlocks with its gesture; a device that never enrolled, or
 was revoked, falls back to the Vaultwarden master password and its optional
 2FA code.
 
-**The person-present unlock.** Enrolment material is handed only to a
-connection that proved a person-present unlock: the master password verified
-at the vault server, or the session's own released material. The grant
-belongs to the connection. A successful enrolment consumes it; a vault lock,
-a connection close, and a revoke of an enrolment this connection claimed,
-released or enrolled all clear it. An unlocked press from a connection that
-has not proved the unlock receives no material and opens the enrol form
-asking for the master password. A revoke without the grant is refused by the
-core with `the vault must be unlocked on this connection first: lock and
+**The person-present unlock.** Enrolment material - the shared session's
+current refresh token and the account's user key - is handed only to a
+connection that holds a person-present grant: the connection-scoped grant a
+connection earns by proving a person is present, either the master password
+verified at the vault server or the material a platform authenticator
+released from this device's sealed blob (the wrapped blob) matched against
+the session's held refresh token and user key. A connection *claims* an
+enrolment by sending `vault_enrolment_claim` with the device id and purpose
+it sealed, and *releases* the enrolment by reading its sealed blob with
+`biometric_release`. The grant belongs to the connection. A successful
+enrolment consumes it; a vault lock, a connection close, and a revoke of an
+enrolment this connection claimed, released or enrolled all clear it. An
+unlocked press from a connection that has not proved the unlock receives no
+material and opens the enrol form asking for the master password. A revoke
+without the grant is refused by the core with `the vault must be unlocked
+on this connection first: lock and
 unlock it here with the master password or an enrolled device's gesture,
 then revoke`; the refusal's lock-first wording is advice for this page,
 since a `vault_unlock` with the master password on an already-unlocked
@@ -94,12 +101,13 @@ enrolment consumes the connection's unlock grant. While the vault is locked,
 the same action opens the enrol form inside the row card, whose submit
 unlocks the session through `vault_unlock` (proving the person-present
 unlock) and then runs the same flow. An unlocked press that answers no
-material - a connection that has not proved the unlock - opens the enrol
-form asking for the master password with the refusal `this connection has
-not unlocked the vault: enter the master password to enrol this client`.
-The outcomes the row draws: a core that answers no material keeps the form
-open with that sentence, or `the vault locked again; unlock it to enrol`
-when the session locked again in the meantime; a focus refusal keeps an
+enrolment material - a connection that has not proved the unlock - opens
+the enrol form asking for the master password with the refusal `this
+connection has not unlocked the vault: enter the master password to enrol
+this client`.
+The outcomes the row draws: a core that answers no enrolment material keeps
+the form open with that sentence, or `the vault locked again; unlock it to
+enrol` when the session locked again in the meantime; a focus refusal keeps an
 already-enrolled client's `enrolled` (or `enrolled here`) state and draws
 its note, while a first press from `not enrolled` moves the row to `failed`
 with `the enrolment did not land: <reason>`; any other failure moves the row
@@ -109,8 +117,11 @@ a key moves it to `unavailable` with the reason.
 
 **The enrol form.** It opens inside the this-client row card when the vault
 is locked and the action is `enrol this client` or `enrol again`, or when an
-unlocked press gets no material, carrying the refusal `this connection has
-not unlocked the vault: enter the master password to enrol this client`. Its
+unlocked press gets no material; the locked opening carries no refusal, and
+the unlocked one carries `the vault locked again; unlock it to enrol` when
+the session locked again before the answer and `this connection has not
+unlocked the vault: enter the master password to enrol this client`
+otherwise. Its
 title is `unlock to enrol this client` and its body is `Enrolling binds a
 key to this device, and the vault must be open to read its material. Enter
 the Vaultwarden master password; add the 2FA code when your account asks for
