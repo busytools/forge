@@ -27,8 +27,8 @@
 //! [`native`] is the seam for the tools the engine runs in-process rather
 //! than over MCP: the moved families own their descriptions, validation,
 //! execution and formatting behind a host port, and the connector keeps the
-//! permission gate, the hooks and the session wiring. LSP and the web tools
-//! are there today.
+//! permission gate, the hooks and the session wiring. LSP, the web tools,
+//! Monitor and TaskStop are there today.
 //!
 //! Four integrations exist today, and there is still deliberately no generic
 //! connector trait: the ports differ because what each integration needs
