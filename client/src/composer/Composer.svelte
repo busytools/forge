@@ -19,6 +19,7 @@
   import type { SessionSlot } from '../wire/types';
   import { Boxes, COMPOSER_SURFACE, boxKey, type Box } from './box.svelte';
   import { noticeIdentity } from './landing';
+  import type { PaletteBox, PaletteVoice } from './palette-voice';
   import { modalOpen } from '../modal';
   import AttachmentChip from './AttachmentChip.svelte';
   import Autocomplete from './Autocomplete.svelte';
@@ -44,6 +45,7 @@
     takeCounts,
     takePhase,
     takeSilenceLine,
+    type TakeLine,
   } from './dictate.svelte';
   import { FORGE_COMMANDS, coreAnswers } from './forge-commands';
   import {
@@ -95,8 +97,18 @@
         }
       : IMAGES_STAY;
 
-  let { record, slot, connection, seat, refused, dictation, reading, voice }: ComposerProps =
-    $props();
+  let {
+    record,
+    slot,
+    connection,
+    seat,
+    refused,
+    dictation,
+    reading,
+    voice,
+    paletteOpen = false,
+    onpalettevoice,
+  }: ComposerProps = $props();
 
   /**
    * Every box this composer has opened, held for as long as it lives: leaving a
@@ -217,10 +229,21 @@
   let fromMic = false;
   /**
    * The box the press came from, captured at the press and consumed when the
-   * take begins. The send-back box is a third destination: a press on its
-   * mic is the reader asking for words there, not in the composer behind it.
+   * take begins. The destination is one of the dock, Slack's send-back box,
+   * the vault send-back note, or the open palette: a press on any box's mic
+   * is the reader asking for words there, not in the composer behind it.
    */
-  let pressedFrom: 'dock' | 'feedback' | null = null;
+  let pressedFrom: 'dock' | 'feedback' | 'vault' | 'palette' | null = null;
+  /** The palette's landing target, registered by the palette while it is open. */
+  let paletteBox: PaletteBox | null = null;
+  /** The line a failed attempt on the palette's mic left, drawn in the palette. */
+  let paletteLine = $state<TakeLine | null>(null);
+  /**
+   * The record notice routed to the palette's own line, by identity while the
+   * dialog is open: the composer's notice row behind the scrim stands down for
+   * it, and the line falls there when the palette closes.
+   */
+  let paletteNotice = $state<string | null>(null);
   /**
    * The counts of the take this page last finished, kept while the record
    * still shows it transcribing.
@@ -252,6 +275,26 @@
   let lineBox: Box | null = null;
 
   /**
+   * The take this page has abandoned, by the seat it ran on and its generation
+   * once known.
+   *
+   * A cancel ends a take at the core only when `dictate_ended` lands, and the
+   * record keeps drawing it until then - so every surface and key path reads
+   * the record take through {@link effectiveTake} rather than the raw record,
+   * which masks this one without claiming a different take. Keyed to the take
+   * rather than a page boolean: a foreign take on another seat, or a fresh
+   * generation on this one, is never suppressed.
+   */
+  let cancelledTake = $state<{ seat: string; generation: number | null } | null>(null);
+  /** The generation `dictate_started` named for the take this page began. */
+  let startedTake: { seat: string; generation: number } | null = null;
+  /**
+   * The seat the local open in flight was made for, which is the seat a
+   * cancel during opening belongs to.
+   */
+  let localTakeSeat: string | null = null;
+
+  /**
    * The take this page owns.
    *
    * One, not one per seat: the microphone is the client's own, so the box's
@@ -263,15 +306,28 @@
     connection: () => connection,
     seat: () => untrack(() => slot),
     surface: COMPOSER_SURFACE,
-    shown: () => composer.take !== null,
+    // **A cancelled take is not shown**: the mic and the key read it as over,
+    // so a press starts a fresh take rather than finishing the abandoned one.
+    shown: () => effectiveTake !== null,
     options: () => untrack(() => dictationSettings.axes),
     device: () => deviceFor(boxKey(untrack(() => slot))),
     capture: openCapture,
     onStart: () => {
-      const target = boxes.of(boxKey(untrack(() => slot)));
+      const key = boxKey(untrack(() => slot));
+      const target = boxes.of(key);
       lineBox = target;
+      localTakeSeat = key;
+      startedTake = null;
       target.dictateLine = null;
+      target.vaultLine = false;
       barRefused = null;
+      // **A fresh take is not the one the reader abandoned**: the record it
+      // starts over may still carry the cancelled take's row. A mark whose
+      // generation is known stays - it keeps that old row masked while the
+      // new open runs, and the fresh generation will never match it - while
+      // an abandoned open that never learned its take has nothing left to
+      // mask.
+      if (cancelledTake !== null && cancelledTake.generation === null) cancelledTake = null;
       // **The arm is set where the take truly begins** - this page's own
       // capture, at the press - with the notice the record was already showing
       // when it did, which the memory skips rather than spending the arm on.
@@ -284,46 +340,192 @@
       );
       const from = pressedFrom;
       pressedFrom = null;
-      // **A key take lands in the box holding the caret.** It is begun with no
-      // press on any box to name its destination, so the open send-back field
-      // is the reader's own answer to where the words go - the same one its
-      // mic names with a press. Read at the start, like every destination: the
-      // landing still checks the box is open when the words arrive.
+      // Where the words go is where the take began: a press names its box; a key
+      // press has no press to name one, so the open palette owns it, then the
+      // dock, then the send-back note holding the caret, else the composer draft.
+      const inPalette = untrack(() => paletteOpen);
       const inFeedback = untrack(() => target.feedbackOpen && activeEditor() === 'feedback');
+      const inVault = untrack(() => target.vaultOpen && activeEditor() === 'feedback');
       target.tookFrom =
         from === 'feedback'
           ? 'feedback'
-          : from === 'dock' || untrack(() => toDock())
-            ? 'dock'
-            : inFeedback
-              ? 'feedback'
-              : 'composer';
+          : from === 'vault'
+            ? 'vault'
+            : from === 'palette'
+              ? 'palette'
+              : from === 'dock'
+                ? 'dock'
+                : inPalette
+                  ? 'palette'
+                  : untrack(() => toDock())
+                    ? 'dock'
+                    : inFeedback
+                      ? 'feedback'
+                      : inVault
+                        ? 'vault'
+                        : 'composer';
+      if (target.tookFrom === 'palette') {
+        paletteLine = null;
+        // **`paletteNotice` stays** until the record's own notice turns null
+        // or changes identity: the old line is still on the record until
+        // `dictate_started`, and the identity check in `notice` keeps it
+        // behind the scrim while the new take opens.
+      }
     },
     // **The take's own start frame names its generation before the record
     // may ever draw the take** (a busy seat's first whole read has not
     // landed): the box that armed keeps it, so a carried re-hand still
-    // proves itself this page's.
-    onStarted: (seat, generation) => lineBox?.landing.noteTake(boxKey(seat), generation),
+    // proves itself this page's. **And a cancel recorded while the capture
+    // was opening binds the generation here too**: the start frame is what
+    // names the take the reader abandoned.
+    onStarted: (seat, generation) => {
+      const key = boxKey(seat);
+      lineBox?.landing.noteTake(key, generation);
+      startedTake = { seat: key, generation };
+      if (
+        cancelledTake !== null &&
+        cancelledTake.seat === key &&
+        cancelledTake.generation === null
+      ) {
+        cancelledTake = { seat: key, generation };
+      }
+    },
     // **A capture the socket drops takes its arm with it**: no notice will
     // spend it, and the stored proof is the reload path, not this session's.
-    onDropped: () => lineBox?.landing.drop(),
+    // The destination mark goes too: a mark left behind would let another
+    // caller's record take draw in the box this dropped take began on.
+    onDropped: () => {
+      lineBox?.landing.drop();
+      if (lineBox !== null) lineBox.tookFrom = null;
+      startedTake = null;
+      if (
+        cancelledTake !== null &&
+        localTakeSeat !== null &&
+        cancelledTake.seat === localTakeSeat
+      ) {
+        cancelledTake = null;
+      }
+    },
     onLine: (line) => {
       const target = lineBox ?? box;
-      target.dictateLine = line;
+      // A take the palette could not start names itself there, not in the
+      // composer's notice behind the open dialog.
+      if (untrack(() => target.tookFrom) === 'palette') paletteLine = line;
+      else {
+        target.dictateLine = line;
+        // A failure owed by the vault send-back box goes with its prompt.
+        target.vaultLine = untrack(() => target.tookFrom) === 'vault';
+      }
+      // **The take ended on its line**, so the destination mark goes with it.
+      target.tookFrom = null;
       // **A line is the take's FAILURE**: a capture that never opened draws
       // one, and no landing is coming to consume the arm - so it goes with
       // the line rather than standing for whatever notice lands next.
       target.landing.drop();
+      startedTake = null;
+      // **Only an abandoned open that never learned its take has nothing left
+      // to mask**: a failed fresh capture must not unmask an older cancelled
+      // record row whose generation is known.
+      if (
+        cancelledTake !== null &&
+        cancelledTake.generation === null &&
+        localTakeSeat !== null &&
+        cancelledTake.seat === localTakeSeat
+      ) {
+        cancelledTake = null;
+      }
     },
     onRefused: (line) => {
-      box.dictateLine = line;
+      if (pressedFrom === 'palette' || (pressedFrom === null && paletteOpen)) {
+        paletteLine = line;
+      } else {
+        box.dictateLine = line;
+        // A refused press made at the vault note is the vault's line too.
+        box.vaultLine =
+          pressedFrom === 'vault' ||
+          (pressedFrom === null && box.vaultOpen && activeEditor() === 'feedback');
+      }
     },
     onEnded: (counts) => {
       wireDone = counts;
+      startedTake = null;
     },
   });
 
   const composer = $derived(composerState(record));
+  /** The seat the record in hand belongs to, which is the take's own seat. */
+  const recordSeat = $derived(boxKey(record.slot));
+  /**
+   * Whether the record's take is the one this page abandoned.
+   *
+   * **Matched by take, not by the page**: the cancelled seat must be the one
+   * the record belongs to, and when both sides know a generation the numbers
+   * must agree - so a different take on another seat, or a fresh generation
+   * on this one, is never masked. A generation the open never learned (the
+   * cancel landed before `dictate_started`) leaves the seat's record take
+   * treated as the cancelled one until the record clears it.
+   */
+  const takeIsCancelled = $derived.by(() => {
+    const cancelled = cancelledTake;
+    const take = composer.take;
+    if (cancelled === null || take === null) return false;
+    if (cancelled.seat !== recordSeat) return false;
+    const generation = take.generation;
+    if (
+      cancelled.generation !== null &&
+      generation !== undefined &&
+      cancelled.generation !== generation
+    ) {
+      return false;
+    }
+    return true;
+  });
+  /**
+   * The record's take as every surface reads it: a cancelled take stays
+   * masked until the core's own end clears it from the record, so no card,
+   * ring, row, mic or key path still treats it as running.
+   */
+  const effectiveTake = $derived(takeIsCancelled ? null : composer.take);
+  /**
+   * Whether a take is live enough to claim Escape: this page's own capture, or
+   * the record's take unless this page has already abandoned it.
+   */
+  const liveTake = $derived(dictate.opening || dictate.take !== null || effectiveTake !== null);
+  // **The cancelled identity clears when its take has left the record**, and
+  // a known-different generation on the cancelled seat clears it at once
+  // rather than letting a stale mark suppress it. Away from the cancelled
+  // seat the mark stays for the return - another seat's take can never be
+  // suppressed by it - because the record in hand cannot say whether that
+  // seat's take is still running.
+  $effect(() => {
+    const cancelled = cancelledTake;
+    if (cancelled === null) return;
+    // **A record still handed over from the seat being left owns nothing of
+    // the shown seat's**: only the shown seat's own record can clear a mark.
+    if (!owns) return;
+    const shown = boxKey(slot);
+    const take = composer.take;
+    if (take !== null) {
+      // **Another seat's take never clears this mark**: it cannot be
+      // suppressed by the mark, and the mark must survive the visit for the
+      // return.
+      if (cancelled.seat !== shown) return;
+      const generation = take.generation;
+      if (
+        cancelled.generation !== null &&
+        generation !== undefined &&
+        generation !== cancelled.generation
+      ) {
+        cancelledTake = null;
+      }
+      return;
+    }
+    if (shown !== cancelled.seat) return;
+    const local = dictate.take;
+    if (local !== null && boxKey(local.seat) === cancelled.seat) return;
+    if (dictate.opening && localTakeSeat === cancelled.seat) return;
+    cancelledTake = null;
+  });
   // A prompt only the shown seat's record may put up: answering the seat being
   // left's prompt through this composer would dispatch it as the seat moved to.
   const ask = $derived(owns ? pendingAsk(record) : null);
@@ -342,7 +544,7 @@
   const wire = $derived.by(() => {
     const shown = boxKey(slot);
     if (dictate.take !== null) return takeCounts(dictate, slot);
-    if (wireDone === null || wireDone.seat !== shown || composer.take === null) return null;
+    if (wireDone === null || wireDone.seat !== shown || effectiveTake === null) return null;
     // No pace past the release: the line's live reading belongs to a take
     // that is still producing. The levels go with them - the section bar holds
     // the graph's slot while a take transcribes.
@@ -373,7 +575,7 @@
     // composer under the reader's hands (the maintainer, in the #2159 look).
     if (opening.shown) return 'load';
     if (dictate.take !== null) return 'rec';
-    if (composer.take !== null) return composer.take.phase === 'recording' ? 'rec' : 'tr';
+    if (effectiveTake !== null) return effectiveTake.phase === 'recording' ? 'rec' : 'tr';
     return beat ? 'done' : null;
   });
 
@@ -381,7 +583,27 @@
   const opening = openingTimer(() => dictate.opening);
 
   // The row's phase, read the way every box that draws a take row reads it.
-  const rowPhase = $derived(takePhase(dictate, composer.take, slot));
+  const rowPhase = $derived(takePhase(dictate, effectiveTake, slot));
+  /**
+   * The take the composer's own row draws: a take that belongs to the open
+   * palette draws its card there, not in the field behind the dialog.
+   */
+  const fieldPhase = $derived(paletteOpen && box.tookFrom === 'palette' ? null : rowPhase);
+  /**
+   * What the send-back rows draw: the page's take phase, or `ready` once the
+   * open for the box pressed has run long enough to show - the press
+   * registered before any capture or record frame exists. The composer's own
+   * row keeps `fieldPhase` and draws no card during an open.
+   */
+  const sendPhase = $derived(
+    rowPhase ??
+      (opening.shown &&
+      dictate.opening &&
+      (lineBox ?? box) === box &&
+      (box.tookFrom === 'feedback' || box.tookFrom === 'vault')
+        ? 'ready'
+        : null),
+  );
   /**
    * What the take line says when the device is feeding this capture nothing,
    * or `null`. It rides the take's own row rather than the notice above the
@@ -532,6 +754,80 @@
   } satisfies Where);
 
   /**
+   * What the palette's search box reads off this page's one dictation: the same
+   * take the box and the dock drive, its card's readings and its landing. One
+   * stable object with getters, so the palette reads the live take move.
+   */
+  const paletteVoice = {
+    dictate,
+    get offered() {
+      return dictation && blocker === null;
+    },
+    get active() {
+      return (lineBox ?? box).tookFrom === 'palette';
+    },
+    get take() {
+      return effectiveTake;
+    },
+    get phase() {
+      const owner = lineBox ?? box;
+      if (owner.tookFrom !== 'palette') return null;
+      if (rowPhase !== null) return rowPhase;
+      // **The press registers before the record draws anything**: once the
+      // open has run long enough to show, the palette's pin draws the card in
+      // its ready phase, with no record take and no counts yet.
+      return opening.shown && dictate.opening && owner === box ? 'ready' : null;
+    },
+    get wire() {
+      return wire;
+    },
+    get silent() {
+      return silentLine;
+    },
+    get line() {
+      return paletteLine;
+    },
+    press: () => {
+      pressedFrom = 'palette';
+    },
+    cancel: dropTake,
+    closed: () => {
+      paletteLine = null;
+      paletteNotice = null;
+      // **The take belongs to the box it began on, not the box showing now**:
+      // choosing another seat swaps the composer's box before this effect
+      // runs, so reading the current box would leave the palette's take
+      // running on the seat the reader left.
+      const owner = lineBox ?? box;
+      if (owner.tookFrom !== 'palette') return;
+      const live = dictate.take;
+      // A box that goes takes a live take with it; a submitted take is the
+      // reader's and lands in the draft instead.
+      if (dictate.opening || (live !== null && !live.submitted)) dropTake();
+      owner.tookFrom = null;
+    },
+    dismiss: () => {
+      paletteLine = null;
+    },
+    register: (target: PaletteBox) => {
+      paletteBox = target;
+      return () => {
+        if (paletteBox === target) paletteBox = null;
+      };
+    },
+  } satisfies PaletteVoice;
+
+  // The palette reads this page's take through the object above, handed to the
+  // page that mounts both (Session) for as long as this composer lives.
+  $effect(() => {
+    if (onpalettevoice === undefined) return;
+    onpalettevoice(paletteVoice);
+    return () => {
+      onpalettevoice(null);
+    };
+  });
+
+  /**
    * Whether this seat has a turn to stop.
    *
    * Read from the header rather than from anything this composer sent, because
@@ -548,16 +844,24 @@
       ? (box.sendLine ??
           box.pasteLine ??
           box.dictateLine ??
-          // **The words this DRAFT took, not the arm.** A row that read the
-          // arm appeared on the bare press - nothing had landed, the record
-          // still carried the previous notice - and left a 21px row growing
-          // and shrinking the box on every Cmd press (measured live,
-          // 2026-10-15). `box.landed` is the same memory, reactive, set where
-          // the words went into this draft.
-          noticeLine(
-            composer.notice,
-            composer.notice !== null && box.landed === noticeIdentity(composer.notice),
-          ) ??
+          // **A palette take's line draws under the palette pin, not in the
+          // composer notice behind the scrim**; it falls into the composer
+          // notice when the palette closes.
+          (paletteOpen &&
+          paletteNotice !== null &&
+          composer.notice !== null &&
+          paletteNotice === noticeIdentity(composer.notice)
+            ? null
+            : // **The words this DRAFT took, not the arm.** A row that read the
+              // arm appeared on the bare press - nothing had landed, the record
+              // still carried the previous notice - and left a 21px row growing
+              // and shrinking the box on every Cmd press (measured live,
+              // 2026-10-15). `box.landed` is the same memory, reactive, set where
+              // the words went into this draft.
+              noticeLine(
+                composer.notice,
+                composer.notice !== null && box.landed === noticeIdentity(composer.notice),
+              )) ??
           box.ended)
       : null,
   );
@@ -965,6 +1269,74 @@
   );
 
   /**
+   * **The core's cancelled end is the take's own signal**, and the arm and the
+   * destination mark go with it: nothing lands for that take, so either left
+   * standing would let another caller's record take draw in the palette or
+   * send-back card. Read from the take's own frame rather than inferred from
+   * the record: another surface can end the armed take as cancelled with no
+   * local take drawing here.
+   */
+  $effect(() => {
+    return connection.onMessage((message) => {
+      if (message.kind !== 'update') return;
+      const [name, payload] = variantOf(message.update);
+      if (name !== 'dictate_ended') return;
+      // The same slot narrowing Share and take.ts use: a key that is not a
+      // slot names no seat of ours, so no comparison is guessed from it.
+      const at = slotOf(message.update);
+      if (at === null) return;
+      const surface = payload['surface'];
+      if (surface !== undefined && surface !== null && surface !== COMPOSER_SURFACE) return;
+      const outcome = payload['outcome'];
+      const cancelled =
+        outcome === 'cancelled' ||
+        (typeof outcome === 'object' && outcome !== null && 'cancelled' in outcome);
+      if (!cancelled) return;
+      const raw = payload['generation'];
+      const generation = typeof raw === 'number' ? raw : null;
+      const key = boxKey(at);
+      // **A frame for an older take on a seat this page is capturing now is
+      // stale**: the fresh take's landing arm must survive it, and the
+      // destination mark and cancel mark are the fresh take's, not the old
+      // one's. A fresh open whose start frame has not named its take yet has
+      // no generation, so a frame arriving while it owns the seat is skipped;
+      // once started, only that take's generation is accepted.
+      const localLive =
+        (dictate.opening && localTakeSeat === key) ||
+        (dictate.take !== null && boxKey(dictate.take.seat) === key);
+      const localGen =
+        startedTake !== null && startedTake.seat === key ? startedTake.generation : null;
+      if (localLive) {
+        if (localGen === null || generation !== localGen) return;
+      }
+      const held = boxes.held(key);
+      held?.landing.cancelled(key, generation);
+      // **Only a take that leaves nothing behind disarms the destination
+      // mark.** An open in flight has not started a take yet, and a record
+      // take on another known generation is a different take still drawn; the
+      // local capture on this seat (if any) releases on this frame, and the
+      // matching record take is what the same frame clears.
+      const openingHere = dictate.opening && localTakeSeat === key;
+      const recordTake = recordSeat === key ? composer.take : null;
+      const foreignRecord =
+        recordTake !== null &&
+        generation !== null &&
+        recordTake.generation !== undefined &&
+        recordTake.generation !== generation;
+      if (held !== undefined && !openingHere && !foreignRecord) held.tookFrom = null;
+      if (
+        cancelledTake !== null &&
+        cancelledTake.seat === key &&
+        (generation === null ||
+          cancelledTake.generation === null ||
+          cancelledTake.generation === generation)
+      ) {
+        cancelledTake = null;
+      }
+    });
+  });
+
+  /**
    * The lists a draft is matched against, pulled when a list is opened rather
    * than on every frame.
    *
@@ -995,10 +1367,15 @@
   // with it, and the field takes it back when the box returns. **The browser
   // takeover owns the keyboard while it is up**: its hidden field is what
   // types into the page, and a box that took it back swallowed the phone's
-  // typing into the chat behind the picture.
+  // typing into the chat behind the picture. **An open palette owns it too**:
+  // the dialog's search box is where the reader is typing, so the field
+  // behind the scrim must not pull the caret out from under the next key -
+  // read untracked so closing the palette re-runs nothing here and leaves the
+  // keyboard on the opener control Session's close restored.
   $effect(() => {
     if (ask !== null) return;
     if (surface.phase !== 'closed') return;
+    if (untrack(() => paletteOpen)) return;
     if (field === null) return;
     refocusing = true;
     field.focus();
@@ -1061,6 +1438,7 @@
     carryBarWords();
     box.dockTaken = null;
     box.feedbackTaken = null;
+    box.vaultTaken = null;
     box.dockDraft = '';
     box.dockLanded = null;
     box.barLanded = null;
@@ -1071,6 +1449,13 @@
     box.feedbackOpen = false;
     box.feedbackDraft = '';
     box.feedbackLanded = null;
+    box.vaultOpen = false;
+    box.vaultDraft = '';
+    box.vaultLanded = null;
+    // **A vault-set take line belongs to the vault prompt too**, so it does
+    // not stand over the next prompt's dock or the composer notice behind it.
+    if (box.vaultLine) box.dictateLine = null;
+    box.vaultLine = false;
     box.releaseOwed = null;
     barRefused = null;
     answeredFor = null;
@@ -1206,11 +1591,49 @@
   $effect(() => {
     if (!owns) return;
     const held = composer.notice;
+    const shown = boxKey(slot);
+    // **A stale record generation is never adopted into a fresh arm.** While
+    // a local open or capture is live on the shown seat the record may still
+    // be drawing the take the reader abandoned; only a generation the start
+    // frame named for that same take is passed, and the arm keeps the one
+    // `onStarted` gave it otherwise. Without a local take the record's own
+    // draw feeds the arm as before.
+    const inFlight = untrack(() => {
+      const generation = effectiveTake?.generation ?? null;
+      const live =
+        (dictate.opening && localTakeSeat === shown) ||
+        (dictate.take !== null && boxKey(dictate.take.seat) === shown);
+      if (!live) return generation;
+      return startedTake !== null &&
+        startedTake.seat === shown &&
+        generation !== null &&
+        startedTake.generation === generation
+        ? generation
+        : null;
+    });
     if (held === null) {
       // **The take's number rides the empty notice too**: the arm keeps it
       // wherever the take is drawn, which is what proves a carried re-hand
       // this take's own (#3193 review).
-      box.landing.place(boxKey(slot), null, composer.take?.generation ?? null);
+      box.landing.place(shown, null, inFlight);
+      // **A destination mark with no take behind it does not stand.** A socket
+      // drop takes the arm with the capture, and once the record settles with
+      // no take left, a mark a dropped take left behind would let another
+      // caller's record take draw in the palette or send-back card. A
+      // submitted take keeps its mark while its arm still stands: the words
+      // are on their way to the box it names.
+      if (
+        untrack(
+          () =>
+            box.tookFrom !== null &&
+            !box.landing.armed &&
+            effectiveTake === null &&
+            dictate.take === null &&
+            !dictate.opening,
+        )
+      ) {
+        box.tookFrom = null;
+      }
       // The reactive half of the same memory: the row cannot read the
       // Landing's plain fields and re-render, and the notice's own row must
       // follow the words the moment they land here.
@@ -1218,7 +1641,7 @@
       box.dismissed = null;
       return;
     }
-    const words = box.landing.place(boxKey(slot), held, composer.take?.generation ?? null);
+    const words = box.landing.place(shown, held, inFlight);
     // Read untracked so the effect still runs on the notice alone.
     // **A box the answer took away is not a box to land in.** Answering a held
     // draft unmounts the dock before the core drops the ask, and the words
@@ -1227,11 +1650,38 @@
     const feedbackHolds = untrack(
       () => box.tookFrom === 'feedback' && box.feedbackOpen && dockAsk !== null,
     );
+    const vaultHolds = untrack(() => box.tookFrom === 'vault' && box.vaultOpen && dockAsk !== null);
+    const paletteAt = untrack(() =>
+      box.tookFrom === 'palette' && paletteOpen ? paletteBox : null,
+    );
     // **A landing the memory already placed is not a second one.** The record
     // hands the same notice over on every write, so the memory - not a re-read
     // of the text - is what keeps the send-back box from taking the words
     // twice and the clipboard from being written twice.
-    if (words === null) return;
+    if (words === null) {
+      // **A take's failure line belongs where it was pressed**, like its
+      // words: the palette draws it under its pin, and the vault note's dock
+      // draws it as the take line rather than the composer's own notice
+      // behind the dialog or card.
+      //
+      // **Not the notice the arm was set under**: a record write during the
+      // open re-hands the previous take's line, and routing that stale line
+      // here would redraw it and clear the mark the new take still needs.
+      if (held.kind === 'line' && !box.landing.under(held)) {
+        const written = { tone: held.tone, text: held.text };
+        if (paletteAt !== null) {
+          paletteLine = written;
+          paletteNotice = noticeIdentity(held);
+        } else if (vaultHolds) {
+          box.dictateLine = written;
+          box.vaultLine = true;
+        }
+        // **The take ended on its line**, so the destination mark goes with
+        // it: a stale mark would let another caller's take draw here.
+        box.tookFrom = null;
+      }
+      return;
+    }
     // **Where the words go is where the take began, checked against what is
     // still on screen.** A take the dock's own row never touched still belongs
     // to the dock when the dock was the box it started under - routing it by
@@ -1248,6 +1698,26 @@
       box.feedbackLanded = words;
       box.feedbackTaken = noticeIdentity(held);
       box.landing.placed(held);
+    } else if (vaultHolds) {
+      box.vaultDraft = joined(
+        untrack(() => box.vaultDraft),
+        words,
+      );
+      box.vaultLanded = words;
+      box.vaultTaken = noticeIdentity(held);
+      box.landing.placed(held);
+      // A truncated take says so on the row the words landed in: the dock's
+      // take line, since the composer's notice is not on screen behind it.
+      const truncated = noticeLine(held, true);
+      if (truncated !== null) {
+        box.dictateLine = truncated;
+        box.vaultLine = true;
+      }
+    } else if (paletteAt !== null) {
+      paletteAt.set(words);
+      box.landing.placed(held);
+      const truncated = noticeLine(held, true);
+      if (truncated !== null) paletteLine = truncated;
     } else if (barHolds) {
       box.dockDraft = joined(
         untrack(() => box.dockDraft),
@@ -1272,6 +1742,11 @@
       );
       box.barLanded = null;
     }
+    // **The take has landed, so its destination mark goes with it**, whether
+    // it went to a send-back box, the dock, the palette, or this draft when
+    // the palette closed under it: a mark left standing would let another
+    // caller's record take draw here as this box's own.
+    box.tookFrom = null;
     box.beatAt = Date.now();
     // **Every landing copies its words.** One write per landing, overwriting
     // what the clipboard held; a page with no clipboard or a refused write
@@ -1284,8 +1759,13 @@
     // frame. When the words went to the dock this handle still holds the element
     // the prompt replaced - destroyed with the box, so detached, and taking no
     // focus - and the dock brings its own box back from its `land`. The
-    // send-back box brings its own back from its `feedbackLand`.
-    if (!feedbackHolds) field?.focus();
+    // send-back box brings its own back from its `feedbackLand`, the vault note
+    // brings its own back from its `vaultLand`, and the palette puts the caret
+    // back in its own search box. **An open palette keeps the keyboard**, so a
+    // landing behind the dialog leaves the caret in its search box.
+    if (!feedbackHolds && !vaultHolds && paletteAt === null && !untrack(() => paletteOpen)) {
+      field?.focus();
+    }
   });
 
   /**
@@ -1872,6 +2352,10 @@
       // **A key press is the composer's own**, so a destination a refused
       // press left behind is not this take's to inherit.
       pressedFrom = null;
+      // **The palette's dialog owns the keyboard while it is open**: a key press
+      // there belongs to its box, and pulling focus into the composer behind the
+      // scrim would take the reader's next keys with it.
+      if (paletteOpen) return;
       if (barTakesKey) {
         // The line is always drawn, so the field takes the keyboard once the
         // render lands.
@@ -1903,11 +2387,19 @@
       // A live take consumes Esc: the surfaces under it never see the key, so
       // one press is one command and the list a field would close stays where
       // it is. A take still OPENING counts, for the same reason a reader
-      // cannot tell the two apart.
-      if (composer.take !== null || dictate.opening) {
+      // cannot tell the two apart - and so does this page's own capture
+      // before the record has drawn it, which a send-back row already shows.
+      if (liveTake) {
         event.preventDefault();
         event.stopPropagation();
         dropTake();
+      } else if (takeIsCancelled) {
+        // **A cancelled take the record still shows owns the key until that
+        // record clears it**: the card is gone and no take is live, so without
+        // this the same Escape would fall through to the turn stop or a
+        // prompt's reject behind a take nobody sees any more.
+        event.preventDefault();
+        event.stopPropagation();
       } else if (dictate.panel) {
         // The next Escape belongs to the panel, which is the surface that is
         // open rather than a take that is not.
@@ -1939,7 +2431,9 @@
       // **An open modal owns Escape**: the running turn is not stopped behind a
       // dialog that is taking the key.
       if (modalOpen()) return;
-      if (composer.take !== null || dictate.opening || dictate.panel) return;
+      if (liveTake || takeIsCancelled || dictate.panel) {
+        return;
+      }
       if (ask !== null || list !== null) return;
       if (!running) return;
       event.preventDefault();
@@ -1992,6 +2486,9 @@
     };
     const onKey = (event: KeyboardEvent): void => {
       if (event.defaultPrevented) return;
+      // An open modal owns the keyboard: the palette's dialog cycles its own Tab
+      // and takes its printable keys; the composer behind it keeps none.
+      if (paletteOpen) return;
       // **A live takeover owns the keyboard**: its keys belong to the page
       // under the bar, not to a composer drawn behind it.
       if (surface.phase !== 'closed') return;
@@ -2077,9 +2574,14 @@
    * If the mic is what they were on, it stays what they are on.
    */
   $effect(() => {
-    if (composer.take === null) return;
+    if (effectiveTake === null) return;
     if (!untrack(() => fromMic)) return;
     fromMic = false;
+    // **An open palette keeps the keyboard**: its search box is where the
+    // reader is typing, so a take started behind the scrim must not pull the
+    // caret onto the mic. Read untracked so closing the palette does not
+    // re-run this effect.
+    if (untrack(() => paletteOpen)) return;
     micEl?.focus({ preventScroll: true });
   });
 
@@ -2095,8 +2597,39 @@
     // The arm lives on the take's OWN box, which may not be the one on screen
     // (a press on seat A, a move to B while the mic opens, Escape).
     const target = lineBox ?? box;
+    const local = dictate.take;
+    const opening = dictate.opening;
+    // **The take's own identity is read before the stop**: cancelling this
+    // page's own capture releases it, which clears the take these derive from.
+    const localSeat = local !== null ? boxKey(local.seat) : opening ? localTakeSeat : null;
+    // **A record handed over from the seat being left is not this page's to
+    // cancel**: no local take or open is live, so the stop would name the
+    // shown seat while the mark named the record's, leaving them out of step.
+    if (localSeat === null && !owns) return;
+    const recordTake = composer.take;
+    const seat = localSeat ?? recordSeat;
+    const recordGeneration =
+      recordTake !== null && recordSeat === seat ? (recordTake.generation ?? null) : null;
+    // **A local take or open binds only the generation its own start frame
+    // named**: a record take still drawn while the capture is live may be an
+    // older take's. A record-only cancel binds the record's generation while
+    // that take still draws, and a repeated cancel over a take the mark
+    // already masks leaves that mark exactly as it was.
+    const generation =
+      localSeat !== null
+        ? startedTake !== null && startedTake.seat === localSeat
+          ? startedTake.generation
+          : null
+        : takeIsCancelled
+          ? (cancelledTake?.generation ?? null)
+          : recordGeneration;
     target.landing.drop();
+    // **The take ended without landing**, so its destination mark goes too.
+    target.tookFrom = null;
+    // **The record's take outlives the cancel until `dictate_ended`**, and
+    // until then every surface reads it through the cancelled identity.
     dictate.act('cancel');
+    cancelledTake = { seat, generation };
   }
 
   /**
@@ -2112,7 +2645,10 @@
    * window; the stale mark would paint the NEXT card as answered until the
    * prompt-change effect cleared it.
    */
-  function remember(toolId: string | null, carried: 'dock' | 'feedback' | null = null): void {
+  function remember(
+    toolId: string | null,
+    carried: 'dock' | 'feedback' | 'vault' | null = null,
+  ): void {
     if (toolId !== null && askToolId(ask) !== toolId) return;
     // **A vault answer crossing a link that already left `open` is not
     // marked.** The transport can answer its dispatch after the status move,
@@ -2125,7 +2661,13 @@
     // landing that arrives before then owns the box's mark - so the take is
     // read here, not at the leave.
     box.answeredTake =
-      carried === 'dock' ? box.dockTaken : carried === 'feedback' ? box.feedbackTaken : null;
+      carried === 'dock'
+        ? box.dockTaken
+        : carried === 'feedback'
+          ? box.feedbackTaken
+          : carried === 'vault'
+            ? box.vaultTaken
+            : null;
     box.refusal = null;
   }
 
@@ -2478,7 +3020,7 @@
       reason={takeoverAsk?.request.reason ?? null}
       namedTab={takeoverAsk?.request.tab ?? null}
       bind:notes={box.dockDraft}
-      take={composer.take}
+      take={effectiveTake}
       phase={rowPhase}
       {wire}
       silent={silentLine}
@@ -2559,7 +3101,7 @@
        detail - a finger never sees them - which is the width the band could not
        spare for a second row. -->
   {#snippet fieldBody()}
-    {#if line !== null && composer.take === null}
+    {#if line !== null && effectiveTake === null}
       <!-- The row is a live region so a refused paste's line is announced,
            not only drawn. -->
       <div class="notice {line.tone}" role="status">{line.text}</div>
@@ -2592,16 +3134,16 @@
     <!-- `tabindex="-1"` so the row can take the keyboard when a chip is
          removed while a take has replaced the field: focus going back to the
          page top is the alternative. -->
-    <div class="line" class:takeline={rowPhase !== null} tabindex="-1" bind:this={inputBox}>
-      {#if rowPhase !== null}
+    <div class="line" class:takeline={fieldPhase !== null} tabindex="-1" bind:this={inputBox}>
+      {#if fieldPhase !== null}
         <!-- **The take is the body's own row.** The words would be typed into
              this row, so they arrive on it: nothing is added and nothing moves
              when a take starts or ends, the controls ride it, and the band's
              ring carries the state. -->
         <TakeCard
-          take={composer.take}
+          take={effectiveTake}
           {wire}
-          phase={rowPhase}
+          phase={fieldPhase}
           oncancel={dropTake}
           silent={silentLine}
         />
@@ -2630,7 +3172,7 @@
           }}
         />
       {/if}
-      {#if filled && rowPhase === null}
+      {#if filled && fieldPhase === null}
         <span class="hints"><kbd>Shift</kbd> <kbd>Enter</kbd> newline</span>
         <span class="hints"><kbd>Enter</kbd> send</span>
       {/if}
@@ -2700,11 +3242,14 @@
               {connection}
               depth={seat.pendingDepth}
               notice={box.refusal}
-              take={composer.take}
+              take={effectiveTake}
               {wire}
               bind:notes={box.dockDraft}
               bind:feedback={box.feedbackDraft}
               bind:feedbackOpen={box.feedbackOpen}
+              bind:vaultNote={box.vaultDraft}
+              bind:vaultNoteOpen={box.vaultOpen}
+              vaultLand={box.vaultLanded}
               bind:ownOpen={dockOpen}
               land={box.dockLanded}
               feedbackLand={box.feedbackLanded}
@@ -2714,16 +3259,19 @@
               onattempt={attempting}
               onabandon={dropTake}
               onsending={sendingBack}
-              onmic={(from: 'dock' | 'feedback') => {
+              onmic={(from: 'dock' | 'feedback' | 'vault') => {
                 pressedFrom = from;
                 // **A press on the send-back mic means the send-back box.**
                 // Its field is open under the press, and the words land there:
                 // the bound prop can lag a frame behind the press on a fresh
                 // mount, so the landing reads the same intent the press stated.
                 if (from === 'feedback') box.feedbackOpen = true;
+                if (from === 'vault') box.vaultOpen = true;
               }}
               {dictate}
               tookFrom={box.tookFrom}
+              {sendPhase}
+              {paletteOpen}
               {dictation}
               silent={silentLine}
               takeline={box.dictateLine}

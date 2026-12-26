@@ -105,6 +105,7 @@
 <aside
   class="rail left"
   aria-label="projects"
+  tabindex="-1"
   onpointerenter={(event) => {
     if (event.pointerType === 'mouse') onenter?.();
   }}

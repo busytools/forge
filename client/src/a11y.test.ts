@@ -53,6 +53,7 @@ import { modelsWire } from './models/testing';
 import type { DictateModelsWire } from './wire/models';
 import Palette from './session/Palette.svelte';
 import Session from './session/Session.svelte';
+import { STUB_TAKE, stubVoice } from './session/testing/palette-voice.svelte';
 import Share from './share/Share.svelte';
 import TerminalSegment from './chat/TerminalSegment.svelte';
 import Terminal from './terminal/Terminal.svelte';
@@ -210,6 +211,11 @@ describe('axe over the rendered pages', () => {
     const html = render(Connect, {
       props: { settings: DEFAULT_SETTINGS, onconnect: () => {} },
     }).body;
+    expect(
+      html,
+      'the connect screen drew a dictation mic: it has no box for a take and no [dictate] read',
+    ).not.toContain('aria-label="dictate"');
+    expect(html, 'the connect screen drew a mic control').not.toMatch(/class="[^"]*\bmic\b/);
     expect(await idsOf(html)).toEqual([]);
   });
 
@@ -1048,8 +1054,31 @@ describe('axe over the rendered pages', () => {
         sessionId: 'd4f70669-1f2a-4c88',
         onclose: () => undefined,
         onpeek: () => undefined,
+        voice: null,
       },
     }).body;
+    expect(await violationsOf(body)).toEqual([]);
+  });
+
+  /**
+   * **The palette's take row**, which no live render here reaches: the card
+   * that takes the input's place, the mic beside it and the live row class -
+   * all under axe.
+   */
+  it('draws the palette with a running take and no violations', async () => {
+    const body = render(Palette, {
+      props: {
+        open: true,
+        wire: homeWire,
+        slot: SLOT,
+        connection: untouched(),
+        sessionId: 'd4f70669-1f2a-4c88',
+        onclose: () => undefined,
+        onpeek: () => undefined,
+        voice: stubVoice({ active: true, phase: 'recording', take: STUB_TAKE }, SLOT),
+      },
+    }).body;
+    expect(body, 'the take card drew, so axe saw it').toContain('abandon the take');
     expect(await violationsOf(body)).toEqual([]);
   });
 

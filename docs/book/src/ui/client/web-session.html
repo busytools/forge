@@ -1677,6 +1677,8 @@
   .pal .pin { display: flex; align-items: center; gap: 10px; padding: 12px 15px;
     border-bottom: 1px solid var(--line); }
   .pal .pin .ic { width: 16px; height: 16px; flex: none; }
+  .pal .pin .mic { flex: none; width: 24px; height: 24px; display: grid;
+    place-items: center; color: var(--dim); }
   .pal .pin input { flex: 1; background: none; border: 0; outline: none; color: var(--text);
     font-family: var(--mono); font-size: var(--fs-base); }
   .pal .pin input::placeholder { color: var(--dim); }
@@ -4378,7 +4380,12 @@ branch main, nothing to commit</div>
     current project's orchestrator, so Cmd+K then Enter lands there; typing filters
     across every group. A coarse pointer reaches the same palette through
     the magnifier drawn beside the chip - the desktop header does not carry
-    it.</p>
+    it. The page's mic sits beside the search box and drives the one shared
+    take with the composer's box: the take's card replaces the search box
+    with the mic beside it, and the words land in the query. Closing the
+    palette abandons a live take and lets a submitted take's words fall
+    into the composer's draft; Escape cancels an in-flight palette take
+    instead of closing the palette.</p>
   </div>
   <div class="pal" role="dialog" aria-modal="true" aria-label="seats and commands">
     <div class="pscrim"></div>
@@ -4386,6 +4393,7 @@ branch main, nothing to commit</div>
       <div class="pin">
         <svg class="ic dim"><use href="#i-search"/></svg>
         <input type="text" placeholder="go to a seat, run a command, or do a thing" autocomplete="off">
+        <span class="mic"><svg class="ic"><use href="#i-mic"/></svg></span>
         <span class="esc">Esc</span>
       </div>
       <div class="rows">

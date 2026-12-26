@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import { tick } from 'svelte';
   import { writable } from 'svelte/store';
   import { SvelteSet } from 'svelte/reactivity';
 
@@ -28,6 +29,7 @@
   import { chosenAfterPop, railEntry, railOnTop, type RailSide } from './rail-history';
   import Queue from '../chat/Queue.svelte';
   import { emptyComposer } from '../composer/view';
+  import type { PaletteVoice } from '../composer/palette-voice';
   import { rememberedRailMode, rememberRailMode, type RailMode } from './rail-mode';
   import { connectors } from '../chat/connectors.svelte';
   import { files } from '../chat/files.svelte';
@@ -503,6 +505,7 @@
   function closeRail() {
     leftChosen = false;
     summoned = false;
+    returnFromRail();
     if (railOnTop(history.state) === 'left') {
       history.back();
       return;
@@ -511,6 +514,59 @@
     // without leaving that page: it is stepped down instead, and the Back
     // that walks past it drops it without re-opening anything.
     closedUnder = 'left';
+  }
+
+  /**
+   * **A rail that took the keyboard hands it back when it closes.** The
+   * palette's peek hand-off focuses the rail; closing it (Escape, scrim, the
+   * pane door or Back) must not leave the caret on the hidden aside or the
+   * page body. The control the palette was opened from gets focus back while
+   * it is still on screen, and the composer field when it is gone. A rail
+   * closed while the keyboard was elsewhere on the page is left alone, so a
+   * pane opened by another door never steals focus.
+   */
+  function returnFromRail(): void {
+    const active = document.activeElement;
+    const inRail = active instanceof Element && active.closest('.rail.left') !== null;
+    const handoff = railHandoff;
+    const back = railReturn;
+    // **The hand-off is spent whatever the layout is**: a rail the palette
+    // opened and the reader closed once it was the column no longer holds a
+    // keyboard to give back, and a later rail closed by another door must
+    // not steal focus through it.
+    railHandoff = false;
+    railReturn = null;
+    if (columned) return;
+    if (!handoff && !inRail) return;
+    if (
+      back !== null &&
+      back.isConnected &&
+      back !== document.body &&
+      back.closest('.rail.left') === null
+    ) {
+      back.focus();
+      return;
+    }
+    // **Never leave focus on the body or the hidden rail**: the composer
+    // field first, then the dock's own, then a send-back note's editor while
+    // one is open, then the header's always-present chip, which both pointer
+    // kinds carry. **Only a rendered, focusable candidate takes the
+    // keyboard**: a field under a covered ask body is not rendered, and a
+    // browser refuses focus to anything hidden, so the hand-off moves on to
+    // the next candidate rather than stopping on a field that never took the
+    // key.
+    for (const selector of [
+      '[data-editor="composer"]',
+      '[data-editor="dock"]',
+      '[data-editor="feedback"]',
+      '.session-page .needchip',
+    ]) {
+      const candidate = document.querySelector<HTMLElement>(selector);
+      if (candidate === null) continue;
+      if (candidate.closest('.ask-body.covered') !== null) continue;
+      candidate.focus();
+      if (document.activeElement === candidate) return;
+    }
   }
 
   $effect(() => {
@@ -536,6 +592,7 @@
       lastRail = landed;
       closedUnder = null;
       if (chosen === null) return;
+      if (chosen.left === false) returnFromRail();
       leftChosen = chosen.left;
       summoned = false;
     };
@@ -549,8 +606,24 @@
    * rail's, so Android's Back closes what it opened.
    */
   let paletteOpen = $state(false);
+  /**
+   * The composer's dictation voice, handed up so the palette's search box drives
+   * the page's one take. Null until the composer mounts, and with no composer.
+   */
+  let paletteVoice = $state<PaletteVoice | null>(null);
+  function setPaletteVoice(voice: PaletteVoice | null): void {
+    paletteVoice = voice;
+  }
   /** Where the keyboard was before the palette took it. */
   let opener: HTMLElement | null = null;
+  /**
+   * Where the keyboard goes when the rail the palette's hand-off opened
+   * closes: the control the palette itself was opened from. Null for any rail
+   * opened by another door.
+   */
+  let railReturn: HTMLElement | null = null;
+  /** Whether the covering rail standing now was opened by the palette's hand-off. */
+  let railHandoff = false;
 
   function openPalette() {
     if (paletteOpen) return;
@@ -579,12 +652,27 @@
    * and one Back would leave the page instead of closing the rail.
    */
   function handOffToRail(): void {
+    // **The palette's own opener is where the rail hands the keyboard back**:
+    // closing the rail returns it there, or to the composer field when that
+    // control is gone.
+    railReturn = opener;
+    railHandoff = true;
     paletteOpen = false;
+    opener = null;
     if (railOnTop(history.state) === 'palette') {
       history.replaceState(railEntry(history.state), '', location.href);
       lastRail = 'left';
     }
     openRail();
+    // **The keyboard goes to the rail it opened.** The palette's opener is
+    // the hidden dock under the scrim, and leaving focus on the body let the
+    // dock's palette-close guard take it - steering the reader's next keys at
+    // a prompt they cannot see. Focus lands once the rail is visible.
+    void tick().then(() => {
+      document
+        .querySelector<HTMLElement>('.session-page .rail.left')
+        ?.focus({ preventScroll: true });
+    });
   }
 
   /**
@@ -713,6 +801,7 @@
     sessionId={facts?.sessionId ?? null}
     onclose={() => closePalette()}
     onpeek={columned ? null : () => handOffToRail()}
+    voice={paletteVoice}
   />
 
   {#if surface.phase !== 'closed' && drawsSurface()}
@@ -986,6 +1075,8 @@
           connection,
           voice: wire.voice.enabled,
           reading,
+          paletteOpen,
+          onpalettevoice: setPaletteVoice,
         })}
       </div>
     {/if}

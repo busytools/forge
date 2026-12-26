@@ -169,7 +169,11 @@
       return null;
     },
     onMessage: () => () => {},
+    onStatus: () => () => {},
+    status: () => 'open',
     store: () => undefined,
+    settings: () => null,
+    frame: () => true,
   } as unknown as ComposerConnection;
 
   function blank(): ComposerRecord {
@@ -857,6 +861,12 @@
       label: 'dock · slack send-back, open',
       props: { record: { ...blank(), pending_asks: [slackDraft] } },
       // The second verb is the send-back's own door; the first is Post.
+      click: '.dock .acts .btn:nth-child(2)',
+    },
+    {
+      label: 'dock · vault send-back, open',
+      props: { dictation: true, record: { ...blank(), pending_asks: [vaultAsk] } },
+      // The second verb is the send-back's own door; the first is Approve.
       click: '.dock .acts .btn:nth-child(2)',
     },
     {

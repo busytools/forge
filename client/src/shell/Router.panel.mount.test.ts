@@ -20,13 +20,11 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { installResizeObserver } from '../chat/testing/viewport';
-import type { ServerMessage, SessionUpdate, Subject } from '../protocol';
-import { PROTOCOL_VERSION, subjectKey } from '../protocol';
+import type { ServerMessage, SessionUpdate } from '../protocol';
 import { DEFAULT_SETTINGS, type SessionSlot } from '../wire/types';
-import type { Connection, ConnectionStatus } from '../socket';
-import { Stores } from '../stores';
 import Router from './Router.svelte';
-import { offeredHome, refusingConnection } from './testing/router-mount';
+import { offeredHome } from './testing/router-mount';
+import { live } from './testing/router-live';
 
 installResizeObserver();
 
@@ -39,71 +37,6 @@ afterEach(() => {
   app = null;
   document.body.innerHTML = '';
 });
-
-/**
- * A connection a seat's page can run over: the stores are real (a frame folds
- * the way it does on the socket), and the test speaks the seat's own messages
- * through `say`.
- */
-function live(): { connection: Connection; say: (message: ServerMessage) => void; stores: Stores } {
-  const stores = new Stores();
-  /** The subjects the page has actually subscribed: a store alone is not one. */
-  const wants = new Set<string>();
-  const listeners = new Set<(message: ServerMessage) => void>();
-  const quiet = (): (() => void) => () => {};
-  const connection = refusingConnection(
-    'this panel mount reached a part of the connection it should not have',
-    {
-      subscribe: (what: Subject) => {
-        wants.add(subjectKey(what));
-        return stores.open(what);
-      },
-      unsubscribe: (what: Subject) => {
-        wants.delete(subjectKey(what));
-        return stores.close(what);
-      },
-      holds: (what: Subject) => wants.has(subjectKey(what)),
-      refresh: () => true,
-      showing: () => {},
-      relist: () => {},
-      release: () => {},
-      dispatch: () => null,
-      more: () => false,
-      seatRange: () => false,
-      frame: () => false,
-      onBrowserAsk: quiet,
-      browserRole: () => true,
-      browserRoleKnown: () => true,
-      onBrowserRole: quiet,
-      onProfilesChanged: quiet,
-      takeBrowserRole: () => {},
-      onAsk: quiet,
-      onMessage: (fn: (message: ServerMessage) => void) => {
-        listeners.add(fn);
-        return () => {
-          listeners.delete(fn);
-        };
-      },
-      onStatus: (fn: (status: ConnectionStatus) => void) => {
-        fn('open');
-        return () => {};
-      },
-      store: (what: Subject) => stores.get(what),
-      settings: () => DEFAULT_SETTINGS,
-      skew: () => null,
-      serverProtocol: () => PROTOCOL_VERSION,
-      status: () => 'open' as const,
-      close: () => {},
-    },
-  );
-  return {
-    stores,
-    connection,
-    say: (message) => {
-      for (const fn of listeners) fn(message);
-    },
-  };
-}
 
 /** A frame of the seat's stream, as the server numbers one. */
 function frame(

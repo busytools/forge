@@ -22,24 +22,31 @@
    * hard rule): the comment, the reply and the finish summary wear the mic
    * through the composer's own `WordsBox`, over this page's take - the same
    * arrangement the review page has, ported whole so the two pages' boxes
-   * behave alike.
+   * behave alike. **The tree filter is the fourth dictated box**, and the
+   * page's one raw input: it draws the shared `DictateControl` and `TakeCard`
+   * directly over its own `filterBox` state, with no `WordsBox` and no
+   * settings panel.
    *
    * Its states are drawn here: nothing yet (reading), a seat the server
    * refused, and a tree with no files.
    */
   import { SvelteSet } from 'svelte/reactivity';
-  import { mount, unmount } from 'svelte';
+  import { mount, unmount, tick } from 'svelte';
 
   import FileTree from '../components/FileTree.svelte';
   import type { TreeRow } from '../components/tree';
   import { boxKey } from '../composer/box.svelte';
+  import DictateControl from '../composer/DictateControl.svelte';
+  import TakeCard from '../composer/TakeCard.svelte';
   import {
     bindPushToTalk,
     Dictation,
+    OPEN_DRAWN_MS,
     openCapture,
     seatDictation,
     takeCounts,
     takePhase,
+    takeSilenceLine,
     type RowPhase,
     type TakeLine,
   } from '../composer/dictate.svelte';
@@ -117,7 +124,26 @@
       : { name: slot.project, path: record.state.scan_cwd, icon: rootIcon(record.state.scan_cwd) },
   );
 
-  let query = $state('');
+  /** The tree filter's box, the page's fourth dictated box: its draft is the
+   *  query the tree narrows by. */
+  const filterBox = $state<Words>({
+    draft: '',
+    busy: false,
+    line: null,
+    phase: null,
+    silent: null,
+    panel: false,
+    take: null,
+    wire: null,
+  });
+  const query = $derived(filterBox.draft);
+  /** The filter input, so a landing puts the caret back in it. */
+  let filterEl = $state<HTMLElement | null>(null);
+
+  /** The box's element: the filter is the page's one raw input, not a WordsBox. */
+  function elementOf(at: BoxName): HTMLElement | null {
+    return at === 'filter' ? filterEl : elements[at];
+  }
   /** The folds the reader set themselves: true shut, false open. A folder
    *  absent here follows the page's defaults. */
   let folded = $state<ReadonlyMap<string, boolean>>(NO_MANUAL_FOLDS);
@@ -147,11 +173,11 @@
   const repliesToRead = $derived(treeThreads.filter(awaitsReviewer).length);
 
   /**
-   * The three boxes, held on the page as the review page holds its own: a
+   * The four boxes, held on the page as the review page holds its own: a
    * take's words and its own line have to reach the box that began the take,
    * and the reader is re-mounted under its boxes.
    */
-  type BoxName = 'comment' | 'reply' | 'summary';
+  type BoxName = 'comment' | 'reply' | 'summary' | 'filter';
   const comment = $state<CommentBox>({
     spot: null,
     draft: '',
@@ -206,7 +232,7 @@
    *  literal so the two ends cannot disagree. */
   const surface = 'files' as const;
   const landing = new Landing(surface);
-  const elements: Record<BoxName, HTMLElement | null> = {
+  const elements: Record<Exclude<BoxName, 'filter'>, HTMLElement | null> = {
     comment: null,
     reply: null,
     summary: null,
@@ -250,8 +276,61 @@
     },
   });
 
+  /**
+   * Abandon a live take without submitting it.
+   *
+   * **The arm goes with it**: a cancel still ends the take at the core - a
+   * `dictate_ended` with no words - so nothing lands for it, and an arm left
+   * standing would ride whatever notice arrives next. Every card's way out on
+   * this page reaches this, including the boxes the reader and the
+   * conversation mount over the page's voice.
+   */
+  function cancelTake(): void {
+    landing.drop();
+    dictate.act('cancel');
+  }
+
   const rowPhase = $derived(takePhase(dictate, composer.take, slot));
   const rowWire = $derived(takeCounts(dictate, slot));
+  /** What the row says when the device is feeding this page's capture nothing. */
+  const rowSilent = $derived(takeSilenceLine(dictate, slot)?.text ?? null);
+
+  /** Whether the open has outlasted `OPEN_DRAWN_MS` - the composer's own
+   *  `openingShown`: false for the first 180ms and never true for an open
+   *  that lands inside it, so a quick press flashes nothing. */
+  let openingShown = $state(false);
+  $effect(() => {
+    if (!dictate.opening) {
+      openingShown = false;
+      return;
+    }
+    const at = setTimeout(() => {
+      openingShown = true;
+    }, OPEN_DRAWN_MS);
+    return () => {
+      clearTimeout(at);
+    };
+  });
+
+  /** Whether the narrow tree sheet is up, which covers the reader's boxes. */
+  function narrowSheetUp(): boolean {
+    return (
+      tab === 'files' &&
+      sheet === 'tree' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(max-width: 980px)').matches
+    );
+  }
+
+  /** Whether the filter box is the box the reader sees: the tree column on a
+   *  wide page, the tree sheet when the page is narrow. */
+  function filterBoxShown(): boolean {
+    if (tab !== 'files') return false;
+    if (sheet === 'tree') return true;
+    return (
+      typeof window.matchMedia === 'function' && !window.matchMedia('(max-width: 980px)').matches
+    );
+  }
 
   /**
    * The box a key-begun take belongs to: the one the reader's caret is in,
@@ -264,10 +343,14 @@
    * would be a take the reader loses.
    */
   function pttBox(): BoxName | null {
+    // **The narrow tree sheet covers the reader**: while it is up the filter
+    // is the box the key can begin in, whatever box sits open behind it or
+    // holds the caret - the sheet's row is the visible one.
+    if (narrowSheetUp() && record !== null && entries.length > 0) return 'filter';
     const active = document.activeElement;
     if (active !== null && active !== document.body) {
-      for (const at of ['comment', 'reply', 'summary'] as const) {
-        if (elements[at] === active) return at;
+      for (const at of ['comment', 'reply', 'summary', 'filter'] as const) {
+        if (elementOf(at) === active) return at;
       }
     }
     // The reader's boxes count only while the reader is the half that is up.
@@ -275,11 +358,13 @@
       if (comment.spot !== null) return 'comment';
       if (reply.thread !== null) return 'reply';
     }
-    // A take already running keeps its box, so the key's release can end it.
-    if (takeIn !== null) return takeIn;
+    // A take in flight keeps its box, so the key's release can end it; a
+    // landed take's last box is no longer the target.
+    if (takeIn !== null && (rowPhase !== null || dictate.opening)) return takeIn;
     // The summary is the rail's box, and the rail is the files half's.
     if (tab !== 'files') return null;
     if (record === null || entries.length === 0) return null;
+    if (sheet === 'tree') return 'filter';
     const railUp = sheet === 'comments' || !window.matchMedia('(max-width: 980px)').matches;
     return railUp ? 'summary' : null;
   }
@@ -299,12 +384,16 @@
       const at = pttBox();
       if (at === null) return;
       pressedIn = at;
-      elements[at]?.focus();
+      elementOf(at)?.focus();
     },
   });
 
-  /** One stable object whose fields are getters: a mounted box reads its
-   *  props once, and the panel must never show a frozen axes snapshot. */
+  /**
+   * One stable object whose fields are getters: a mounted box reads its
+   *  props once, and the panel must never show a frozen axes snapshot. **The
+   *  page's own take-abandon rides with it too**, so a box a child component
+   *  mounts and passes only the voice through (the reply under a thread, the
+   *  edit box) drops the page's landing arm before its cancel. */
   const voice: Voice = dictationVoice({
     dictate,
     offered: () => dictation,
@@ -312,6 +401,7 @@
     bind: () => composer.bind,
     mode: () => composer.mode,
     settings: dictationSettings,
+    abandon: cancelTake,
   });
 
   /**
@@ -349,17 +439,34 @@
     return takeIn === at ? rowPhase : null;
   }
 
+  /** What each box draws: its own take row, or the box the reader pressed
+   *  while its capture is still opening past `OPEN_DRAWN_MS` - a slow
+   *  permission round trip says the press landed before the take exists. */
+  function phaseFor(at: BoxName): RowPhase | null {
+    return phaseIn(at) ?? (openingShown && dictate.opening && takeIn === at ? 'ready' : null);
+  }
+
   /** What each box reads off the page's state: the write in flight, the
    *  record's take and this page's counts, and the two per-box readings. */
   $effect(() => {
     for (const at of ['comment', 'reply', 'summary'] as const) {
       const held = at === 'comment' ? comment : at === 'reply' ? reply : summary;
+      const mine = phaseFor(at);
       held.busy = busy;
       held.take = composer.take;
       held.wire = rowWire;
-      held.phase = phaseIn(at);
+      held.phase = mine;
+      // The sentence follows the phase's own rule: a take begun at one mic
+      // says the capture is silent THERE, not at the box beside it.
+      held.silent = mine === null ? null : rowSilent;
       held.panel = dictate.panel && panelIn === at;
     }
+    const filterPhase = phaseFor('filter');
+    filterBox.busy = busy;
+    filterBox.take = composer.take;
+    filterBox.wire = rowWire;
+    filterBox.phase = filterPhase;
+    filterBox.silent = filterPhase === null ? null : rowSilent;
   });
 
   /** A take goes with its box: the box that began a LIVE take going - the
@@ -376,11 +483,12 @@
             takeSpot === null ||
             comment.spot.path !== takeSpot.path ||
             comment.spot.line !== takeSpot.line
-          : reply.thread === null || reply.thread !== takeThread || reply.index !== takeIndex;
+          : takeIn === 'reply'
+            ? reply.thread === null || reply.thread !== takeThread || reply.index !== takeIndex
+            : tab !== 'files';
     const live = dictate.take;
     if (gone && (dictate.opening || (live !== null && !live.submitted))) {
-      landing.drop();
-      dictate.act('cancel');
+      cancelTake();
     }
   });
 
@@ -426,10 +534,53 @@
       if (reply.thread === null || reply.thread !== takeThread) reply.thread = takeThread;
       if (reply.thread === null) return;
       reply.draft = joined(reply.draft, words);
+    } else if (takeIn === 'filter') {
+      filterBox.draft = joined(filterBox.draft, words);
     } else {
       summary.draft = joined(summary.draft, words);
     }
-    elements[takeIn]?.focus();
+    // **The caret waits for the DOM commit**: the branch swap that brings a
+    // box's field back commits after the state writes above, so focusing here
+    // would reach an element not yet in the document.
+    const at = takeIn;
+    void tick().then(() => {
+      elementOf(at)?.focus();
+    });
+  });
+
+  /** Whether a filter take card was drawn on the previous flush, so the caret
+   *  returns only when the card LEAVES - not on a page that never showed one. */
+  let filterCardShown = false;
+  /** Whether the filter take is ending because its BOX is going (the tree
+   *  sheet closing or handing over, the page turning narrow): the box moves
+   *  nothing, and the sheet is still `'tree'` in the flush the cancel lands
+   *  in, so the effect needs the flag rather than the state. */
+  let filterGoneWithBox = false;
+
+  /**
+   * **The filter input takes the caret when the take card leaves without a
+   * landing** - the card's x, or an Escape that abandoned a take - because
+   * the next key would otherwise go to the body and the tree's own keyboard.
+   * The landing path already puts the caret there; a card the BOX going takes
+   * (a tab switch, a sheet close) moves nothing, because the box is gone.
+   */
+  $effect(() => {
+    const phase = filterBox.phase;
+    const had = filterCardShown;
+    filterCardShown = phase !== null;
+    if (phase !== null) {
+      filterGoneWithBox = false;
+      return;
+    }
+    if (!had) return;
+    const withBox = filterGoneWithBox;
+    filterGoneWithBox = false;
+    if (withBox || !filterBoxShown()) return;
+    void tick().then(() => {
+      // The box may have gone while the tick waited for the DOM commit.
+      if (!filterBoxShown()) return;
+      filterEl?.focus();
+    });
   });
 
   /** The line a take owes, in the box it belongs to. */
@@ -439,6 +590,7 @@
     comment.line = at === 'comment' ? line : null;
     reply.line = at === 'reply' ? line : null;
     summary.line = at === 'summary' ? line : null;
+    filterBox.line = at === 'filter' ? line : null;
   });
 
   /**
@@ -490,6 +642,9 @@
   }
 
   function openSheet(which: 'tree' | 'comments'): void {
+    // The tree sheet is the filter's box: handing it over to another sheet
+    // takes a live filter take with it, as closing it does.
+    if (sheet === 'tree' && which !== 'tree') abandonFilterTake();
     if (sheet === null) {
       history.pushState(
         { ...withoutPromptState(heldState()), [SHEET_ENTRY]: true },
@@ -500,8 +655,19 @@
     sheet = which;
   }
 
+  /** The tree sheet is the filter's box: closing it takes a live take with it. */
+  function abandonFilterTake(): void {
+    if (takeIn !== 'filter') return;
+    const live = dictate.take;
+    if (dictate.opening || (live !== null && !live.submitted)) {
+      filterGoneWithBox = true;
+      cancelTake();
+    }
+  }
+
   /** Close it; the entry on top is stepped back through, one close path. */
   function closeSheet(): void {
+    if (sheet === 'tree') abandonFilterTake();
     if (heldState()[SHEET_ENTRY] === true) {
       history.back();
       return;
@@ -509,8 +675,24 @@
     sheet = null;
   }
 
+  // **A narrow page hides the tree column**, so a resize that turns narrow
+  // under a live filter take is the box going: the take goes with it, the
+  // same rule closing the tree sheet keeps.
+  $effect(() => {
+    if (typeof window.matchMedia !== 'function') return;
+    const media = window.matchMedia('(max-width: 980px)');
+    const changed = (event: { matches: boolean }): void => {
+      if (event.matches && tab === 'files' && sheet !== 'tree') abandonFilterTake();
+    };
+    media.addEventListener?.('change', changed);
+    return () => media.removeEventListener?.('change', changed);
+  });
+
   $effect(() => {
     const restore = () => {
+      // The history Back door closes the tree sheet without closeSheet: a live
+      // filter take goes with its box here too.
+      if (sheet === 'tree') abandonFilterTake();
       if (sheet !== null) sheet = null;
     };
     addEventListener('popstate', restore);
@@ -625,6 +807,27 @@
     };
     addEventListener('focusin', onfocus);
     return () => removeEventListener('focusin', onfocus);
+  });
+
+  // **A live take this page began consumes Escape wherever focus is**: on a
+  // wide page the sheet handler never runs, and an Escape meant to abandon a
+  // take must not also close the box the take belongs to - the composer's own
+  // rule. **Only this page's own UNSENT take claims it**: a take the record
+  // shows (another surface's on this connection, or one this page never
+  // armed), a submitted take draining its words, and another seat's open are
+  // not this page's to cancel, so Escape still reaches the comment box, the
+  // reply and the tree sheet.
+  $effect(() => {
+    const onDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return;
+      if (dictate.opening || (dictate.take !== null && !dictate.take.submitted)) {
+        event.preventDefault();
+        event.stopPropagation();
+        cancelTake();
+      }
+    };
+    window.addEventListener('keydown', onDown, true);
+    return () => window.removeEventListener('keydown', onDown, true);
   });
 
   // Escape closes the open comment box, as its own hint says - and takes
@@ -811,7 +1014,7 @@
     pendingLine = row.line ?? row.thread.anchor.line;
     // A jumped file may not match the filter, and a tree without its row
     // would open the reader on nothing.
-    query = '';
+    filterBox.draft = '';
     reveal(row.thread.anchor.path);
   }
 
@@ -924,6 +1127,7 @@
               voice,
               onsend: (text: string) => void commented(text),
               oncancel: closeComposer,
+              onabandon: cancelTake,
               onpress: () => (pressedIn = 'comment'),
               onhold: () => (panelIn = 'comment'),
               field: (el: HTMLElement | null) => {
@@ -1065,14 +1269,45 @@
       {#if tab === 'files'}
         <div class="files-side" class:sheet={sheet === 'tree'}>
           <button class="files-sheetclose" type="button" onclick={closeSheet}>done</button>
-          <input
-            class="files-filter"
-            type="text"
-            placeholder="filter files"
-            aria-label="filter files"
-            data-editor="nowhere"
-            bind:value={query}
-          />
+          <div
+            class="files-filterrow line"
+            class:takeline={filterBox.phase !== null}
+            class:on={filterBox.phase !== null}
+          >
+            {#if filterBox.phase !== null}
+              <TakeCard
+                take={filterBox.take}
+                wire={filterBox.wire}
+                phase={filterBox.phase}
+                silent={filterBox.silent}
+                oncancel={cancelTake}
+              />
+            {:else}
+              <input
+                class="files-filter"
+                type="text"
+                placeholder="filter files"
+                aria-label="filter files"
+                data-editor="nowhere"
+                bind:value={filterBox.draft}
+                bind:this={filterEl}
+              />
+            {/if}
+            {#if dictation}
+              <DictateControl
+                dictate={voice.dictate}
+                onpress={() => {
+                  pressedIn = 'filter';
+                }}
+                holdable={false}
+              />
+            {/if}
+          </div>
+          {#if filterBox.line !== null}
+            <div class="files-dictateline {filterBox.line.tone}" role="status">
+              {filterBox.line.text}
+            </div>
+          {/if}
           {#if tree.length === 0}
             <p class="files-quiet">No file matches this filter.</p>
           {:else}
@@ -1151,6 +1386,7 @@
             {busy}
             summaryBox={summary}
             {voice}
+            onabandon={cancelTake}
             ondelete={(row: RailRow) => void deleted(row.thread)}
             onjump={jump}
             onfinish={(text) => void finished(text)}

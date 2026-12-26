@@ -123,6 +123,13 @@ export class Box {
    */
   dictateLine = $state<{ tone: string; text: string } | null>(null);
   /**
+   * Whether [`dictateLine`] was written while the vault send-back box owned
+   * the take, so the reset that clears the vault prompt takes its line with
+   * it; a line the composer itself set must survive that reset. Not `$state`:
+   * the drawn line is `dictateLine`, and nothing reads this mark.
+   */
+  vaultLine = false;
+  /**
    * The held draft this box drew last, which is what tells a stand-down for
    * THIS draft from one for the next. Not `$state`: nothing draws from it.
    */
@@ -247,12 +254,20 @@ export class Box {
    */
   landing = new Landing(COMPOSER_SURFACE);
   /**
-   * Which box a take's words belong to, captured when the take STARTS: the
-   * dock when it held the slot with a words row, the composer's draft
-   * otherwise. A prompt arriving or leaving mid-take cannot move words that
-   * were spoken for the box the reader was in.
+   * Which box a take's words belong to: `dock` for the dock's words row,
+   * `composer` for the composer's own draft, `feedback` for Slack's send-back
+   * box, `vault` for the vault send-back note, and `palette` for the open
+   * command palette. **Stamped at the press (when the take starts)** from the
+   * box the press named, else the open palette, the dock, the send-back note
+   * holding the caret, or the composer draft, and **read through** for the
+   * take's whole life - the row phase, the card and the landing all decide
+   * from this one mark - so a prompt arriving or leaving mid-take cannot move
+   * words that were spoken for the box the reader was in.
+   *
+   * `$state` so the palette's card and the field's phase follow the switch
+   * the moment a take claims a box, before any record frame draws it.
    */
-  tookFrom: 'dock' | 'composer' | 'feedback' | null = null;
+  tookFrom = $state<'dock' | 'composer' | 'feedback' | 'vault' | 'palette' | null>(null);
   /**
    * The send-back box's words, which the dock binds to its own field.
    *
@@ -273,6 +288,15 @@ export class Box {
    * keyboard: the dock's own field focuses on the change.
    */
   feedbackLanded = $state<string | null>(null);
+  /** The vault send-back box's words and open state, held like the held post's
+   *  feedback box so a take begun there lands in its own note and an unmounted
+   *  dock does not lose the draft. */
+  vaultDraft = $state('');
+  vaultOpen = $state(false);
+  /** A take's words that landed in the vault note, which bring its caret back. */
+  vaultLanded = $state<string | null>(null);
+  /** The take whose words the vault note holds, by identity. */
+  vaultTaken = $state<string | null>(null);
   /**
    * The dictation axes this seat was last set to, or `null` while it has not
    * been edited - which is what makes the config's own value the default.

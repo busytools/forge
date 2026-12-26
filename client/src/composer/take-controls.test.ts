@@ -1,6 +1,11 @@
-import { describe, expect, it } from 'vitest';
+// @vitest-environment jsdom
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, describe, expect, it } from 'vitest';
 
+import { stubDictation } from '../session/testing/palette-voice.svelte';
 import { RAW_SHEET as SHEET, sheetRuleSlice as rule } from '../testing/sheet';
+import DictateControl from './DictateControl.svelte';
+import TakeCard from './TakeCard.svelte';
 
 /**
  * The take row at a phone width under a finger, where the way out sat on the
@@ -13,6 +18,14 @@ import { RAW_SHEET as SHEET, sheetRuleSlice as rule } from '../testing/sheet';
  * were measured in the app at 390x844 with `pointer: coarse`, and the pull
  * request carries those numbers.
  */
+
+let app: Record<string, unknown> | null = null;
+
+afterEach(async () => {
+  if (app !== null) await unmount(app);
+  app = null;
+  document.body.innerHTML = '';
+});
 
 /**
  * The reported phone, and the 320px floor this check holds the row to. The
@@ -133,17 +146,25 @@ describe('the take row at a phone width under a finger', () => {
    * review and document word lines all draw the same card; the review and
    * document rows are the `.line` shape the first case already covers, and
    * the other two measure their own rows here. The intended consequence at a
-   * phone: a transcribing card narrower than the 330px count step drops its
-   * "N of M" count rather than keeping a reading it has no room for, and the
-   * 430px mounts, which have the room, keep it.
+   * phone: the narrow steps drop the readings a card has no room for, while
+   * the state word stays with the dot and the way out; the 430px mounts,
+   * which have the room, keep the readings.
    */
   it('measures the dock and the bar cards by the card, not the surface', () => {
     expect(
       rule('.tc'),
       'the container is scoped to one mount, so the others measure the surface again',
     ).toContain('container-type: inline-size');
-    expect(SHEET, 'the count is no longer the reading the 330px step takes').toMatch(
+    expect(SHEET, 'the ladder lost its 330px step').toMatch(
       /@container \(max-width: 330px\) \{ \.tc \.ready, \.tc \.count \{ display: none; \} \}/,
+    );
+    const phase = rule('.tc .phase');
+    expect(phase, 'the state word is still hidden at the 330px step').toContain('display: block');
+    expect(phase, 'the state word cannot shrink into the room its controls leave').toContain(
+      'min-width: 0',
+    );
+    expect(phase, 'an over-long state word overflows the card').toContain(
+      'text-overflow: ellipsis',
     );
 
     const border = pixels(rule('.surf'), 'border');
@@ -196,6 +217,137 @@ describe('the take row at a phone width under a finger', () => {
     );
     expect(SHEET, 'the share row and the send-back row lost their hot mic').toMatch(
       /\.share-page \.acts\.on \.mic,\s*\.dock \.sendback\.on \.mic \{[^}]*color: var\(--hot\);/,
+    );
+  });
+
+  /**
+   * **The palette and the Files filter's own rows carry their hot mic.** Both
+   * are take rows of their own (their `takeline` class reuses the shared card
+   * rules), so each needs the orange a live row draws; and the palette's
+   * search input keeps its 44px floor under a finger.
+   */
+  it('keeps the palette and filter row mics hot, and the palette input at the finger floor', () => {
+    expect(rule('.pal .pin.on .mic'), 'the palette row lost its hot mic').toContain(
+      'color: var(--hot)',
+    );
+    expect(rule('.files-filterrow.on .mic'), 'the files filter row lost its hot mic').toContain(
+      'color: var(--hot)',
+    );
+    expect(coarse(), 'the palette input lost its finger floor').toMatch(
+      /\.pal \.pin input \{ min-height: 44px; \}/,
+    );
+  });
+
+  /**
+   * **The state word stays on the narrow card.** Measured in the real browser
+   * at the three card widths this cut reports - 232px (the vault row at 430),
+   * 257px (the palette pin at 430) and 268px (the Files filter row at 1600):
+   * the 12.5px mono "transcribing" draws 92.31px, the spinner 11px, the
+   * way-out glyph 13.53px and the card gap 10px. The readings step out ahead
+   * of the state word at the 330px step, so all three widths need only the
+   * spinner, word and way out: 136.84px, inside the 232px card. The step is
+   * pinned here so a dropped rule cannot leave the readings beside the word
+   * and paint over the card.
+   */
+  it('keeps the state word, spinner and way out inside a narrow transcribing card', () => {
+    expect(SHEET, 'the readings no longer leave ahead of the state word on a narrow card').toMatch(
+      /@container take \(max-width: 330px\) \{[\s\S]*?\.tc:has\(\.phase\) \.fr,[\s\S]*?\.tc:has\(\.phase\) \.kb,[\s\S]*?\.tc:has\(\.phase\) \.pace \{ display: none; \}/,
+    );
+  });
+});
+
+describe('the silent take card', () => {
+  /**
+   * **The silent sentence is a sentence, not a reading.** It takes the card's
+   * full width on a line of its own and wraps inside the card; the counts and
+   * the graph step out while it is shown, so nothing paints over the sentence
+   * or past the card's edge at any width. The sheet's rules are pinned beside
+   * the markup because jsdom performs no layout; the measured bounds at 1600
+   * and 430 are in the pull request.
+   */
+  it('wraps the silent sentence on its own line and drops the readings', () => {
+    app = mount(TakeCard, {
+      target: document.body,
+      props: {
+        take: null,
+        wire: { frames: 12, bytes: 4096, rate: 2048, dbfs: [-12, -6], elapsedMs: 3200 },
+        phase: 'recording',
+        oncancel: () => {},
+        silent:
+          'the capture is open and nothing is coming through it \u{b7} check the microphone is not muted, or held by another app',
+      },
+    });
+    flushSync();
+
+    expect(
+      document.querySelector('.tc')?.classList.contains('silent'),
+      'the card did not enter its silent layout',
+    ).toBe(true);
+    expect(
+      document.querySelector('.tc .silent')?.textContent,
+      'the silent sentence is gone',
+    ).toContain('nothing is coming through it');
+    for (const dropped of ['.fr', '.kb', '.pace', '.wave', '.bars']) {
+      expect(
+        document.querySelector(`.tc ${dropped}`),
+        `${dropped} stayed in the silent card`,
+      ).toBeNull();
+    }
+
+    const card = rule('.tc.silent');
+    expect(card, 'the silent card does not let its sentence wrap').toContain('flex-wrap: wrap');
+    expect(card, 'the silent card keeps nowrap text').toContain('white-space: normal');
+    const sentence = rule('.tc.silent .silent');
+    expect(sentence, 'the silent sentence does not take a line of its own').toContain(
+      'flex: 1 1 100%',
+    );
+    expect(sentence, 'the silent sentence cannot wrap').toContain('white-space: normal');
+    expect(sentence, 'the silent sentence cannot shrink inside the card').toContain('min-width: 0');
+    expect(sentence, 'the silent sentence paints past its box').toContain(
+      'overflow-wrap: anywhere',
+    );
+  });
+});
+
+describe('the mic while a take is opening', () => {
+  /** The second press while the microphone opens finishes that take. */
+  it('says stop dictating while the microphone opens, and dictate again after', () => {
+    const dictate = stubDictation();
+    app = mount(DictateControl, { target: document.body, props: { dictate, holdable: false } });
+    flushSync();
+    const mic = () => document.querySelector<HTMLButtonElement>('.mic');
+
+    expect(mic()?.getAttribute('aria-label'), 'the idle mic says what its press does').toBe(
+      'dictate',
+    );
+    dictate.opening = true;
+    flushSync();
+    expect(mic()?.getAttribute('aria-label'), 'a second press finishes the opening take').toBe(
+      'stop dictating',
+    );
+    dictate.opening = false;
+    flushSync();
+    expect(mic()?.getAttribute('aria-label'), 'the label returns once the open settles').toBe(
+      'dictate',
+    );
+  });
+});
+
+describe('the dock take line tones', () => {
+  /** The dock's take line wears the palette's and Files filter's two tones. */
+  it('styles warn and q on the dock refusal line, keeping bad as the default', () => {
+    expect(rule('.dock .refusal'), 'the dock refusal lost its bad default').toContain(
+      'color: var(--bad)',
+    );
+    const warn = rule('.dock .refusal.warn');
+    expect(warn, 'the dock warn line lost its tone').toContain('color: var(--warn)');
+    expect(warn, 'the dock warn line kept the bad border').toContain(
+      'border-color: color-mix(in srgb, var(--warn) 45%, transparent)',
+    );
+    const quiet = rule('.dock .refusal.q');
+    expect(quiet, 'the dock quiet line lost its tone').toContain('color: var(--dim)');
+    expect(quiet, 'the dock quiet line kept the bad border').toContain(
+      'border-color: color-mix(in srgb, var(--dim) 45%, transparent)',
     );
   });
 });

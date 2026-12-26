@@ -204,6 +204,11 @@ function feedbackBox(): HTMLTextAreaElement {
   return found;
 }
 
+/** The send-back row's field by its surface's name, which both Slack and the vault note use. */
+function sendBackBox(): HTMLTextAreaElement {
+  return feedbackBox();
+}
+
 /** Type into the send-back field, as the browser delivers it. */
 function writeFeedback(text: string): void {
   const box = feedbackBox();
@@ -501,6 +506,7 @@ function openTurn(): Record<string, unknown> {
 async function beginTake(
   harness: { page: { record: ComposerRecord }; say: (message: ServerMessage) => void },
   seat: SessionSlot = SLOT,
+  generation = 1,
 ): Promise<void> {
   key('ControlRight', 'keydown');
   await opened();
@@ -508,7 +514,7 @@ async function beginTake(
   // with and the next press begins rather than being swallowed.
   key('ControlRight', 'keyup');
   showTake(harness);
-  endTake(harness, seat);
+  endTake(harness, seat, generation);
 }
 
 /**
@@ -522,13 +528,14 @@ async function beginTakeOn(
   at: number,
   harness: { page: { record: ComposerRecord }; say: (message: ServerMessage) => void },
   seat: SessionSlot = SLOT,
+  generation = 1,
 ): Promise<void> {
   const button = [...document.querySelectorAll('.mic')][at];
   if (!(button instanceof HTMLElement)) throw new Error(`the client at ${String(at)} drew no mic`);
   button.click();
   await opened();
   showTake(harness);
-  endTake(harness, seat);
+  endTake(harness, seat, generation);
 }
 
 /** The record a begun take leaves: the seat's composer showing it. */
@@ -543,23 +550,43 @@ function showTake(
 }
 
 /**
+ * The core's own start frame for a take: the server always sends a take's
+ * `dictate_started` before its `dictate_ended`, and the local capture only
+ * takes that end as its own once the start named its generation.
+ */
+function startTake(
+  harness: { say: (message: ServerMessage) => void },
+  generation = 1,
+  seat: SessionSlot = SLOT,
+): void {
+  harness.say({
+    kind: 'update',
+    update: { dictate_started: { key: seat, floor_db: -50, generation } },
+  });
+  flushSync();
+}
+
+/**
  * The core's own word ends the take, as it does when one lands.
  *
  * The outcome is the core's own shape, externally tagged with what the take
  * produced. The words in it are nobody's here - each case asserts on the
- * landing it hands over itself - but the frame is the one the core sends.
+ * landing it hands over itself - but the frame is the one the core sends, and
+ * it follows this take's own start frame as the server's does.
  */
 function endTake(
   harness: { say: (message: ServerMessage) => void },
   seat: SessionSlot = SLOT,
+  generation = 1,
 ): void {
+  startTake(harness, generation, seat);
   harness.say({
     kind: 'update',
     update: {
       dictate_ended: {
         key: seat,
         outcome: { landed: { text: 'the words', truncated: false } },
-        generation: 1,
+        generation,
       },
     },
   });
@@ -761,15 +788,18 @@ async function raised(): Promise<void> {
  * Begin a take at the takeover's own mic, which is the one door a take has
  * while the page owns the keyboard, and end it with the core's word.
  */
-async function beginBarTake(harness: {
-  page: { record: ComposerRecord };
-  say: (message: ServerMessage) => void;
-}): Promise<void> {
+async function beginBarTake(
+  harness: {
+    page: { record: ComposerRecord };
+    say: (message: ServerMessage) => void;
+  },
+  generation = 1,
+): Promise<void> {
   const mic = barMic();
   mic.click();
   await opened();
   showTake(harness);
-  endTake(harness);
+  endTake(harness, SLOT, generation);
 }
 
 /** Start a take at the bar's mic and leave it recording. */
@@ -1683,6 +1713,36 @@ describe('the box', () => {
         (sent) => 'command' in sent && 'cancel' in (sent.command as Record<string, unknown>),
       ),
       'the turn keeps running: the take took the key',
+    ).toBe(false);
+  });
+
+  /**
+   * **A local take live before its record frame owns Escape too**: the press
+   * cancelled it rather than stopping the turn running behind it, even with
+   * the caret on the page and no prompt holding the slot.
+   */
+  it('cancels a local take on Escape instead of stopping the running turn', async () => {
+    const harness = open({
+      dictation: true,
+      record: record({ header: { turn_in_flight: true } }),
+    });
+    const mic = document.querySelector<HTMLButtonElement>('.comp .line .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    flushSync();
+    await opened();
+    (document.activeElement as HTMLElement | null)?.blur();
+    flushSync();
+    expect(document.activeElement, 'precondition: the caret sits on the page').toBe(document.body);
+
+    press('Escape');
+
+    expect(harness.sent, 'Escape did not cancel the local take').toContainEqual({
+      command: { dictate_stop: { key: SLOT, submit: false } },
+    });
+    expect(
+      harness.sent.some((sent) => 'cancel' in sent.command),
+      'Escape stopped the running turn instead of cancelling the take',
     ).toBe(false);
   });
 
@@ -4188,6 +4248,9 @@ describe('a landing the seat carries', () => {
     const harness = open({ dictation: true });
     key('ControlRight', 'keydown');
     await opened();
+    // The server sends this take's own start before its end, so the local
+    // capture can tell the end apart from a previous take's.
+    startTake(harness, 1);
     harness.page.record = withNotice({ ...LANDED, surface: 'review' });
     flushSync();
     // The take has to end for the box to draw its field again. Ending it with
@@ -4252,35 +4315,36 @@ describe('a landing the seat carries', () => {
    * first seen on a fresh install, and the carried re-hand after it must
    * place.
    */
-  it('keeps the take generation from a record draw with no notice', async () => {
-    const harness = open({ dictation: true });
-    key('ControlRight', 'keydown');
-    await opened();
-    key('ControlRight', 'keyup');
+  it('keeps the take generation from a record draw with no notice', () => {
+    const pending = `forge.dictate.pending.${boxKey(SLOT)}`;
+    const landed = `forge.dictate.take.${boxKey(SLOT)}`;
+    try {
+      const harness = open({ dictation: true });
 
-    // The record draws the take with no notice: the generation is learned
-    // from this draw.
-    showTake(harness, { generation: 1 });
-    // A record answer arrives with no take; no notice arrives.
-    harness.page.record = withNotice(null);
-    flushSync();
-    // The core's end finds no take in the record and is dropped.
-    endTake(harness);
-    flushSync();
+      // The record draws the take with no notice: the generation is learned
+      // from this draw.
+      showTake(harness, { generation: 1 });
+      // A record answer arrives with no take; no notice arrives.
+      harness.page.record = withNotice(null);
+      flushSync();
 
-    harness.page.record = withNotice({
-      kind: 'landed',
-      text: 'the words',
-      truncated: false,
-      generation: 1,
-      carried: true,
-      surface: 'composer',
-    });
-    flushSync();
-    expect(
-      field().value,
-      'the empty-notice draw lost the generation and refused its landing',
-    ).toContain('the words');
+      harness.page.record = withNotice({
+        kind: 'landed',
+        text: 'the words',
+        truncated: false,
+        generation: 1,
+        carried: true,
+        surface: 'composer',
+      });
+      flushSync();
+      expect(
+        field().value,
+        'the empty-notice draw lost the generation and refused its landing',
+      ).toContain('the words');
+    } finally {
+      localStorage.removeItem(pending);
+      localStorage.removeItem(landed);
+    }
   });
 
   it('places its own carried landing when the record never drew the take', async () => {
@@ -4323,6 +4387,55 @@ describe('a landing the seat carries', () => {
       field().value,
       "the arm missed the start frame and the seat's carried landing was dropped",
     ).toContain('the words');
+  });
+
+  /**
+   * **A stale record generation is never adopted into a fresh arm.** The
+   * record still draws an older generation while the fresh take is live, and
+   * the fresh take's own carried re-hand still places its words. The record's
+   * next write clears the take and the notice together, so the carried notice
+   * is never re-handed with no take behind it.
+   */
+  it('places a fresh take carried landing over a stale record generation', async () => {
+    const harness = open({ dictation: true });
+    vi.useFakeTimers();
+    try {
+      key('ControlRight', 'keydown');
+      await opened();
+      key('ControlRight', 'keyup');
+    } finally {
+      vi.useRealTimers();
+    }
+    startTake(harness, 2);
+
+    // The record still draws an older generation while the fresh take is live.
+    harness.page.record = withNotice(null, take({ generation: 1 }));
+    flushSync();
+
+    // The fresh take's own carried re-hand arrives over the stale take. The
+    // next write clears both the take and the notice, so the carried notice
+    // has no second delivery with no take behind it.
+    const carried = {
+      kind: 'landed',
+      text: 'the fresh words',
+      truncated: false,
+      generation: 2,
+      carried: true,
+      surface: 'composer',
+    };
+    harness.page.record = withNotice(carried, take({ generation: 1 }));
+    flushSync();
+    harness.page.record = withNotice(null, null);
+    flushSync();
+    // End the capture so the draft field is on screen again.
+    harness.say({
+      kind: 'update',
+      update: { dictate_ended: { key: SLOT, outcome: 'cancelled', generation: 2 } },
+    });
+    flushSync();
+    expect(field().value, 'the fresh carried landing never reached the draft').toBe(
+      'the fresh words',
+    );
   });
 });
 
@@ -4390,7 +4503,7 @@ describe('a sent message', () => {
     // The take's start, then its own landing.
     harness.page.record = withNotice(null);
     flushSync();
-    endTake(harness);
+    endTake(harness, SLOT, 2);
     harness.page.record = withNotice({ ...LANDED, text: 'and run the gate too' });
     flushSync();
 
@@ -4419,7 +4532,7 @@ describe('a sent message', () => {
     key('ControlRight', 'keydown');
     await opened();
     key('ControlRight', 'keyup');
-    endTake(harness);
+    endTake(harness, SLOT, 2);
     harness.page.record = withNotice({ ...LANDED, generation: 2 });
     flushSync();
 
@@ -4664,6 +4777,7 @@ describe('a sent message', () => {
       mic.click();
       flushSync();
       await opened();
+      startTake(harness, 1);
 
       harness.say({
         kind: 'update',
@@ -5228,7 +5342,7 @@ describe('a sent message', () => {
         barAction('send').click();
         await crossed();
         // A second take lands on the bar while the prompt waits.
-        await beginBarTake(harness);
+        await beginBarTake(harness, 2);
         harness.page.record = record({
           pending_asks: [ask],
           composer: { take: null, notice: { ...later, generation: 2 }, machine: null },
@@ -5368,7 +5482,7 @@ describe('a sent message', () => {
         localStorage.getItem(key),
         "the answered question's take must be spent as it leaves",
       ).toBeNull();
-      await beginTake(harness);
+      await beginTake(harness, SLOT, 2);
       harness.page.record = record({
         pending_asks: [q1],
         composer: { take: null, notice: { ...later, generation: 2 }, machine: null },
@@ -5417,7 +5531,7 @@ describe('a sent message', () => {
       await crossed();
 
       // A second take lands into the same box while the prompt still waits.
-      await beginTake(harness);
+      await beginTake(harness, SLOT, 2);
       harness.page.record = record({
         pending_asks: [ask],
         composer: { take: null, notice: { ...later, generation: 2 }, machine: null },
@@ -5853,6 +5967,13 @@ describe('the seat the box belongs to', () => {
     key('ControlRight', 'keydown');
     await opened();
     key('ControlRight', 'keyup');
+    // The take's own start frame names its generation; the page holds it
+    // across the record read that carries the words back.
+    harness.say({
+      kind: 'update',
+      update: { dictate_started: { key: SLOT, floor_db: -50, generation: 4 } },
+    });
+    flushSync();
 
     // The read lands holding the take the microphone is still recording,
     // with that take's own landing re-handed beside it. A live take draws its
@@ -5867,7 +5988,7 @@ describe('the seat the box belongs to', () => {
     };
     harness.page.record = withNotice(carried, take({ generation: 4 }));
     flushSync();
-    endTake(harness);
+    endTake(harness, SLOT, 4);
     harness.page.record = withNotice(carried);
     flushSync();
 
@@ -14939,6 +15060,7 @@ describe('dictation in the send-back box', () => {
     mic.click();
     flushSync();
     await opened();
+    startTake(harness, 1);
 
     harness.say({
       kind: 'update',
@@ -15077,8 +15199,11 @@ describe('dictation in the send-back box', () => {
     mic.click();
     flushSync();
     await opened();
+    startTake(harness, 1);
 
-    press('Escape');
+    // The prompt leaves the seat while the take still runs - the real way the
+    // box closes under it, since Escape now belongs to the live take.
+    harness.page.record = record();
     flushSync();
     expect(document.querySelector('.dock .sendback'), 'the field closed before landing').toBeNull();
 
@@ -15096,7 +15221,6 @@ describe('dictation in the send-back box', () => {
     });
     flushSync();
     harness.page.record = record({
-      pending_asks: [slackDraftAsk()],
       composer: {
         take: null,
         notice: { kind: 'landed', text: 'kept words', truncated: false },
@@ -15105,19 +15229,48 @@ describe('dictation in the send-back box', () => {
     });
     flushSync();
 
-    // The prompt still holds the slot, so the composer's field is not drawn.
-    // The words are in the draft, and the prompt's answer leaves them there.
-    expect(document.querySelector('[data-editor="composer"]')).toBeNull();
-    harness.page.record = record({
-      composer: {
-        take: null,
-        notice: { kind: 'landed', text: 'kept words', truncated: false },
-        machine: null,
-      },
-    });
-    flushSync();
     expect(field().value, 'the words were kept in the composer draft').toBe('kept words');
     expect(write).toHaveBeenCalledWith('kept words');
+  });
+
+  /**
+   * **Escape belongs to the local take, not to the box it was pressed in.**
+   * A send-back row draws its card from the page's own take before any
+   * `dictate_started` record frame lands; Escape then cancels the take rather
+   * than closing the box under it.
+   */
+  it('cancels a local take on Escape and leaves the send-back box open', async () => {
+    const harness = open({ dictation: true, record: record({ pending_asks: [slackDraftAsk()] }) });
+
+    action('Send back with feedback').click();
+    flushSync();
+    const mic = sendBackMic();
+    mic.click();
+    flushSync();
+    await opened();
+    expect(
+      document.querySelector('.dock .sendback .tc'),
+      'precondition: the card holds the row from the local take',
+    ).not.toBeNull();
+
+    mic.focus();
+    flushSync();
+    (document.activeElement as HTMLElement | null)?.blur();
+    flushSync();
+    expect(document.activeElement, 'precondition: the caret sits on the page').toBe(document.body);
+    press('Escape');
+
+    expect(harness.sent.at(-1)?.command, 'Escape did not cancel the local take').toEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+    expect(
+      document.querySelector('.dock .sendback'),
+      'Escape closed the send-back box under the running take',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.dock .sendback .tc'),
+      'the take card stayed after the cancel',
+    ).toBeNull();
   });
 
   /**
@@ -15137,6 +15290,7 @@ describe('dictation in the send-back box', () => {
     button.click();
     flushSync();
     await opened();
+    startTake(harness, 1);
 
     // The reader answers the draft before the take lands.
     action('Post').click();
@@ -15239,6 +15393,140 @@ describe('dictation in the send-back box', () => {
       dictate_stop: { key: SLOT, submit: false },
     });
     expect(mic.held.stops, 'and the microphone is let go of on this side too').toBe(stops + 1);
+  });
+
+  /**
+   * **A cancelled take the record still draws does not re-claim the dock.**
+   * The server's `dictate_ended` is the only frame that clears the record's
+   * take, so between the cancel and that word the Slack draft's blip and
+   * Escape hint must read the take as over: no blip, the hint falls back to
+   * the decline, and a fresh take lights it again.
+   */
+  it('treats a cancelled send-back take as over until the record ends it', async () => {
+    const harness = open({ dictation: true, record: record({ pending_asks: [slackDraftAsk()] }) });
+    action('Send back with feedback').click();
+    flushSync();
+    const micButton = sendBackMic();
+    micButton.click();
+    flushSync();
+    await opened();
+    startTake(harness, 1);
+    showTake(harness, { generation: 1 });
+    expect(
+      document.querySelector('.dock .sendback .tc'),
+      'precondition: the send-back row draws the take card',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.dock .blip'),
+      'precondition: the open send-back row stands the blip down',
+    ).toBeNull();
+    const keys = () => document.querySelector('.dock .keys')?.textContent ?? '';
+
+    const close = document.querySelector('.dock .sendback .tc .x');
+    if (!(close instanceof HTMLElement)) throw new Error('the take card drew no way out');
+    close.click();
+    flushSync();
+    expect(harness.sent.at(-1)?.command, 'precondition: the card abandons the take').toEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+    expect(
+      document.querySelector('.dock .blip'),
+      'the dock drew its dictating blip for a cancelled take the record still shows',
+    ).toBeNull();
+    expect(keys(), 'the hint still promised Escape cancels a cancelled take').not.toContain(
+      'cancels the take',
+    );
+    expect(keys(), 'the hint lost the decline after the cancel').toContain('Esc reject');
+
+    harness.say({
+      kind: 'update',
+      update: {
+        dictate_ended: {
+          key: SLOT,
+          outcome: 'cancelled',
+          generation: 1,
+        },
+      },
+    });
+    harness.page.record = record({
+      pending_asks: [slackDraftAsk()],
+      composer: { take: null, notice: null, machine: null },
+    });
+    flushSync();
+
+    // A foreign record take drawn for another caller after the record cleared
+    // is live again: the cancel reset with the take it belonged to.
+    showTake(harness);
+    expect(
+      document.querySelector('.dock .blip'),
+      'the dock did not take a foreign record take after ENDED_CANCELLED as live',
+    ).not.toBeNull();
+    expect(keys(), 'the hint did not offer cancelling the foreign take').toContain(
+      'Esc cancels the take',
+    );
+    harness.page.record = record({
+      pending_asks: [slackDraftAsk()],
+      composer: { take: null, notice: null, machine: null },
+    });
+    flushSync();
+
+    const again = sendBackMic();
+    again.click();
+    flushSync();
+    await opened();
+    expect(
+      document.querySelector('.dock .sendback .tc'),
+      'a fresh take did not draw its card after the cancel',
+    ).not.toBeNull();
+    expect(keys(), 'the fresh take did not restore the cancel hint').toContain(
+      'Esc cancels the take',
+    );
+  });
+
+  /**
+   * **Escape abandons a send-back take once, and a cancelled take does not
+   * claim the next Escape.** The first press cancels the local take; the
+   * record's take outlives it until `dictate_ended`, and while it stands the
+   * dock must not claim a second Escape or offer the cancel hint.
+   */
+  it('does not let a cancelled send-back take claim a second Escape', async () => {
+    const harness = open({ dictation: true, record: record({ pending_asks: [slackDraftAsk()] }) });
+    action('Send back with feedback').click();
+    flushSync();
+    sendBackMic().click();
+    flushSync();
+    await opened();
+    showTake(harness, { generation: 1 });
+
+    expect(document.activeElement, 'precondition: a control holds the keyboard').not.toBeNull();
+    press('Escape');
+    expect(harness.sent.at(-1)?.command, 'precondition: Escape abandons the take').toEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+    expect(
+      harness.sent.filter((entry) => 'dictate_stop' in entry.command),
+      'one stop',
+    ).toHaveLength(1);
+    expect(
+      document.querySelector('.dock .blip'),
+      'the dock drew its blip for a cancelled take',
+    ).toBeNull();
+    const keys = () => document.querySelector('.dock .keys')?.textContent ?? '';
+    expect(keys(), 'the hint still promised Escape cancels a cancelled take').not.toContain(
+      'cancels the take',
+    );
+
+    const before = harness.sent.length;
+    press('Escape');
+    expect(
+      harness.sent.filter((entry) => 'dictate_stop' in entry.command),
+      'a second Escape sent the cancelled take another stop',
+    ).toHaveLength(1);
+    expect(
+      harness.sent.filter((entry) => 'respond_slack_post' in entry.command),
+      'a second Escape answered the parked draft',
+    ).toHaveLength(0);
+    expect(harness.sent.length, 'a second Escape sent something').toBe(before);
   });
 
   /**
@@ -15398,6 +15686,7 @@ describe('dictation in the send-back box', () => {
     mic.click();
     flushSync();
     await opened();
+    endTake(harness);
 
     const landed = { kind: 'landed', text: 'say staging, not prod', truncated: false };
     harness.page.record = record({
@@ -15496,6 +15785,1172 @@ describe('dictation in the send-back box', () => {
 
     expect(feedbackBox().value, 'the key took the words to the open box').toBe('key words');
     expect(write).toHaveBeenCalledWith('key words');
+  });
+});
+
+/**
+ * **Abandoning a take is a fact about that take, not the page.**
+ *
+ * A cancel ends a take at the core only when `dictate_ended` lands, so the
+ * record keeps showing it until then. Every surface and every key path reads
+ * the record through that take's identity: the cancelled take is masked, but
+ * a different take (another seat's, or a fresh generation) is never suppressed.
+ */
+describe('abandoning a take the record still shows', () => {
+  const composerMic = (): HTMLButtonElement => {
+    const found = document.querySelector<HTMLButtonElement>('.comp .line .mic');
+    if (found === null) throw new Error('the composer drew no mic');
+    return found;
+  };
+
+  const streams = (harness: { sent: { command: Record<string, unknown> }[] }) =>
+    harness.sent
+      .filter((entry) => 'dictate_stream' in entry.command)
+      .map((entry) => entry.command['dictate_stream'] as Record<string, unknown>);
+
+  const stops = (harness: { sent: { command: Record<string, unknown> }[] }) =>
+    harness.sent
+      .filter((entry) => 'dictate_stop' in entry.command)
+      .map((entry) => entry.command['dictate_stop'] as Record<string, unknown>);
+
+  const band = (): HTMLElement => {
+    const found = document.querySelector<HTMLElement>('.comp .surf');
+    if (found === null) throw new Error('the composer drew no band');
+    return found;
+  };
+
+  const cancelTurnStops = (harness: { sent: { command: Record<string, unknown> }[] }) =>
+    harness.sent.filter((entry) => 'cancel' in entry.command);
+
+  /**
+   * **The card's way out masks the record take and frees the mic.** The field
+   * comes back, the band stops saying rec or tr, the mic reads dictate again,
+   * and pressing the mic starts a fresh take whose finish submits the NEW
+   * take.
+   */
+  it('masks a cancelled composer take and lets the mic start a fresh one', async () => {
+    vi.useFakeTimers();
+    try {
+      const harness = open({
+        dictation: true,
+        record: record({ header: { turn_in_flight: true } }),
+      });
+      composerMic().click();
+      flushSync();
+      await opened();
+      harness.say({
+        kind: 'update',
+        update: { dictate_started: { key: SLOT, floor_db: -50, generation: 1 } },
+      });
+      flushSync();
+      showTake(harness, { generation: 1 });
+      flushSync();
+      expect(document.querySelector('.comp .line .tc'), 'precondition: card draws').not.toBeNull();
+      expect(band().classList.contains('rec'), 'precondition: band says rec').toBe(true);
+
+      const close = document.querySelector<HTMLElement>('.comp .line .tc .x');
+      if (close === null) throw new Error('the take card drew no way out');
+      close.click();
+      flushSync();
+
+      expect(
+        document.querySelector('.comp .line .tc'),
+        'the card stayed after the cancel',
+      ).toBeNull();
+      expect(field(), 'the field did not come back').not.toBeNull();
+      expect(band().classList.contains('rec'), 'the band still drew rec').toBe(false);
+      expect(band().classList.contains('tr'), 'the band still drew tr').toBe(false);
+      expect(composerMic().getAttribute('aria-label'), 'the mic still says stop').toBe('dictate');
+      expect(stops(harness), 'one stop for the cancel').toEqual([{ key: SLOT, submit: false }]);
+
+      // Pressing the mic starts a fresh take, not a finish of the abandoned one.
+      composerMic().click();
+      flushSync();
+      await opened();
+      expect(streams(harness), 'the press did not start a fresh take').toHaveLength(2);
+      expect(streams(harness)[1], 'the second take named another seat').toMatchObject({
+        key: SLOT,
+      });
+
+      // Finish the new take: its own submit goes out.
+      composerMic().click();
+      flushSync();
+      settle();
+      const submitted = stops(harness).filter((stop) => stop['submit'] === true);
+      expect(submitted, 'the finish did not submit the new take').toHaveLength(1);
+      expect(submitted[0], 'the finish did not submit the new take').toMatchObject({
+        key: SLOT,
+        submit: true,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /**
+   * **Escape cancels the take once, and a repeat does not fall through.** The
+   * record take outlives the cancel until `dictate_ended`, so while it is
+   * masked the key is consumed rather than stopping the running turn.
+   */
+  it('swallows a repeat Escape while a cancelled composer take is masked', async () => {
+    const harness = open({
+      dictation: true,
+      record: record({ header: { turn_in_flight: true } }),
+    });
+    composerMic().click();
+    flushSync();
+    await opened();
+    harness.say({
+      kind: 'update',
+      update: { dictate_started: { key: SLOT, floor_db: -50, generation: 1 } },
+    });
+    flushSync();
+    showTake(harness, { generation: 1 });
+    flushSync();
+    (document.activeElement as HTMLElement | null)?.blur();
+    flushSync();
+    expect(document.activeElement, 'precondition: the caret sits on the page').toBe(document.body);
+
+    press('Escape');
+    expect(document.querySelector('.comp .line .tc'), 'Escape did not mask the card').toBeNull();
+    expect(field(), 'the field did not come back').not.toBeNull();
+    expect(composerMic().getAttribute('aria-label')).toBe('dictate');
+    expect(stops(harness), 'Escape did not cancel the take once').toEqual([
+      { key: SLOT, submit: false },
+    ]);
+    expect(cancelTurnStops(harness), 'Escape stopped the turn instead of the take').toHaveLength(0);
+
+    press('Escape');
+    expect(stops(harness), 'a repeat Escape sent a second stop').toHaveLength(1);
+    expect(cancelTurnStops(harness), 'a repeat Escape fell through to the turn stop').toHaveLength(
+      0,
+    );
+  });
+
+  /**
+   * **A cancelled local take keeps the generation its start frame named.**
+   * A different generation on the same seat is a different take and draws,
+   * rather than being read as the cancelled one for want of a number.
+   */
+  it('does not suppress a different generation after cancelling a local take', async () => {
+    const harness = open({ dictation: true });
+    composerMic().click();
+    flushSync();
+    await opened();
+    harness.say({
+      kind: 'update',
+      update: { dictate_started: { key: SLOT, floor_db: -50, generation: 1 } },
+    });
+    flushSync();
+    showTake(harness, { generation: 1 });
+    flushSync();
+
+    press('Escape');
+    expect(document.querySelector('.comp .line .tc'), 'the cancelled take stayed drawn').toBeNull();
+
+    harness.page.record = record({
+      composer: { take: take({ generation: 2 }), notice: null, machine: null },
+    });
+    flushSync();
+    expect(
+      document.querySelector('.comp .line .tc'),
+      'a different-generation take was suppressed as the cancelled one',
+    ).not.toBeNull();
+  });
+
+  /**
+   * **A cancel during opening keeps no older record generation.** The fresh
+   * open starts over a masked record take, the reader cancels before its
+   * start frame names a take, and the frame that names the cancelled take's
+   * generation binds the mark to it: the cancelled take stays masked, and
+   * its own cancelled end clears the mark for a later foreign take.
+   */
+  it('keeps a take cancelled during opening masked when its start frame arrives', async () => {
+    const harness = open({
+      dictation: true,
+      record: record({
+        header: { turn_in_flight: true },
+        composer: { take: take({ generation: 1 }), notice: null, machine: null },
+      }),
+    });
+    flushSync();
+    expect(
+      document.querySelector('.comp .line .tc'),
+      'precondition: the record take draws',
+    ).not.toBeNull();
+    press('Escape');
+    expect(
+      document.querySelector('.comp .line .tc'),
+      'precondition: the record take is masked',
+    ).toBeNull();
+
+    // A fresh press opens over the masked record take, and the reader cancels
+    // it before its start frame names the take.
+    composerMic().click();
+    flushSync();
+    await opened();
+    press('Escape');
+
+    // The cancelled open's own start frame names generation 2, and the record
+    // draws that take: the cancelled take stays masked.
+    harness.say({
+      kind: 'update',
+      update: { dictate_started: { key: SLOT, floor_db: -50, generation: 2 } },
+    });
+    showTake(harness, { generation: 2 });
+    flushSync();
+    expect(
+      document.querySelector('.comp .line .tc'),
+      'the cancelled take drew after its start frame named it',
+    ).toBeNull();
+
+    // Its matching cancelled end clears the mark, so a later foreign take
+    // draws normally.
+    harness.say({
+      kind: 'update',
+      update: {
+        dictate_ended: { key: SLOT, outcome: 'cancelled', generation: 2, surface: 'composer' },
+      },
+    });
+    flushSync();
+    showTake(harness, { generation: 3 });
+    flushSync();
+    expect(
+      document.querySelector('.comp .line .tc'),
+      'a later foreign take was suppressed after the cancelled end',
+    ).not.toBeNull();
+  });
+
+  /**
+   * **A failed fresh capture leaves an older cancelled row masked.** The
+   * reader cancels a record take, presses again, and the microphone refuses;
+   * the known-generation mark keeps the old row suppressed, and Escape still
+   * treats it as cancelled rather than stopping the running turn.
+   */
+  it('keeps an older cancelled row masked when a fresh capture fails', async () => {
+    const harness = open({
+      dictation: true,
+      record: record({
+        header: { turn_in_flight: true },
+        composer: { take: take({ generation: 1 }), notice: null, machine: null },
+      }),
+    });
+    flushSync();
+    expect(
+      document.querySelector('.comp .line .tc'),
+      'precondition: the record take draws',
+    ).not.toBeNull();
+    press('Escape');
+    expect(stops(harness), 'precondition: the record take was cancelled').toEqual([
+      { key: SLOT, submit: false },
+    ]);
+    expect(document.querySelector('.comp .line .tc'), 'the cancelled take stayed drawn').toBeNull();
+
+    mic.held.refuse = true;
+    try {
+      composerMic().click();
+      await opened();
+    } finally {
+      mic.held.refuse = false;
+    }
+    expect(drawn(), 'the refused capture drew its line').toContain('the microphone was refused');
+    expect(
+      document.querySelector('.comp .line .tc'),
+      'the failed fresh capture unmasked the older cancelled row',
+    ).toBeNull();
+    expect(composerMic().getAttribute('aria-label'), 'the mic reads the row as dictate').toBe(
+      'dictate',
+    );
+    const before = stops(harness).length;
+    press('Escape');
+    expect(stops(harness), 'Escape treated the cancelled row as live').toHaveLength(before);
+    expect(cancelTurnStops(harness), 'Escape stopped the turn instead').toHaveLength(0);
+
+    // A different generation on the seat is a different take and draws.
+    showTake(harness, { generation: 2 });
+    flushSync();
+    expect(
+      document.querySelector('.comp .line .tc'),
+      'a different-generation take was suppressed as the cancelled one',
+    ).not.toBeNull();
+  });
+
+  /**
+   * **A cancel during opening whose capture then fails leaves no mark.** The
+   * later foreign record take on this connection draws normally and Escape
+   * treats it as live again.
+   */
+  it('draws a foreign take after a cancel during opening whose capture failed', async () => {
+    const harness = open({
+      dictation: true,
+      record: record({ header: { turn_in_flight: true } }),
+    });
+    mic.held.refuse = true;
+    try {
+      composerMic().click();
+      flushSync();
+      expect(streams(harness), 'precondition: the refused open sent no stream').toHaveLength(0);
+      press('Escape');
+      await opened();
+    } finally {
+      mic.held.refuse = false;
+    }
+    expect(drawn(), 'the refused capture drew its line').toContain('the microphone was refused');
+    expect(stops(harness), 'a capture that never opened sent a stop').toHaveLength(0);
+
+    harness.say({
+      kind: 'update',
+      update: { dictate_started: { key: SLOT, floor_db: -50, generation: 2 } },
+    });
+    flushSync();
+    harness.page.record = record({
+      header: { turn_in_flight: true },
+      composer: { take: take({ generation: 2 }), notice: null, machine: null },
+    });
+    flushSync();
+    expect(
+      document.querySelector('.comp .line .tc'),
+      'the foreign take was suppressed as the failed one',
+    ).not.toBeNull();
+    expect(
+      composerMic().getAttribute('aria-label'),
+      'the mic does not read the foreign take as live',
+    ).toBe('stop dictating');
+    expect(band().classList.contains('rec'), 'the band does not say rec for the foreign take').toBe(
+      true,
+    );
+
+    press('Escape');
+    expect(stops(harness), 'Escape did not cancel the foreign take').toEqual([
+      { key: SLOT, submit: false },
+    ]);
+    expect(cancelTurnStops(harness), 'Escape stopped the turn instead').toHaveLength(0);
+  });
+
+  /**
+   * **A fresh press clears an abandoned open's generation-less mark.** A
+   * cancel during opening leaves a mark with no take number; the capture
+   * releases before its start frame is heard, so the mark stays unnumbered
+   * until the next press clears it and the fresh take draws.
+   */
+  it('clears a null-generation cancel mark on the next press', async () => {
+    mic.held.gated = true;
+    try {
+      const harness = open({
+        dictation: true,
+        record: record({
+          header: { turn_in_flight: true },
+          composer: { take: take({ generation: 1 }), notice: null, machine: null },
+        }),
+      });
+      flushSync();
+      expect(
+        document.querySelector('.comp .line .tc'),
+        'precondition: the record take draws',
+      ).not.toBeNull();
+      // Cancel the record take so the next press opens a fresh capture.
+      press('Escape');
+      expect(
+        document.querySelector('.comp .line .tc'),
+        'precondition: the record take is masked',
+      ).toBeNull();
+
+      // The gated open is cancelled before its start frame names the take.
+      composerMic().click();
+      flushSync();
+      expect(streams(harness), 'precondition: the gated open sent no stream').toHaveLength(0);
+      press('Escape');
+
+      // The capture opens and is cancelled at once; its own start frame is
+      // never heard, so the mark stays unnumbered.
+      mic.held.release?.();
+      mic.held.release = null;
+      await opened();
+      harness.say({
+        kind: 'update',
+        update: { dictate_started: { key: SLOT, floor_db: -50, generation: 2 } },
+      });
+      flushSync();
+      expect(
+        document.querySelector('.comp .line .tc'),
+        'the cancelled opening unmasked the record take',
+      ).toBeNull();
+
+      // A fresh press clears the unnumbered mark, and the new take draws.
+      mic.held.gated = false;
+      composerMic().click();
+      flushSync();
+      await opened();
+      showTake(harness, { generation: 2 });
+      flushSync();
+      expect(
+        document.querySelector('.comp .line .tc'),
+        'the fresh take drew no card after the unnumbered mark was cleared',
+      ).not.toBeNull();
+    } finally {
+      mic.held.gated = false;
+      mic.held.release = null;
+    }
+  });
+
+  /**
+   * **A record handed over from the seat being left is not this page's to
+   * cancel.** The page moved to another seat while still holding the left
+   * seat's record take sends no stop and sets no mark, so the record draws
+   * normally on the return.
+   */
+  it("sends no stop and sets no mark when Escape lands on the seat being left's record", () => {
+    const harness = open({
+      dictation: true,
+      record: record({
+        header: { turn_in_flight: true },
+        composer: { take: take({ generation: 1 }), notice: null, machine: null },
+      }),
+    });
+    flushSync();
+    harness.page.slot = ELSEWHERE;
+    flushSync();
+
+    press('Escape');
+    expect(stops(harness), 'the left seat record was cancelled from another seat').toHaveLength(0);
+    expect(cancelTurnStops(harness), 'Escape stopped the turn instead').toHaveLength(0);
+
+    harness.page.slot = SLOT;
+    flushSync();
+    expect(
+      document.querySelector('.comp .line .tc'),
+      'the record take was masked after a cancel it never received',
+    ).not.toBeNull();
+  });
+
+  /**
+   * **The mark belongs to its seat and its generation.** A move to another
+   * seat and back before `dictate_ended` keeps the cancelled take masked, and
+   * a fresh generation on the same seat is not suppressed.
+   */
+  it('keeps a cancelled take suppressed across a seat switch until a new generation appears', () => {
+    const harness = open({ dictation: true });
+    harness.page.record = record({
+      composer: { take: take({ generation: 1 }), notice: null, machine: null },
+    });
+    flushSync();
+    expect(
+      document.querySelector('.comp .line .tc'),
+      'precondition: the record take draws',
+    ).not.toBeNull();
+    press('Escape');
+    expect(stops(harness), 'precondition: the record take was cancelled').toEqual([
+      { key: SLOT, submit: false },
+    ]);
+    expect(document.querySelector('.comp .line .tc'), 'the cancelled take stayed drawn').toBeNull();
+
+    // Away to another seat and back before dictate_ended.
+    harness.page.slot = ELSEWHERE;
+    harness.page.record = record({
+      slot: ELSEWHERE,
+      composer: { take: null, notice: null, machine: null },
+    });
+    flushSync();
+    harness.page.slot = SLOT;
+    harness.page.record = record({
+      slot: SLOT,
+      composer: { take: take({ generation: 1 }), notice: null, machine: null },
+    });
+    flushSync();
+    expect(
+      document.querySelector('.comp .line .tc'),
+      'returning to the seat let the cancelled take draw again',
+    ).toBeNull();
+    expect(field(), 'the field did not show on the return').not.toBeNull();
+
+    // A fresh generation on this seat is a different take.
+    harness.page.record = record({
+      slot: SLOT,
+      composer: { take: take({ generation: 2 }), notice: null, machine: null },
+    });
+    flushSync();
+    expect(
+      document.querySelector('.comp .line .tc'),
+      'a different-generation take was suppressed as the cancelled one',
+    ).not.toBeNull();
+  });
+
+  /**
+   * **The dock agrees with the composer for a cancelled take behind a held
+   * prompt**: no blip, and the key hint falls back to the prompt's own Escape.
+   */
+  it('keeps the dock quiet for a cancelled take behind a held prompt', () => {
+    const harness = open({
+      dictation: true,
+      record: record({
+        pending_asks: [slackDraftAsk()],
+        header: { turn_in_flight: true },
+        composer: { take: take({ generation: 1 }), notice: null, machine: null },
+      }),
+    });
+    flushSync();
+    const keys = () => document.querySelector('.dock .keys')?.textContent ?? '';
+    expect(
+      document.querySelector('.dock .blip'),
+      'precondition: the dock says a take runs',
+    ).not.toBeNull();
+    expect(keys(), 'precondition: the hint names the take').toContain('cancels the take');
+
+    press('Escape');
+    expect(stops(harness), 'Escape did not cancel the record take').toEqual([
+      { key: SLOT, submit: false },
+    ]);
+    expect(
+      document.querySelector('.dock .blip'),
+      'the dock blip stayed for a cancelled take',
+    ).toBeNull();
+    expect(keys(), 'the hint still promised a cancelled take cancels').not.toContain(
+      'cancels the take',
+    );
+    expect(keys(), 'the hint lost its normal Escape').toContain('Esc reject');
+
+    const before = harness.sent.length;
+    press('Escape');
+    expect(harness.sent.length, 'a repeat Escape sent something').toBe(before);
+  });
+
+  /**
+   * **The core's cancelled end disarms the vault send-back destination and
+   * its arm.** A foreign record take after it draws nothing there and a
+   * foreign landing does not ride the arm the cancelled take left.
+   */
+  it('drops the vault send-back destination when the core cancels the take it armed', async () => {
+    const harness = open({ dictation: true, record: record({ pending_asks: [vaultAsk()] }) });
+    action('Send back with a note').click();
+    flushSync();
+    sendBackMic().click();
+    flushSync();
+    await opened();
+    harness.say({
+      kind: 'update',
+      update: { dictate_started: { key: SLOT, floor_db: -50, generation: 1 } },
+    });
+    flushSync();
+    showTake(harness, { generation: 1 });
+    flushSync();
+    expect(
+      document.querySelector('.dock .sendback .tc'),
+      'precondition: the vault card draws',
+    ).not.toBeNull();
+
+    harness.say({
+      kind: 'update',
+      update: {
+        dictate_ended: { key: SLOT, outcome: 'cancelled', generation: 1, surface: 'composer' },
+      },
+    });
+    flushSync();
+    // **The destination goes the moment the cancelled end lands**, before the
+    // record stops drawing the take: the vault card is gone at once and the
+    // note field is back.
+    expect(
+      document.querySelector('.dock .sendback .tc'),
+      'the cancelled card stayed until the record cleared the take',
+    ).toBeNull();
+    expect(
+      document.querySelector('.dock .sendback textarea'),
+      'the vault note field did not return when the take was cancelled',
+    ).not.toBeNull();
+    harness.page.record = record({
+      pending_asks: [vaultAsk()],
+      composer: { take: null, notice: null, machine: null },
+    });
+    flushSync();
+    expect(
+      document.querySelector('.dock .sendback .tc'),
+      'the cancelled card stayed in the vault row',
+    ).toBeNull();
+
+    harness.page.record = record({
+      pending_asks: [vaultAsk()],
+      composer: { take: take({ generation: 2 }), notice: null, machine: null },
+    });
+    flushSync();
+    const row = document.querySelector('.dock .sendback');
+    expect(row?.classList.contains('on'), 'the foreign take lit the vault row').toBe(false);
+    expect(row?.querySelector('.tc'), 'the foreign take drew in the vault row').toBeNull();
+    expect(row?.querySelector('textarea'), 'the vault note field did not return').not.toBeNull();
+
+    harness.page.record = record({
+      pending_asks: [vaultAsk()],
+      composer: {
+        take: null,
+        notice: {
+          kind: 'landed',
+          text: 'foreign words',
+          truncated: false,
+          generation: 2,
+          surface: 'composer',
+        },
+        machine: null,
+      },
+    });
+    flushSync();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.dock .sendback textarea')?.value ?? '',
+      'a foreign landing rode the cancelled take arm',
+    ).toBe('');
+  });
+
+  /**
+   * **The dock's words row, send button and hint read the cancelled take as
+   * gone**: the field returns with what the reader typed, the send button
+   * appears for those notes, and the hint falls back to the prompt's own
+   * Escape. A folded dock draws no words row with no take behind it.
+   */
+  it('returns the dock words row, send button and hint when a cancelled take leaves', async () => {
+    const harness = open({
+      dictation: true,
+      record: record({ pending_asks: [questionAsk()] }),
+    });
+    const notes = dockNotesInput();
+    notes.value = 'send these words';
+    notes.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    const micButton = document.querySelector<HTMLElement>('.dock .qrow .mic');
+    if (micButton === null) throw new Error('the dock words row drew no mic');
+    micButton.click();
+    flushSync();
+    await opened();
+    showTake(harness, { generation: 1 });
+    flushSync();
+    const keys = () => document.querySelector('.dock .keys')?.textContent ?? '';
+    expect(
+      document.querySelector('.dock .qrow .tc'),
+      'precondition: the take draws on the words row',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.dock .qrow textarea'),
+      'precondition: the card stands in for the field',
+    ).toBeNull();
+    expect(
+      document.querySelector('.dock .qrow .sendb'),
+      'precondition: the send button stands down under the take',
+    ).toBeNull();
+    expect(keys(), 'precondition: the hint says Escape cancels the take').toContain(
+      'cancels the take',
+    );
+
+    const close = document.querySelector<HTMLElement>('.dock .qrow .tc .x');
+    if (close === null) throw new Error('the take card drew no way out');
+    close.click();
+    flushSync();
+
+    expect(
+      document.querySelector('.dock .qrow .tc'),
+      'the card stayed after the cancel',
+    ).toBeNull();
+    const returned = dockNotesInput('the field did not return to the words row');
+    expect(returned.value, 'the typed notes did not survive the cancel').toBe('send these words');
+    expect(
+      document.querySelector('.dock .qrow .sendb'),
+      'the send button did not appear for the typed notes',
+    ).not.toBeNull();
+    expect(keys(), 'the hint still promised a cancelled take cancels').not.toContain(
+      'cancels the take',
+    );
+    expect(keys(), 'the hint did not fall back to Esc reject').toContain('Esc reject');
+
+    const chev = document.querySelector<HTMLElement>('.dock .chevb');
+    if (chev === null) throw new Error('the question drew no fold control');
+    chev.click();
+    flushSync();
+    expect(
+      document.querySelector('.dock .qbar'),
+      'precondition: the dock folded to its bar',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.dock .qrow'),
+      'the folded dock drew a words row with no take behind it',
+    ).toBeNull();
+  });
+
+  /**
+   * **A fresh dock take over the cancelled record take resets the cancel.**
+   * The record still shows the abandoned take when the mic is pressed again;
+   * the known-generation mark keeps the OLD card masked while the fresh
+   * capture opens, and the new generation draws the new card.
+   */
+  it('draws a fresh dock take over a cancelled record take still shown', async () => {
+    const harness = open({
+      dictation: true,
+      record: record({ pending_asks: [questionAsk()] }),
+    });
+    const micButton = (): HTMLElement => {
+      const found = document.querySelector<HTMLElement>('.dock .qrow .mic');
+      if (found === null) throw new Error('the dock words row drew no mic');
+      return found;
+    };
+    micButton().click();
+    flushSync();
+    await opened();
+    harness.say({
+      kind: 'update',
+      update: { dictate_started: { key: SLOT, floor_db: -50, generation: 1 } },
+    });
+    flushSync();
+    showTake(harness, { generation: 1 });
+    flushSync();
+    expect(
+      document.querySelector('.dock .qrow .tc'),
+      'precondition: the record take draws on the words row',
+    ).not.toBeNull();
+
+    const close = document.querySelector<HTMLElement>('.dock .qrow .tc .x');
+    if (close === null) throw new Error('the take card drew no way out');
+    close.click();
+    flushSync();
+    expect(
+      document.querySelector('.dock .qrow .tc'),
+      'precondition: the cancel masked the record take',
+    ).toBeNull();
+    dockNotesInput('the field did not return after the cancel');
+
+    // Press again while the record still shows the cancelled take.
+    micButton().click();
+    flushSync();
+    await opened();
+
+    expect(streams(harness), 'the press did not start a fresh take').toHaveLength(2);
+    // The known-generation mark kept the OLD record card masked; the fresh
+    // take's own generation has not arrived yet, so its card is not drawn.
+    expect(
+      document.querySelector('.dock .qrow .tc'),
+      'the old cancelled record card drew under the fresh take',
+    ).toBeNull();
+    expect(
+      document.querySelector('.dock .keys')?.textContent ?? '',
+      'the hint claimed a masked old take while the fresh capture opened',
+    ).not.toContain('cancels the take');
+
+    // The fresh generation names itself; the record still shows the old take,
+    // which stays masked.
+    harness.say({
+      kind: 'update',
+      update: { dictate_started: { key: SLOT, floor_db: -50, generation: 2 } },
+    });
+    flushSync();
+    expect(
+      document.querySelector('.dock .qrow .tc'),
+      'the fresh start frame let the old record card draw',
+    ).toBeNull();
+
+    // The record draws the fresh take: the new card and hint return.
+    showTake(harness, { generation: 2 });
+    flushSync();
+    expect(
+      document.querySelector('.dock .qrow .tc'),
+      'the fresh take drew no card once its own generation arrived',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.dock .keys')?.textContent ?? '',
+      'the fresh take did not restore the cancel hint',
+    ).toContain('cancels the take');
+  });
+
+  /**
+   * **The cancelled identity resets when its take leaves the record.** A
+   * cancelled end from another surface leaves the composer's mark standing;
+   * the record clearing its take is what resets it, so a foreign record take
+   * drawn afterwards is live.
+   */
+  it('draws a foreign record take after the record clears the cancelled take', () => {
+    const harness = open({
+      dictation: true,
+      record: record({
+        header: { turn_in_flight: true },
+        composer: { take: take({ generation: 1 }), notice: null, machine: null },
+      }),
+    });
+    flushSync();
+    expect(
+      document.querySelector('.comp .line .tc'),
+      'precondition: the record take draws',
+    ).not.toBeNull();
+    press('Escape');
+    expect(
+      document.querySelector('.comp .line .tc'),
+      'precondition: Escape cancels and masks the take',
+    ).toBeNull();
+    expect(stops(harness), 'precondition: the record take was cancelled').toEqual([
+      { key: SLOT, submit: false },
+    ]);
+
+    harness.say({
+      kind: 'update',
+      update: {
+        dictate_ended: {
+          key: SLOT,
+          outcome: 'cancelled',
+          generation: 1,
+          surface: 'files',
+        },
+      },
+    });
+    harness.page.record = record({
+      header: { turn_in_flight: true },
+      composer: { take: null, notice: null, machine: null },
+    });
+    flushSync();
+    expect(
+      document.querySelector('.comp .line .tc'),
+      'the cancelled take stayed masked after the record cleared',
+    ).toBeNull();
+
+    harness.page.record = record({
+      header: { turn_in_flight: true },
+      composer: { take: take(), notice: null, machine: null },
+    });
+    flushSync();
+    expect(
+      document.querySelector('.comp .line .tc'),
+      'a foreign record take after the record cleared was suppressed as cancelled',
+    ).not.toBeNull();
+    expect(
+      composerMic().getAttribute('aria-label'),
+      'the mic does not read the foreign take as live',
+    ).toBe('stop dictating');
+    expect(band().classList.contains('rec'), 'the band does not say rec for the foreign take').toBe(
+      true,
+    );
+  });
+
+  /**
+   * **Another seat's take never clears the cancelled mark.** A cancel on seat A
+   * followed by a visit to seat B, whose record shows its own take, must keep
+   * seat A's take masked on the return before `dictate_ended` lands.
+   */
+  it('keeps the cancelled mark across a visit to a seat showing a take', () => {
+    const harness = open({
+      dictation: true,
+      record: record({
+        composer: { take: take({ generation: 1 }), notice: null, machine: null },
+      }),
+    });
+    flushSync();
+    expect(
+      document.querySelector('.comp .line .tc'),
+      'precondition: the record take draws',
+    ).not.toBeNull();
+    press('Escape');
+    expect(stops(harness), 'precondition: the record take was cancelled').toEqual([
+      { key: SLOT, submit: false },
+    ]);
+    expect(document.querySelector('.comp .line .tc'), 'the cancelled take stayed drawn').toBeNull();
+
+    // Away to another seat whose record shows a take of its own.
+    harness.page.slot = ELSEWHERE;
+    harness.page.record = record({
+      slot: ELSEWHERE,
+      composer: { take: take({ generation: 5 }), notice: null, machine: null },
+    });
+    flushSync();
+    expect(
+      document.querySelector('.comp .line .tc'),
+      'another seat take was suppressed by seat A mark',
+    ).not.toBeNull();
+
+    // Back to the seat before its cancelled end.
+    harness.page.slot = SLOT;
+    harness.page.record = record({
+      slot: SLOT,
+      composer: { take: take({ generation: 1 }), notice: null, machine: null },
+    });
+    flushSync();
+    expect(
+      document.querySelector('.comp .line .tc'),
+      'returning to the seat let the cancelled take draw again',
+    ).toBeNull();
+  });
+
+  /**
+   * **The older take's cancelled end is not the fresh take's.** A cancel
+   * during a new vault take's opening that arrives before the record updates
+   * leaves the fresh destination mark and its landing intact.
+   */
+  it('keeps a fresh vault take destination when an older cancelled end arrives', async () => {
+    const harness = open({
+      dictation: true,
+      record: record({ pending_asks: [vaultAsk()] }),
+    });
+    action('Send back with a note').click();
+    flushSync();
+    sendBackMic().click();
+    flushSync();
+    await opened();
+    harness.say({
+      kind: 'update',
+      update: { dictate_started: { key: SLOT, floor_db: -50, generation: 1 } },
+    });
+    flushSync();
+    showTake(harness, { generation: 1 });
+    flushSync();
+    const firstClose = document.querySelector<HTMLElement>('.dock .sendback .tc .x');
+    if (firstClose === null) throw new Error('the vault take card drew no way out');
+    firstClose.click();
+    flushSync();
+    expect(stops(harness), 'precondition: the first take was cancelled').toHaveLength(1);
+
+    // The reader presses the vault mic again while the record still shows the
+    // cancelled take, and the fresh capture opens before any record update.
+    sendBackMic().click();
+    flushSync();
+    await opened();
+    expect(streams(harness), 'precondition: a fresh take opened').toHaveLength(2);
+
+    // The first take's own cancelled end lands while the fresh take is live.
+    harness.say({
+      kind: 'update',
+      update: {
+        dictate_ended: { key: SLOT, outcome: 'cancelled', generation: 1, surface: 'composer' },
+      },
+    });
+    flushSync();
+    expect(
+      document.querySelector('.dock .sendback .tc'),
+      'the older cancelled end cancelled the fresh take destination',
+    ).not.toBeNull();
+
+    // The fresh take names itself, draws and lands in the pressed vault note.
+    harness.say({
+      kind: 'update',
+      update: { dictate_started: { key: SLOT, floor_db: -50, generation: 2 } },
+    });
+    flushSync();
+    showTake(harness, { generation: 2 });
+    flushSync();
+    expect(
+      document.querySelector('.dock .sendback .tc'),
+      'the fresh take did not draw its card after the stale end',
+    ).not.toBeNull();
+
+    harness.say({
+      kind: 'update',
+      update: {
+        dictate_ended: {
+          key: SLOT,
+          outcome: { landed: { text: 'the vault words', truncated: false } },
+          generation: 2,
+        },
+      },
+    });
+    harness.page.record = record({
+      pending_asks: [vaultAsk()],
+      composer: {
+        take: null,
+        notice: {
+          kind: 'landed',
+          text: 'the vault words',
+          truncated: false,
+          generation: 2,
+          surface: 'composer',
+        },
+        machine: null,
+      },
+    });
+    flushSync();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.dock .sendback textarea')?.value ?? '',
+      'the fresh take did not land in the pressed vault note',
+    ).toBe('the vault words');
+  });
+
+  /**
+   * **A stale end whose generation is known is not the fresh take's either.**
+   * The fresh start frame has named its generation, and the older cancelled
+   * frame differs, so the fresh destination mark survives it.
+   */
+  it('keeps a fresh vault take destination when a known older generation cancels', async () => {
+    const harness = open({
+      dictation: true,
+      record: record({ pending_asks: [vaultAsk()] }),
+    });
+    action('Send back with a note').click();
+    flushSync();
+    sendBackMic().click();
+    flushSync();
+    await opened();
+    harness.say({
+      kind: 'update',
+      update: { dictate_started: { key: SLOT, floor_db: -50, generation: 1 } },
+    });
+    flushSync();
+    showTake(harness, { generation: 1 });
+    flushSync();
+    const firstClose = document.querySelector<HTMLElement>('.dock .sendback .tc .x');
+    if (firstClose === null) throw new Error('the vault take card drew no way out');
+    firstClose.click();
+    flushSync();
+
+    sendBackMic().click();
+    flushSync();
+    await opened();
+    expect(streams(harness), 'precondition: a fresh take opened').toHaveLength(2);
+    harness.say({
+      kind: 'update',
+      update: { dictate_started: { key: SLOT, floor_db: -50, generation: 2 } },
+    });
+    flushSync();
+
+    harness.say({
+      kind: 'update',
+      update: {
+        dictate_ended: { key: SLOT, outcome: 'cancelled', generation: 1, surface: 'composer' },
+      },
+    });
+    flushSync();
+    expect(
+      document.querySelector('.dock .sendback .tc'),
+      'the older generation cancelled the fresh take destination',
+    ).not.toBeNull();
+
+    showTake(harness, { generation: 2 });
+    flushSync();
+    expect(
+      document.querySelector('.dock .sendback .tc'),
+      'the fresh take did not draw its card after the stale known generation',
+    ).not.toBeNull();
+    harness.say({
+      kind: 'update',
+      update: {
+        dictate_ended: {
+          key: SLOT,
+          outcome: { landed: { text: 'the fresh words', truncated: false } },
+          generation: 2,
+        },
+      },
+    });
+    harness.page.record = record({
+      pending_asks: [vaultAsk()],
+      composer: {
+        take: null,
+        notice: {
+          kind: 'landed',
+          text: 'the fresh words',
+          truncated: false,
+          generation: 2,
+          surface: 'composer',
+        },
+        machine: null,
+      },
+    });
+    flushSync();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.dock .sendback textarea')?.value ?? '',
+      'the fresh take did not land in the pressed vault note',
+    ).toBe('the fresh words');
+  });
+
+  /**
+   * **A non-keyboard cancel callback over a masked take sends no second
+   * stop.** The dock card's own cancel button, pressed again before the row
+   * repaints, finds nothing left to end at the core - and the repeated
+   * callback keeps the known-generation mark rather than downgrading it to a
+   * mark that masks every generation on the seat.
+   */
+  it('sends no second stop when a dock cancel callback repeats over a masked take', async () => {
+    const harness = open({
+      dictation: true,
+      record: record({ pending_asks: [questionAsk()] }),
+    });
+    const micButton = document.querySelector<HTMLElement>('.dock .qrow .mic');
+    if (micButton === null) throw new Error('the dock words row drew no mic');
+    micButton.click();
+    flushSync();
+    await opened();
+    harness.say({
+      kind: 'update',
+      update: { dictate_started: { key: SLOT, floor_db: -50, generation: 1 } },
+    });
+    flushSync();
+    showTake(harness, { generation: 1 });
+    flushSync();
+    const close = document.querySelector<HTMLElement>('.dock .qrow .tc .x');
+    if (close === null) throw new Error('the take card drew no way out');
+    close.click();
+    close.click();
+    flushSync();
+    expect(stops(harness), 'a repeated card cancel sent a second stop').toHaveLength(1);
+    expect(
+      document.querySelector('.dock .qrow .tc'),
+      'the cancelled take stayed drawn after the repeated cancel',
+    ).toBeNull();
+
+    // The repeated callback kept the mark's generation: a record take of
+    // another generation is a different take and draws.
+    showTake(harness, { generation: 2 });
+    flushSync();
+    expect(
+      document.querySelector('.dock .qrow .tc'),
+      'the repeated callback downgraded the mark and hid a foreign generation',
+    ).not.toBeNull();
+  });
+
+  /**
+   * **A kept cancel mark goes with the dropped fresh capture.** The fresh
+   * take's capture is dropped by the socket, so the mark it carried is
+   * cleared and the record's take - and a later foreign take - draw again.
+   */
+  it('clears a kept cancel mark when the fresh capture is dropped', async () => {
+    const shared = wire();
+    const harness = open(
+      { dictation: true, record: record({ pending_asks: [questionAsk()] }) },
+      shared,
+    );
+    const micButton = (): HTMLElement => {
+      const found = document.querySelector<HTMLElement>('.dock .qrow .mic');
+      if (found === null) throw new Error('the dock words row drew no mic');
+      return found;
+    };
+    micButton().click();
+    flushSync();
+    await opened();
+    harness.say({
+      kind: 'update',
+      update: { dictate_started: { key: SLOT, floor_db: -50, generation: 1 } },
+    });
+    flushSync();
+    showTake(harness, { generation: 1 });
+    flushSync();
+    const close = document.querySelector<HTMLElement>('.dock .qrow .tc .x');
+    if (close === null) throw new Error('the take card drew no way out');
+    close.click();
+    flushSync();
+    expect(
+      document.querySelector('.dock .qrow .tc'),
+      'precondition: the cancel masked the record take',
+    ).toBeNull();
+
+    // A fresh take over the masked record keeps the known mark while the old
+    // row stays suppressed.
+    micButton().click();
+    flushSync();
+    await opened();
+    expect(streams(harness), 'precondition: a fresh take opened').toHaveLength(2);
+    expect(
+      document.querySelector('.dock .qrow .tc'),
+      'the old cancelled record card drew under the fresh open',
+    ).toBeNull();
+
+    // The socket drops the fresh capture: its mark goes with it, so the
+    // record's take draws again and a later foreign take does too.
+    shared.move('connecting');
+    flushSync();
+    expect(
+      document.querySelector('.dock .qrow .tc'),
+      'the kept mark outlived the dropped fresh capture',
+    ).not.toBeNull();
+
+    showTake(harness, { generation: 2 });
+    expect(
+      document.querySelector('.dock .qrow .tc'),
+      'a foreign take drew no card after the drop',
+    ).not.toBeNull();
   });
 });
 
@@ -16343,5 +17798,948 @@ describe('the terminal hand-off answer', () => {
     harness.page.record = record();
     flushSync();
     expect(handOff.current, 'the ask leaving clears the store').toBeNull();
+  });
+});
+
+/**
+ * The vault send-back note is a dictation box too, over the composer page's
+ * one take. Its words belong to the reader correcting a held vault call, not
+ * to the composer behind the card: a take begun there lands in the vault
+ * note, and the note's own send is what spends the take's proof.
+ */
+describe('dictation in the vault send-back', () => {
+  /** The verb inside the send-back row, which is not one of the card's acts. */
+  function sendBackVerb(): HTMLElement {
+    const found = [...document.querySelectorAll('.dock .sendback button')].find(
+      (button) => button.textContent?.trim() === 'Send back',
+    );
+    if (!(found instanceof HTMLElement)) throw new Error('the send-back row drew no verb');
+    return found;
+  }
+
+  /** The held vault call with its send-back note open. */
+  function openVault(over: Partial<ComposerProps> = {}) {
+    const harness = open({
+      dictation: true,
+      record: record({ pending_asks: [vaultAsk()] }),
+      ...over,
+    });
+    action('Send back with a note').click();
+    flushSync();
+    return harness;
+  }
+
+  /**
+   * **The vault row goes live from the page's own take**, not from a record
+   * frame: the press claims the box and opens the capture, so the card and
+   * the live class are drawn before any `dictate_started` lands.
+   */
+  it('draws the card and lights the vault row as soon as the mic opens', async () => {
+    openVault();
+    sendBackMic().click();
+    flushSync();
+    await opened();
+
+    const row = document.querySelector('.dock .sendback');
+    expect(row?.classList.contains('on'), 'the vault row is not live from the press').toBe(true);
+    expect(
+      row?.querySelector('.tc'),
+      "the card did not take the field's place from the page's own take",
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.dock .sendback textarea'),
+      'the field stayed under the card',
+    ).toBeNull();
+  });
+
+  /**
+   * **A server line outcome shows on the dock's take line**, where the vault
+   * note is, rather than behind it in a composer notice that is not drawn.
+   */
+  it("draws a vault take's server line on the dock takeline", async () => {
+    const harness = openVault();
+    sendBackMic().click();
+    flushSync();
+    await opened();
+    expect(
+      document.querySelector('.dock .sendback .tc'),
+      'precondition: the vault card draws',
+    ).not.toBeNull();
+    harness.say({
+      kind: 'update',
+      update: {
+        dictate_ended: {
+          key: SLOT,
+          outcome: { refused: { message: 'the server refused the vault take' } },
+          generation: 0,
+          surface: 'composer',
+        },
+      },
+    });
+    flushSync();
+    expect(
+      document.querySelector('.dock .sendback .tc'),
+      'the vault take stayed open after its own refusal',
+    ).toBeNull();
+    harness.page.record = record({
+      pending_asks: [vaultAsk()],
+      composer: {
+        take: null,
+        notice: {
+          kind: 'line',
+          tone: 'bad',
+          text: 'the server refused the vault take',
+          generation: 0,
+        },
+        machine: null,
+      },
+    });
+    flushSync();
+
+    const line = document.querySelector<HTMLElement>('.dock .refusal');
+    expect(line?.textContent, 'the dock drew no take line').toBe(
+      'the server refused the vault take',
+    );
+    expect(line?.classList.contains('bad'), 'the refusal lost its bad tone').toBe(true);
+    expect(line?.getAttribute('role'), 'the take line is not announced').toBe('status');
+  });
+
+  /**
+   * **A second refused take still draws its line.** Every refused take is
+   * stamped generation 0, so generation alone cannot tell two refusals apart:
+   * the second refusal would read as the notice the arm was set under and the
+   * dock would keep drawing the first take's line.
+   */
+  it("draws a second refused take's line after the first", async () => {
+    const harness = openVault();
+    sendBackMic().click();
+    flushSync();
+    await opened();
+    expect(
+      document.querySelector('.dock .sendback .tc'),
+      'precondition: the vault card draws for the first refusal',
+    ).not.toBeNull();
+    harness.say({
+      kind: 'update',
+      update: {
+        dictate_ended: {
+          key: SLOT,
+          outcome: { refused: { message: 'the first refusal' } },
+          generation: 0,
+          surface: 'composer',
+        },
+      },
+    });
+    flushSync();
+    expect(
+      document.querySelector('.dock .sendback .tc'),
+      'the vault take stayed open after its first refusal',
+    ).toBeNull();
+    harness.page.record = record({
+      pending_asks: [vaultAsk()],
+      composer: {
+        take: null,
+        notice: {
+          kind: 'line',
+          tone: 'bad',
+          text: 'the first refusal',
+          generation: 0,
+        },
+        machine: null,
+      },
+    });
+    flushSync();
+    let line = document.querySelector<HTMLElement>('.dock .refusal');
+    expect(line?.textContent, 'the dock did not draw the first refusal').toBe('the first refusal');
+    expect(line?.classList.contains('bad'), 'the first refusal lost its bad tone').toBe(true);
+
+    sendBackMic().click();
+    flushSync();
+    await opened();
+    expect(
+      document.querySelector('.dock .sendback .tc'),
+      'precondition: the vault card draws for the second refusal',
+    ).not.toBeNull();
+    harness.say({
+      kind: 'update',
+      update: {
+        dictate_ended: {
+          key: SLOT,
+          outcome: { refused: { message: 'the second refusal' } },
+          generation: 0,
+          surface: 'composer',
+        },
+      },
+    });
+    flushSync();
+    expect(
+      document.querySelector('.dock .sendback .tc'),
+      'the vault take stayed open after its second refusal',
+    ).toBeNull();
+    harness.page.record = record({
+      pending_asks: [vaultAsk()],
+      composer: {
+        take: null,
+        notice: {
+          kind: 'line',
+          tone: 'bad',
+          text: 'the second refusal',
+          generation: 0,
+        },
+        machine: null,
+      },
+    });
+    flushSync();
+    line = document.querySelector<HTMLElement>('.dock .refusal');
+    expect(line?.textContent, 'the dock did not draw the second refusal').toBe(
+      'the second refusal',
+    );
+    expect(line?.classList.contains('bad'), 'the second refusal lost its bad tone').toBe(true);
+  });
+
+  /**
+   * **A cut landing says so on the dock's take line** while the note takes
+   * the partial words and comes back with the caret.
+   */
+  it('draws the warn line when a vault landing was truncated', async () => {
+    const harness = openVault();
+    sendBackMic().click();
+    flushSync();
+    await opened();
+    startTake(harness, 1);
+    harness.say({
+      kind: 'update',
+      update: {
+        dictate_ended: {
+          key: SLOT,
+          outcome: { landed: { text: 'cut words', truncated: true } },
+          generation: 1,
+          surface: 'composer',
+        },
+      },
+    });
+    harness.page.record = record({
+      pending_asks: [vaultAsk()],
+      composer: {
+        take: null,
+        notice: { kind: 'landed', text: 'cut words', truncated: true, generation: 1 },
+        machine: null,
+      },
+    });
+    flushSync();
+
+    expect(sendBackBox().value, 'the partial words did not land in the vault note').toBe(
+      'cut words',
+    );
+    const line = document.querySelector<HTMLElement>('.dock .refusal');
+    expect(line, 'the dock drew no truncated line').not.toBeNull();
+    expect(line?.textContent, 'the warn line does not say what was cut').toBe(TRUNCATED);
+    expect(line?.classList.contains('warn'), 'the truncated line lost its warn tone').toBe(true);
+    expect(line?.getAttribute('role'), 'the take line is not announced').toBe('status');
+  });
+
+  /**
+   * **Landed vault words join what the reader already wrote in the note**,
+   * the way every other box appends a take's words to its existing text.
+   */
+  it('joins a landed vault take onto text already in the note', async () => {
+    const harness = openVault();
+    writeFeedback('half a thought');
+    expect(sendBackBox().value, 'precondition: the note holds the existing words').toBe(
+      'half a thought',
+    );
+
+    sendBackMic().click();
+    flushSync();
+    await opened();
+    startTake(harness, 1);
+    harness.say({
+      kind: 'update',
+      update: {
+        dictate_ended: {
+          key: SLOT,
+          outcome: { landed: { text: 'the rest', truncated: false } },
+          generation: 1,
+          surface: 'composer',
+        },
+      },
+    });
+    harness.page.record = record({
+      pending_asks: [vaultAsk()],
+      composer: {
+        take: null,
+        notice: { kind: 'landed', text: 'the rest', truncated: false, generation: 1 },
+        machine: null,
+      },
+    });
+    flushSync();
+
+    expect(sendBackBox().value, 'the landed words did not join the vault note').toBe(
+      'half a thought the rest',
+    );
+  });
+
+  /**
+   * **The vault note belongs to the prompt too.** A new held call is a new
+   * prompt, so what was written for the last one is closed and comes back
+   * empty in the box that replaces it.
+   */
+  it('clears the vault note when a new held vault call arrives', () => {
+    const harness = openVault();
+    writeFeedback('half a thought');
+    expect(sendBackBox().value, 'precondition: the note is open and written').toBe(
+      'half a thought',
+    );
+
+    harness.page.record = record({
+      pending_asks: [vaultAsk({ id: '0192e1c0-0000-7000-8000-0000000000cd' })],
+    });
+    flushSync();
+
+    expect(
+      document.querySelector('.dock .sendback'),
+      'the vault note did not close with the call it belonged to',
+    ).toBeNull();
+
+    action('Send back with a note').click();
+    flushSync();
+    expect(sendBackBox().value, 'the note did not reopen empty for the new call').toBe('');
+  });
+
+  /** The vault's unlock fields take secrets, not dictation: no mic rides them. */
+  it('draws no dictation mic inside the vault unlock fields', () => {
+    open({
+      dictation: true,
+      record: record({ pending_asks: [vaultAsk({ needs_unlock: true })] }),
+    });
+    const unlock = document.querySelector('.dock .unlock');
+    expect(unlock, 'the locked card drew no unlock block').not.toBeNull();
+    expect(
+      unlock?.querySelector('.mic'),
+      'a dictation mic drew inside the master password / 2FA fields',
+    ).toBeNull();
+  });
+
+  /**
+   * **The vault note is a dictation box.** With dictation offered its row
+   * draws the shared mic beside the field; with dictation off the row draws
+   * none.
+   */
+  it('draws the vault send-back mic only when dictation is offered', () => {
+    openVault();
+    const mic = document.querySelector('.dock .sendback .mic');
+    expect(mic, 'the vault send-back draws the shared mic').not.toBeNull();
+    expect(mic?.getAttribute('aria-label'), 'the mic does not say what a press does').toBe(
+      'dictate',
+    );
+
+    resetCase();
+    openVault({ dictation: false });
+    expect(
+      document.querySelector('.dock .sendback .mic'),
+      'with dictation off the vault send-back drew a mic',
+    ).toBeNull();
+  });
+
+  /**
+   * **The vault mic starts the composer page's one take**: one
+   * `dictate_stream` for the press, naming the composer surface and this
+   * seat; while it runs the shared card takes the field's place, the row
+   * goes live and the mic beside it reads the stop.
+   */
+  it('starts one composer take from the vault mic and draws the card in the send-back row', async () => {
+    const harness = openVault();
+
+    const button = sendBackMic();
+    button.click();
+    flushSync();
+    await opened();
+
+    const starts = harness.sent.filter((entry) => 'dictate_stream' in entry.command);
+    expect(starts, 'one press is one take').toHaveLength(1);
+    expect(
+      starts[0]?.command['dictate_stream'],
+      'the vault box uses the composer page Dictation',
+    ).toMatchObject({ key: SLOT, surface: 'composer' });
+
+    showTake(harness);
+
+    expect(
+      document.querySelector('.dock .sendback .tc'),
+      "the card did not take the field's place",
+    ).not.toBeNull();
+    expect(document.querySelector('.dock .sendback textarea'), 'the field stayed').toBeNull();
+    expect(
+      document.querySelector('.dock .sendback')?.classList.contains('on'),
+      'the row is not live',
+    ).toBe(true);
+    expect(
+      sendBackMic().getAttribute('aria-label'),
+      'the mic beside the card does not say what its press does',
+    ).toBe('stop dictating');
+  });
+
+  /** The card's way out abandons the vault take. */
+  it('abandons the vault take from the card', async () => {
+    const harness = openVault();
+    sendBackMic().click();
+    flushSync();
+    await opened();
+    showTake(harness);
+
+    const close = document.querySelector('.dock .sendback .tc .x');
+    if (!(close instanceof HTMLElement)) throw new Error('the take card drew no way out');
+    close.click();
+    flushSync();
+    expect(harness.sent.at(-1)?.command, 'the card abandons the take').toEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+  });
+
+  /**
+   * **A landed vault take lands in the note**: the words are appended, copied
+   * once, the field returns with the caret and the composer's own draft
+   * stays empty.
+   */
+  it('lands a vault take in the note, copies once and returns the caret', async () => {
+    const write = clipboard(() => Promise.resolve());
+    const harness = openVault();
+
+    sendBackMic().click();
+    flushSync();
+    await opened();
+    startTake(harness, 1);
+    harness.say({
+      kind: 'update',
+      update: {
+        dictate_ended: {
+          key: SLOT,
+          outcome: { landed: { text: 'send the safer copy', truncated: false } },
+          generation: 1,
+        },
+      },
+    });
+    harness.page.record = record({
+      pending_asks: [vaultAsk()],
+      composer: {
+        take: null,
+        notice: { kind: 'landed', text: 'send the safer copy', truncated: false, generation: 1 },
+        machine: null,
+      },
+    });
+    flushSync();
+
+    expect(feedbackBox().value, 'the words did not land in the vault note').toBe(
+      'send the safer copy',
+    );
+    expect(write, 'one write per landing').toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledWith('send the safer copy');
+    expect(document.activeElement, 'the note did not take the caret back').toBe(feedbackBox());
+
+    harness.page.record = record({ composer: { take: null, notice: null, machine: null } });
+    flushSync();
+    expect(field().value, 'the composer draft took the vault words').toBe('');
+  });
+
+  /**
+   * **A record hands the same landing over on every write.** The memory
+   * places it once, so the vault note does not grow the words twice and the
+   * clipboard is written once.
+   */
+  it('does not append or copy a vault landing twice', async () => {
+    const write = clipboard(() => Promise.resolve());
+    const harness = openVault();
+
+    sendBackMic().click();
+    flushSync();
+    await opened();
+    endTake(harness);
+
+    const landed = { kind: 'landed', text: 'say staging, not prod', truncated: false };
+    harness.page.record = record({
+      pending_asks: [vaultAsk()],
+      composer: { take: null, notice: landed, machine: null },
+    });
+    flushSync();
+    expect(feedbackBox().value, 'the words did not land once').toBe('say staging, not prod');
+    expect(write, 'and not copied once').toHaveBeenCalledTimes(1);
+
+    harness.page.record = record({
+      pending_asks: [vaultAsk()],
+      composer: { take: null, notice: { ...landed }, machine: null },
+    });
+    flushSync();
+    expect(feedbackBox().value, 'the words were appended twice').toBe('say staging, not prod');
+    expect(write, 'and copied twice').toHaveBeenCalledTimes(1);
+  });
+
+  /**
+   * **The vault send-back spends the take's stored proof.** The note leaves
+   * with the answer; the core never reads that note as the take's words, so
+   * the box's own send is what spends the proof and a reload refuses the
+   * carried re-hand.
+   */
+  it('sends the vault note back and spends its take proof', async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    try {
+      const ask = vaultAsk();
+      const harness = open({
+        dictation: true,
+        record: record({ pending_asks: [ask] }),
+      });
+      action('Send back with a note').click();
+      flushSync();
+
+      sendBackMic().click();
+      flushSync();
+      await opened();
+      startTake(harness, 1);
+      harness.say({
+        kind: 'update',
+        update: {
+          dictate_ended: {
+            key: SLOT,
+            outcome: { landed: { text: 'send the safer copy', truncated: false } },
+            generation: 1,
+          },
+        },
+      });
+      harness.page.record = record({
+        pending_asks: [ask],
+        composer: {
+          take: null,
+          notice: { kind: 'landed', text: 'send the safer copy', truncated: false, generation: 1 },
+          machine: null,
+        },
+      });
+      flushSync();
+      expect(feedbackBox().value, 'precondition: the take landed in the vault note').toBe(
+        'send the safer copy',
+      );
+
+      sendBackVerb().click();
+      flushSync();
+      await crossed();
+      // The core takes the send-back, so the prompt leaves the record.
+      harness.page.record = record({ pending_asks: [] });
+      flushSync();
+      expect(
+        localStorage.getItem(key),
+        'the vault send-back carried the take out, so its proof must go',
+      ).toBeNull();
+
+      // The observable: the page that comes back refuses the re-hand.
+      if (app !== null) await unmount(app);
+      app = null;
+      open({
+        record: withNotice({
+          kind: 'landed',
+          text: 'send the safer copy',
+          truncated: false,
+          generation: 1,
+          carried: true,
+          surface: 'composer',
+        }),
+      });
+      expect(
+        field().value,
+        'the vault send-back sent the words before the restart, so the page took them again',
+      ).toBe('');
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  /** A key take with the caret in the open vault note lands in the note. */
+  it('lands a keyboard-started take in the open vault note', async () => {
+    const write = clipboard(() => Promise.resolve());
+    const harness = openVault();
+    expect(document.activeElement, 'the note holds the caret').toBe(feedbackBox());
+
+    key('ControlRight', 'keydown');
+    await opened();
+    key('ControlRight', 'keyup');
+    showTake(harness);
+    endTake(harness);
+    harness.page.record = record({
+      pending_asks: [vaultAsk()],
+      composer: {
+        take: null,
+        notice: { kind: 'landed', text: 'say staging, not prod', truncated: false },
+        machine: null,
+      },
+    });
+    flushSync();
+
+    expect(feedbackBox().value, 'the words did not land in the vault note').toBe(
+      'say staging, not prod',
+    );
+    expect(write, 'and were not copied once').toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledWith('say staging, not prod');
+  });
+
+  /**
+   * **An open vault note claims a key take only while its field holds the
+   * caret.** With the caret elsewhere on the card the words go to the
+   * composer's draft.
+   */
+  it('keeps a keyboard take in the composer when the vault note does not hold the caret', async () => {
+    const write = clipboard(() => Promise.resolve());
+    const harness = openVault();
+    const elsewhere = action('Decline');
+    elsewhere.focus();
+    flushSync();
+    expect(document.activeElement, 'the caret left the note').toBe(elsewhere);
+
+    key('ControlRight', 'keydown');
+    await opened();
+    key('ControlRight', 'keyup');
+    showTake(harness);
+    endTake(harness);
+    harness.page.record = record({
+      pending_asks: [vaultAsk()],
+      composer: {
+        take: null,
+        notice: { kind: 'landed', text: 'key words', truncated: false },
+        machine: null,
+      },
+    });
+    flushSync();
+
+    expect(document.querySelector('[data-editor="composer"]')).toBeNull();
+    harness.page.record = record({
+      composer: {
+        take: null,
+        notice: { kind: 'landed', text: 'key words', truncated: false },
+        machine: null,
+      },
+    });
+    flushSync();
+    expect(field().value, 'the words were not kept in the composer draft').toBe('key words');
+    expect(write).toHaveBeenCalledWith('key words');
+  });
+
+  /** A vault note closed before landing falls back to the composer draft. */
+  it('falls back to the composer draft when the vault note closes before landing', async () => {
+    const write = clipboard(() => Promise.resolve());
+    const harness = openVault();
+
+    sendBackMic().click();
+    flushSync();
+    await opened();
+    startTake(harness, 1);
+
+    // The vault prompt leaves the seat while the take still runs - the real
+    // way the note closes under it, since Escape now belongs to the live take.
+    harness.page.record = record();
+    flushSync();
+    expect(
+      document.querySelector('.dock .sendback'),
+      'the vault note stayed open before landing',
+    ).toBeNull();
+
+    harness.say({
+      kind: 'update',
+      update: {
+        dictate_ended: {
+          key: SLOT,
+          outcome: { landed: { text: 'kept words', truncated: false } },
+          generation: 1,
+        },
+      },
+    });
+    flushSync();
+    harness.page.record = record({
+      composer: {
+        take: null,
+        notice: { kind: 'landed', text: 'kept words', truncated: false },
+        machine: null,
+      },
+    });
+    flushSync();
+    expect(field().value, 'the words were not kept in the composer draft').toBe('kept words');
+    expect(write).toHaveBeenCalledWith('kept words');
+  });
+
+  /**
+   * **Escape belongs to the local vault take, not to the note it was pressed
+   * in.** The note draws its card from the page's own take before any
+   * `dictate_started` record frame; Escape cancels the take and leaves the
+   * note open.
+   */
+  it('cancels a local vault take on Escape and leaves the note open', async () => {
+    const harness = openVault();
+    sendBackMic().click();
+    flushSync();
+    await opened();
+    expect(
+      document.querySelector('.dock .sendback .tc'),
+      'precondition: the card holds the row from the local take',
+    ).not.toBeNull();
+
+    sendBackMic().focus();
+    flushSync();
+    press('Escape');
+
+    expect(harness.sent.at(-1)?.command, 'Escape did not cancel the local vault take').toEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+    expect(
+      document.querySelector('.dock .sendback'),
+      'Escape closed the vault note under the running take',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.dock .sendback .tc'),
+      'the take card stayed after the cancel',
+    ).toBeNull();
+  });
+
+  /** A composer take leaves the vault row dark and its card out of it. */
+  it('leaves the vault send-back row dark for a composer take', async () => {
+    const harness = openVault();
+    const row = (): Element | null => document.querySelector('.dock .sendback');
+    expect(row(), 'the vault note is open').not.toBeNull();
+    expect(row()?.classList.contains('on'), 'the idle row is live').toBe(false);
+
+    action('Decline').focus();
+    key('ControlRight', 'keydown');
+    await opened();
+    key('ControlRight', 'keyup');
+    showTake(harness);
+    flushSync();
+
+    expect(row()?.classList.contains('on'), 'a composer take lit the vault row').toBe(false);
+    expect(
+      row()?.querySelector('.tc'),
+      'a composer take drew its card in the vault row',
+    ).toBeNull();
+    endTake(harness, SLOT);
+  });
+
+  /**
+   * **The press registers before the capture or the record does.** Once the
+   * open has run past the drawn wait, the vault send-back row draws the take
+   * card in its ready phase and goes live, with no `dictate_started` frame and
+   * no `dictate_stream` sent yet.
+   */
+  it('draws the ready card in the vault send-back row while the capture is opening', async () => {
+    vi.useFakeTimers();
+    mic.held.gated = true;
+    try {
+      const harness = openVault();
+      sendBackMic().click();
+      flushSync();
+
+      vi.advanceTimersByTime(179);
+      flushSync();
+      expect(
+        document.querySelector('.dock .sendback .tc'),
+        'a press inside the drawn wait is the press itself, not a card to flash',
+      ).toBeNull();
+      expect(
+        document.querySelector('.dock .sendback')?.classList.contains('on'),
+        'the row lit before the open had run to the drawn wait',
+      ).toBe(false);
+
+      vi.advanceTimersByTime(1);
+      flushSync();
+      const row = document.querySelector('.dock .sendback');
+      expect(row?.classList.contains('on'), 'the vault row stayed dark while opening').toBe(true);
+      expect(
+        row?.querySelector('.tc'),
+        'the press drew no card in the vault send-back row while opening',
+      ).not.toBeNull();
+      expect(
+        row?.querySelector('.tc .count')?.textContent,
+        'the opening card did not draw in its ready phase',
+      ).toBe('ready');
+      expect(
+        document.querySelector('.dock .keys')?.textContent,
+        'the hint during the slow open still promised a decline instead of cancelling the take',
+      ).toContain('Esc cancels the take');
+      expect(
+        harness.sent.filter((entry) => 'dictate_stream' in entry.command),
+        'the gated open has not started the take yet',
+      ).toHaveLength(0);
+
+      mic.held.release?.();
+      await opened();
+      expect(
+        document.querySelector('.dock .sendback .tc'),
+        'the card left when the capture opened',
+      ).not.toBeNull();
+      expect(
+        harness.sent.filter((entry) => 'dictate_stream' in entry.command),
+        'the released open did not start the take',
+      ).toHaveLength(1);
+    } finally {
+      mic.held.gated = false;
+      mic.held.release = null;
+      vi.useRealTimers();
+    }
+  });
+
+  /**
+   * **The Send back verb stands down while the take card holds the row**: the
+   * typed note is hidden behind the card then, so sending it would answer with
+   * pre-take words the reader cannot see. A press leaves nothing.
+   */
+  it('disables the Send back verb while the take card holds the vault row', async () => {
+    const harness = openVault();
+    writeFeedback('say staging, not prod');
+    expect(
+      sendBackVerb().hasAttribute('disabled'),
+      'precondition: typed words offer the verb',
+    ).toBe(false);
+
+    sendBackMic().click();
+    flushSync();
+    await opened();
+    showTake(harness);
+
+    const verb = sendBackVerb();
+    expect(verb.hasAttribute('disabled'), 'the verb stayed live over the hidden note').toBe(true);
+    verb.click();
+    flushSync();
+    await crossed();
+    expect(
+      harness.sent.filter((sent) => 'respond_vault_ask' in sent.command),
+      'an answer left with the hidden pre-take note',
+    ).toEqual([]);
+  });
+
+  /**
+   * **A vault take line belongs to the vault prompt.** A cut landing's warn
+   * line must not stand over the composer or the next prompt's dock once the
+   * vault call leaves the record.
+   */
+  it('clears the vault take line when the vault prompt leaves', async () => {
+    const harness = openVault();
+    sendBackMic().click();
+    flushSync();
+    await opened();
+    startTake(harness, 1);
+    harness.say({
+      kind: 'update',
+      update: {
+        dictate_ended: {
+          key: SLOT,
+          outcome: { landed: { text: 'cut words', truncated: true } },
+          generation: 1,
+          surface: 'composer',
+        },
+      },
+    });
+    harness.page.record = record({
+      pending_asks: [vaultAsk()],
+      composer: {
+        take: null,
+        notice: { kind: 'landed', text: 'cut words', truncated: true, generation: 1 },
+        machine: null,
+      },
+    });
+    flushSync();
+    expect(
+      document.querySelector('.dock .refusal')?.textContent,
+      'precondition: the vault warn line drew',
+    ).toBe(TRUNCATED);
+
+    // The vault call leaves the seat, and nothing holds the box open.
+    harness.page.record = record();
+    flushSync();
+    expect(
+      document.querySelector('.comp .notice'),
+      'the composer notice showed the stale vault line',
+    ).toBeNull();
+
+    // The next prompt's dock draws no stale vault line either.
+    harness.page.record = record({ pending_asks: [questionAsk()] });
+    flushSync();
+    expect(document.querySelector('.dock'), 'precondition: the next prompt drew').not.toBeNull();
+    expect(
+      document.querySelector('.dock .refusal'),
+      "the next prompt's dock drew the stale vault line",
+    ).toBeNull();
+  });
+
+  /**
+   * **A busy microphone at the vault note is the vault's own line**: a take
+   * left running on the seat the reader moved away from refuses the note's
+   * mic by name, drawn on the dock's take line rather than a composer notice
+   * hidden behind the card, and cleared with the prompt the line belonged to.
+   */
+  it('draws a busy vault-note mic refusal on the dock take line and clears it with the prompt', async () => {
+    const harness = open({ dictation: true, record: record({ pending_asks: [questionAsk()] }) });
+    const dockMic = document.querySelector<HTMLButtonElement>('.dock .mic');
+    if (dockMic === null) throw new Error('the dock drew no mic');
+    dockMic.click();
+    flushSync();
+    await opened();
+    harness.page.slot = ELSEWHERE;
+    harness.page.record = record({ slot: ELSEWHERE, pending_asks: [vaultAsk()] });
+    flushSync();
+    action('Send back with a note').click();
+    flushSync();
+
+    sendBackMic().click();
+    flushSync();
+    await opened();
+
+    const line = document.querySelector<HTMLElement>('.dock .refusal');
+    expect(line, 'the vault dock drew no busy line').not.toBeNull();
+    expect(line?.classList.contains('bad'), 'the busy refusal lost its bad tone').toBe(true);
+    expect(line?.textContent, 'the line does not name the microphone as busy').toContain(
+      'the microphone is in use',
+    );
+    expect(line?.getAttribute('role'), 'the busy line is not announced').toBe('status');
+
+    harness.page.record = record({ slot: ELSEWHERE });
+    flushSync();
+    expect(document.querySelector('.dock'), 'precondition: the vault prompt left').toBeNull();
+    expect(drawn(), 'the vault busy line outlived its prompt').not.toContain(
+      'the microphone is in use',
+    );
+  });
+
+  /**
+   * **The push-to-talk key at the open vault note is the note's own take**:
+   * with another seat's take live, the refusal lands on the dock's take line
+   * and leaves when the note's prompt leaves.
+   */
+  it('draws a busy push-to-talk refusal on the open vault note and clears it with the prompt', async () => {
+    const harness = open({ dictation: true, record: record({ pending_asks: [questionAsk()] }) });
+    const dockMic = document.querySelector<HTMLButtonElement>('.dock .mic');
+    if (dockMic === null) throw new Error('the dock drew no mic');
+    dockMic.click();
+    flushSync();
+    await opened();
+    harness.page.slot = ELSEWHERE;
+    harness.page.record = record({ slot: ELSEWHERE, pending_asks: [vaultAsk()] });
+    flushSync();
+    action('Send back with a note').click();
+    flushSync();
+    const note = sendBackBox();
+    note.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the vault note holds the caret').toBe(note);
+
+    key('ControlRight', 'keydown');
+    await opened();
+    key('ControlRight', 'keyup');
+    flushSync();
+
+    const line = document.querySelector<HTMLElement>('.dock .refusal');
+    expect(line, 'the vault dock drew no busy line for the key press').not.toBeNull();
+    expect(line?.classList.contains('bad'), 'the busy refusal lost its bad tone').toBe(true);
+    expect(line?.textContent, 'the line does not name the microphone as busy').toContain(
+      'the microphone is in use',
+    );
+
+    harness.page.record = record({ slot: ELSEWHERE });
+    flushSync();
+    expect(document.querySelector('.dock'), 'precondition: the vault prompt left').toBeNull();
+    expect(drawn(), 'the vault busy line outlived its prompt').not.toContain(
+      'the microphone is in use',
+    );
   });
 });

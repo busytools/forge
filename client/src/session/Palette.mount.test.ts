@@ -3,13 +3,13 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { echoes } from '../chat/echoes.svelte';
+import type { PaletteVoice } from '../composer/palette-voice';
 import { homeWire } from '../dev/fixture.data';
 import { subjectKey } from '../protocol';
 import type { Connection } from '../socket';
 import type { SessionSlot } from '../wire/types';
 import Palette from './Palette.svelte';
-
-const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
+import { ORCHESTRATOR, stubVoice } from './testing/palette-voice.svelte';
 
 let app: Record<string, unknown> | null = null;
 
@@ -37,6 +37,7 @@ function draw(
     sessionId?: string | null;
     onclose?: () => void;
     onpeek?: (() => void) | null;
+    voice?: PaletteVoice | null;
   } = {},
 ) {
   const closed = vi.fn();
@@ -51,6 +52,7 @@ function draw(
       sessionId: over.sessionId !== undefined ? over.sessionId : 'd4f70669-1f2a-4c88',
       onclose: over.onclose ?? closed,
       onpeek: over.onpeek !== undefined ? over.onpeek : peeked,
+      voice: over.voice ?? null,
     },
   });
   flushSync();
@@ -207,5 +209,19 @@ describe('the command palette', () => {
     const row = rows()[0];
     expect(row?.querySelector('.gl')?.textContent, 'the row drew a second slash').toBe('›');
     expect(row?.querySelector('.nm')?.textContent?.trim()).toBe('/compact');
+  });
+});
+
+describe('dictation in the palette', () => {
+  /** The line a failed attempt left renders under the pin in its own tone. */
+  it('draws the take line under the pin with its tone', () => {
+    draw({ voice: stubVoice({ line: { tone: 'bad', text: 'the microphone was refused' } }) });
+    const line = document.querySelector<HTMLElement>('.pal .pal-line');
+    expect(line, 'the palette drew no take line').not.toBeNull();
+    expect(line?.classList.contains('bad'), 'the line lost its tone class').toBe(true);
+    expect(line?.textContent, 'the line does not say what went wrong').toBe(
+      'the microphone was refused',
+    );
+    expect(line?.getAttribute('role'), 'the line is not announced').toBe('status');
   });
 });

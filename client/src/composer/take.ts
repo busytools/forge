@@ -157,6 +157,8 @@ export class LocalTake {
   };
 
   private started = false;
+  /** The generation the server gave this take's own start frame, once it landed. */
+  private generation: number | null = null;
   /**
    * When this side started the take, which is its own clock's zero - held as
    * one object so the wire's getter can read it without aliasing `this`.
@@ -381,6 +383,7 @@ export class LocalTake {
       ) {
         return;
       }
+      this.generation = generation;
       this.wiring.onStarted?.(this.seat, generation);
       return;
     }
@@ -391,18 +394,34 @@ export class LocalTake {
     // object off the wire, and two of them are the same seat when their key
     // says so.
     if (subjectKey({ session: this.seat }) !== subjectKey({ session: at })) return;
-    // **A refusal answers a start that never ran**, so it is not the end of a
-    // take that is already recording. It is still the refused take's own end,
-    // and the refusal names the surface that asked: release only when it is
-    // this take's surface, and ignore another surface's. An older server
-    // sends no surface, and then the refusal is this take's.
+    const rawGeneration = payload['generation'];
+    const frameGen =
+      typeof rawGeneration === 'number' && Number.isFinite(rawGeneration) ? rawGeneration : null;
+    // **A refusal answers a start that never ran**, so it carries generation
+    // 0 for a start that never ran (or, on an older server, omits it): a
+    // generation-0 refusal naming this take's surface (or with no surface)
+    // releases the capture even after this take's own start - the co-mounted
+    // Dictation case, whose refused start must still let its capture go. Any
+    // non-zero generation other than this take's own started one is a
+    // different take's refusal and is ignored, whether or not this take has
+    // started, and another surface's refusal is not this take's either.
     if (isRefused(payload['outcome'])) {
       const asked = payload['surface'];
       // `!= null` covers both an absent field and a JSON `null` from
       // `Option<String>`: either is an older server, and the refusal is this
       // take's.
       if (asked != null && asked !== this.surface) return;
+      if (frameGen !== null && frameGen !== 0 && frameGen !== this.generation) {
+        return;
+      }
+      this.release();
+      return;
     }
+    // The server always sends this take's own start frame before its end; an
+    // end that arrives before the start frame, or names another generation, is
+    // a previous take's. A server old enough to omit the generation keeps the
+    // release.
+    if (frameGen !== null && (this.generation === null || frameGen !== this.generation)) return;
     this.release();
   }
 
