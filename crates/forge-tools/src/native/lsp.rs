@@ -2458,6 +2458,27 @@ fn interrupted_outcome(failure: RequestFailure) -> NativeOutcome {
     NativeOutcome::Interrupted { message: failure.message, kind: failure.kind }
 }
 
+/// Whether a turn or session interrupt fired since `baseline` was read.
+fn interrupt_fired_since(baseline: InterruptBaseline) -> bool {
+    let now = interrupt_epoch();
+    now.turn != baseline.turn || now.shutdown != baseline.shutdown
+}
+
+/// The outcome of a failed start or restart: an interrupt that fired since
+/// the call's baseline denies the call once startup fails, rather than
+/// surfacing the startup error as the result (F644).
+fn failed_startup(
+    turn_baseline: InterruptBaseline,
+    operation: &str,
+    raw_path: &str,
+    error: &str,
+) -> NativeOutcome {
+    if interrupt_fired_since(turn_baseline) {
+        return interrupted_outcome(interrupted_request("", operation));
+    }
+    result(operation, format!("Error performing {operation}: {error}"), raw_path, None)
+}
+
 /// vscode-jsonrpc's own sentence when the connection is gone under a pending
 /// request (measured 2026-11-19).
 fn disposed(name: &str, method: &str) -> RequestFailure {
@@ -4051,7 +4072,8 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
     // Sample the turn's interrupt epoch before any wait (config reads, the
     // startup handshake, the document open): an interrupt during startup
     // lets the handshake finish, then the operation's own exchange reports
-    // the interruption once it settles (measured 2026-12-26, F644).
+    // the interruption once it settles (measured 2026-12-26, F644). A
+    // startup that fails after the interrupt reports the interruption too.
     let turn_baseline = interrupt_epoch();
     let policy = InterruptPolicy::hold(turn_baseline);
     let cwd = host.cwd();
@@ -4172,25 +4194,13 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
             match started {
                 Ok(()) => server,
                 Err(error) => {
-                    return result(
-                        &operation,
-                        format!("Error performing {operation}: {error}"),
-                        raw_path,
-                        None,
-                    );
+                    return failed_startup(turn_baseline, &operation, raw_path, &error);
                 }
             }
         }
         None => match acquire(&config, host, turn_baseline) {
             Ok(server) => server,
-            Err(error) => {
-                return result(
-                    &operation,
-                    format!("Error performing {operation}: {error}"),
-                    raw_path,
-                    None,
-                );
-            }
+            Err(error) => return failed_startup(turn_baseline, &operation, raw_path, &error),
         },
     };
     let outcome = (|| -> Result<Value, RequestFailure> {
@@ -4327,7 +4337,10 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
             // An interrupt is not a server fault: the reference shapes it as a
             // synthetic error result at the tool-result seam.
             if failure.interrupted {
-                return NativeOutcome::Interrupted { message: failure.message, kind: failure.kind };
+                return interrupted_outcome(failure);
+            }
+            if interrupt_fired_since(turn_baseline) {
+                return interrupted_outcome(interrupted_request("", &operation));
             }
             let dead = {
                 let (dead, crash) = {
@@ -6089,6 +6102,7 @@ function send(message) {
 }
 function handle(message) {
   if (message.method === "initialize") {
+    fs.appendFileSync(log, JSON.stringify({ method: "initialize" }) + "\n");
     if (mode === "garbage") {
       process.stdout.write("banner output\r\n\r\n");
       return;
@@ -6097,6 +6111,11 @@ function handle(message) {
       return send({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "initboom" } });
     }
     if (mode === "init-exit1") process.exit(1);
+    if (mode === "init-crash-delayed") {
+      setTimeout(() => process.exit(1), 150);
+      return;
+    }
+    if (mode === "init-silent") return;
     if (mode === "oversize") {
       process.stdout.write("Content-Length: 20000000\r\n\r\n");
       return;
@@ -6183,6 +6202,85 @@ process.stdin.on("data", (chunk) => {
             "Error performing goToDefinition: LSP server 'good' timed out after 400ms during initialization"
         );
         assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        stop_registered_servers();
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// An interrupt during a startup that then fails (the server crashes or
+    /// the startup guard expires) reports the interruption at the tool-result
+    /// seam rather than the startup error (F644).
+    #[test]
+    fn an_interrupt_during_initialize_reports_interrupted_when_startup_fails() {
+        let _manager = manager_test_lock();
+        let root =
+            std::env::temp_dir().join(format!("hp-lsp-init-interrupt-{}", uuid::Uuid::new_v4()));
+        let project = root.join("project");
+        std::fs::create_dir_all(project.join(".claude")).expect("project config dir");
+        let script = write_init_failure_lsp_script(&root);
+        std::fs::write(project.join("x.rs"), "fn main() {}\n").expect("source file");
+        let run = |mode: &str, startup_timeout: Option<u64>| {
+            let log = root.join(format!("{mode}.log"));
+            let mut server = serde_json::Map::new();
+            server.insert("command".to_owned(), json!("node"));
+            server.insert(
+                "args".to_owned(),
+                json!([script.to_string_lossy(), log.to_string_lossy(), mode]),
+            );
+            server.insert("extensionToLanguage".to_owned(), json!({".rs": "rust"}));
+            server.insert("shutdownTimeout".to_owned(), json!(100));
+            if let Some(timeout) = startup_timeout {
+                server.insert("startupTimeout".to_owned(), json!(timeout));
+            }
+            std::fs::write(
+                project.join(".claude/lsp.json"),
+                json!({"good": Value::Object(server)}).to_string(),
+            )
+            .expect("lsp config");
+            let call_root = project.clone();
+            let scope = InterruptScope::new();
+            let turn_scope = scope.clone();
+            let call_log = log.clone();
+            let call = std::thread::spawn(move || {
+                TEST_REQUEST_GUARD.with(|cell| cell.set(Some(Duration::from_secs(2))));
+                let host = MockHost::new(&call_root);
+                let input = json!({
+                    "operation": "goToDefinition",
+                    "filePath": "x.rs",
+                    "line": 1,
+                    "character": 1,
+                });
+                let validated = validate(&input, &host).expect("the file validates");
+                let executed = with_scope(&turn_scope, || execute(&input, &validated, &host));
+                TEST_REQUEST_GUARD.with(|cell| cell.set(None));
+                executed
+            });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !std::fs::read_to_string(&call_log)
+                .is_ok_and(|text| text.contains("\"initialize\""))
+            {
+                assert!(Instant::now() < deadline, "the server was never sent initialize");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            interrupt(&scope);
+            call.join().expect("the call thread")
+        };
+        let crash = run("init-crash-delayed", Some(5_000));
+        let NativeOutcome::Interrupted { message, .. } = crash else {
+            panic!("expected an interrupted outcome on the startup crash, got {crash:?}");
+        };
+        assert!(message.contains("doesn't want to proceed"), "{message}");
+        stop_registered_servers();
+        let started = Instant::now();
+        let timeout = run("init-silent", Some(200));
+        let NativeOutcome::Interrupted { message, .. } = timeout else {
+            panic!("expected an interrupted outcome on the startup timeout, got {timeout:?}");
+        };
+        assert!(message.contains("doesn't want to proceed"), "{message}");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the interrupted startup timeout took {:?}",
+            started.elapsed()
+        );
         stop_registered_servers();
         std::fs::remove_dir_all(&root).ok();
     }
