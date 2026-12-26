@@ -347,7 +347,7 @@
   </div>
 
   <div class="tile">
-    <div class="tcap">desktop - <b>not enrolled, the enrol form open</b> - an unlocked press that gets no material opens the form inside the same row card with the retry refusal; a locked press opens the same form: full width, capped at 640px, fields side by side on one baseline</div>
+    <div class="tcap">desktop - <b>not enrolled, the enrol form open</b> - an unlocked press from a connection that has not proved the unlock gets no material and opens the form inside the same row card asking for the master password; a locked press opens the same form: full width, capped at 640px, fields side by side on one baseline</div>
     <main class="wrap vault-page">
       <header class="top pagetop">
         <div class="brand">
@@ -396,7 +396,7 @@
               <button class="btn go" type="button">Unlock and enrol</button>
               <button class="btn link" type="button">cancel</button>
             </div>
-            <p class="refusal" role="alert">the vault session has no enrolment material to hand over; retry</p>
+            <p class="refusal" role="alert">this connection has not unlocked the vault: enter the master password to enrol this client</p>
           </div>
         </div>
       </section>
@@ -416,7 +416,7 @@
         </div>
       </section>
     </main>
-    <div class="tnote">Pressing the action while the vault is unlocked runs the enrol flow directly with no form; an unlocked press that gets no enrolment material opens the form with the retry refusal drawn beneath the actions, and a locked press opens the same form, whose submit unlocks the session and then enrols. Both fields carry labels, and the primary action sits beside the <code>cancel</code> link.</div>
+    <div class="tnote">Pressing the action while the vault is unlocked runs the enrol flow directly with no form; an unlocked press that gets no material opens the form with <code>this connection has not unlocked the vault: enter the master password to enrol this client</code> drawn beneath the actions, and a locked press opens the same form, whose submit unlocks the session and then enrols. Both fields carry labels, and the primary action sits beside the <code>cancel</code> link.</div>
   </div>
 
   <div class="tile">
@@ -769,6 +769,48 @@
       </section>
     </main>
     <div class="tnote">With an answering gate the unlock form leads with the gesture button and hides the password fields behind <code>use the Vaultwarden password</code>; with the gate <code>unavailable</code> it draws the password fields directly and omits the gesture button altogether.</div>
+  </div>
+
+  <div class="tile">
+    <div class="tcap">the clients card with a revoke in flight: <b>revoking...</b>, the press disabled, and a refused press's bad-tone line under the card</div>
+    <main class="wrap vault-page">
+      <section class="block" style="margin-bottom: 0">
+        <h2 class="hd4">clients <span class="ct">1</span> <span class="why">every device the core holds; revoke drops one purpose's blob</span></h2>
+        <div class="clients-card">
+          <div class="client">
+            <div class="chead">
+              <div class="nm">Chrome on macOS (3f2a9c1b) <span class="mine">this client</span></div>
+              <div class="when">enrolled 2h ago</div>
+            </div>
+            <div class="plist">
+              <div class="prow"><span class="pcode">vault</span><span class="use">last used 5m ago</span><button class="rev" type="button" disabled aria-label="revoke vault on Chrome on macOS (3f2a9c1b)">revoking...</button></div>
+            </div>
+          </div>
+        </div>
+        <p class="refusal" role="alert">the socket is not open</p>
+        <p class="note">A revoked device falls back to the Vaultwarden password on its next start until someone enrols it again. The list is the core's runtime state, not a <code>forge.toml</code> key.</p>
+      </section>
+    </main>
+    <div class="tnote">While a revoke runs, its purpose's button reads <code>revoking...</code> and every revoke press and the this-client row action are disabled; the label clears when the handler ends. A press whose dispatch throws synchronously or rejects, such as a closed socket's <code>the socket is not open</code>, draws the reason in the bad tone under the card and still runs this client's own local cleanup.</div>
+  </div>
+
+  <div class="tile">
+    <div class="tcap">a failed lock press: the bad-tone refusal line under the session row</div>
+    <main class="wrap vault-page">
+      <section class="block" style="margin-bottom: 0">
+        <h2 class="hd4">vault <span class="why">the shared session and this client</span></h2>
+        <div class="rowcard">
+          <span class="role">session</span>
+          <div class="rfacts">
+            <div class="rnm"><span class="dot ok"></span>unlocked</div>
+            <div class="rmeta">locks after 15 minutes without use</div>
+          </div>
+          <div class="rside"><button class="btn" type="button">lock</button></div>
+        </div>
+        <p class="refusal" role="alert">the socket is not open</p>
+      </section>
+    </main>
+    <div class="tnote">A lock press whose dispatch throws or rejects is caught and reported rather than thrown from the click handler; the refusal line carries the reason under the session row.</div>
   </div>
 
 </div>

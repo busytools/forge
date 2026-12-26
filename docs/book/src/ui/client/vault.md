@@ -25,6 +25,22 @@ enrolled device unlocks with its gesture; a device that never enrolled, or
 was revoked, falls back to the Vaultwarden master password and its optional
 2FA code.
 
+**The person-present unlock.** Enrolment material is handed only to a
+connection that proved a person-present unlock: the master password verified
+at the vault server, or the session's own released material. The grant
+belongs to the connection. A successful enrolment consumes it; a vault lock,
+a connection close, and a revoke of an enrolment this connection claimed,
+released or enrolled all clear it. An unlocked press from a connection that
+has not proved the unlock receives no material and opens the enrol form
+asking for the master password. A revoke without the grant is refused by the
+core with `the vault must be unlocked on this connection first: lock and
+unlock it here with the master password or its enrolled gesture, then
+revoke`; that refusal arrives on the wire as an error frame and is reported
+to the console (a fire-and-forget refusal names no row to attach to), while
+the page's bad-tone refusal line under the clients card draws what the press
+handler itself sees - a dispatch that throws or rejects, such as `the socket
+is not open`.
+
 The page root is `<main class="wrap vault-page">` on every branch.
 
 ## What it draws
@@ -39,7 +55,10 @@ The page root is `<main class="wrap vault-page">` on every branch.
 
 **The session row.** `unlocked` draws the ok disc and the idle bound; `lock`
 dispatches `vault_lock` and moves the home wire through `vault_lock_changed`.
-`locked` draws the warn disc, the next-call sentence
+A `lock` press whose dispatch throws or rejects is caught, reported (`the
+vault lock was not sent`), and drawn as a bad-tone refusal line under the
+session row; it never throws out of the click handler. `locked` draws the
+warn disc, the next-call sentence
 `the next vault call asks for a device gesture or the Vaultwarden password`
 and no lock press. A bound reads `locks after 15 minutes without use`
 (singular `1 minute`), and an absent bound reads `no idle lock`.
@@ -66,34 +85,39 @@ client` or `enrol again` runs the enrol flow at once, with no form: the
 client mints a wrapping key, stores it behind the platform gate, reads the
 vault material with `vault_enrolment_material`, seals the material under the
 key and sends `biometric_enrol`; on success the row moves to `enrolled`, the
-minted id is kept on this machine, and the connection claims it. While the
-vault is locked, the same action opens the enrol form inside the row card,
-whose submit unlocks the session through `vault_unlock` and then runs the
-same flow. An unlocked press that answers no material opens the enrol form
-with the retry refusal `the vault session has no enrolment material to hand
-over; retry`. The outcomes the row draws: a core that answers no material
-keeps the form open with `the vault session has no enrolment material to hand
-over; retry`, or `the vault locked again; unlock it to enrol` when the
-session locked again in the meantime; a focus refusal keeps an already-enrolled
-client's `enrolled` (or `enrolled here`) state and draws its note, while a
-first press from `not enrolled` moves the row to `failed` with `the enrolment
-did not land: <reason>`; any other failure moves the row to `failed` with
-the reason; a device that cannot hold a key moves it to `unavailable` with
-the reason.
+minted id is kept on this machine, the connection claims it, and the
+enrolment consumes the connection's unlock grant. While the vault is locked,
+the same action opens the enrol form inside the row card, whose submit
+unlocks the session through `vault_unlock` (proving the person-present
+unlock) and then runs the same flow. An unlocked press that answers no
+material - a connection that has not proved the unlock - opens the enrol
+form asking for the master password with the refusal `this connection has
+not unlocked the vault: enter the master password to enrol this client`.
+The outcomes the row draws: a core that answers no material keeps the form
+open with that sentence, or `the vault locked again; unlock it to enrol`
+when the session locked again in the meantime; a focus refusal keeps an
+already-enrolled client's `enrolled` (or `enrolled here`) state and draws
+its note, while a first press from `not enrolled` moves the row to `failed`
+with `the enrolment did not land: <reason>`; any other failure moves the row
+to `failed` with the reason (including an ungranted `biometric_enrol`
+refusal, whose core sentence becomes the reason); a device that cannot hold
+a key moves it to `unavailable` with the reason.
 
 **The enrol form.** It opens inside the this-client row card when the vault
 is locked and the action is `enrol this client` or `enrol again`, or when an
-unlocked press gets no material, carrying the retry refusal `the vault
-session has no enrolment material to hand over; retry`. Its
+unlocked press gets no material, carrying the refusal `this connection has
+not unlocked the vault: enter the master password to enrol this client`. Its
 title is `unlock to enrol this client` and its body is `Enrolling binds a
 key to this device, and the vault must be open to read its material. Enter
 the Vaultwarden master password; add the 2FA code when your account asks for
 one.` Its two labelled fields are `master password` (a password input,
 placeholder `master password`) and `2FA code (optional)` (placeholder `6
 digits`, numeric input mode); its actions are the primary `Unlock and enrol`
-and the link `cancel`. A refused unlock draws its reason in the bad tone
-under the form and leaves the form open; while the press runs the submit
-reads `unlocking...` and is disabled.
+and the link `cancel`. The submit verifies the master password at the vault
+server (proving the connection's person-present unlock and granting the
+enrolment material) and then enrols. A refused unlock draws its reason in
+the bad tone under the form and leaves the form open; while the press runs
+the submit reads `unlocking...` and is disabled.
 
 **The unlock form.** It opens from the `unlock` action inside the
 this-client row card. With an answering gate, its title is `unlock the
@@ -152,14 +176,31 @@ purpose line carries the raw purpose string in a pill, the stamp `last used
 whose label is `revoke <purpose> on <device>`. Under the card the note reads
 `A revoked device falls back to the Vaultwarden password on its next start
 until someone enrols it again. The list is the core's runtime state, not a
-forge.toml key.` Ages come from `ago(secs, nowSeconds)`.
+forge.toml key.` Ages come from `ago(secs, nowSeconds)`; the page's
+`nowSeconds` is state that ticks every 30 seconds, so a sitting page re-ages
+its rows without a new wire and agrees with a fresh mount.
 
 **Revoke.** Pressing `revoke` dispatches `biometric_revoke { enrolment,
-purpose }`. When it is this client's own `vault` purpose - the enrolment id
-is the stored id and the purpose is `vault` - the page also forgets the
-material and rotation it held, removes the local gate record for the vault
-purpose, and re-reads the device gate. Revoking another device, or another
-purpose on this client, leaves the local record alone.
+purpose }`. While a revoke runs, that purpose's button reads `revoking...`
+and is disabled, and every revoke press and the this-client row action wait
+until the handler finishes; the label clears when the handler ends, after
+the local cleanup has settled. When it is this client's own `vault` purpose
+- the enrolment id is the stored id and the purpose is `vault`, read before
+the dispatch - the page always runs the local cleanup, even when the
+dispatch throws: it forgets the material and rotation it held, forgets the
+minted enrolment id and the local gate record (`forgetVaultDevice`), sets
+the row's id to null and re-reads the device gate, so the this-client row
+moves to `not enrolled` with `enrol this client` and the clients list row
+loses its `this client` chip until the wire folds. Revoking another device,
+or another purpose on this client, leaves the local record alone.
+
+A revoke press whose dispatch throws synchronously or rejects - a closed
+socket's `the socket is not open` - is caught, reported (`the revoke was not
+sent`), and drawn as a bad-tone refusal line under the clients card; the
+local cleanup still runs. A revoke the core refuses (for example without the
+connection's person-present unlock grant, with the sentence above) arrives
+as a wire error frame and is reported to the console rather than attached to
+a row; the press handler's own failure is what the bad-tone line draws.
 
 ## The states the page can be in
 
@@ -176,10 +217,14 @@ purpose on this client, leaves the local record alone.
 - **Empty list**: the dashed box with `No client has enrolled` and its
   sentence.
 - **A form open**: the enrol or unlock form inside the this-client row card.
+- **Revoke in flight**: the purpose's button reads `revoking...` and is
+  disabled with every other revoke press and the this-client row action.
 - **Refusals**: a refused unlock draws in the bad tone under its form; an
   enrolment failure is the row's bad-tone line; a web focus refusal on an
   already-enrolled client is a status note beside the row, and on a first
-  press it is the failed row's bad-tone line.
+  press it is the failed row's bad-tone line; a lock or revoke press the
+  handler sees fail draws its reason in the bad tone - under the session row
+  for `lock`, under the clients card for `revoke`.
 
 ## The pieces it takes from the pages beside it
 
