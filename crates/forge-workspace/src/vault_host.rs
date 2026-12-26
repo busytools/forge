@@ -681,28 +681,46 @@ impl Workspace {
     /// Put back a grant a failed enrolment took, but only while the
     /// connection is still open, the installed session is still the same
     /// unlocked instance at the same generation, the workspace epoch still
-    /// matches the grant's and the clear fence has not moved.
+    /// matches the grant's and the clear fence has not moved. The restored or
+    /// refused outcome is recorded with the connection and the refusing
+    /// cause, never a secret.
     pub(crate) fn restore_vault_enrolment_grant(&self, taken: &TakenVaultEnrolGrant) {
         let mut state = self.vault_enrol.lock();
-        if state.clear_seq != taken.clear_seq
-            || state.workspace_epoch != taken.grant.workspace_epoch
-            || !state.open.contains(&taken.connection)
-        {
-            return;
-        }
-        let session = self.vault.read().clone();
-        let Some(current) = session.filter(|session| !session.is_locked()) else {
-            return;
+        let refused = if state.clear_seq != taken.clear_seq {
+            Some("clear-fence")
+        } else if state.workspace_epoch != taken.grant.workspace_epoch {
+            Some("epoch")
+        } else if !state.open.contains(&taken.connection) {
+            Some("closed")
+        } else {
+            let session = self.vault.read().clone();
+            let bound = taken.grant.session.upgrade();
+            match (session, bound) {
+                (Some(current), Some(bound))
+                    if !current.is_locked()
+                        && Arc::ptr_eq(&bound, &current)
+                        && current.approval_generation() == taken.grant.session_epoch =>
+                {
+                    state.grants.insert(taken.connection, taken.grant.clone());
+                    None
+                }
+                _ => Some("session"),
+            }
         };
-        let Some(bound) = taken.grant.session.upgrade() else {
-            return;
-        };
-        if !Arc::ptr_eq(&bound, &current)
-            || current.approval_generation() != taken.grant.session_epoch
-        {
-            return;
+        drop(state);
+        match refused {
+            Some(cause) => tracing::debug!(
+                event_name = "vault_enrol_grant_restore_refused",
+                connection = taken.connection,
+                cause,
+                "a taken vault enrolment grant was not restored"
+            ),
+            None => tracing::debug!(
+                event_name = "vault_enrol_grant_restored",
+                connection = taken.connection,
+                "a taken vault enrolment grant was restored"
+            ),
         }
-        state.grants.insert(taken.connection, taken.grant.clone());
     }
 
     /// The current clear fence, read before a row check or store write so the
