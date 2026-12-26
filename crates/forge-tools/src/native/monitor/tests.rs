@@ -1156,6 +1156,11 @@ fn ws_resolve_target_guards_hostnames_and_rewrites_the_dial() {
         (("public.test".to_owned(), 80), Ok(vec![socket("93.184.216.34:80")])),
         (("public.test".to_owned(), 8080), Ok(vec![socket("93.184.216.34:8080")])),
         (("public.test".to_owned(), 443), Ok(vec![socket("93.184.216.34:443")])),
+        (("v6.test".to_owned(), 80), Ok(vec![socket("[2606:4700::1111]:80")])),
+        (
+            ("mixed.test".to_owned(), 80),
+            Ok(vec![socket("[2606:4700::1111]:80"), socket("93.184.216.34:80")]),
+        ),
         (("empty.test".to_owned(), 80), Ok(vec![])),
     ]));
 
@@ -1200,6 +1205,17 @@ fn ws_resolve_target_guards_hostnames_and_rewrites_the_dial() {
     assert_eq!(
         resolve_ws_target("wss://public.test/feed"),
         Ok(("wss://public.test/feed".to_owned(), None))
+    );
+    // An IPv6-only answer dials the bracketed literal with the original
+    // host as the Host header.
+    assert_eq!(
+        resolve_ws_target("ws://v6.test/feed"),
+        Ok(("ws://[2606:4700::1111]:80/feed".to_owned(), Some("v6.test".to_owned())))
+    );
+    // A mixed answer prefers the IPv4 address over a leading IPv6 one.
+    assert_eq!(
+        resolve_ws_target("ws://mixed.test/feed"),
+        Ok(("ws://93.184.216.34:80/feed".to_owned(), Some("mixed.test".to_owned())))
     );
     // An empty answer is the unresolvable-host refusal.
     assert_eq!(
