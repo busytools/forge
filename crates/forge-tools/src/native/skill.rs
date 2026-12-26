@@ -108,8 +108,8 @@ pub trait SkillHost: Send + Sync {
 
     /// Runs one built-in or forked skill's `!` block through the ungated
     /// foreground prompt shell (the port's `bash::run_skill_block`): the
-    /// stdout text with trailing whitespace trimmed, or the reference's
-    /// failure sentence for the block's pattern.
+    /// block's combined output with trailing whitespace trimmed, or the
+    /// reference's failure sentence for the block's pattern.
     fn run_skill_block(&self, block: SkillBlock<'_>) -> Result<String, String>;
 
     /// Runs one inline file skill's `!` block through the Bash tool's
