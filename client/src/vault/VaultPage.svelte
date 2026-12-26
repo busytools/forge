@@ -463,6 +463,14 @@
       }
       if (result.outcome === 'no_material') {
         if (unlockedHere) {
+          if (wire?.vault?.locked === true) {
+            device = previous;
+            if (run === formRun) {
+              if (form !== 'enrol') openForm('enrol', from);
+              refusal = 'the vault locked again; unlock it to enrol';
+            }
+            return;
+          }
           device = {
             outcome: 'failed',
             reason: 'the unlocked vault session holds no refresh token to enrol this client with',

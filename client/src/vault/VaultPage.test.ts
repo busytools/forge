@@ -1495,16 +1495,16 @@ describe('enrolling this client', () => {
   });
 
   it('moves to the failed row state when the unlocked session has no refresh token', async () => {
-    const { host, dispatched } = open({
-      wire: wireWith(LOCKED, []),
+    const { host, dispatched, setWire } = openLive(wireWith(LOCKED, []), {
       answers: (command) =>
         commandName(command) === 'vault_unlock' ? { outcome: 'unlocked' } : null,
     });
     await settled();
-
     button(host, 'enrol this client')?.click();
     await settled();
     typeInto(field(host, 'vault-enrol-password'), 'open sesame');
+    setWire(wireWith(UNLOCKED, []));
+    await settled();
     button(host, 'Unlock and enrol')?.click();
     await until(
       () => text(host).includes('the unlocked vault session holds no refresh token'),
@@ -1519,6 +1519,39 @@ describe('enrolling this client', () => {
     );
     expect(host.querySelector('.rmeta.bad')).not.toBeNull();
     expect(button(host, 'enrol again')).not.toBeNull();
+  });
+
+  it('keeps the enrol form open when the wire locks during the unlocked material read', async () => {
+    const material = deferred<unknown>();
+    const { host, dispatched } = open({
+      wire: wireWith(LOCKED, []),
+      dispatch: (command) => {
+        const name = commandName(command);
+        if (name === 'vault_unlock') return Promise.resolve({ outcome: 'unlocked' });
+        if (name === 'vault_enrolment_material') return material.promise;
+        return Promise.resolve(null);
+      },
+    });
+    await settled();
+    button(host, 'enrol this client')?.click();
+    await settled();
+    typeInto(field(host, 'vault-enrol-password'), 'open sesame');
+    button(host, 'Unlock and enrol')?.click();
+    await until(() => dispatched.length === 2, 'the material ask to go out');
+    material.resolve(null);
+    await until(() => text(host).includes('the vault locked again'), 'the relocked refusal');
+
+    expect(dispatched.map(commandName)).toEqual(['vault_unlock', 'vault_enrolment_material']);
+    expect(host.querySelector('form.vform'), 'the form stays open').not.toBeNull();
+    expect(host.querySelector('form.vform .refusal[role="alert"]')?.textContent).toBe(
+      'the vault locked again; unlock it to enrol',
+    );
+    expect(text(host)).toContain('not enrolled');
+    expect(text(host), 'the row does not move to failed').not.toContain(
+      'the enrolment did not land',
+    );
+    expect(host.querySelector('.rmeta.bad')).toBeNull();
+    expect(button(host, 'enrol this client')).not.toBeNull();
   });
 
   it('says the vault locked again when the wire locks before a direct enrol answer arrives', async () => {
