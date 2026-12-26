@@ -755,9 +755,9 @@ so before you call the held tool, tell your orchestrator a card is about to \
 wait - that is a report, not a pre-ask, and the card still waits for the \
 reader. A direct ask or a held tool's card parks the calling session's whole \
 turn, and a seat's scheduled fires wait behind it: a seat that runs \
-unattended - a run driven by scheduled fires - must not call a held tool \
-mid-pass - file the ask on its board row (or hand it to your orchestrator) \
-and carry on. An orchestrator mints a \
+unattended - a scheduled fire's turn with no reader watching the card - \
+must not call a held tool during that turn; file the ask on its board row \
+(or hand it to your orchestrator) and carry on. An orchestrator mints a \
 user wait on the board row for it; a thread hands the ask to its orchestrator \
 or parks its own board row on the orchestrator (`kind: orchestrator`). The \
 approval card itself lands when the tool is next called with the reader \
@@ -5255,9 +5255,9 @@ mod tests {
             (
                 "A direct ask or a held tool's card parks the calling session's whole turn, \
                  and a seat's scheduled fires wait behind it: a seat that runs unattended \
-                 - a run driven by scheduled fires - must not call a held tool mid-pass - \
-                 file the ask on its board row (or hand it to your orchestrator) and carry \
-                 on",
+                 - a scheduled fire's turn with no reader watching the card - must not call \
+                 a held tool during that turn; file the ask on its board row (or hand it to \
+                 your orchestrator) and carry on",
                 "the park cost and the held-tool ban for an unattended seat",
             ),
             (
