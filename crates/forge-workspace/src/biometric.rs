@@ -37,15 +37,9 @@ const MAX_BLOB_BYTES: usize = 64 * 1024;
 /// byte cap in base64, rounded up for the final group's padding.
 const MAX_ENCODED_BYTES: usize = MAX_BLOB_BYTES / 3 * 4 + 4;
 
-/// The answer a timed-out unlock gets, with the warning naming the bound
-/// that fired.
-fn unlock_timeout_answer(bound_secs: u64) -> forge_primitives::vault::VaultUnlockOutcome {
-    tracing::warn!(
-        event_name = "vault_unlock_timed_out",
-        bound_secs,
-        purpose = "vault",
-        "the vault unlock passed its bound without an answer"
-    );
+/// The answer a timed-out unlock gets; the caller's warning names which
+/// bound fired.
+fn unlock_timeout_answer() -> forge_primitives::vault::VaultUnlockOutcome {
     forge_primitives::vault::VaultUnlockOutcome::Refused {
         reason: "the vault did not answer the unlock in time".to_owned(),
     }
@@ -372,7 +366,13 @@ impl Workspace {
                 // **The session's own audit already recorded this attempt as
                 // a timeout**, so no second line is written here.
                 Ok(Err((true, _))) => {
-                    unlock_timeout_answer(forge_tools::vault::REQUEST_TIMEOUT.as_secs())
+                    tracing::warn!(
+                        event_name = "vault_unlock_timed_out",
+                        cause = "request",
+                        purpose = "vault",
+                        "the vault unlock request timed out without an answer"
+                    );
+                    unlock_timeout_answer()
                 }
                 Ok(Err((false, reason))) => {
                     forge_primitives::vault::VaultUnlockOutcome::Refused { reason }
@@ -385,7 +385,14 @@ impl Workspace {
                     if let Some(door) = door {
                         unlock_session.record_unlock_timeout(door);
                     }
-                    unlock_timeout_answer(forge_tools::vault::UNLOCK_BOUND.as_secs())
+                    tracing::warn!(
+                        event_name = "vault_unlock_timed_out",
+                        cause = "bound",
+                        bound_secs = forge_tools::vault::UNLOCK_BOUND.as_secs(),
+                        purpose = "vault",
+                        "the vault unlock passed its bound without an answer"
+                    );
+                    unlock_timeout_answer()
                 }
             };
             if matches!(answer, forge_primitives::vault::VaultUnlockOutcome::Unlocked) {
@@ -791,14 +798,16 @@ mod tests {
             assert!(logged.warns("vault_unlock_timed_out"), "the timeout warning: {records:?}");
             let fields = logged.fields_for("vault_unlock_timed_out").expect("the warning's fields");
             assert!(
-                fields.split_whitespace().any(|field| {
-                    field == format!("bound_secs={}", forge_tools::vault::REQUEST_TIMEOUT.as_secs())
-                }),
-                "the log names the inner request bound: {fields}",
+                fields.split_whitespace().any(|field| field == "cause=request"),
+                "the log names the inner request cause: {fields}",
             );
             assert!(
                 fields.split_whitespace().any(|field| field == "purpose=vault"),
                 "the log names the purpose: {fields}",
+            );
+            assert!(
+                !fields.split_whitespace().any(|field| field.starts_with("bound_secs=")),
+                "the inner request timeout names no bound: {fields}",
             );
 
             assert!(
