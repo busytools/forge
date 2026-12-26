@@ -1206,6 +1206,13 @@ fn ws_resolve_target_guards_hostnames_and_rewrites_the_dial() {
         resolve_ws_target("wss://public.test/feed"),
         Ok(("wss://public.test/feed".to_owned(), None))
     );
+    // valid_ws_url accepts an uppercase scheme, but an uppercase-scheme host
+    // skips ws_endpoint's parse, so the reference's guard and rewrite are
+    // skipped too and the url passes through untouched.
+    assert_eq!(
+        resolve_ws_target("WS://public.test/feed"),
+        Ok(("WS://public.test/feed".to_owned(), None))
+    );
     // An IPv6-only answer dials the bracketed literal with the original
     // host as the Host header.
     assert_eq!(
