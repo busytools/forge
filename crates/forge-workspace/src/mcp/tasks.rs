@@ -393,10 +393,10 @@ impl Tool for Create {
                     "type": "string",
                     "description": "Free prose: the why. Keep the row a pointer: target about \
                                     2-4 KB and stay under about 5,200 characters, because a \
-                                    longer detail is silently tail-cut on the board and the echo \
-                                    still looks written and bumps the version; move long evidence \
-                                    to a file the row names, and `tasks__get` after a large write \
-                                    before believing it.",
+                                    longer detail is silently tail-cut on the board: the returned \
+                                    row still looks written while the stored row is cut; move long \
+                                    evidence to a file the row names, and `tasks__get` after a \
+                                    large write before believing it.",
                 },
                 "status": {
                     "type": "string",
@@ -549,11 +549,12 @@ impl Tool for Update {
          is refused rather than landed as a no-op: the total loss reads as an error, never as \
          an unchanged row. A partial payload is a legal write. `detail` replaces the row's \
          whole detail rather than appending to it: send the full intended text - `tasks__get` \
-         first if unsure - and check the returned detail. Keep a row a pointer: target about \
-         2-4 KB and stay under about 5,200 characters, because a longer `detail` is silently \
-         tail-cut on the board while the echo still looks written and bumps the version; move \
-         long evidence to a file the row names, and `tasks__get` after a large write before \
-         believing it. Pass `version` with the version \
+         first if unsure - and check the returned record's detail against what you sent (its \
+         length and last line). Keep a row a pointer: target about 2-4 KB and stay under about \
+         5,200 characters, because a longer `detail` is silently tail-cut on the board: the \
+         write's returned record still looks written and bumps the version while the stored \
+         row is cut. Move long evidence to a file the row names, and `tasks__get` after a \
+         large write before believing it. Pass `version` with the version \
          you read and a write that would land \
          on a row another writer has since changed is refused with the current version, so a \
          lost update is visible. `status` is the usual one (pending / in_progress / waiting / \
@@ -679,12 +680,14 @@ impl Tool for Update {
                     "type": "string",
                     "description": "Replaces the row's whole `detail`; it is not appended - \
                                     send the full intended text (`tasks__get` first if unsure) \
-                                    and check the returned detail. Keep the row a pointer: \
-                                    target about 2-4 KB and stay under about 5,200 characters, \
-                                    because a longer detail is silently tail-cut on the board \
-                                    and the echo still looks written and bumps the version; \
-                                    move long evidence to a file the row names, and `tasks__get` \
-                                    after a large write before believing it.",
+                                    and check the returned record's detail against what you sent \
+                                    (its length and last line). Keep the row a pointer: target \
+                                    about 2-4 KB and stay under about 5,200 characters, because \
+                                    a longer detail is silently tail-cut on the board: the \
+                                    write's returned record still looks written and bumps the \
+                                    version while the stored row is cut; move long evidence to a \
+                                    file the row names, and `tasks__get` after a large write \
+                                    before believing it.",
                 },
                 "status": {
                     "type": "string",
@@ -1319,9 +1322,10 @@ impl Tool for Get {
          full id or any unique prefix of one; an exact id wins over a longer id it prefixes, \
          and a prefix matching more than one row is refused with the matching rows named. Use \
          this after `tasks__list` names a row you need the rest of; keep the list read \
-         compact. After a large `detail` write, `tasks__get` the row and check the returned \
-         detail before believing it: a long detail is silently tail-cut on the board while the \
-         write still looks landed. Any session in the project may call this."
+         compact. After a write whose `detail` is near the bound (about 5,200 characters), \
+         `tasks__get` the row and check the returned detail against what you sent before \
+         believing it: a longer detail is silently tail-cut on the board while the write's \
+         returned record still looks landed. Any session in the project may call this."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -4151,7 +4155,7 @@ mod tests {
     /// A board row is a pointer, and `tasks__update`'s `detail` replaces the
     /// row's whole detail rather than appending to it: a short note otherwise
     /// wipes the ledger, and a long write is silently tail-cut on the board
-    /// while the echo still looks landed. `tasks__wait`'s `detail` is the
+    /// while the returned record still looks landed. `tasks__wait`'s `detail` is the
     /// wait's own field and leaves the row detail alone. Pinned on the
     /// descriptions a caller reads before writing and on the fields it fills.
     #[test]
@@ -4166,10 +4170,10 @@ mod tests {
             "`detail` replaces the row's whole detail rather than appending to it",
             "send the full intended text",
             "`tasks__get` first if unsure",
-            "check the returned detail",
+            "check the returned record's detail against what you sent (its length and last line)",
             "target about 2-4 KB and stay under about 5,200 characters",
             "silently tail-cut on the board",
-            "move long evidence to a file the row names",
+            "Move long evidence to a file the row names",
             "`tasks__get` after a large write before believing it",
         ] {
             assert!(
@@ -4187,7 +4191,7 @@ mod tests {
             "it is not appended",
             "send the full intended text",
             "`tasks__get` first if unsure",
-            "check the returned detail",
+            "check the returned record's detail against what you sent (its length and last line)",
         ] {
             assert!(
                 update_detail.contains(clause),
@@ -4235,8 +4239,8 @@ mod tests {
             "tasks__wait's detail property does not separate itself from the row: {wait_detail}",
         );
         for clause in [
-            "After a large `detail` write, `tasks__get` the row and check the returned detail \
-             before believing it",
+            "After a write whose `detail` is near the bound (about 5,200 characters), `tasks__get` \
+             the row and check the returned detail against what you sent before believing it",
             "silently tail-cut on the board",
         ] {
             assert!(
