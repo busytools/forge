@@ -405,6 +405,17 @@ fn the_summarizer_content_caps_match_the_reference() {
     let html = format!("<p>{}</p>", "a".repeat(1_048_576));
     let markdown = html_to_markdown_capped(&html);
     assert!(markdown.ends_with("\n\n[Content truncated due to length...]"));
+    // A frameset-first page detaches the turndown root; the reference's
+    // catch returns the full raw HTML input, uncut and without the note.
+    let frameset = r#"<frameset><frame src="x"></frameset><p>after</p>"#;
+    assert_eq!(html_to_markdown_capped(frameset), frameset);
+    let long = format!(r#"<frameset><frame src="x"></frameset><p>{}</p>"#, "a".repeat(1_048_576));
+    assert_eq!(html_to_markdown_capped(&long), long);
+    // A frameset after body content leaves the wrapper in place.
+    assert_eq!(
+        html_to_markdown_capped(r#"<p>before</p><frameset><frame src="x"></frameset>"#),
+        "before"
+    );
 }
 
 #[tokio::test]
