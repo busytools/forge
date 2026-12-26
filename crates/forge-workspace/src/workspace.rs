@@ -9541,10 +9541,11 @@ impl Workspace {
                 Command::BiometricRevoke { enrolment, purpose, initiator } => {
                     // A whole-device revoke and the vault purpose both close
                     // the vault's door and take the grant; another purpose
-                    // keeps its ungated contract.
-                    let gated = purpose
-                        .as_deref()
-                        .is_none_or(|purpose| purpose.trim() == crate::vault_host::VAULT_PURPOSE);
+                    // keeps its ungated contract. Trim once so the gate and
+                    // the store agree on a padded purpose.
+                    let purpose = purpose.as_deref().map(str::trim);
+                    let gated =
+                        purpose.is_none_or(|purpose| purpose == crate::vault_host::VAULT_PURPOSE);
                     if gated && !self.vault_enrolment_granted(initiator) {
                         tracing::debug!(
                             event_name = "vault_enrol_gate_refused",
@@ -9556,12 +9557,16 @@ impl Workspace {
                             reason: crate::vault_host::VAULT_UNLOCK_FIRST_REVOKE.to_owned(),
                         });
                     }
-                    self.revoke_biometric(enrolment, purpose.as_deref())
-                        .map_err(|reason| DispatchError::BiometricRefused { reason })?;
                     // A revoked enrolment's connections lose any grant they
-                    // held, whatever purpose the revoke named; an unrelated
-                    // connection keeps its own.
-                    self.clear_vault_grants_for_enrolment(enrolment);
+                    // held only when a vault purpose was actually removed; an
+                    // unrelated connection keeps its own, and a non-vault or
+                    // no-op revoke clears nothing.
+                    if self
+                        .revoke_biometric(enrolment, purpose)
+                        .map_err(|reason| DispatchError::BiometricRefused { reason })?
+                    {
+                        self.clear_vault_grants_for_enrolment(enrolment);
+                    }
                 }
                 // The shared vault's lock is workspace state, never agent
                 // traffic; the dispatch is answered by the re-stamped cards,

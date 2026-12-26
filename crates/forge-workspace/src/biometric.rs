@@ -23,6 +23,7 @@ use zeroize::Zeroizing;
 use forge_primitives::biometric::{BiometricBlob, BiometricEnrolment};
 
 use crate::protocol::SessionUpdate;
+use crate::vault_host::VAULT_PURPOSE;
 use crate::workspace::Workspace;
 
 pub(crate) use crate::store::biometric::Enrolment;
@@ -214,9 +215,11 @@ impl Workspace {
 
     /// Drop one purpose's blob, or `None` for the device's whole enrolment.
     /// Revoking the last purpose drops the enrolment with it: a device holding
-    /// nothing is a row with no meaning.
-    pub(crate) fn revoke_biometric(&self, id: Uuid, purpose: Option<&str>) -> Result<(), String> {
-        {
+    /// nothing is a row with no meaning. Answers whether a vault purpose was
+    /// actually removed: a missing row, a non-vault purpose or a no-op answers
+    /// `false`, so a linked revoke clears no grant it did not earn.
+    pub(crate) fn revoke_biometric(&self, id: Uuid, purpose: Option<&str>) -> Result<bool, String> {
+        let removed_vault = {
             let db = self.db.lock();
             let Some(db) = db.as_ref() else {
                 return Err("the machine-local store is not open".to_owned());
@@ -226,8 +229,10 @@ impl Workspace {
                     let Some(mut enrolment) =
                         crate::store::biometric::get(db, id).map_err(|error| error.to_string())?
                     else {
-                        return Ok(());
+                        return Ok(false);
                     };
+                    let had_vault = purpose == VAULT_PURPOSE
+                        && enrolment.purposes.iter().any(|held| held.purpose == VAULT_PURPOSE);
                     enrolment.purposes.retain(|held| held.purpose != purpose);
                     if enrolment.purposes.is_empty() {
                         crate::store::biometric::remove(db, id)
@@ -236,14 +241,22 @@ impl Workspace {
                         crate::store::biometric::put(db, &enrolment)
                             .map_err(|error| error.to_string())?;
                     }
+                    had_vault
                 }
                 None => {
+                    let exists = crate::store::biometric::get(db, id)
+                        .map_err(|error| error.to_string())?
+                        .is_some();
+                    if !exists {
+                        return Ok(false);
+                    }
                     crate::store::biometric::remove(db, id).map_err(|error| error.to_string())?;
+                    true
                 }
             }
-        }
+        };
         self.announce_biometric_enrolments();
-        Ok(())
+        Ok(removed_vault)
     }
 
     /// Lock the shared vault now rather than waiting for the idle clock. The
@@ -1447,6 +1460,28 @@ mod tests {
         assert_eq!(workspace.biometric_enrolments().expect("read").len(), 1, "the row stays");
     }
 
+    /// **An ungranted connection cannot whole-device revoke either.** A
+    /// `purpose: None` revoke is gated too, and the row stays.
+    #[test]
+    fn an_ungranted_whole_device_revoke_is_refused_and_keeps_the_row() {
+        let (workspace, _dir) = workspace();
+        install_unlocked_vault(&workspace);
+        let id = Uuid::new_v4();
+        workspace.enrol_biometric(id, "phone", "vault", &blob(b"wrapped")).expect("enrol");
+        let refused = workspace.dispatch(crate::protocol::Command::BiometricRevoke {
+            enrolment: id,
+            purpose: None,
+            initiator: Some(7),
+        });
+        match refused {
+            Err(crate::protocol::DispatchError::BiometricRefused { reason }) => {
+                assert!(reason.contains("lock and unlock it here with the master password or an enrolled device's gesture"), "{reason}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert_eq!(workspace.biometric_enrolments().expect("read").len(), 1, "the row stays");
+    }
+
     /// **One unlock enrols one device.** A successful enrol spends the
     /// connection's grant, so a second enrol from it is refused and stores
     /// nothing.
@@ -1708,6 +1743,104 @@ email = \"vault@example.com\"
         );
     }
 
+    /// **A non-vault purpose revoke clears no linked grant.** An ungranted
+    /// connection revoking `sso` from an enrolment whose only purpose is
+    /// `vault` removes nothing and leaves the linked connection's grant
+    /// standing.
+    #[test]
+    fn a_non_vault_purpose_revoke_clears_no_linked_grant() {
+        let (workspace, _dir) = workspace();
+        install_unlocked_vault(&workspace);
+        let id = Uuid::new_v4();
+        workspace.enrol_biometric(id, "phone", "vault", &blob(b"wrapped")).expect("enrol");
+        workspace.test_grant_vault_enrolment(7);
+        workspace.link_vault_enrolment(Some(7), id);
+
+        workspace
+            .dispatch(crate::protocol::Command::BiometricRevoke {
+                enrolment: id,
+                purpose: Some("sso".to_owned()),
+                initiator: Some(8),
+            })
+            .expect("a non-vault revoke is ungated");
+
+        let enrolments = workspace.biometric_enrolments().expect("read");
+        assert_eq!(
+            enrolment_purposes(&enrolments[0]),
+            vec!["vault".to_owned()],
+            "the vault row stays"
+        );
+        assert!(
+            workspace.vault_enrolment_granted(Some(7)),
+            "a non-vault purpose revoke clears no linked grant",
+        );
+    }
+
+    /// **A no-op vault revoke clears no linked grant.** A granted connection
+    /// revoking a vault purpose on an unknown id removes nothing, so a
+    /// connection linked to that id keeps its grant.
+    #[test]
+    fn a_noop_vault_revoke_clears_no_linked_grant() {
+        let (workspace, _dir) = workspace();
+        install_unlocked_vault(&workspace);
+        let unknown = Uuid::new_v4();
+        workspace.test_grant_vault_enrolment(7);
+        workspace.link_vault_enrolment(Some(7), unknown);
+        workspace.test_grant_vault_enrolment(9);
+
+        workspace
+            .dispatch(crate::protocol::Command::BiometricRevoke {
+                enrolment: unknown,
+                purpose: Some("vault".to_owned()),
+                initiator: Some(9),
+            })
+            .expect("the granted revoke routes");
+
+        assert!(
+            workspace.vault_enrolment_granted(Some(7)),
+            "a no-op vault revoke clears no linked grant",
+        );
+        assert!(
+            workspace.test_vault_enrolment_granted(7),
+            "and the linked connection's raw grant stays",
+        );
+    }
+
+    /// **A padded vault purpose is trimmed for the store too.** A granted
+    /// connection revoking `" vault "` removes the vault purpose row and
+    /// clears the linked connection's grant, while keeping its own.
+    #[test]
+    fn a_padded_vault_purpose_revoke_removes_the_row_and_clears_linked_grants() {
+        let (workspace, _dir) = workspace();
+        install_unlocked_vault(&workspace);
+        let id = Uuid::new_v4();
+        workspace.enrol_biometric(id, "phone", "vault", &blob(b"wrapped")).expect("enrol");
+        workspace.test_grant_vault_enrolment(7);
+        workspace.link_vault_enrolment(Some(7), id);
+        workspace.test_grant_vault_enrolment(9);
+
+        workspace
+            .dispatch(crate::protocol::Command::BiometricRevoke {
+                enrolment: id,
+                purpose: Some(" vault ".to_owned()),
+                initiator: Some(9),
+            })
+            .expect("the granted revoke lands");
+
+        assert!(
+            workspace.biometric_enrolments().expect("read").is_empty(),
+            "the padded vault purpose removed the row",
+        );
+        assert!(
+            !workspace.vault_enrolment_granted(Some(7)),
+            "the linked connection lost its grant",
+        );
+        assert!(
+            workspace.vault_enrolment_granted(Some(9)),
+            "the revoking connection keeps its own grant",
+        );
+    }
+
     /// **The per-connection link set is capped**: client-supplied ids cannot
     /// grow it without bound, and a link past the cap changes nothing.
     #[test]
@@ -1719,6 +1852,8 @@ email = \"vault@example.com\"
         for id in &ids {
             workspace.link_vault_enrolment(Some(7), *id);
         }
+        workspace.enrol_biometric(ids[64], "past cap", "vault", &blob(b"past")).expect("enrol");
+        workspace.enrol_biometric(ids[0], "inside cap", "vault", &blob(b"inside")).expect("enrol");
 
         workspace.test_grant_vault_enrolment(9);
         workspace
