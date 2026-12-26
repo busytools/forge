@@ -335,9 +335,10 @@ fn the_orchestrator_preamble_carries_the_waiting_period_rule() {
                  never a `documents__hand_off` reviewable card or a `browser_hand_off` - and \
                  asks the user directly with `AskUserQuestion` (approve or send back), then \
                  messages the outcome to you; you record the user's approve, quoted, with \
-                 `tasks__approve` (a send-back: the user's words appended to the row's detail \
-                 and the row moved back to in_progress with `tasks__update`, then the owner \
-                 told to resume with `agents__send_message`); the orchestrator holding a look \
+                 `tasks__approve` (a send-back: the row's existing detail with the user's \
+                 words composed onto it, re-sent whole (`tasks__get` first) as the row moves \
+                 back to in_progress with `tasks__update`, then the owner told to resume with \
+                 `agents__send_message`); the orchestrator holding a look \
                  shows the proof and asks the user directly itself; you never re-ask a \
                  question a thread is putting or has put to the user; a parked look stays \
                  exempt past its due and never runs a default; an unparked look's due default \

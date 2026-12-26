@@ -196,9 +196,9 @@ fn the_board_sweep_skill_holds_a_hand_over_wait() {
          owner, never a row that was never minted, which `tasks__wait` refuses until taken - \
          is taken by you with `tasks__update` `owner: \"orchestrator\"` before you ask and \
          record it",
-        "a send-back: the user's words appended to the row's detail and the row moved back \
-         to in_progress with `tasks__update`, then the owner told to resume with \
-         `agents__send_message`",
+        "a send-back: the row's existing detail with the user's words composed onto it, \
+         re-sent whole (`tasks__get` first) as the row moves back to in_progress with \
+         `tasks__update`, then the owner told to resume with `agents__send_message`",
         "Advance every unparked dependency or resource wait - move its blocker or blockers or its \
          resource, or say why it stays",
         "waits advanced",
@@ -2775,6 +2775,25 @@ fn the_lifecycle_skills_carry_the_purpose_rule() {
         ),
         "forge-thread hand-over leaves the project PR's naming to the orchestrator: {thread}",
     );
+}
+
+/// A despawn that kept `worktree-<label>` needs the spawn-without-kick
+/// order: the skill must not tell the orchestrator to open with a kick
+/// when the kept-branch reset has to run first.
+#[test]
+fn the_lifecycle_skill_carries_the_kept_branch_spawn_exception() {
+    let lifecycle = body("forge-thread-lifecycle").expect("forge-thread-lifecycle ships SKILL.md");
+    for clause in [
+        "After a despawn that kept `worktree-<label>` (a `branch_cleanup_warning`), open \
+         without `kick`, run the kept-branch reset and check in `agents__spawn` before the \
+         new session commits, then send the kick naming the old tip",
+        "the kick (after the kept-branch check when one applies)",
+    ] {
+        assert!(
+            lifecycle.contains(clause),
+            "forge-thread-lifecycle drops the kept-branch spawn exception ({clause}): {lifecycle}",
+        );
+    }
 }
 
 /// **No shipped skill offers a lite track.** `forge-thread` no longer has

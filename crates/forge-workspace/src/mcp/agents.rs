@@ -474,6 +474,14 @@ impl Tool for SendMessage {
          session: a forge restart or a resume onto a new session id \
          drops it, and nothing errors. \
          \
+         Keep a message short: a long message - a findings list or a spec - \
+         can arrive silently truncated mid-sentence while the send still \
+         reports `sent`. For a long payload, write the full text to a \
+         uniquely named file on a path the recipient can read that outlives \
+         your worktree - for example `/tmp/<task>-<name>-<timestamp>.md` \
+         - and send its path with the key items inline, asking the recipient \
+         to confirm what arrived. \
+         \
          When the message you are about to send asserts that work is \
          done, reviewed, or verified, or hands over a pick where two or \
          more options you have enumerated survive your own reasoning and \
@@ -504,7 +512,7 @@ impl Tool for SendMessage {
                 },
                 "message": {
                     "type": "string",
-                    "description": "The message body. Rendered as a new user turn in the target's chat, so write it as you would address the target directly.",
+                    "description": "The message body. Rendered as a new user turn in the target's chat, so write it as you would address the target directly. Keep it short: a long message can arrive silently truncated while the send reports `sent` - write the full text to a uniquely named file on a path the recipient can read that outlives your worktree (for example `/tmp/<task>-<name>-<timestamp>.md`) and send the path with the key items inline, asking the recipient to confirm what arrived.",
                 },
             },
             "required": ["org", "project", "message"],
@@ -740,6 +748,20 @@ impl Tool for Spawn {
          automatically - its resume would have nowhere to start - so it \
          stops being offered until the worktree is back; passing \
          `resume_session` recreates that worktree and brings it back. \
+         A spawn without `resume_session` after a despawn that kept `worktree-<label>` (the \
+         `branch_cleanup_warning` `agents__despawn` returned names the old \
+         tip when it kept commits reachable from no other ref; when it names \
+         none, read it from \
+         `git reflog show worktree-<label>`) recreates the worktree and RESETS that branch to the base the \
+         engine cuts from (`origin/<current-branch>` when it resolves, else \
+         local HEAD), dropping the thread's unlanded commits from \
+         the ref. Spawn without a `kick` (the thread waits), then before the \
+         new session commits check `git -C <worktree> log --oneline -1` - \
+         `<worktree>` is the path the spawn returns - against the old tip, and \
+         restore with `git -C <worktree> reset --hard <old-tip>` while the \
+         branch sits at that base tip; never run it over the new \
+         session's own commits. Then send the kick naming the old tip so the \
+         thread knows which commit it continues from. \
          DESPAWNED A THREAD WHOSE CONTEXT YOU STILL WANT? Re-spawn \
          the same label with `resume_session` set and its `cwd` \
          restated when the spawn named one: it resumes the label's \
@@ -1098,7 +1120,20 @@ impl Tool for Despawn {
          HEAD, so a branch \
          you already pushed still counts as reapable. One carrying \
          commits that exist nowhere else is left alone and named in a \
-         branch_cleanup_warning. Returns {status:\"despawned\"} (with an \
+         branch_cleanup_warning. \
+         A later fresh spawn of that label recreates the worktree and resets \
+         `worktree-<label>` to the base the engine cuts from \
+         (`origin/<current-branch>` when it resolves, else local HEAD), so the \
+         kept-branch reset and check \
+         in `agents__spawn` apply: spawn without a `kick`, \
+         check `git -C <worktree> log --oneline -1` against the old tip - the \
+         tip this warning named when it kept commits reachable from no other \
+         ref, else read it from \
+         `git reflog show worktree-<label>`, restore the branch with `git -C <worktree> reset \
+         --hard <old-tip>` while it sits at that base tip (never over \
+         the new session's own commits), and name the old tip in the kick \
+         you send after. \
+         Returns {status:\"despawned\"} (with an \
          optional worktree_cleanup_warning when the worktree removal \
          itself failed, and an optional branch_cleanup_warning when the \
          branch was kept) or {status:\"blocked\", reason}. This is how you \
@@ -2192,6 +2227,48 @@ mod tests {
         );
     }
 
+    /// A long peer message can arrive silently truncated mid-sentence while
+    /// the send reports `sent`: the description and the message property
+    /// both say to keep it short and send a uniquely named file's path for a
+    /// long payload.
+    #[test]
+    fn send_description_carries_the_truncation_rule() {
+        let host = host();
+        let tool = SendMessage { dispatcher: Arc::clone(&host.dispatcher), slot: caller() };
+        for clause in [
+            "Keep a message short: a long message - a findings list or a spec - can arrive \
+             silently truncated mid-sentence while the send still reports `sent`",
+            "write the full text to a uniquely named file on a path the recipient can read that \
+             outlives your worktree - for example `/tmp/<task>-<name>-<timestamp>.md` - and \
+             send its path with the key items inline, asking the recipient to confirm what \
+             arrived",
+        ] {
+            assert!(
+                tool.description().contains(clause),
+                "the send description does not state the truncation rule ({clause}): {}",
+                tool.description(),
+            );
+        }
+        let message = tool.input_schema()["properties"]["message"]["description"]
+            .as_str()
+            .expect("the message property carries a description")
+            .to_owned();
+        for clause in [
+            "Keep it short",
+            "silently truncated while the send reports `sent`",
+            "uniquely named file",
+            "on a path the recipient can read that outlives your worktree",
+            "send the path",
+            "key items inline",
+            "asking the recipient to confirm what arrived",
+        ] {
+            assert!(
+                message.contains(clause),
+                "the message property does not state the truncation rule ({clause}): {message}",
+            );
+        }
+    }
+
     #[test]
     fn despawn_metadata_shape() {
         let host = host();
@@ -2315,6 +2392,69 @@ mod tests {
                 tool.description().contains(clause),
                 "the despawn's durable-state deletion stays stated ({clause}): {}",
                 tool.description()
+            );
+        }
+    }
+
+    /// A spawn without `resume_session` after a despawn that kept
+    /// `worktree-<label>` resets the branch to the base the engine cuts from. The
+    /// instruction is executable: spawn
+    /// without a kick, check and restore while the branch sits at that base tip,
+    /// never over the new session's own commits, then kick with the old tip.
+    #[test]
+    fn spawn_and_despawn_texts_carry_the_kept_branch_reset_rule() {
+        let host = host();
+        let spawn =
+            Spawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
+        let despawn =
+            Despawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
+        for clause in [
+            "A spawn without `resume_session` after a despawn that kept `worktree-<label>` (the \
+             `branch_cleanup_warning` `agents__despawn` returned names the old tip when it kept commits reachable from no other ref; when it names none, read it from \
+             `git reflog show worktree-<label>`) recreates \
+             the worktree and RESETS that branch to the base the engine cuts from \
+             (`origin/<current-branch>` when it resolves, else local HEAD), dropping the \
+             thread's unlanded commits from the ref",
+            "Spawn without a `kick` (the thread waits), then before the new session commits \
+             check `git -C <worktree> log --oneline -1` - `<worktree>` is the path the spawn \
+             returns - against the old tip",
+            "restore with `git -C <worktree> reset --hard <old-tip>` while the branch sits at \
+             that base tip; never run it over the new session's own commits",
+            "Then send the kick naming the old tip so the thread knows which commit it \
+             continues from",
+        ] {
+            assert!(
+                spawn.description().contains(clause),
+                "the spawn description does not state the kept-branch reset ({clause}): {}",
+                spawn.description(),
+            );
+        }
+        let full = despawn.description();
+        let at = full
+            .find("A later fresh spawn of that label")
+            .expect("the kept-branch paragraph opener is present");
+        let branch_section = &full[at..];
+        let branch_section = branch_section
+            .split_once("Returns {status:\"despawned\"}")
+            .map(|(section, _)| section)
+            .expect("the kept-branch paragraph precedes the Returns clause");
+        for clause in [
+            "A later fresh spawn of that label recreates the worktree and resets \
+             `worktree-<label>` to the base the engine cuts from (`origin/<current-branch>` when \
+             it resolves, else local HEAD)",
+            "the kept-branch reset and check in `agents__spawn` apply",
+            "spawn without a `kick`",
+            "check `git -C <worktree> log --oneline -1` against the old tip - the tip this \
+             warning named when it kept commits reachable from no other ref, else read it \
+             from `git reflog show worktree-<label>`",
+            "restore the branch with `git -C <worktree> reset --hard <old-tip>` while it sits \
+             at that base tip (never over the new session's own commits)",
+            "name the old tip in the kick you send after",
+        ] {
+            assert!(
+                branch_section.contains(clause),
+                "the despawn branch paragraph does not state the kept-branch reset ({clause}): {}",
+                despawn.description(),
             );
         }
     }

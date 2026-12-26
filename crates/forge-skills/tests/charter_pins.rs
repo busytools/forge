@@ -847,6 +847,57 @@ fn the_charter_pulls_the_merge_queue_from_github() {
     }
 }
 
+/// The GitHub API limit is 5,000 requests an hour per user and every
+/// session and subagent shares it, so a 403 can hit while git still works.
+/// The health check carries the stop, the reset timestamp and the wake.
+#[test]
+fn orchestrator_charter_carries_the_github_rate_limit_rule() {
+    let paragraph = DEFAULT_ORCHESTRATOR_CHARTER
+        .split_once("Periodic health check (on each wake):")
+        .and_then(|(_, after)| after.split_once("\n\n"))
+        .map(|(paragraph, _)| paragraph)
+        .expect("the periodic health check paragraph is present");
+    for clause in [
+        "The GitHub API limit is 5,000 requests an hour per user, and every session and \
+         subagent on the machine shares it",
+        "a burst can make `gh run view`, `gh run list`, `gh run watch`, `gh api` and at times \
+         `gh pr checks` return 403",
+        "while `git fetch`, `git push` and `git ls-remote` still work",
+        "a background `gh run watch` dying with exit 1 on the 403 is not CI red",
+        "On a 403 stop calling `gh`",
+        "trust the reset timestamp `gh api rate_limit --jq '.resources.core.reset'` reports \
+         (epoch seconds - convert it to an RFC3339 timestamp for `run_once_at`) rather than \
+         the `.resources.core.remaining` count (which can still look unspent)",
+        "schedule a report-only `cron__create` one-shot (`run_once_at`) for at or just after \
+         that reset time, and on that wake re-read and batch the CI reads (one `gh pr checks` \
+         or run view per PR)",
+    ] {
+        assert!(
+            paragraph.contains(clause),
+            "the orchestrator charter's periodic health check does not carry the GitHub \
+             rate-limit rule: {clause}",
+        );
+    }
+}
+
+/// The always-kick rule carries the one kept-branch exception: after a
+/// despawn that kept the branch, spawn without a kick so the reset can run.
+#[test]
+fn orchestrator_charter_carries_the_kept_branch_kick_exception() {
+    for clause in [
+        "After a despawn that kept `worktree-<label>`, spawn without a `kick`, run the \
+         kept-branch reset and check in `agents__spawn` before the new session commits, then \
+         send the kick naming the old tip",
+        "the kept-branch reset after a despawn is the one exception: spawn without it, check \
+         and restore, then kick",
+    ] {
+        assert!(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
+            "the orchestrator charter drops the kept-branch kick exception: {clause}",
+        );
+    }
+}
+
 /// A turn that ends on stated intent schedules nothing, so making a
 /// thread the trigger for a timed or external condition leaves both
 /// sides idle. The report-only one-shot and the ban on one that
@@ -1738,6 +1789,24 @@ fn the_charter_checks_a_respawned_worktrees_lineage() {
         "the recovery from a stale tree preserves both lineages without a PR branch: \
          {DEFAULT_ORCHESTRATOR_CHARTER}",
     );
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER.contains(
+            "A `resume_session` re-spawn re-attaches a kept `worktree-<label>`; a spawn \
+             without `resume_session` resets it to `origin/<current-branch>` when it \
+             resolves, else local HEAD (the kept-branch reset and check in `agents__spawn`) \
+             - so a kept branch's ref is not proof of its commits either."
+        ),
+        "the kept-branch fresh-spawn reset is pinned beside the lineage check: \
+         {DEFAULT_ORCHESTRATOR_CHARTER}",
+    );
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER.contains(
+            "cuts it fresh from `origin/<default-branch>` when the branch is gone (or at the \
+             local HEAD when the repo resolves no origin default)"
+        ),
+        "the branch-gone recreate base is pinned beside the lineage check: \
+         {DEFAULT_ORCHESTRATOR_CHARTER}",
+    );
 }
 
 /// #3395: the two delegation seams the Boundaries under-specified. An
@@ -1927,9 +1996,9 @@ fn the_charter_carries_the_zero_waits_goal() {
              the user directly itself. Never re-ask a question a thread is putting or has \
              put to the user. An approve \
              is recorded with `tasks__approve`, and a send-back: \
-             the user's words appended to the row's detail and the row moved back to \
-             in_progress with `tasks__update`, then the owner told to resume with \
-             `agents__send_message`",
+             the row's existing detail with the user's words composed onto it, re-sent \
+             whole (`tasks__get` first) as the row moves back to in_progress with \
+             `tasks__update`, then the owner told to resume with `agents__send_message`",
             "the re-raise duty and the condition direct ask on the standing goal",
         ),
         (
@@ -1964,9 +2033,10 @@ fn the_charter_carries_the_zero_waits_goal() {
              start and is not gone - or an ask on an unowned row - a row with no owner, never \
              a row that was never minted, which `tasks__wait` refuses until taken - is taken \
              by you with `tasks__update` `owner: \"orchestrator\"` before you ask and record \
-             it; an approve is `tasks__approve`, a send-back: the user's \
-             words appended to the row's detail and the row moved back to in_progress with \
-             `tasks__update`, then the owner told to resume with `agents__send_message`",
+             it; an approve is `tasks__approve`, a send-back: the row's existing detail \
+             with the user's words composed onto it, re-sent whole (`tasks__get` first) as \
+             the row moves back to in_progress with `tasks__update`, then the owner told to \
+             resume with `agents__send_message`",
             "the sweep's decision door re-raises through the row",
         ),
         ("and the waits re-raised to the user.", "the sweep line reports the waits re-raised"),
@@ -2059,6 +2129,16 @@ fn the_charter_carries_the_zero_waits_goal() {
     assert!(
         !DEFAULT_ORCHESTRATOR_CHARTER.contains("deadline default has run (escalate or reask)"),
         "the retired deadline-default trigger must not come back beside the waiting-period rule",
+    );
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER.contains(
+            "record an answer you asked on the row - `tasks__answer` for an ask, `tasks__approve` \
+             for an approve, a send-back: the row's existing detail with the user's words \
+             composed onto it, re-sent whole (`tasks__get` first) as the row moves back to \
+             in_progress with `tasks__update`, then the owner told to resume with \
+             `agents__send_message`"
+        ),
+        "the direct-ask paragraph's send-back re-sends the whole detail",
     );
 }
 

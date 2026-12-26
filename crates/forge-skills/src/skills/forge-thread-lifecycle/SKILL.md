@@ -17,9 +17,9 @@ writes: the label.
 
 ## Step 2
 
-Open with agents__spawn(label, charter, kick, interactive), passing `interactive: true` unless the thread never talks to the user (a pure sweep or measurement), and naming that exception in the charter.
+Open with agents__spawn(label, charter, kick, interactive), passing `interactive: true` unless the thread never talks to the user (a pure sweep or measurement), and naming that exception in the charter. After a despawn that kept `worktree-<label>` (a `branch_cleanup_warning`), open without `kick`, run the kept-branch reset and check in `agents__spawn` before the new session commits, then send the kick naming the old tip.
 
-writes: the thread row and the kick.
+writes: the thread row and the kick (after the kept-branch check when one applies).
 
 ## Step 3
 

@@ -391,7 +391,15 @@ impl Tool for Create {
                 },
                 "detail": {
                     "type": "string",
-                    "description": "Free prose: the why.",
+                    "description": "Free prose: the why. Keep the row a pointer: target about \
+                                    2-4 KB and stay under about 5,200 characters for margin - a \
+                                    detail past about 5,500 characters (the measured cut was near \
+                                    5,650) can be silently tail-cut on the board, and the create \
+                                    still succeeds while the returned row - the row as the write \
+                                    left it - carries the same cut; check its length and last line; \
+                                    move long material to a file the row names (a `links` path or \
+                                    the path in `detail`), and `tasks__get` after a large write \
+                                    before believing it.",
                 },
                 "status": {
                     "type": "string",
@@ -542,7 +550,17 @@ impl Tool for Update {
         "Change a task in YOUR project by id, stating only the fields to move - everything else \
          is left alone. A write that names no movable field at all - only `id` and `version` - \
          is refused rather than landed as a no-op: the total loss reads as an error, never as \
-         an unchanged row. A partial payload is a legal write. Pass `version` with the version \
+         an unchanged row. A partial payload is a legal write. `detail` replaces the row's \
+         whole detail rather than appending to it: send the full intended text - `tasks__get` \
+         first if unsure - and check the returned record's detail against what you sent (its \
+         length and last line). Keep a row a pointer: target about 2-4 KB and stay under about \
+         5,200 characters for margin - a `detail` past about 5,500 characters (the measured \
+         cut was near 5,650) can be silently tail-cut on the board, and the write still \
+         succeeds and bumps the version while the returned record - the row as the write left \
+         it - carries the same cut. Move long material to a file the row names (a `links` path \
+         or the path in `detail`), and `tasks__get` after a large write before believing it. \
+         Pass \
+         `version` with the version \
          you read and a write that would land \
          on a row another writer has since changed is refused with the current version, so a \
          lost update is visible. `status` is the usual one (pending / in_progress / waiting / \
@@ -664,7 +682,21 @@ impl Tool for Update {
                     "type": "string",
                     "description": "New in-progress wording.",
                 },
-                "detail": { "type": "string", "description": "New detail prose." },
+                "detail": {
+                    "type": "string",
+                    "description": "Replaces the row's whole `detail`; it is not appended - \
+                                    send the full intended text (`tasks__get` first if unsure) \
+                                    and check the returned record's detail against what you sent \
+                                    (its length and last line). Keep the row a pointer: target \
+                                    about 2-4 KB and stay under about 5,200 characters for margin \
+                                    - a detail past about 5,500 characters (the measured cut was \
+                                    near 5,650) can be silently tail-cut on the board, and the \
+                                    write still succeeds and bumps the version while the \
+                                    returned record - the row as the write left it - carries the \
+                                    same cut; move long material to a file the row names (a \
+                                    `links` path or the path in `detail`), and `tasks__get` after \
+                                    a large write before believing it.",
+                },
                 "status": {
                     "type": "string",
                     "enum": ["pending", "in_progress", "waiting", "completed", "failed", "canceled"],
@@ -1298,7 +1330,11 @@ impl Tool for Get {
          full id or any unique prefix of one; an exact id wins over a longer id it prefixes, \
          and a prefix matching more than one row is refused with the matching rows named. Use \
          this after `tasks__list` names a row you need the rest of; keep the list read \
-         compact. Any session in the project may call this."
+         compact. After a write whose `detail` is past about 5,500 characters (keep rows under \
+         about 5,200 for margin), `tasks__get` the row and check the returned detail against \
+         what you sent (its length and last line) before believing it: a longer detail is \
+         silently tail-cut on the board, and the write's returned record carries the same cut. \
+         Any session in the project may call this."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -1546,7 +1582,9 @@ impl Tool for Wait {
          names). `question` is the ask in one sentence: for an ask on the person it becomes \
          the card's headline, and for a orchestrator wait it is the whole ask, or none for a \
          hand-over wait; `detail` is the why (refused beside a orchestrator wait's `question`, \
-         which is the whole ask; a hand-over wait carries it). A \
+         which is the whole ask; a hand-over wait carries it). `detail` here is the wait's \
+         own field, shown under `waiting.detail` and separate from the row's `detail`: \
+         stating it leaves the row detail alone. A \
          teaching's class is what stops the trouble recurring: an ask \
          whose class a policy note already settles is refused with the note quoted. An ask whose \
          answer is a manual step only the person can perform (running a release, restarting \
@@ -1599,9 +1637,10 @@ impl Tool for Wait {
          to the user directly, the holding thread records the \
          answer on the row itself with `tasks__answer` and messages its orchestrator the \
          outcome, while the orchestrator asks and records the asks on rows it holds \
-         (`tasks__answer` for an ask, `tasks__approve` for an approve, a send-back: the user's \
-         words appended to the row's detail and the row moved back to in_progress with \
-         `tasks__update`, then the owner told to resume with `agents__send_message`). A look, \
+         (`tasks__answer` for an ask, `tasks__approve` for an approve, a send-back: the row's \
+         existing detail with the user's words composed onto it, re-sent whole (`tasks__get` \
+         first) as the row moves back to in_progress with `tasks__update`, then the owner \
+         told to resume with `agents__send_message`). A look, \
          the `verify: user` gate's wait, carries no recommendation; the seat holding a look \
          shows the proof in the chat as screenshots or measured evidence - never a \
          `documents__hand_off` reviewable card or a `browser_hand_off` - and puts it to the \
@@ -1717,7 +1756,9 @@ impl Tool for Wait {
                 },
                 "detail": {
                     "type": "string",
-                    "description": "The words: what exactly is being waited for. For a user wait: \
+                    "description": "The wait's own words, separate from the row's `detail`: \
+                                    setting it leaves the row detail alone. What exactly is being \
+                                    waited for. For a user wait: \
                                     why it needs the user specifically, what is already decided, \
                                     what is open, the recommendation in one word when one \
                                     exists, what their answer changes, and the links to \
@@ -2262,9 +2303,10 @@ impl Tool for Raise {
          `tasks__approve` (a send-back updates the row as before); the orchestrator holding a \
          look shows the proof and asks the user directly itself; never re-ask a question a \
          thread is putting or has put to the user; record it: an ask's answer \
-         with `tasks__answer`, an approve with `tasks__approve`, a send-back as the user's \
-         words appended to the row's detail and the row moved back to in_progress with \
-         `tasks__update`, then the owner told to resume with `agents__send_message`. A parked \
+         with `tasks__answer`, an approve with `tasks__approve`, a send-back as the row's \
+         existing detail with the user's words composed onto it, re-sent whole (`tasks__get` \
+         first) as the row moves back to in_progress with `tasks__update`, then the owner \
+         told to resume with `agents__send_message`. A parked \
          user ask stays exempt only until its `due` passes, never past it; a parked look \
          stays exempt past its due and never runs a default; an unparked look's due default \
          still runs (`escalate`/`reask` send the orchestrator a message and spend or re-arm \
@@ -4036,9 +4078,9 @@ mod tests {
              with no owner, never a row that was never minted, which `tasks__wait` refuses \
              until taken - after it takes the row with `tasks__update` `owner: \"orchestrator\"`",
             "record it: an ask's answer with `tasks__answer`, an approve with `tasks__approve`, \
-             a send-back as the user's words appended to the row's detail and the row moved \
-             back to in_progress with `tasks__update`, then the owner told to resume with \
-             `agents__send_message`",
+             a send-back as the row's existing detail with the user's words composed onto it, \
+             re-sent whole (`tasks__get` first) as the row moves back to in_progress with \
+             `tasks__update`, then the owner told to resume with `agents__send_message`",
             "A parked user ask stays exempt only until its `due` passes, never past it; a \
              parked look stays exempt past its due and never runs a default; an unparked \
              look's due default still runs (`escalate`/`reask` send the orchestrator a \
@@ -4068,6 +4110,9 @@ mod tests {
             "the orchestrator records nothing for an ask on a row a thread holds",
             "When the drive names an acknowledgement as forgotten, for an ask the direct ask \
              is owed the same way",
+            "a send-back: the row's existing detail with the user's words composed onto it, \
+             re-sent whole (`tasks__get` first) as the row moves back to in_progress with \
+             `tasks__update`, then the owner told to resume with `agents__send_message`",
             "a row whose holding thread is gone - failed or despawned; a sleeping thread is \
              nudged at its next start and is not gone - or an ask on an unowned row - a row \
              with no owner, never a row that was never minted, which `tasks__wait` refuses \
@@ -4116,6 +4161,126 @@ mod tests {
                     "{name}'s subject does not state the convention ({clause}): {described}",
                 );
             }
+        }
+    }
+
+    /// A board row is a pointer, and `tasks__update`'s `detail` replaces the
+    /// row's whole detail rather than appending to it: a short note otherwise
+    /// wipes the ledger, and a long write is silently tail-cut on the board
+    /// while the returned record carries the same cut. `tasks__wait`'s `detail` is the
+    /// wait's own field and leaves the row detail alone. Pinned on the
+    /// descriptions a caller reads before writing and on the fields it fills.
+    #[test]
+    fn the_task_texts_state_detail_replaces_and_stays_compact() {
+        let facade = MockTasksFacade::new().into_arc();
+        let slot = orchestrator_slot();
+        let create = Create { facade: facade.clone(), slot: slot.clone() };
+        let update = Update { facade: facade.clone(), slot: slot.clone() };
+        let get = Get { facade: facade.clone(), slot: slot.clone() };
+        let wait = Wait { facade, slot };
+        for clause in [
+            "`detail` replaces the row's whole detail rather than appending to it",
+            "send the full intended text",
+            "`tasks__get` first if unsure",
+            "check the returned record's detail against what you sent (its length and last line)",
+            "target about 2-4 KB and stay under about 5,200 characters",
+            "past about 5,500 characters (the measured cut was near 5,650)",
+            "Keep a row a pointer",
+            "the write still succeeds and bumps the version while the returned record - the \
+             row as the write left it - carries the same cut",
+            "silently tail-cut on the board",
+            "Move long material to a file the row names (a `links` path or the path in `detail`)",
+            "`tasks__get` after a large write before believing it",
+        ] {
+            assert!(
+                update.description().contains(clause),
+                "tasks__update does not state the detail rule ({clause}): {}",
+                update.description(),
+            );
+        }
+        let update_detail = update.input_schema()["properties"]["detail"]["description"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        for clause in [
+            "Replaces the row's whole `detail`",
+            "it is not appended",
+            "send the full intended text",
+            "`tasks__get` first if unsure",
+            "check the returned record's detail against what you sent (its length and last line)",
+            "the write still succeeds and bumps the version while the returned record - the \
+             row as the write left it - carries the same cut",
+        ] {
+            assert!(
+                update_detail.contains(clause),
+                "tasks__update's detail property does not state the replace rule \
+                 ({clause}): {update_detail}",
+            );
+        }
+        for (name, schema) in
+            [("tasks__create", create.input_schema()), ("tasks__update", update.input_schema())]
+        {
+            let detail = schema["properties"]["detail"]["description"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            for clause in [
+                "2-4 KB",
+                "under about 5,200 characters",
+                "past about 5,500 characters (the measured cut was near 5,650)",
+                "Keep the row a pointer",
+                "silently tail-cut on the board",
+                "move long material to a file the row names (a `links` path or the path in `detail`)",
+                "`tasks__get` after a large write",
+            ] {
+                assert!(
+                    detail.contains(clause),
+                    "{name}'s detail property does not state the bound ({clause}): {detail}",
+                );
+            }
+        }
+        let create_detail = create.input_schema()["properties"]["detail"]["description"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(
+            create_detail.contains(
+                "the create still succeeds while the returned row - the row as the write left it \
+                 - carries the same cut",
+            ),
+            "tasks__create's detail property does not state the silent cut: {create_detail}",
+        );
+        assert!(
+            wait.description().contains(
+                "`detail` here is the wait's own field, shown under `waiting.detail` and \
+                 separate from the row's `detail`: stating it leaves the row detail alone"
+            ),
+            "tasks__wait does not separate its detail from the row's: {}",
+            wait.description(),
+        );
+        let wait_detail = wait.input_schema()["properties"]["detail"]["description"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(
+            wait_detail.contains(
+                "The wait's own words, separate from the row's `detail`: setting it leaves the \
+                 row detail alone"
+            ),
+            "tasks__wait's detail property does not separate itself from the row: {wait_detail}",
+        );
+        for clause in [
+            "After a write whose `detail` is past about 5,500 characters (keep rows under about \
+             5,200 for margin), `tasks__get` the row and check the returned detail against what \
+             you sent (its length and last line) before believing it",
+            "silently tail-cut on the board",
+            "the write's returned record carries the same cut",
+        ] {
+            assert!(
+                get.description().contains(clause),
+                "tasks__get does not state the re-read rule ({clause}): {}",
+                get.description(),
+            );
         }
     }
 

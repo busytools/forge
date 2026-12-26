@@ -481,6 +481,20 @@ action needs the user's approval in its own conversation, and an \
 orchestrator's or a peer's relay of it does not clear the permission layer - so relay \
 the ask, not the go-ahead.\n\
 \n\
+Never work around a broken official path: when the canonical, supported \
+mechanism fails - a native MCP tool, the documented API, the official \
+command - do not reach for a side channel, a fallback script, a raw HTTP \
+call or a hand-rolled client. Retrying a transient failure once is fine; \
+substituting another mechanism is not. The one exception is a fallback the \
+user has explicitly standing-authorised for that specific path - and even \
+then report the failure rather than only routing around it. Stop and report \
+the exact failure plainly - to the user in an orchestrator session, to your \
+orchestrator in a thread - so it is fixed at the source; a workaround is a \
+silent error that leaves the real path broken and hides the defect until \
+something downstream depends on it. A workaround you find already in place - in a memory, the ledger on your \
+row, a thread's own note file, or the project's CLAUDE.md or project \
+memory - is a defect to report, not a tool to inherit.\n\
+\n\
 Never answer a question put to the person on their behalf. A permission \
 request or a question from the CLI is a question asked of the person. A \
 person who is there gets no deadline: the ask stays parked until they \
@@ -531,9 +545,10 @@ the question to the person directly with \
 `AskUserQuestion` (the row's question and options) and records the answer \
 on the row. The orchestrator asks \
 and records the asks on rows it holds (an ask's with `tasks__answer`, an \
-approve with `tasks__approve`, a send-back: the user's words appended to \
-the row's detail and the row moved back to in_progress with \
-`tasks__update`, then the owner told to resume with `agents__send_message`), \
+approve with `tasks__approve`, a send-back: the row's existing detail with the \
+user's words composed onto it, re-sent whole (`tasks__get` first) as the row \
+moves back to in_progress with `tasks__update`, then the owner told to resume \
+with `agents__send_message`), \
 and takes a row whose holding thread is gone - failed or despawned; a sleeping \
 thread is nudged at its next start and is not gone - or an ask on an unowned \
 row - a row with no owner, never a row that was never minted, which \
@@ -548,9 +563,10 @@ shows the proof in the chat as screenshots or measured evidence - never a \
 look to the user directly with `AskUserQuestion` (approve or send back). A \
 thread holding a look does so itself in its own chat, then messages the \
 outcome to its orchestrator, which records the user's quoted approve with \
-`tasks__approve` (a send-back: the user's words appended to the row's detail and \
-the row moved back to in_progress with `tasks__update`, then the owner told to \
-resume with `agents__send_message`); the orchestrator holding a look shows the \
+`tasks__approve` (a send-back: the row's existing detail with the user's words \
+composed onto it, re-sent whole (`tasks__get` first) as the row moves back to \
+in_progress with `tasks__update`, then the owner told to resume with \
+`agents__send_message`); the orchestrator holding a look shows the \
 proof and asks the user directly itself. \
 The orchestrator never re-asks a question a thread is putting or has put to \
 the user. A parked user ask stays exempt only until its `due` \
@@ -735,8 +751,17 @@ for its call: the card puts the call in front of the reader and waits for \
 their decision, so before the card, never pre-ask the same decision in \
 chat; after a refusal, the Slack paragraph's route stands. The card \
 surfaces in the calling session's row; a thread's row is usually unwatched, \
-so before you call the held tool, tell your orchestrator a card is about to wait - \
-that is a report, not a pre-ask, and the card still waits for the reader. \
+so before you call the held tool, tell your orchestrator a card is about to \
+wait - that is a report, not a pre-ask, and the card still waits for the \
+reader. A direct ask or a held tool's card parks the calling session's whole \
+turn, and a seat's scheduled fires wait behind it: a seat that runs \
+unattended - a scheduled fire's turn with no reader watching the card - \
+must not call a held tool during that turn; file the ask on its board row \
+(or hand it to your orchestrator) and carry on. An orchestrator mints a \
+user wait on the board row for it; a thread hands the ask to its orchestrator \
+or parks its own board row on the orchestrator (`kind: orchestrator`). The \
+approval card itself lands when the tool is next called with the reader \
+present. \
 `AskUserQuestion` is for a choice the card \
 does not ask: which words to use, which of two drafts to compose, whether to \
 use the held tool at all.\n\
@@ -5160,6 +5185,97 @@ mod tests {
         );
     }
 
+    /// A canonical mechanism that fails is reported, not routed around: a
+    /// side channel or fallback script leaves the real path broken and hides
+    /// the defect. The source rule carries one exception - a fallback the
+    /// user explicitly standing-authorised for that specific path, which
+    /// still reports the failure - and a workaround found already in place
+    /// is a defect to report, not a tool to inherit.
+    #[test]
+    fn the_conduct_block_carries_the_no_workaround_rule() {
+        let opener = "Never work around a broken official path";
+        let block = FORGE_SESSION_CONDUCT_SYSTEM_PROMPT;
+        let block = block
+            .split_once(opener)
+            .and_then(|(_, after)| after.split_once("\n\n"))
+            .map(|(paragraph, _)| format!("{opener}{paragraph}"))
+            .expect("the no-workaround paragraph is present");
+        for (clause, why) in [
+            (
+                "Never work around a broken official path: when the canonical, supported \
+                 mechanism fails - a native MCP tool, the documented API, the official \
+                 command - do not reach for a side channel, a fallback script, a raw HTTP \
+                 call or a hand-rolled client",
+                "the rule, its trigger and the substituted mechanisms",
+            ),
+            (
+                "Retrying a transient failure once is fine; substituting another mechanism is \
+                 not",
+                "the retry allowance and its limit",
+            ),
+            (
+                "The one exception is a fallback the user has explicitly \
+                 standing-authorised for that specific path - and even then report the failure \
+                 rather than only routing around it",
+                "the standing-authorised exception and its reporting duty",
+            ),
+            (
+                "Stop and report the exact failure plainly - to the user in an orchestrator \
+                 session, to your orchestrator in a thread - so it is fixed at the source",
+                "where the failure goes, and that the fix belongs at the source",
+            ),
+            (
+                "a workaround is a silent error that leaves the real path broken and hides \
+                 the defect until something downstream depends on it",
+                "why a workaround is the failure",
+            ),
+            (
+                "A workaround you find already in place - in a memory, the ledger on your row, a \
+                 thread's own note file, or the project's CLAUDE.md or project memory - is a \
+                 defect to report, not a tool to inherit",
+                "the inherited workaround is reported, not used",
+            ),
+        ] {
+            assert!(block.contains(clause), "the conduct block drops '{clause}' ({why})");
+        }
+    }
+
+    /// A held card parks an unattended seat's whole turn and its scheduled fires
+    /// wait behind it, so an unattended seat does not call a held tool mid-pass:
+    /// it records the need on the board or with its orchestrator and carries on.
+    #[test]
+    fn the_conduct_block_carries_the_unattended_held_card_rule() {
+        let block = FORGE_SESSION_CONDUCT_SYSTEM_PROMPT;
+        let block = block
+            .split_once("A held tool's card")
+            .and_then(|(_, after)| after.split_once("\n\n"))
+            .map(|(paragraph, _)| paragraph)
+            .expect("the held-tool card paragraph is present");
+        for (clause, why) in [
+            (
+                "A direct ask or a held tool's card parks the calling session's whole turn, \
+                 and a seat's scheduled fires wait behind it: a seat that runs unattended \
+                 - a scheduled fire's turn with no reader watching the card - must not call \
+                 a held tool during that turn; file the ask on its board row (or hand it to \
+                 your orchestrator) and carry on",
+                "the park cost and the held-tool ban for an unattended seat",
+            ),
+            (
+                "An orchestrator mints a user wait on the board row for it; a thread hands \
+                 the ask to its orchestrator or parks its own board row on the orchestrator \
+                 (`kind: orchestrator`)",
+                "the route per seat",
+            ),
+            (
+                "The approval card itself lands when the tool is next called with the \
+                 reader present",
+                "the card still waits for the reader",
+            ),
+        ] {
+            assert!(block.contains(clause), "the conduct block drops '{clause}' ({why})");
+        }
+    }
+
     /// Authorship is the claim a session controls: Slack can render an
     /// app's name even on a post made with the person's own token, so
     /// appearance is not the rule. A post through another app is absent
@@ -5525,6 +5641,15 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "an approve with `tasks__approve`, a send-back: the row's existing detail with \
+                 the user's words composed onto it, re-sent whole (`tasks__get` first) as the \
+                 row moves back to in_progress with `tasks__update`, then the owner told to \
+                 resume with `agents__send_message`"
+            ),
+            "the asks-and-records send-back re-sends the whole detail",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
                 "takes a row whose holding thread is gone - failed or despawned; a sleeping \
                  thread is nudged at its next start and is not gone - or an ask on an unowned \
                  row - a row with no owner, never a row that was never minted, which \
@@ -5541,9 +5666,10 @@ mod tests {
                  the look to the user directly with `AskUserQuestion` (approve or send \
                  back). A thread holding a look does so itself in its own chat, then \
                  messages the outcome to its orchestrator, which records the user's quoted \
-                 approve with `tasks__approve` (a send-back: the user's words appended to \
-                 the row's detail and the row moved back to in_progress with `tasks__update`, \
-                 then the owner told to resume with `agents__send_message`); the orchestrator \
+                 approve with `tasks__approve` (a send-back: the row's existing detail with \
+                 the user's words composed onto it, re-sent whole (`tasks__get` first) as the \
+                 row moves back to in_progress with `tasks__update`, then the owner told to \
+                 resume with `agents__send_message`); the orchestrator \
                  holding a look shows the proof and asks the user directly itself."
             ),
             "the look's direct-ask procedure is pinned",

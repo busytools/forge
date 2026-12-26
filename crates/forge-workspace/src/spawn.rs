@@ -13355,20 +13355,27 @@ mod orchestrator_charter_tests {
         };
         assert_eq!(
             creations.len(),
-            2,
-            "the charter's cron creations are the report-only one-shot and the project's own \
-             schedule line; found {} at: {sites}",
+            3,
+            "the charter's cron creations are the report-only one-shot, the project's own \
+             schedule line, and the GitHub rate-limit wake; found {} at: {sites}",
             creations.len(),
         );
+        let (before_rate_limit, rate_limit) = DEFAULT_ORCHESTRATOR_CHARTER
+            .split_once("The GitHub API limit is 5,000 requests an hour per user")
+            .expect("the GitHub rate-limit paragraph is present");
         assert!(
-            DEFAULT_ORCHESTRATOR_CHARTER
+            before_rate_limit
                 .contains("schedule a report-only `cron__create` one-shot (`run_once_at`)"),
-            "the report-only one-shot is one of the two creations",
+            "the report-only one-shot is one of the three creations",
         );
         assert!(
-            DEFAULT_ORCHESTRATOR_CHARTER
+            before_rate_limit
                 .contains("create them with `cron__create`, act on each fire, and open a thread"),
-            "the project's own schedules are the other creation",
+            "the project's own schedules are another creation",
+        );
+        assert!(
+            rate_limit.contains("`cron__create` one-shot (`run_once_at`)"),
+            "the GitHub rate-limit wake is the third report-only creation",
         );
     }
 
