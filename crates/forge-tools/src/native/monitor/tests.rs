@@ -723,6 +723,48 @@ fn plan_bounds_the_deadline_and_selects_the_source() {
         invalid.tool_use_result,
         "InputValidationError: [\n  {\n    \"code\": \"custom\",\n    \"path\": [\n      \"ws\",\n      \"url\"\n    ],\n    \"message\": \"url must be a valid ASCII ws:// or wss:// URL with no userinfo or whitespace\"\n  }\n]"
     );
+
+    // A non-string protocol item is filtered out of the planned source.
+    let input = json!({
+        "description": "d",
+        "ws": {"url": "ws://example.com", "protocols": [1, "v1"]},
+    });
+    let Ok(filtered_plan) = plan(&input, false) else {
+        panic!("the non-string protocol is filtered from the plan");
+    };
+    match filtered_plan.source {
+        Source::WebSocket { url, protocols } => {
+            assert_eq!(url, "ws://example.com");
+            assert_eq!(protocols, vec!["v1".to_owned()]);
+        }
+        Source::Command(_) => panic!("the ws source"),
+    }
+
+    // A missing ws url defaults to the empty string and fails the url refine.
+    let input = json!({"description": "d", "ws": {}});
+    let Err(invalid) = plan(&input, false) else {
+        panic!("the missing ws url is refused");
+    };
+    assert_eq!(
+        invalid.content,
+        "<tool_use_error>InputValidationError: [\n  {\n    \"code\": \"custom\",\n    \"path\": [\n      \"ws\",\n      \"url\"\n    ],\n    \"message\": \"url must be a valid ASCII ws:// or wss:// URL with no userinfo or whitespace\"\n  }\n]</tool_use_error>"
+    );
+    assert_eq!(
+        invalid.tool_use_result,
+        "InputValidationError: [\n  {\n    \"code\": \"custom\",\n    \"path\": [\n      \"ws\",\n      \"url\"\n    ],\n    \"message\": \"url must be a valid ASCII ws:// or wss:// URL with no userinfo or whitespace\"\n  }\n]"
+    );
+
+    // A missing description defaults to the empty string.
+    let input = json!({"command": "true"});
+    let Ok(undescribed) = plan(&input, false) else {
+        panic!("the undescribed command plan");
+    };
+    assert_eq!(undescribed.description, "");
+    assert_eq!(undescribed.timeout_ms, 300_000);
+    match undescribed.source {
+        Source::Command(command) => assert_eq!(command, "true"),
+        Source::WebSocket { .. } => panic!("the command source"),
+    }
 }
 
 #[test]
