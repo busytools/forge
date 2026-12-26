@@ -851,6 +851,21 @@ enum RouteSelectionFailure {
     Closed { org: String, project: String, session: String },
 }
 
+/// What a `/model` switch did to a session's gateway binding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelRebind {
+    /// The session has no binding to move.
+    NoBinding,
+    /// The bound account already declares the requested model.
+    Kept,
+    /// The binding moved from the bound account to a declaring one.
+    Rebound { from: AccountKey, to: AccountKey },
+    /// No account in the org declares the requested model; the binding stays.
+    NoDeclarer,
+    /// The session's segment is closed, so the binding could not move.
+    Closed,
+}
+
 /// The gateway's route handler: bindings + the account pool +
 /// rotation state + the upstream client.
 pub struct Gateway {
@@ -1083,6 +1098,58 @@ impl Gateway {
                 Err(SelectFailure::NoEligibleAccount { model, org })
             }
         }
+    }
+
+    /// Move a session's gateway binding onto an account that declares
+    /// `model` when the bound account does not. A `/model` switch must
+    /// move the binding, since the forward gate refuses a bound account
+    /// that does not declare the request's model: without the rebind the
+    /// CLI's validation request and every later turn would hit a retrying
+    /// 503 until the switch was reverted or the seat respawned.
+    ///
+    /// The target is what selection would pick (ready, non-cooling, pin
+    /// order); when selection finds none, the soonest-thaw cooling account
+    /// declaring the model; when that is absent too, the first account in
+    /// the org's walk declaring it, so a Loading or Bailed declarer still
+    /// takes the switch. `NoDeclarer` leaves the binding where it was.
+    pub fn rebind_session_for_model(
+        &self,
+        org: &str,
+        project: &str,
+        session: &str,
+        model: &str,
+    ) -> ModelRebind {
+        let Some(bound) = self.bindings.binding_for(org, project, session) else {
+            return ModelRebind::NoBinding;
+        };
+        if self.pool.declares(&bound, model) {
+            return ModelRebind::Kept;
+        }
+        let target = self
+            .select_for(org, model)
+            .ok()
+            .or_else(|| self.cooling_account_serving(org, model))
+            .or_else(|| self.first_declaring_account(org, model));
+        let Some(target) = target else {
+            return ModelRebind::NoDeclarer;
+        };
+        if !self.bindings.bind(org, project, session, target.clone()) {
+            return ModelRebind::Closed;
+        }
+        ModelRebind::Rebound { from: bound, to: target }
+    }
+
+    /// The first account in `org`'s walk order (primary pin then
+    /// fallbacks) that declares `model`, whatever its loading state;
+    /// `None` when the org has no pin or none of its accounts declares
+    /// the model.
+    fn first_declaring_account(&self, org: &str, model: &str) -> Option<AccountKey> {
+        let pin = self.org_pins.lock().get(org).cloned()?;
+        pin.accounts
+            .iter()
+            .chain(pin.fallback_accounts.iter())
+            .map(|name| AccountKey(name.clone()))
+            .find(|key| self.pool.declares(key, model))
     }
 
     /// Select the account for an unbound session and bind it, so the
@@ -3810,6 +3877,61 @@ mod tests {
         )]);
     }
 
+    /// Replace the pool with one Anthropic account per `(name, models)`
+    /// entry, each declaring those models and pointed at the harness
+    /// stub. A test marks the accounts it needs Ready.
+    fn replace_with_model_accounts(harness: &Harness, accounts: &[(&str, &[&str])]) {
+        let specs: Vec<forge_primitives::account::LoadedAccount> = accounts
+            .iter()
+            .map(|(name, models)| forge_primitives::account::LoadedAccount {
+                display_name: (*name).to_owned(),
+                provider: forge_primitives::account::Provider::Anthropic,
+                base_url: Some(harness.upstream_url.clone()),
+                models: models.iter().map(|model| (*model).to_owned()).collect(),
+                model_aliases: std::collections::HashMap::new(),
+                model_slugs: std::collections::HashMap::new(),
+                env: HashMap::from([
+                    ("ANTHROPIC_BASE_URL".to_owned(), harness.upstream_url.clone()),
+                    ("CLAUDE_CODE_OAUTH_TOKEN".to_owned(), format!("{name}-token")),
+                    ("ANTHROPIC_API_KEY".to_owned(), String::new()),
+                ]),
+            })
+            .collect();
+        harness.gateway.pool.replace_accounts(&specs);
+    }
+
+    /// Publish one org pin for `Busytools`.
+    fn set_pin(harness: &Harness, accounts: &[&str], fallback_accounts: &[&str]) {
+        harness.gateway.set_org_pins([(
+            "Busytools".to_owned(),
+            crate::selection::OrgPin {
+                accounts: accounts.iter().map(|name| (*name).to_owned()).collect(),
+                fallback_accounts: fallback_accounts
+                    .iter()
+                    .map(|name| (*name).to_owned())
+                    .collect(),
+            },
+        )]);
+    }
+
+    fn mark_ready(harness: &Harness, names: &[&str]) {
+        for name in names {
+            harness
+                .gateway
+                .pool
+                .set_loading(&AccountKey((*name).to_owned()), crate::LoadingState::Ready);
+        }
+    }
+
+    fn seconds_from_now(seconds: u64) -> u64 {
+        SystemTime::now()
+            .checked_add(Duration::from_secs(seconds))
+            .expect("a future instant")
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .expect("a unix instant")
+            .as_secs()
+    }
+
     /// Replace the pool with one OpenRouter account declaring
     /// `glm-5.3-flash` and aliasing `glm-flash`, pointed at the harness
     /// stub, optionally carrying the declared name's upstream slug.
@@ -4502,6 +4624,206 @@ mod tests {
             harness.gateway.bindings.binding_for("Busytools", "forge", "session-1"),
             Some(AccountKey("OpenRouter".to_owned())),
             "the refusal leaves the binding where it was",
+        );
+    }
+
+    /// A `/model` switch to a model the bound account does not declare
+    /// moves the binding to an account that declares it, so the CLI's
+    /// validation request and every later turn reach the declaring
+    /// account rather than the bound-model gate's 503.
+    #[tokio::test]
+    async fn a_model_rebind_moves_the_binding_to_a_declaring_account() {
+        let harness = harness(Duration::ZERO).await;
+        set_pin(&harness, &["OpenRouter", "Anthropic"], &[]);
+        mark_ready(&harness, &["Anthropic"]);
+
+        let outcome = harness.gateway.rebind_session_for_model(
+            "Busytools",
+            "forge",
+            "session-1",
+            "claude-opus-5",
+        );
+        assert_eq!(
+            outcome,
+            ModelRebind::Rebound {
+                from: AccountKey("OpenRouter".to_owned()),
+                to: AccountKey("Anthropic".to_owned()),
+            },
+            "a model only Anthropic declares moves the binding off OpenRouter",
+        );
+        assert_eq!(
+            harness.gateway.bindings.binding_for("Busytools", "forge", "session-1"),
+            Some(AccountKey("Anthropic".to_owned())),
+            "the live segment is bound to the declaring account",
+        );
+
+        let response = post_model(&harness.client_url, "claude-opus-5").await;
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "the forward naming the new model passes the bound-model gate",
+        );
+        let requests = harness.requests.lock();
+        assert_eq!(requests.len(), 1, "the request reached one upstream");
+        assert_eq!(
+            requests[0].first("authorization"),
+            Some("Bearer real-oauth-token"),
+            "the forward rode Anthropic, the account that declares the model",
+        );
+    }
+
+    #[tokio::test]
+    async fn a_model_rebind_keeps_a_binding_that_declares_the_model() {
+        let harness = harness(Duration::ZERO).await;
+        replace_with_model_accounts(
+            &harness,
+            &[("Ahead", &["glm-5.3-flash"]), ("Bound", &["glm-5.3-flash"])],
+        );
+        mark_ready(&harness, &["Ahead", "Bound"]);
+        set_pin(&harness, &["Ahead", "Bound"], &[]);
+        assert!(
+            harness.gateway.bindings.bind(
+                "Busytools",
+                "forge",
+                "session-1",
+                AccountKey("Bound".to_owned()),
+            ),
+            "the helper segment binds Bound",
+        );
+
+        let outcome = harness.gateway.rebind_session_for_model(
+            "Busytools",
+            "forge",
+            "session-1",
+            "glm-5.3-flash",
+        );
+        assert_eq!(
+            outcome,
+            ModelRebind::Kept,
+            "a bound account that already declares the model keeps the session",
+        );
+        assert_eq!(
+            harness.gateway.bindings.binding_for("Busytools", "forge", "session-1"),
+            Some(AccountKey("Bound".to_owned())),
+            "the declared model leaves the binding where it was even with Ahead pinned first",
+        );
+    }
+
+    #[tokio::test]
+    async fn a_model_rebind_with_no_declaring_account_keeps_the_binding() {
+        let harness = harness(Duration::ZERO).await;
+        set_pin(&harness, &["OpenRouter", "Anthropic"], &[]);
+        mark_ready(&harness, &["OpenRouter", "Anthropic"]);
+
+        let outcome = harness.gateway.rebind_session_for_model(
+            "Busytools",
+            "forge",
+            "session-1",
+            "ghost-model",
+        );
+        assert_eq!(outcome, ModelRebind::NoDeclarer, "no account in the org declares the model");
+        assert_eq!(
+            harness.gateway.bindings.binding_for("Busytools", "forge", "session-1"),
+            Some(AccountKey("OpenRouter".to_owned())),
+            "a model no account declares leaves the binding where it was",
+        );
+    }
+
+    #[tokio::test]
+    async fn a_model_rebind_falls_back_to_a_declaring_fallback_account() {
+        let harness = harness(Duration::ZERO).await;
+        set_pin(&harness, &["OpenRouter"], &["Anthropic"]);
+        mark_ready(&harness, &["OpenRouter"]);
+
+        let outcome = harness.gateway.rebind_session_for_model(
+            "Busytools",
+            "forge",
+            "session-1",
+            "claude-opus-5",
+        );
+        assert_eq!(
+            outcome,
+            ModelRebind::Rebound {
+                from: AccountKey("OpenRouter".to_owned()),
+                to: AccountKey("Anthropic".to_owned()),
+            },
+            "a fallback account that is still Loading still counts as a declarer",
+        );
+        assert_eq!(
+            harness.gateway.bindings.binding_for("Busytools", "forge", "session-1"),
+            Some(AccountKey("Anthropic".to_owned())),
+            "the binding moves to the declaring fallback account",
+        );
+    }
+
+    #[tokio::test]
+    async fn a_model_rebind_moves_to_the_soonest_thawing_cooling_declarer() {
+        let harness = harness(Duration::ZERO).await;
+        replace_with_model_accounts(
+            &harness,
+            &[
+                ("Bound", &["other-model"]),
+                ("Slow", &["claude-opus-5"]),
+                ("Fast", &["claude-opus-5"]),
+            ],
+        );
+        mark_ready(&harness, &["Bound"]);
+        set_pin(&harness, &["Bound", "Slow", "Fast"], &[]);
+        assert!(
+            harness.gateway.bindings.bind(
+                "Busytools",
+                "forge",
+                "session-1",
+                AccountKey("Bound".to_owned()),
+            ),
+            "the helper segment binds Bound",
+        );
+        harness
+            .gateway
+            .report_probe_limit(&AccountKey("Slow".to_owned()), Some(seconds_from_now(600)));
+        harness
+            .gateway
+            .report_probe_limit(&AccountKey("Fast".to_owned()), Some(seconds_from_now(300)));
+
+        let outcome = harness.gateway.rebind_session_for_model(
+            "Busytools",
+            "forge",
+            "session-1",
+            "claude-opus-5",
+        );
+        assert_eq!(
+            outcome,
+            ModelRebind::Rebound {
+                from: AccountKey("Bound".to_owned()),
+                to: AccountKey("Fast".to_owned()),
+            },
+            "only cooling accounts declare the model, so the soonest-thaw one serves the switch",
+        );
+        assert_eq!(
+            harness.gateway.bindings.binding_for("Busytools", "forge", "session-1"),
+            Some(AccountKey("Fast".to_owned())),
+            "the binding moves to the soonest-thaw cooling account",
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unbound_session_model_rebind_is_a_no_op() {
+        let harness = harness(Duration::ZERO).await;
+        let outcome = harness.gateway.rebind_session_for_model(
+            "Busytools",
+            "forge",
+            "ghost",
+            "claude-opus-5",
+        );
+        assert_eq!(
+            outcome,
+            ModelRebind::NoBinding,
+            "a session the gateway never bound has no binding to move",
+        );
+        assert_eq!(
+            harness.gateway.bindings.binding_for("Busytools", "forge", "ghost"),
+            None,
+            "an unbound session stays unbound",
         );
     }
 

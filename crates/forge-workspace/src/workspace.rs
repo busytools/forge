@@ -5562,6 +5562,54 @@ impl Workspace {
         self.gateway.bindings.binding_for(&org, &project, &session)
     }
 
+    /// Move the seat's gateway binding onto an account that declares
+    /// `model` when the bound account does not: a `/model` switch must
+    /// move the binding, since the forward gate refuses a bound account
+    /// that does not declare the request's model. The lookup rides the
+    /// pooled registration, the segment the child's base URL was stamped
+    /// with. A model no org account declares leaves the binding alone;
+    /// the CLI's validation request then reaches the gateway's 503 as
+    /// before.
+    fn rebind_gateway_for_model(&self, key: &SessionSlot, model: &str) {
+        let Some((org, project, session)) =
+            self.pool.lock().get(key).and_then(|entry| entry.registration.as_ref()).map(
+                |registration| {
+                    (
+                        registration.org.clone(),
+                        registration.project.clone(),
+                        registration.session.clone(),
+                    )
+                },
+            )
+        else {
+            return;
+        };
+        match self.gateway.rebind_session_for_model(&org, &project, &session, model) {
+            forge_gateway::forward::ModelRebind::Rebound { from, to } => tracing::info!(
+                target: "forge_workspace::account",
+                event_name = "set_model_rebound_account",
+                slot = %key.display(),
+                org = %org,
+                project = %project,
+                model = %model,
+                from_account = %from.0,
+                to_account = %to.0,
+                "the model switch rebound the seat to an account declaring the model",
+            ),
+            forge_gateway::forward::ModelRebind::NoDeclarer => tracing::debug!(
+                target: "forge_workspace::account",
+                event_name = "set_model_no_declaring_account",
+                slot = %key.display(),
+                org = %org,
+                model = %model,
+                "no account in the org declares the model; the gateway refuses the validation request as before",
+            ),
+            forge_gateway::forward::ModelRebind::NoBinding
+            | forge_gateway::forward::ModelRebind::Kept
+            | forge_gateway::forward::ModelRebind::Closed => {}
+        }
+    }
+
     /// Stamp the engine the seat's launch runs on onto a launch.
     ///
     /// **A thread's own record is the first source**: a thread spawned with
@@ -8143,6 +8191,12 @@ impl Workspace {
                 }
             }
             _ => {}
+        }
+        // A `/model` switch moves the seat's gateway binding to an account
+        // declaring the chosen model before the CLI's validation request
+        // is sent; the command itself routes on as usual.
+        if let Command::SetModel { key, model } = &cmd {
+            self.rebind_gateway_for_model(key, model);
         }
         if let Some(key) = cmd.key() {
             // The /dictate override edits are workspace state on the

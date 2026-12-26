@@ -10120,6 +10120,89 @@ fn the_bound_account_follows_the_live_binding_for_the_slot() {
     );
 }
 
+/// A pooled, gateway-bound `Personal/forge` thread whose bound account
+/// `A` declares `claude-sonnet-5` and account `B` declares
+/// `claude-opus-5`, both ready and pinned in that order. Returns the
+/// workspace, the slot and the routed-command receiver.
+fn bound_session_with_two_model_accounts()
+-> (Arc<Workspace>, SessionSlot, mpsc::UnboundedReceiver<Command>) {
+    let (workspace, _update_rx) = Workspace::testing_stub();
+    let key = SessionSlot::thread("Personal", "forge", "model-switch");
+    let commands = install_fake_session_task(&workspace, &key);
+    let segment = key.display();
+    workspace.pool.lock().get_mut(&key).expect("pooled").registration =
+        Some(forge_gateway::binding::Registration {
+            org: "Personal".to_owned(),
+            project: "forge".to_owned(),
+            session: segment.clone(),
+            account: AccountKey("A".to_owned()),
+            provider: forge_primitives::account::Provider::Anthropic,
+        });
+    let loaded = |name: &str, model: &str| forge_primitives::account::LoadedAccount {
+        display_name: name.to_owned(),
+        provider: forge_primitives::account::Provider::Anthropic,
+        base_url: None,
+        models: vec![model.to_owned()],
+        model_aliases: std::collections::HashMap::new(),
+        model_slugs: std::collections::HashMap::new(),
+        env: HashMap::new(),
+    };
+    workspace
+        .accounts
+        .replace_accounts(&[loaded("A", "claude-sonnet-5"), loaded("B", "claude-opus-5")]);
+    for account in ["A", "B"] {
+        workspace
+            .accounts
+            .set_loading(&AccountKey(account.to_owned()), forge_gateway::LoadingState::Ready);
+    }
+    workspace.gateway.set_org_pins([(
+        "Personal".to_owned(),
+        forge_gateway::selection::OrgPin {
+            accounts: vec!["A".to_owned(), "B".to_owned()],
+            fallback_accounts: Vec::new(),
+        },
+    )]);
+    assert!(
+        workspace.gateway.bindings.bind("Personal", "forge", &segment, AccountKey("A".to_owned()),),
+        "the fixture binds the pooled session to A",
+    );
+    (workspace, key, commands)
+}
+
+/// A `/model` switch naming a model only another org account declares
+/// moves the seat's gateway binding to that account. Without the rebind
+/// the forward gate refuses the CLI's set-model validation and every
+/// later turn with a retrying 503.
+#[test]
+fn a_set_model_switch_rebinds_the_gateway_binding_to_a_declaring_account() {
+    let (workspace, key, _commands) = bound_session_with_two_model_accounts();
+
+    workspace
+        .dispatch(Command::SetModel { key: key.clone(), model: "claude-opus-5".to_owned() })
+        .expect("the pooled session takes the model switch");
+
+    assert_eq!(
+        workspace.bound_account_for(&key),
+        Some(AccountKey("B".to_owned())),
+        "the switch to a model only B declares moves the binding to B",
+    );
+}
+
+#[test]
+fn a_set_model_switch_keeps_a_binding_that_declares_the_model() {
+    let (workspace, key, _commands) = bound_session_with_two_model_accounts();
+
+    workspace
+        .dispatch(Command::SetModel { key: key.clone(), model: "claude-sonnet-5".to_owned() })
+        .expect("the pooled session takes the model switch");
+
+    assert_eq!(
+        workspace.bound_account_for(&key),
+        Some(AccountKey("A".to_owned())),
+        "a model the bound account already declares leaves the binding on A",
+    );
+}
+
 /// Stub carrying one project, `companies`, whose orchestrator session is
 /// already up: catalogued, pooled, and - because
 /// `install_fake_session_task` stamps it - carrying the
