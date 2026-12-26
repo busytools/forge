@@ -543,9 +543,10 @@ the question to the person directly with \
 `AskUserQuestion` (the row's question and options) and records the answer \
 on the row. The orchestrator asks \
 and records the asks on rows it holds (an ask's with `tasks__answer`, an \
-approve with `tasks__approve`, a send-back: the user's words appended to \
-the row's detail and the row moved back to in_progress with \
-`tasks__update`, then the owner told to resume with `agents__send_message`), \
+approve with `tasks__approve`, a send-back: the row's existing detail with the \
+user's words composed onto it, re-sent whole (`tasks__get` first) as the row \
+moves back to in_progress with `tasks__update`, then the owner told to resume \
+with `agents__send_message`), \
 and takes a row whose holding thread is gone - failed or despawned; a sleeping \
 thread is nudged at its next start and is not gone - or an ask on an unowned \
 row - a row with no owner, never a row that was never minted, which \
@@ -560,9 +561,10 @@ shows the proof in the chat as screenshots or measured evidence - never a \
 look to the user directly with `AskUserQuestion` (approve or send back). A \
 thread holding a look does so itself in its own chat, then messages the \
 outcome to its orchestrator, which records the user's quoted approve with \
-`tasks__approve` (a send-back: the user's words appended to the row's detail and \
-the row moved back to in_progress with `tasks__update`, then the owner told to \
-resume with `agents__send_message`); the orchestrator holding a look shows the \
+`tasks__approve` (a send-back: the row's existing detail with the user's words \
+composed onto it, re-sent whole (`tasks__get` first) as the row moves back to \
+in_progress with `tasks__update`, then the owner told to resume with \
+`agents__send_message`); the orchestrator holding a look shows the \
 proof and asks the user directly itself. \
 The orchestrator never re-asks a question a thread is putting or has put to \
 the user. A parked user ask stays exempt only until its `due` \
@@ -5619,9 +5621,10 @@ mod tests {
                  the look to the user directly with `AskUserQuestion` (approve or send \
                  back). A thread holding a look does so itself in its own chat, then \
                  messages the outcome to its orchestrator, which records the user's quoted \
-                 approve with `tasks__approve` (a send-back: the user's words appended to \
-                 the row's detail and the row moved back to in_progress with `tasks__update`, \
-                 then the owner told to resume with `agents__send_message`); the orchestrator \
+                 approve with `tasks__approve` (a send-back: the row's existing detail with \
+                 the user's words composed onto it, re-sent whole (`tasks__get` first) as the \
+                 row moves back to in_progress with `tasks__update`, then the owner told to \
+                 resume with `agents__send_message`); the orchestrator \
                  holding a look shows the proof and asks the user directly itself."
             ),
             "the look's direct-ask procedure is pinned",

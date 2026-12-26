@@ -178,8 +178,9 @@ but the look never becomes a due-initiated direct ask and keeps its own approve/
 path; a snoozed look is not named in the drive's nudge and no thread is nudged for it while \
 its snooze holds. Record \
 an answer you asked on the row (`tasks__answer` for an ask, `tasks__approve` for an approve, a \
-send-back: the user's words appended to the row's detail and the row moved back to in_progress \
-with `tasks__update`, then the owner told to resume with `agents__send_message`)";
+send-back: the row's existing detail with the user's words composed onto it, re-sent whole \
+(`tasks__get` first) as the row moves back to in_progress with `tasks__update`, then the owner \
+told to resume with `agents__send_message`)";
 
 /// The ending every direct-ask text closes with.
 const DIRECT_ASK_CLOSE: &str =
@@ -5269,9 +5270,9 @@ mod tests {
             "A look is the orchestrator's to attest: the seat holding a look shows the proof \
              in the chat as screenshots or measured evidence - never a \
              `documents__hand_off` reviewable card or a `browser_hand_off` -",
-            "a send-back: the user's words appended to the row's detail and the row moved \
-             back to in_progress with `tasks__update`, then the owner told to resume with \
-             `agents__send_message`",
+            "a send-back: the row's existing detail with the user's words composed onto it, \
+             re-sent whole (`tasks__get` first) as the row moves back to in_progress with \
+             `tasks__update`, then the owner told to resume with `agents__send_message`",
             "never a report line alone",
             "Run forge-board-sweep to work the board.",
         ] {
@@ -5324,9 +5325,9 @@ mod tests {
             "A look is the orchestrator's to attest: the seat holding a look shows the proof \
              in the chat as screenshots or measured evidence - never a \
              `documents__hand_off` reviewable card or a `browser_hand_off` -",
-            "a send-back: the user's words appended to the row's detail and the row moved \
-             back to in_progress with `tasks__update`, then the owner told to resume with \
-             `agents__send_message`",
+            "a send-back: the row's existing detail with the user's words composed onto it, \
+             re-sent whole (`tasks__get` first) as the row moves back to in_progress with \
+             `tasks__update`, then the owner told to resume with `agents__send_message`",
             "never a report line alone",
             "Run forge-board-sweep to work the board.",
         ] {
@@ -5586,9 +5587,9 @@ mod tests {
             "A look is the orchestrator's to attest: the seat holding a look shows the proof \
              in the chat as screenshots or measured evidence - never a \
              `documents__hand_off` reviewable card or a `browser_hand_off` -",
-            "a send-back: the user's words appended to the row's detail and the row moved \
-             back to in_progress with `tasks__update`, then the owner told to resume with \
-             `agents__send_message`",
+            "a send-back: the row's existing detail with the user's words composed onto it, \
+             re-sent whole (`tasks__get` first) as the row moves back to in_progress with \
+             `tasks__update`, then the owner told to resume with `agents__send_message`",
             "never a report line alone",
             "Run forge-board-sweep to work the board.",
         ] {

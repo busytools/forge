@@ -1952,9 +1952,9 @@ fn the_charter_carries_the_zero_waits_goal() {
              the user directly itself. Never re-ask a question a thread is putting or has \
              put to the user. An approve \
              is recorded with `tasks__approve`, and a send-back: \
-             the user's words appended to the row's detail and the row moved back to \
-             in_progress with `tasks__update`, then the owner told to resume with \
-             `agents__send_message`",
+             the row's existing detail with the user's words composed onto it, re-sent \
+             whole (`tasks__get` first) as the row moves back to in_progress with \
+             `tasks__update`, then the owner told to resume with `agents__send_message`",
             "the re-raise duty and the condition direct ask on the standing goal",
         ),
         (
@@ -1989,9 +1989,10 @@ fn the_charter_carries_the_zero_waits_goal() {
              start and is not gone - or an ask on an unowned row - a row with no owner, never \
              a row that was never minted, which `tasks__wait` refuses until taken - is taken \
              by you with `tasks__update` `owner: \"orchestrator\"` before you ask and record \
-             it; an approve is `tasks__approve`, a send-back: the user's \
-             words appended to the row's detail and the row moved back to in_progress with \
-             `tasks__update`, then the owner told to resume with `agents__send_message`",
+             it; an approve is `tasks__approve`, a send-back: the row's existing detail \
+             with the user's words composed onto it, re-sent whole (`tasks__get` first) as \
+             the row moves back to in_progress with `tasks__update`, then the owner told to \
+             resume with `agents__send_message`",
             "the sweep's decision door re-raises through the row",
         ),
         ("and the waits re-raised to the user.", "the sweep line reports the waits re-raised"),

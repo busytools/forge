@@ -196,9 +196,9 @@ fn the_board_sweep_skill_holds_a_hand_over_wait() {
          owner, never a row that was never minted, which `tasks__wait` refuses until taken - \
          is taken by you with `tasks__update` `owner: \"orchestrator\"` before you ask and \
          record it",
-        "a send-back: the user's words appended to the row's detail and the row moved back \
-         to in_progress with `tasks__update`, then the owner told to resume with \
-         `agents__send_message`",
+        "a send-back: the row's existing detail with the user's words composed onto it, \
+         re-sent whole (`tasks__get` first) as the row moves back to in_progress with \
+         `tasks__update`, then the owner told to resume with `agents__send_message`",
         "Advance every unparked dependency or resource wait - move its blocker or blockers or its \
          resource, or say why it stays",
         "waits advanced",
