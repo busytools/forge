@@ -17,7 +17,8 @@
 //! ([`prompt_shell_handoff_placeholder`], [`prompt_shell_handoff_single`],
 //! [`prompt_shell_handoff_output`], [`prompt_shell_handoff_list`],
 //! [`apply_prompt_shell_handoffs`], [`workflow_prompt`],
-//! [`expand_allowed_tools`], [`frontmatter_model`]).
+//! [`expand_allowed_tools`]; [`frontmatter_model`] comes from
+//! `forge_skills::runtime`, where the connector's commands path can share it).
 //!
 //! The connector keeps which tools are advertised and their order, the
 //! schema coercions, the permission ask frames and deny sentences
@@ -30,16 +31,16 @@
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 
+pub use forge_skills::runtime::frontmatter_model;
 use forge_skills::runtime::{
-    BuiltinSkill, DISABLED, OverrideState, OverrideSubject, PromptContext, ShellBlockRunner, Typed,
+    BuiltinSkill, DISABLED, OverrideState, OverrideSubject, PromptContext, ShellBlockRunner,
     closest, declared_fork_agent, declared_fork_context, declared_fork_effort, disabled_sentence,
     file_prompt, find, materialise, model_unavailable, non_skill_command_sentence,
-    override_sentence, prompt_for, skills, typed_frontmatter,
+    override_sentence, prompt_for, skills,
 };
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::native::js::js_trim;
 use crate::native::wrap_tool_error;
 use crate::native::{NativeInvalid, NativeTool};
 
@@ -659,20 +660,6 @@ pub fn forked_launch(
         model,
         effort,
     })
-}
-
-/// A command or skill frontmatter `model` override. Only a non-empty string
-/// other than `inherit` switches the turn's model; the value trims with
-/// JavaScript's `String.prototype.trim`, and every other YAML shape keeps
-/// the session model.
-pub fn frontmatter_model(text: &str) -> Option<String> {
-    match typed_frontmatter(text, "model") {
-        Typed::Str(model) => {
-            let model = js_trim(&model);
-            (!model.is_empty() && model != "inherit").then(|| model.to_owned())
-        }
-        _ => None,
-    }
 }
 
 /// Serves a directory or plugin skill's Markdown prompt: the base-directory
