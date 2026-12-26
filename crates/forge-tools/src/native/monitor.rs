@@ -21,7 +21,7 @@
 //! connector's turn loop re-uses: [`NOTIFICATION_PREAMBLE`],
 //! [`HUMAN_TURN_PREAMBLE`], [`wrap_task_notification`],
 //! [`wrap_task_notification_human_turn`], [`notification_block`],
-//! [`notification_text`], [`expiry_text`], [`short_duration`],
+//! [`notification_text`], [`escape_xml`], [`expiry_text`], [`short_duration`],
 //! [`started_content`], [`record_queued`] and [`drain_queued`].
 
 use std::collections::{HashMap, VecDeque};
