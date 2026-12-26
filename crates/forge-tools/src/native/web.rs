@@ -8,14 +8,17 @@
 //! the turn's usage ledger, the settings and env reads, the
 //! identity string, the JS-compatible compact JSON serializer for the
 //! WebSearch links payload and the session's tool-results directory for
-//! persisted bodies. The module supplies each tool's name, description and
-//! input schema ([`tools`], [`web_fetch_tool`], [`web_search_tool`], month
-//! and cache-TTL line included); the connector keeps which tools are
-//! advertised and their order, the schema coercions, the permission gate
-//! (`validate` and the rule predicates are here; the decision flow and its
-//! ask frame are the connector's), the hooks, the `ToolContext` and the
-//! engine dispatch, and it runs the gate before calling [`fetch`] or
-//! [`search`].
+//! persisted bodies. The module owns each tool's name, description, input
+//! schema and builder ([`tools`], [`web_fetch_tool`], [`web_search_tool`],
+//! with the live month and cache-TTL line spellings); the connector
+//! currently advertises its own captured copies of those descriptions and
+//! schemas from its tool table, with its own month and cache-TTL rewrites,
+//! and these builders are what a connector wiring them would use. The
+//! connector keeps which tools are advertised and their order, the schema
+//! coercions, the permission gate (`validate` and the rule predicates are
+//! here; the decision flow and its ask frame are the connector's), the
+//! hooks, the `ToolContext` and the engine dispatch, and it runs the gate
+//! before calling [`fetch`] or [`search`].
 
 mod fence;
 mod turndown;

@@ -2,15 +2,20 @@
 //! opposed to the MCP families [`crate::settings`] and [`crate::documents`]
 //! answer through [`forge_mcp::ToolProvider`].
 //!
-//! A native tool family owns its description, input validation, execution
-//! and result formatting, and reads everything session-shaped through a host
-//! port that the connector implements ([`lsp::LspHost`], [`web::WebHost`]).
-//! The family module supplies each tool's name, description and input schema
-//! ([`lsp::tool`], [`web::tools`]); the connector keeps which tools are
-//! advertised and their order, the schema coercions, the permission gate and
-//! its ask frames, the hooks, the `ToolContext` and the engine dispatch; a
-//! permission decision is therefore the host's, and nothing here builds a
-//! second permission engine.
+//! A native tool family owns its description, input schema, validation,
+//! execution and result formatting, and reads everything session-shaped
+//! through a host port that the connector implements ([`lsp::LspHost`],
+//! [`web::WebHost`]). The family builders ([`lsp::tool`], [`web::tools`],
+//! [`web::web_fetch_tool`], [`web::web_search_tool`]) are what a connector
+//! wiring them would advertise; the connector currently advertises its own
+//! captured copies of the descriptions and schemas from its tool table,
+//! with its own month and cache-TTL rewrites, and calls this module only
+//! for validation, execution and the rule, host and formatting helpers (the
+//! builders are exercised by this crate's tests). The connector keeps which
+//! tools are advertised and their order, the schema coercions, the
+//! permission gate and its ask frames, the hooks, the `ToolContext` and the
+//! engine dispatch; a permission decision is therefore the host's, and
+//! nothing here builds a second permission engine.
 //!
 //! The seam's shapes come from what the moved families actually return:
 //! [`NativeTool`] is a tool's name, description and input schema,
