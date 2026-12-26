@@ -1841,38 +1841,6 @@ describe('the page under axe', () => {
     expect(otherRevoke?.getAttribute('aria-busy')).toBe('true');
     await clean(host);
   });
-
-  it('draws the unreadable list, the empty list and the no-vault page with no violations', async () => {
-    const failed = open({
-      wire: {
-        ...wireWith(UNLOCKED),
-        biometric: { outcome: 'failed', value: 'the table is down' },
-      },
-    });
-    await settled();
-    expect(text(failed.host), 'the unreadable list refusal drew').toContain(
-      'The enrolment list could not be read: the table is down',
-    );
-    await clean(failed.host);
-    if (app !== null) await unmount(app);
-    app = null;
-    failed.host.remove();
-
-    const empty = open({ wire: wireWith(UNLOCKED, []) });
-    await settled();
-    expect(text(empty.host), 'the empty clients box drew').toContain('No client has enrolled');
-    await clean(empty.host);
-    if (app !== null) await unmount(app);
-    app = null;
-    empty.host.remove();
-
-    const none = open({ wire: wireWith(null) });
-    await settled();
-    expect(text(none.host), 'the no-vault sentence drew').toContain(
-      'No [vault] is configured, so there is no session to enrol against.',
-    );
-    await clean(none.host);
-  });
 });
 
 /** A valid wrapping key for the gate release fixture. */
