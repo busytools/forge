@@ -2425,12 +2425,15 @@ mod tests {
                 spawn.description(),
             );
         }
-        let branch_section = despawn
-            .description()
-            .split_once("named in a branch_cleanup_warning.")
-            .and_then(|(_, after)| after.split_once("Returns {status:\"despawned\"}"))
+        let full = despawn.description();
+        let at = full
+            .find("A later fresh spawn of that label")
+            .expect("the kept-branch paragraph opener is present");
+        let branch_section = &full[at..];
+        let branch_section = branch_section
+            .split_once("Returns {status:\"despawned\"}")
             .map(|(section, _)| section)
-            .expect("the branch paragraph sits before the Returns clause");
+            .expect("the kept-branch paragraph precedes the Returns clause");
         for clause in [
             "A later fresh spawn of that label recreates the worktree and resets \
              `worktree-<label>` to that base",
