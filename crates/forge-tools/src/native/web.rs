@@ -109,11 +109,14 @@ pub trait WebHost: Send + Sync {
     /// (`CLAUDE_CODE_USE_GATEWAY=1` with a base URL and auth token,
     /// `first_party` false) the capability gate's provider fallback is false:
     /// an uncatalogued model or a catalogued model without effort capability
-    /// (e.g. `claude-opus-4-5`) is rejected by the gate and yields `None`
-    /// regardless of `CLAUDE_CODE_EFFORT_LEVEL`, so the `high` fallback and
-    /// the generic `{"effort": "max"}` rewrite do not apply (barring a
-    /// `CLAUDE_CODE_MODEL_CAPABILITIES` effort entry or
-    /// `CLAUDE_CODE_ALWAYS_ENABLE_EFFORT` that reopens the gate).
+    /// that is not on the effort-rejection list (e.g. `claude-opus-4-5`)
+    /// yields `None` regardless of `CLAUDE_CODE_EFFORT_LEVEL`, so the `high`
+    /// fallback and the generic `{"effort": "max"}` rewrite do not apply
+    /// (barring a `CLAUDE_CODE_MODEL_CAPABILITIES` effort entry or
+    /// `CLAUDE_CODE_ALWAYS_ENABLE_EFFORT` that reopens the gate); a model on
+    /// the effort-rejection list (`claude-haiku-4-5`, `claude-opus-4-0`/`4-1`,
+    /// `claude-sonnet-4-0`/`4-5`, the `claude-3-*` family) keeps its
+    /// `{"effort": "max"}` / `None` rules on the gateway too.
     fn summarizer_output_config(&self) -> Option<Value>;
 
     /// The WebSearch nested request's `tool_choice`: `{"type": "auto"}`
@@ -158,8 +161,9 @@ pub trait WebHost: Send + Sync {
     /// with a base URL and auth token selects the gateway). On a gateway
     /// provider (`first_party` false) the capability gate's provider fallback
     /// is false, so an uncatalogued model or a catalogued model without effort
-    /// capability (e.g. `claude-opus-4-5`) is rejected by the gate and yields
-    /// `None` in every case, with or without a session layer and under any
+    /// capability that is not on the effort-rejection list (e.g.
+    /// `claude-opus-4-5`) is rejected by the gate and yields `None` in every
+    /// case, with or without a session layer and under any
     /// `CLAUDE_CODE_EFFORT_LEVEL` value: the `high` fallback and the generic
     /// `{"effort": "max"}` rewrite do not apply (barring a
     /// `CLAUDE_CODE_MODEL_CAPABILITIES` effort entry or
