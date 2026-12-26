@@ -15639,9 +15639,15 @@ mod tests {
         tokio::task::JoinHandle<anyhow::Result<()>>,
     );
 
-    /// Drive one connection over a fake socket, answering its frames through
-    /// `to_server` and reading its writes from `fed`.
-    fn a_driven_connection(state: &Arc<TransportState>) -> ClaimConnection {
+    /// Drive one connection with connection id `id` over a fake socket,
+    /// answering its frames through `to_server` and reading its writes from
+    /// `fed`. When `lane` is `Some`, the connection answers through that lane
+    /// rather than opening one of its own.
+    fn driven_connection(
+        state: &Arc<TransportState>,
+        id: u64,
+        lane: Option<AnswerChannel>,
+    ) -> ClaimConnection {
         let (to_server, inbound) = mpsc::unbounded_channel();
         let fed = Arc::new(Mutex::new(Vec::new()));
         let mut socket = ClientSocket::new(
@@ -15653,45 +15659,46 @@ mod tests {
         let state = Arc::clone(state);
         let driven = tokio::spawn(async move {
             let receiver = settings.subscribe();
-            drive(
-                &mut socket,
-                &state,
-                attached_from(),
-                receiver,
-                None,
-                &mut ConnectionLife::new(mint_connection_id()),
-            )
-            .await
+            match lane {
+                Some(lane) => {
+                    drive_with_replies(
+                        &mut socket,
+                        &state,
+                        attached_from(),
+                        receiver,
+                        None,
+                        &mut ConnectionLife::new(id),
+                        lane,
+                    )
+                    .await
+                }
+                None => {
+                    drive(
+                        &mut socket,
+                        &state,
+                        attached_from(),
+                        receiver,
+                        None,
+                        &mut ConnectionLife::new(id),
+                    )
+                    .await
+                }
+            }
         });
         (to_server, fed, driven)
+    }
+
+    /// Drive one connection over a fake socket, answering its frames through
+    /// `to_server` and reading its writes from `fed`.
+    fn a_driven_connection(state: &Arc<TransportState>) -> ClaimConnection {
+        driven_connection(state, mint_connection_id(), None)
     }
 
     /// [`a_driven_connection`] with the connection id it minted, so a test
     /// can observe or grant that connection's own authority.
     fn a_driven_connection_with_id(state: &Arc<TransportState>) -> (u64, ClaimConnection) {
-        let (to_server, inbound) = mpsc::unbounded_channel();
-        let fed = Arc::new(Mutex::new(Vec::new()));
-        let mut socket = ClientSocket::new(
-            Feeding { inbound, fed: Arc::clone(&fed) },
-            false,
-            Arc::new(Progress::new()),
-        );
-        let settings = crate::transport::settings_channel();
-        let state = Arc::clone(state);
         let id = mint_connection_id();
-        let driven = tokio::spawn(async move {
-            let receiver = settings.subscribe();
-            drive(
-                &mut socket,
-                &state,
-                attached_from(),
-                receiver,
-                None,
-                &mut ConnectionLife::new(id),
-            )
-            .await
-        });
-        (id, (to_server, fed, driven))
+        (id, driven_connection(state, id, None))
     }
 
     /// [`a_driven_connection`] with its answer lane's sending end in hand, so
@@ -15699,31 +15706,9 @@ mod tests {
     fn a_driven_connection_with_answers(
         state: &Arc<TransportState>,
     ) -> (ClaimConnection, mpsc::UnboundedSender<Answer>) {
-        let (to_server, inbound) = mpsc::unbounded_channel();
-        let fed = Arc::new(Mutex::new(Vec::new()));
-        let mut socket = ClientSocket::new(
-            Feeding { inbound, fed: Arc::clone(&fed) },
-            false,
-            Arc::new(Progress::new()),
-        );
-        let settings = crate::transport::settings_channel();
         let lane = AnswerChannel::open();
         let reply = lane.reply.clone();
-        let state = Arc::clone(state);
-        let driven = tokio::spawn(async move {
-            let receiver = settings.subscribe();
-            drive_with_replies(
-                &mut socket,
-                &state,
-                attached_from(),
-                receiver,
-                None,
-                &mut ConnectionLife::new(mint_connection_id()),
-                lane,
-            )
-            .await
-        });
-        ((to_server, fed, driven), reply)
+        (driven_connection(state, mint_connection_id(), Some(lane)), reply)
     }
 
     /// Wait until the log holds a frame matching `wanted`, bounded by a
