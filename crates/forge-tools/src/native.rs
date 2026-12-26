@@ -4,13 +4,13 @@
 //!
 //! A native tool family owns its description, input validation, execution
 //! and result formatting, and reads everything session-shaped through a host
-//! port that the connector implements ([`lsp::LspHost`], [`monitor::MonitorHost`],
-//! [`task_stop::TaskStopHost`], [`web::WebHost`]).
-//! The family module supplies each tool's name, description and input schema
-//! ([`lsp::tool`], [`monitor::tool`], [`task_stop::tool`], [`web::tools`]); the
-//! connector keeps which tools are advertised and their order, the schema
-//! coercions, the permission gate and
-//! its ask frames, the hooks, the `ToolContext` and the engine dispatch; a
+//! port that the connector implements ([`lsp::LspHost`],
+//! [`monitor::MonitorHost`], [`task_stop::TaskStopHost`], [`web::WebHost`]).
+//! The family module supplies each tool's name, description and input
+//! schema ([`lsp::tool`], [`monitor::tool`], [`task_stop::tool`],
+//! [`web::tools`]); the connector keeps which tools are advertised and
+//! their order, the schema coercions, the permission gate and its ask
+//! frames, the hooks, the `ToolContext` and the engine dispatch; a
 //! permission decision is therefore the host's, and nothing here builds a
 //! second permission engine.
 //!
