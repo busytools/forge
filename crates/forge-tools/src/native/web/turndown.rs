@@ -585,7 +585,9 @@ fn rule_for(node: &Handle) -> Rule {
             Rule::IndentedCodeBlock
         }
         "hr" => Rule::Horizontal,
-        "a" if attribute(node, "href").is_some() => Rule::InlineLink,
+        // JS truthiness: `getAttribute("href")` is falsy for an empty string,
+        // so the reference's inlineLink filter falls through to plain text.
+        "a" if attribute(node, "href").is_some_and(|href| !href.is_empty()) => Rule::InlineLink,
         "em" | "i" => Rule::Emphasis,
         "strong" | "b" => Rule::Strong,
         "code" => {
