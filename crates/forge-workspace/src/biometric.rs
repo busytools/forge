@@ -1811,6 +1811,212 @@ email = \"vault@example.com\"
             !workspace.vault_enrolment_granted(Some(7)),
             "the grant from before the internal lock is stale after the re-unlock",
         );
+
+        let (sender, mut receiver) = tokio::sync::oneshot::channel();
+        workspace
+            .dispatch(crate::protocol::Command::VaultEnrolmentMaterial {
+                respond: Some(sender),
+                initiator: Some(7),
+            })
+            .expect("the material routes");
+        assert!(
+            receiver.try_recv().expect("answered").is_none(),
+            "the stale grant answers no material",
+        );
+        let refused = workspace.dispatch(crate::protocol::Command::BiometricEnrol {
+            enrolment: Uuid::new_v4(),
+            device: "this device".to_owned(),
+            purpose: "vault".to_owned(),
+            blob: blob(b"wrapped"),
+            respond: None,
+            initiator: Some(7),
+        });
+        assert!(refused.is_err(), "the stale grant is refused the vault enrol");
+    }
+
+    /// **The idle lock invalidates a grant at use.** A session past its
+    /// `idle_minutes` bound answers no material and refuses the vault enrol
+    /// on a connection that held a grant, and the observation clears it.
+    #[test]
+    fn an_idle_lock_invalidates_the_grant_and_refuses_the_material_and_enrol() {
+        use forge_tools::vault::VaultConfig;
+        use forge_tools::vault::crypto::{Unlocked, make_symmetric_key};
+        use forge_tools::vault::session::{
+            test_install_unlocked, test_session, test_set_last_used,
+        };
+
+        let (workspace, _dir) = workspace();
+        let config = VaultConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            email: "vault@example.com".to_owned(),
+            idle_minutes: Some(30),
+        };
+        let session = Arc::new(test_session(&config, None, "test").expect("a session"));
+        test_install_unlocked(
+            &session,
+            Unlocked {
+                user_key: make_symmetric_key(),
+                private_key: None,
+                org_keys: std::collections::HashMap::new(),
+                failed_orgs: Vec::new(),
+                user_key_fingerprint: String::new(),
+            },
+        );
+        workspace.test_install_vault_session(Arc::clone(&session));
+        workspace.test_grant_vault_enrolment(7);
+        assert!(workspace.test_vault_enrolment_granted(7), "precondition: the grant is held");
+
+        test_set_last_used(
+            &session,
+            std::time::SystemTime::now()
+                .checked_sub(std::time::Duration::from_secs(31 * 60))
+                .expect("the clock is older than the test's span"),
+        );
+
+        let (sender, mut receiver) = tokio::sync::oneshot::channel();
+        workspace
+            .dispatch(crate::protocol::Command::VaultEnrolmentMaterial {
+                respond: Some(sender),
+                initiator: Some(7),
+            })
+            .expect("the material routes");
+        assert!(
+            receiver.try_recv().expect("answered").is_none(),
+            "a session past the idle bound answers no material",
+        );
+        assert!(session.is_locked(), "the idle bound locked the session");
+        assert!(!workspace.vault_enrolment_granted(Some(7)), "the grant is invalid");
+        assert!(!workspace.test_vault_enrolment_granted(7), "and the observation cleared it");
+
+        let refused = workspace.dispatch(crate::protocol::Command::BiometricEnrol {
+            enrolment: Uuid::new_v4(),
+            device: "this device".to_owned(),
+            purpose: "vault".to_owned(),
+            blob: blob(b"wrapped"),
+            respond: None,
+            initiator: Some(7),
+        });
+        assert!(refused.is_err(), "a locked session refuses the vault enrol");
+        assert!(workspace.biometric_enrolments().expect("read").is_empty(), "nothing was stored");
+    }
+
+    /// **A wrong-password `VaultUnlock` queued behind a legitimate unlock
+    /// answers Refused and grants nothing.** The second call enters while the
+    /// first unlock is still out, waits on the unlock gate, and once the
+    /// session is open must prove its own password rather than inherit the
+    /// first caller's unlock.
+    #[tokio::test]
+    async fn a_wrong_password_vault_unlock_queued_behind_a_legit_unlock_grants_nothing() {
+        use forge_primitives::vault::VaultUnlockOutcome;
+        use forge_tools::vault::VaultConfig;
+        use forge_tools::vault::crypto::derive_master_key;
+        use forge_tools::vault::models::Prelogin;
+        use forge_tools::vault::session::test_session;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let pre =
+            Prelogin { kdf: 0, kdf_iterations: 100_000, kdf_memory: None, kdf_parallelism: None };
+        let master_key =
+            derive_master_key("open sesame", "vault@example.com", &pre).expect("the master key");
+        let (_user_key, wrapped) = master_key.make_user_key().expect("the user key");
+        let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();
+        let token = serde_json::json!({
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "Key": wrapped.to_string(),
+        })
+        .to_string();
+        let sync = r#"{"profile":{},"folders":[],"ciphers":[]}"#.to_owned();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let (sync_seen, sync_seen_rx) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let answers: Vec<(u16, String)> = vec![
+                (200, prelogin),
+                (200, token),
+                (200, sync),
+                (200, serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string()),
+                (400, r#"{"error":"invalid"}"#.to_owned()),
+            ];
+            let mut sync_seen = Some(sync_seen);
+            let mut released = Some(released);
+            for (index, (status, body)) in answers.into_iter().enumerate() {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let mut buffer = [0u8; 8192];
+                let _ = socket.read(&mut buffer).await;
+                if index == 2 {
+                    if let Some(signal) = sync_seen.take() {
+                        let _ = signal.send(());
+                    }
+                    if let Some(held) = released.take() {
+                        let _ = held.await;
+                    }
+                }
+                let reason = if status == 200 { "OK" } else { "Bad Request" };
+                let response = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _updates) =
+            Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "vault@example.com".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(test_session(&config, None, "test").expect("a session"));
+        *workspace.vault.write() = Some(session);
+        workspace.register_vault_connection(7);
+        workspace.register_vault_connection(8);
+
+        let (first_tx, first_rx) = tokio::sync::oneshot::channel();
+        workspace.start_vault_unlock(
+            Some("open sesame".to_owned()),
+            None,
+            None,
+            Some(first_tx),
+            Some(7),
+        );
+        sync_seen_rx.await.expect("the first unlock reached its sync");
+        let (second_tx, second_rx) = tokio::sync::oneshot::channel();
+        workspace.start_vault_unlock(
+            Some("wrong password".to_owned()),
+            None,
+            None,
+            Some(second_tx),
+            Some(8),
+        );
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        let _ = release.send(());
+        let first = tokio::time::timeout(std::time::Duration::from_secs(5), first_rx)
+            .await
+            .expect("answered in time")
+            .expect("answered");
+        assert!(matches!(first, VaultUnlockOutcome::Unlocked), "{first:?}");
+        let second = tokio::time::timeout(std::time::Duration::from_secs(5), second_rx)
+            .await
+            .expect("answered in time")
+            .expect("answered");
+        assert!(
+            matches!(second, VaultUnlockOutcome::Refused { .. }),
+            "the queued wrong password is refused: {second:?}",
+        );
+        assert!(
+            workspace.vault_enrolment_granted(Some(7)),
+            "the proved unlock granted its connection"
+        );
+        assert!(
+            !workspace.test_vault_enrolment_granted(8),
+            "the queued refused unlock granted nothing",
+        );
     }
 
     /// **Forgetting a connection drops its grant and its links**: another

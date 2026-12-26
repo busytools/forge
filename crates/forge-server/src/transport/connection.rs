@@ -13399,6 +13399,268 @@ mod tests {
         address
     }
 
+    /// Serve vault identity and sync answers in the given order, one
+    /// connection per answer.
+    async fn serve_vault_script(answers: Vec<(u16, String)>) -> std::net::SocketAddr {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            for (status, body) in answers {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let mut buffer = [0u8; 8192];
+                let _ = socket.read(&mut buffer).await;
+                let reason = match status {
+                    200 => "OK",
+                    400 => "Bad Request",
+                    401 => "Unauthorized",
+                    _ => "Error",
+                };
+                let response = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        address
+    }
+
+    /// The vault unlock script for one locked unlock and two verification
+    /// unlocks: prelogin, token and sync, then two prelogin/token pairs.
+    fn vault_unlock_script() -> Vec<(u16, String)> {
+        use forge_tools::vault::crypto::derive_master_key;
+        use forge_tools::vault::models::Prelogin;
+
+        let pre =
+            Prelogin { kdf: 0, kdf_iterations: 100_000, kdf_memory: None, kdf_parallelism: None };
+        let master_key =
+            derive_master_key("open sesame", "vault@example.com", &pre).expect("the master key");
+        let (_user_key, wrapped) = master_key.make_user_key().expect("the user key");
+        let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();
+        let token = serde_json::json!({
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "Key": wrapped.to_string(),
+        })
+        .to_string();
+        let sync = r#"{"profile":{},"folders":[],"ciphers":[]}"#.to_owned();
+        vec![
+            (200, prelogin.clone()),
+            (200, token.clone()),
+            (200, sync),
+            (200, prelogin.clone()),
+            (200, token.clone()),
+            (200, prelogin),
+            (200, token),
+        ]
+    }
+
+    /// **A revoked enrolment strips the linked connection's grant on the
+    /// wire**: A unlocks and enrols E, holds a fresh grant and claims
+    /// (`link_by_claim`) or releases (`!link_by_claim`) E; B unlocks and
+    /// revokes E; A's material then answers `null` and A's enrol is refused.
+    async fn two_connection_revoke_case(link_by_claim: bool) {
+        use forge_tools::vault::VaultConfig;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
+            .expect("the fleet builds");
+        let workspace = fleet.workspace();
+        let address = serve_vault_script(vault_unlock_script()).await;
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "vault@example.com".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(
+            forge_tools::vault::session::test_session(&config, None, "test").expect("a session"),
+        );
+        workspace.test_install_vault_session(Arc::clone(&session));
+        assert!(session.is_locked(), "precondition: the session starts locked");
+        let state = Arc::new(TransportState::for_workspace(&workspace));
+        let (a_to, a_fed, a_driven) = a_driven_connection(&state);
+        let (b_to, b_fed, b_driven) = a_driven_connection(&state);
+        let ask_command = |ask: u64, command: Command| {
+            Message::Text(
+                serde_json::to_string(&ClientMessage::Command {
+                    command: Box::new(command),
+                    reply_to: Some(ask),
+                })
+                .expect("the command encodes")
+                .into(),
+            )
+        };
+        let unlock = |ask: u64| {
+            ask_command(
+                ask,
+                Command::VaultUnlock {
+                    password: Some("open sesame".to_owned()),
+                    two_factor: None,
+                    released: None,
+                    respond: None,
+                    initiator: None,
+                },
+            )
+        };
+        let enrol = |ask: u64, enrolment: uuid::Uuid, blob: String| {
+            ask_command(
+                ask,
+                Command::BiometricEnrol {
+                    enrolment,
+                    device: "this device".to_owned(),
+                    purpose: "vault".to_owned(),
+                    blob,
+                    respond: None,
+                    initiator: None,
+                },
+            )
+        };
+        let material = |ask: u64| {
+            ask_command(ask, Command::VaultEnrolmentMaterial { respond: None, initiator: None })
+        };
+        let enrolment = uuid::Uuid::new_v4();
+        let blob = base64::engine::general_purpose::STANDARD.encode(b"sealed");
+
+        a_to.send(unlock(1)).expect("A's unlock goes");
+        let outcome = awaited_reply(&a_fed, 1).await;
+        assert_eq!(outcome["outcome"], "unlocked", "A unlocked the session: {outcome}");
+        a_to.send(enrol(2, enrolment, blob.clone())).expect("A's enrol goes");
+        assert_eq!(awaited_reply(&a_fed, 2).await, serde_json::json!(true), "A enrolled E");
+
+        a_to.send(unlock(3)).expect("A's verification unlock goes");
+        let outcome = awaited_reply(&a_fed, 3).await;
+        assert_eq!(outcome["outcome"], "unlocked", "A holds a fresh grant: {outcome}");
+        if link_by_claim {
+            a_to.send(claim_frame(&enrolment.to_string(), "vault")).expect("A's claim goes");
+            a_to.send(material(4)).expect("A's claim fence goes");
+            assert_eq!(
+                awaited_reply(&a_fed, 4).await["refresh_token"],
+                "refresh",
+                "A's claim is processed and A holds the material",
+            );
+        } else {
+            a_to.send(ask_command(
+                4,
+                Command::BiometricRelease {
+                    enrolment,
+                    purpose: "vault".to_owned(),
+                    respond: None,
+                    initiator: None,
+                },
+            ))
+            .expect("A's release goes");
+            let released = awaited_reply(&a_fed, 4).await;
+            assert_ne!(
+                released,
+                serde_json::Value::Null,
+                "A's matched release answers E's blob: {released}",
+            );
+            let listed = workspace.biometric_enrolments().expect("read");
+            assert!(
+                listed.iter().any(|row| row.id == enrolment
+                    && row.purposes.iter().any(|purpose| purpose.last_used_at.is_some())),
+                "the release stamped the purpose's last use",
+            );
+        }
+
+        b_to.send(unlock(1)).expect("B's unlock goes");
+        let outcome = awaited_reply(&b_fed, 1).await;
+        assert_eq!(outcome["outcome"], "unlocked", "B unlocked the session: {outcome}");
+        b_to.send(Message::Text(
+            serde_json::to_string(&ClientMessage::Command {
+                command: Box::new(Command::BiometricRevoke {
+                    enrolment,
+                    purpose: Some("vault".to_owned()),
+                    initiator: None,
+                }),
+                reply_to: None,
+            })
+            .expect("the revoke encodes")
+            .into(),
+        ))
+        .expect("B's revoke goes");
+        b_to.send(material(2)).expect("B's revoke fence goes");
+        assert_eq!(
+            awaited_reply(&b_fed, 2).await["refresh_token"],
+            "refresh",
+            "B's revoke is processed and B's own grant stands",
+        );
+        assert!(
+            workspace.biometric_enrolments().expect("read").is_empty(),
+            "the revoke dropped E's row",
+        );
+
+        a_to.send(material(5)).expect("A's material goes");
+        assert_eq!(
+            awaited_reply(&a_fed, 5).await,
+            serde_json::Value::Null,
+            "the revoked connection answers no material",
+        );
+        a_to.send(enrol(6, uuid::Uuid::new_v4(), blob)).expect("A's enrol goes");
+        let refused = awaited_reply(&a_fed, 6).await;
+        assert!(
+            refused.as_str().is_some_and(|why| why.contains("unlock it with the master password")),
+            "the revoked connection's enrol is refused: {refused}",
+        );
+        drop(a_to);
+        drop(b_to);
+        let _ = a_driven.await;
+        let _ = b_driven.await;
+    }
+
+    /// **A claimed enrolment revoked by another connection strips the
+    /// claimant's grant.**
+    #[tokio::test]
+    async fn a_claimed_enrolment_revoked_by_another_connection_strips_the_claimants_grant() {
+        two_connection_revoke_case(true).await;
+    }
+
+    /// **A released enrolment revoked by another connection strips the
+    /// releaser's grant.**
+    #[tokio::test]
+    async fn a_released_enrolment_revoked_by_another_connection_strips_the_releasers_grant() {
+        two_connection_revoke_case(false).await;
+    }
+
+    /// **A connection's end clears its vault enrolment grant.** The transport
+    /// drop guard forgets the connection, so no authority outlives its
+    /// socket.
+    #[tokio::test]
+    async fn closing_a_connection_forgets_its_vault_enrolment_grant() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
+            .expect("the fleet builds");
+        let workspace = fleet.workspace();
+        install_unlocked_vault(&workspace);
+        let state = Arc::new(TransportState::for_workspace(&workspace));
+        let (id, (to_server, fed, driven)) = a_driven_connection_with_id(&state);
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Home,
+                    answering: false,
+                    review: false,
+                    ask: 1,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the subscribe goes");
+        assert!(
+            until_frame(&fed, |message| matches!(message, ServerMessage::Snapshot { .. })).await,
+            "the connection is running",
+        );
+        workspace.test_grant_vault_enrolment(id);
+        assert!(workspace.test_vault_enrolment_granted(id), "precondition: the grant is held");
+        drop(to_server);
+        let _ = driven.await;
+        assert!(
+            !workspace.test_vault_enrolment_granted(id),
+            "the connection's Drop guard cleared its grant",
+        );
+    }
+
     /// **A connection must prove a person-present unlock before the vault's
     /// enrolment doors open.** Over the wire: an ungranted connection reads
     /// `null` material and is refused an enrol; a refused unlock grants
@@ -15399,6 +15661,34 @@ mod tests {
             .await
         });
         (to_server, fed, driven)
+    }
+
+    /// [`a_driven_connection`] with the connection id it minted, so a test
+    /// can observe or grant that connection's own authority.
+    fn a_driven_connection_with_id(state: &Arc<TransportState>) -> (u64, ClaimConnection) {
+        let (to_server, inbound) = mpsc::unbounded_channel();
+        let fed = Arc::new(Mutex::new(Vec::new()));
+        let mut socket = ClientSocket::new(
+            Feeding { inbound, fed: Arc::clone(&fed) },
+            false,
+            Arc::new(Progress::new()),
+        );
+        let settings = crate::transport::settings_channel();
+        let state = Arc::clone(state);
+        let id = mint_connection_id();
+        let driven = tokio::spawn(async move {
+            let receiver = settings.subscribe();
+            drive(
+                &mut socket,
+                &state,
+                attached_from(),
+                receiver,
+                None,
+                &mut ConnectionLife::new(id),
+            )
+            .await
+        });
+        (id, (to_server, fed, driven))
     }
 
     /// [`a_driven_connection`] with its answer lane's sending end in hand, so
