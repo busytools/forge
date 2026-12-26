@@ -316,6 +316,9 @@ impl Workspace {
             return;
         };
         let workspace = Arc::downgrade(self);
+        // The proof fence: a clear that lands while the unlock's network work
+        // is out moves this, and the grant is refused.
+        let fence = self.vault_enrol.lock().clear_seq;
         tokio::spawn(async move {
             let unlock_session = Arc::clone(&session);
             let unlock = tokio::time::timeout(forge_tools::vault::UNLOCK_BOUND, async move {
@@ -363,11 +366,18 @@ impl Workspace {
                 asks.rebase();
                 // The reply lets the connection use the grant at once, so it
                 // lands before the answer is sent. The grant is stamped with
-                // the generation the proof held at, so a lock that landed
-                // after it is answered is not granted on.
+                // the generation the proof held at and bound to the session
+                // instance the proof ran on, so a lock, a session rebuild or a
+                // clear that landed while the proof was out is not granted
+                // on.
                 if let (Some(generation), Some(connection), Some(door)) = (proved, initiator, door)
                     && let Some(workspace) = workspace.upgrade()
-                    && workspace.grant_vault_enrolment(connection, generation)
+                    && workspace.grant_vault_enrolment(
+                        connection,
+                        generation,
+                        &unlock_session,
+                        fence,
+                    )
                 {
                     tracing::info!(
                         event_name = "vault_enrol_grant_issued",
@@ -1669,10 +1679,11 @@ email = \"vault@example.com\"
         install_unlocked_vault(&workspace);
         let session = workspace.vault.read().clone().expect("the session");
         let generation = session.approval_generation();
+        let fence = workspace.vault_enrol.lock().clear_seq;
 
         workspace.register_vault_connection(7);
         workspace.forget_vault_connection(7);
-        workspace.grant_vault_enrolment(7, generation);
+        workspace.grant_vault_enrolment(7, generation, &session, fence);
         assert!(
             !workspace.test_vault_enrolment_granted(7),
             "a closed connection is granted nothing",
@@ -1680,16 +1691,79 @@ email = \"vault@example.com\"
         assert!(!workspace.vault_enrolment_granted(Some(7)));
 
         workspace.register_vault_connection(8);
-        workspace.grant_vault_enrolment(8, generation + 1);
+        workspace.grant_vault_enrolment(8, generation + 1, &session, fence);
         assert!(
             !workspace.test_vault_enrolment_granted(8),
             "a moved generation is granted nothing",
         );
 
-        workspace.grant_vault_enrolment(8, generation);
+        workspace.grant_vault_enrolment(8, generation, &session, fence);
         assert!(
             workspace.vault_enrolment_granted(Some(8)),
             "an open connection is granted at the live generation",
+        );
+    }
+
+    /// **A proof on an old session cannot grant on a rebuilt one.** A grant
+    /// is bound to the `VaultSession` instance whose unlock proved it, so a
+    /// proof that began before the workspace installed a replacement session
+    /// is refused even though the fresh session's generation reads the same.
+    #[test]
+    fn a_proof_on_an_old_session_cannot_grant_on_a_rebuilt_session() {
+        let (workspace, _dir) = workspace();
+        let first = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&first));
+        workspace.register_vault_connection(7);
+        let generation = first.approval_generation();
+        let fence = workspace.vault_enrol.lock().clear_seq;
+
+        let rebuilt = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&rebuilt));
+
+        assert!(
+            !workspace.grant_vault_enrolment(7, generation, &first, fence),
+            "a proof on the replaced session instance grants nothing",
+        );
+        assert!(!workspace.test_vault_enrolment_granted(7), "and no raw grant was inserted",);
+        assert!(
+            workspace.grant_vault_enrolment(7, generation, &rebuilt, fence),
+            "the installed session's own proof is granted",
+        );
+        assert!(
+            workspace.vault_enrolment_granted(Some(7)),
+            "and the grant answers under the live session",
+        );
+    }
+
+    /// **A fresh grant after a lock observation stands.** The earlier lock
+    /// observation clears what came before it; once the session is unlocked
+    /// again, the grant a new proof installs answers.
+    #[test]
+    fn a_fresh_grant_after_a_lock_observation_is_honoured() {
+        let (workspace, _dir) = workspace();
+        install_unlocked_vault(&workspace);
+        let session = workspace.vault.read().clone().expect("the session");
+        workspace.test_grant_vault_enrolment(7);
+        assert!(workspace.vault_enrolment_granted(Some(7)));
+
+        session.lock();
+        assert!(!workspace.vault_enrolment_granted(Some(7)), "the lock observation refuses");
+        assert!(!workspace.test_vault_enrolment_granted(7), "and clears the grant");
+
+        forge_tools::vault::session::test_install_unlocked(
+            &session,
+            forge_tools::vault::crypto::Unlocked {
+                user_key: forge_tools::vault::crypto::make_symmetric_key(),
+                private_key: None,
+                org_keys: std::collections::HashMap::new(),
+                failed_orgs: Vec::new(),
+                user_key_fingerprint: String::new(),
+            },
+        );
+        workspace.test_grant_vault_enrolment(7);
+        assert!(
+            workspace.vault_enrolment_granted(Some(7)),
+            "a fresh grant after the lock observation is not wiped",
         );
     }
 

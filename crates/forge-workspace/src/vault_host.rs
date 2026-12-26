@@ -13,7 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use forge_agent::AgentHandle;
 use forge_primitives::{AskSink, PendingInteractionKind, SessionSlot};
@@ -56,8 +56,12 @@ pub(crate) struct VaultEnrolState {
     /// Bumped whenever every grant is cleared, so a grant inserted across a
     /// clear cannot be honoured later.
     pub(crate) workspace_epoch: u64,
-    /// The grant each connection holds: the session lock generation its
-    /// unlock proved and the workspace epoch it was issued under.
+    /// Bumped whenever any grant is cleared, so an unlock proof whose network
+    /// work was in flight across the clear cannot insert a grant afterwards.
+    pub(crate) clear_seq: u64,
+    /// The grant each connection holds: the session instance its unlock
+    /// proved, that session's generation and the workspace epoch it was
+    /// issued under.
     pub(crate) grants: HashMap<u64, VaultEnrolGrant>,
     /// The enrolment ids each connection claimed, released or enrolled, so a
     /// revoke of one clears that connection's grant.
@@ -68,11 +72,64 @@ pub(crate) struct VaultEnrolState {
     pub(crate) open: HashSet<u64>,
 }
 
-/// One connection's vault enrolment grant: both epochs must still match at
-/// use, or the grant is stale and pruned.
+/// One connection's vault enrolment grant: the session instance that proved
+/// the unlock, that session's lock generation and the workspace epoch it was
+/// issued under. Every part must still match at use, or the grant is stale
+/// and pruned.
 pub(crate) struct VaultEnrolGrant {
+    pub(crate) session: Weak<VaultSession>,
     pub(crate) session_epoch: u64,
     pub(crate) workspace_epoch: u64,
+}
+
+/// Validate the live session under a held `vault_enrol` lock and prune stale
+/// grants. A missing or locked session clears every grant and bumps the
+/// epochs under the same lock, so the caller's own observation cannot be
+/// raced by a grant inserted after it read the session.
+fn validated_session_locked(
+    state: &mut VaultEnrolState,
+    session: Option<Arc<VaultSession>>,
+) -> Option<Arc<VaultSession>> {
+    let current = match session {
+        Some(session) if !session.is_locked() => session,
+        _ => {
+            clear_all_grants_locked(state);
+            return None;
+        }
+    };
+    prune_grants(state, &current);
+    Some(current)
+}
+
+/// Keep only the grants whose proving session instance is still installed,
+/// still at the generation it proved and still under the current workspace
+/// epoch.
+fn prune_grants(state: &mut VaultEnrolState, current: &Arc<VaultSession>) {
+    let generation = current.approval_generation();
+    let workspace_epoch = state.workspace_epoch;
+    state.grants.retain(|_, grant| {
+        grant.session.upgrade().is_some_and(|bound| Arc::ptr_eq(&bound, current))
+            && grant.session_epoch == generation
+            && grant.workspace_epoch == workspace_epoch
+    });
+}
+
+/// Clear every grant and bump both the workspace epoch and the clear fence,
+/// under a caller-held lock.
+fn clear_all_grants_locked(state: &mut VaultEnrolState) {
+    state.workspace_epoch = state.workspace_epoch.wrapping_add(1);
+    state.clear_seq = state.clear_seq.wrapping_add(1);
+    state.grants.clear();
+}
+
+/// The debug record a locked-session observation leaves once the lock is
+/// dropped.
+fn log_locked_observe_clear() {
+    tracing::debug!(
+        event_name = "vault_enrol_grant_cleared",
+        cause = "locked-observe",
+        "every vault enrolment grant was cleared"
+    );
 }
 
 /// The most enrolments one connection may link to; a defensive cap because
@@ -490,53 +547,64 @@ impl Workspace {
 
     /// Grant `connection` the right to read the vault enrolment material
     /// and enrol one device, after a verified unlock on that connection that
-    /// proved the session at `session_epoch`. Inserted only while the
-    /// connection is open, the open session is unlocked and still at that
-    /// generation and the workspace epoch has not moved since the check
-    /// began; a closed connection, a missing session, a locked one, a moved
-    /// generation or a clear that bumped the epoch grants nothing. The grant
-    /// records the workspace epoch it was issued under and is honoured only
-    /// while that epoch still matches.
-    pub(crate) fn grant_vault_enrolment(&self, connection: u64, session_epoch: u64) -> bool {
-        let workspace_epoch = self.vault_enrol.lock().workspace_epoch;
-        let Some(session) = self.vault.read().clone() else { return false };
-        if session.is_locked() || session.approval_generation() != session_epoch {
-            return false;
-        }
+    /// proved the session instance `proving` at `session_epoch`. Inserted
+    /// only while the connection is open, the clear fence captured when the
+    /// proof began (`fence`) is unchanged, the installed session is still
+    /// `proving`, unlocked and at that generation, and the workspace epoch
+    /// has not moved; a closed connection, a missing or replaced session, a
+    /// locked one, a moved generation, a clear that bumped either epoch or a
+    /// started proof whose clear fence moved grants nothing. The grant records
+    /// the proving instance and epochs it was issued under and is honoured
+    /// only while every part still matches.
+    pub(crate) fn grant_vault_enrolment(
+        &self,
+        connection: u64,
+        session_epoch: u64,
+        proving: &Arc<VaultSession>,
+        fence: u64,
+    ) -> bool {
         let mut state = self.vault_enrol.lock();
-        if state.workspace_epoch != workspace_epoch || !state.open.contains(&connection) {
+        if state.clear_seq != fence || !state.open.contains(&connection) {
             return false;
         }
-        state.grants.insert(connection, VaultEnrolGrant { session_epoch, workspace_epoch });
+        // Lock order: vault_enrol, then the vault read. No caller holds the
+        // vault lock while taking vault_enrol.
+        let session = self.vault.read().clone();
+        let Some(current) = session else { return false };
+        if !Arc::ptr_eq(&current, proving)
+            || current.is_locked()
+            || current.approval_generation() != session_epoch
+        {
+            return false;
+        }
+        let workspace_epoch = state.workspace_epoch;
+        state.grants.insert(
+            connection,
+            VaultEnrolGrant { session: Arc::downgrade(proving), session_epoch, workspace_epoch },
+        );
         true
     }
 
     /// Whether `initiator` holds a vault enrolment grant for the live
-    /// session. A missing or locked session clears every grant and answers
-    /// false. A grant is honoured only while its session generation equals
-    /// the session's current approval generation and its workspace epoch
-    /// equals the state's; any mismatch is pruned, so a grant never revives
-    /// after a lock the workspace did not see or a clear that bumped the
-    /// epoch.
+    /// session. The `vault_enrol` lock is taken before the session is read,
+    /// so a grant observation cannot be raced into a stale clear. A missing
+    /// or locked session clears every grant and answers false. A grant is
+    /// honoured only while its proving session instance is still installed
+    /// and unlocked, its session generation equals the session's current
+    /// approval generation and its workspace epoch equals the state's; any
+    /// mismatch is pruned, so a grant never revives after a lock the workspace
+    /// did not see, a replaced session, or a clear that bumped the epoch.
     pub(crate) fn vault_enrolment_granted(&self, initiator: Option<u64>) -> bool {
         let Some(connection) = initiator else {
             return false;
         };
+        let mut state = self.vault_enrol.lock();
         let session = self.vault.read().clone();
-        let locked = match &session {
-            Some(session) => session.is_locked(),
-            None => true,
-        };
-        if locked {
-            self.clear_all_vault_grants("locked-observe");
+        if validated_session_locked(&mut state, session).is_none() {
+            drop(state);
+            log_locked_observe_clear();
             return false;
         }
-        let generation = session.as_ref().map_or(0, |session| session.approval_generation());
-        let mut state = self.vault_enrol.lock();
-        let workspace_epoch = state.workspace_epoch;
-        state.grants.retain(|_, grant| {
-            grant.session_epoch == generation && grant.workspace_epoch == workspace_epoch
-        });
         state.grants.contains_key(&connection)
     }
 
@@ -591,15 +659,16 @@ impl Workspace {
         }
     }
 
-    /// Drop every vault enrolment grant and bump the workspace epoch, so a
-    /// grant inserted across the clear is not honoured later. Called by a
-    /// lock (after the session locks), a rebuilt `[vault]` session and an
-    /// observed locked session.
+    /// Drop every vault enrolment grant and bump the workspace epoch and the
+    /// clear fence, so a grant inserted across the clear is not honoured
+    /// later and a proof already in flight cannot insert one afterwards.
+    /// Called by a lock (after the session locks), a rebuilt `[vault]` session
+    /// and an observed locked session.
     pub(crate) fn clear_all_vault_grants(&self, cause: &str) {
-        let mut state = self.vault_enrol.lock();
-        state.workspace_epoch = state.workspace_epoch.wrapping_add(1);
-        state.grants.clear();
-        drop(state);
+        {
+            let mut state = self.vault_enrol.lock();
+            clear_all_grants_locked(&mut state);
+        }
         tracing::debug!(
             event_name = "vault_enrol_grant_cleared",
             cause,
@@ -635,17 +704,22 @@ impl Workspace {
     }
 
     /// Install a vault enrolment grant for `connection` in tests, where the
-    /// unlock round-trip is not what the test exercises. The grant carries
-    /// the live session's current generation and the workspace epoch; with no
-    /// session installed nothing is inserted.
+    /// unlock round-trip is not what the test exercises. The grant is bound
+    /// to the currently installed session at its current generation and the
+    /// current workspace epoch; with no session installed nothing is
+    /// inserted.
     #[cfg(any(test, feature = "testing"))]
     pub fn test_grant_vault_enrolment(&self, connection: u64) {
         self.register_vault_connection(connection);
-        let session_epoch = self.vault.read().as_ref().map(|session| session.approval_generation());
-        let Some(session_epoch) = session_epoch else { return };
+        let session = self.vault.read().clone();
+        let Some(session) = session else { return };
+        let session_epoch = session.approval_generation();
         let mut state = self.vault_enrol.lock();
         let workspace_epoch = state.workspace_epoch;
-        state.grants.insert(connection, VaultEnrolGrant { session_epoch, workspace_epoch });
+        state.grants.insert(
+            connection,
+            VaultEnrolGrant { session: Arc::downgrade(&session), session_epoch, workspace_epoch },
+        );
     }
 
     /// Whether `connection` holds a raw grant entry, without consulting the
