@@ -262,6 +262,22 @@ fn task_stop_renders_the_agent_stop_outcomes() {
         host.agent_stopped_ids.lock().expect("the agent stop list").as_slice(),
         ["b12345678"]
     );
+
+    // `task_id` wins over `shell_id` even when it is the empty string, which
+    // validation accepts because `shell_id` is truthy: execute stops the
+    // empty id and reports it, matching the reference rather than falling
+    // through to the alias.
+    assert!(validate_input(&json!({"task_id": "", "shell_id": "b12345678"})).is_none());
+    let host = MockHost::default();
+    let NativeOutcome::Answered(result) =
+        execute(&json!({"task_id": "", "shell_id": "b12345678"}), &host)
+    else {
+        panic!("the empty task_id fallback answered");
+    };
+    assert!(result.is_error);
+    assert_eq!(result.text(), "<tool_use_error>No task found with ID: </tool_use_error>");
+    assert_eq!(host.stopped_ids.lock().expect("the stopped id list").as_slice(), [""]);
+    assert_eq!(host.agent_stopped_ids.lock().expect("the agent stop list").as_slice(), [""]);
 }
 
 #[test]
