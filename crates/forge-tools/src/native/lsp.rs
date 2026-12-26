@@ -2483,34 +2483,67 @@ fn manager() -> &'static Mutex<Manager> {
     MANAGER.get_or_init(|| Mutex::new(Manager { servers: HashMap::new() }))
 }
 
-/// Servers a start, eviction or stop is working on, so a teardown's final
-/// sweep can join the stop worker and kill whatever is still alive.
-static IN_FLIGHT: OnceLock<Mutex<Vec<std::sync::Arc<Mutex<Server>>>>> = OnceLock::new();
+/// One server a start, restart, eviction or stop is working on, counted so
+/// an overlapping job finishing first cannot untrack one still running.
+struct InFlight {
+    server: std::sync::Arc<Mutex<Server>>,
+    users: usize,
+}
 
-fn in_flight() -> &'static Mutex<Vec<std::sync::Arc<Mutex<Server>>>> {
+/// Servers a start, restart, eviction or stop is working on, so a teardown's
+/// final sweep can join them and kill whatever is still alive.
+static IN_FLIGHT: OnceLock<Mutex<Vec<InFlight>>> = OnceLock::new();
+
+fn in_flight() -> &'static Mutex<Vec<InFlight>> {
     IN_FLIGHT.get_or_init(|| Mutex::new(Vec::new()))
 }
 
 fn track_in_flight(server: &std::sync::Arc<Mutex<Server>>) {
     let mut in_flight = in_flight().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !in_flight.iter().any(|tracked| std::sync::Arc::ptr_eq(tracked, server)) {
-        in_flight.push(server.clone());
+    if let Some(tracked) =
+        in_flight.iter_mut().find(|tracked| std::sync::Arc::ptr_eq(&tracked.server, server))
+    {
+        tracked.users += 1;
+    } else {
+        in_flight.push(InFlight { server: server.clone(), users: 1 });
     }
 }
 
 fn untrack_in_flight(server: &std::sync::Arc<Mutex<Server>>) {
-    in_flight()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .retain(|tracked| !std::sync::Arc::ptr_eq(tracked, server));
+    let mut in_flight = in_flight().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(position) =
+        in_flight.iter().position(|tracked| std::sync::Arc::ptr_eq(&tracked.server, server))
+    {
+        if in_flight[position].users <= 1 {
+            in_flight.remove(position);
+        } else {
+            in_flight[position].users -= 1;
+        }
+    }
+}
+
+/// Tracks one start, restart, eviction or stop for the guard's lifetime, so
+/// a teardown's final sweep joins it however the job ends.
+struct InFlightGuard(std::sync::Arc<Mutex<Server>>);
+
+impl InFlightGuard {
+    fn new(server: &std::sync::Arc<Mutex<Server>>) -> Self {
+        track_in_flight(server);
+        Self(server.clone())
+    }
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        untrack_in_flight(&self.0);
+    }
 }
 
 /// Stops one server and reaps it, tracked while the stop runs so a teardown
 /// that cuts the worker short can still reach it.
 fn stop_and_reap(server: &std::sync::Arc<Mutex<Server>>) {
-    track_in_flight(server);
+    let _in_flight = InFlightGuard::new(server);
     lock_server(server).shutdown();
-    untrack_in_flight(server);
 }
 
 fn write_frame<W: Write>(writer: &mut W, message: &Value) -> std::io::Result<()> {
@@ -3193,9 +3226,13 @@ impl Server {
         message
     }
 
-    fn start(config: &ServerConfig, host: &dyn LspHost) -> Result<Server, String> {
+    fn start(
+        config: &ServerConfig,
+        host: &dyn LspHost,
+        baseline: InterruptBaseline,
+    ) -> Result<std::sync::Arc<Mutex<Server>>, String> {
         let spawned = spawn_process(config, host)?;
-        let mut server = Server {
+        let server = std::sync::Arc::new(Mutex::new(Server {
             child: spawned.child,
             pid: spawned.pid,
             writer: spawned.writer,
@@ -3211,25 +3248,37 @@ impl Server {
             max_reported: false,
             last_error: None,
             crash_recorded: false,
-        };
-        // Every Err path from the handshake shuts the child down: a child
-        // left running here would leak on every retry.
-        if let Err(error) = server.initialize(host) {
-            server.shutdown();
-            server.state = ServerState::Error;
-            server.initialized = false;
-            if server.last_error.is_none() {
-                server.last_error = Some(error.clone());
+        }));
+        // A starting server is not in the registry yet; track it so a
+        // teardown joins its handshake and reaps the child.
+        let _in_flight = InFlightGuard::new(&server);
+        let outcome = {
+            let mut locked = lock_server(&server);
+            // Every Err path from the handshake shuts the child down: a child
+            // left running here would leak on every retry.
+            if let Err(error) = locked.initialize(host, baseline) {
+                locked.shutdown();
+                locked.state = ServerState::Error;
+                locked.initialized = false;
+                if locked.last_error.is_none() {
+                    locked.last_error = Some(error.clone());
+                }
+                Err(error)
+            } else {
+                Ok(())
             }
-            return Err(error);
-        }
-        Ok(server)
+        };
+        outcome.map(|()| server)
     }
 
     /// The reference's `start()`: returns immediately for a running server;
     /// otherwise applies `restartOnCrash` / `maxRestarts` to an errored
     /// server and starts a replacement process (measured 2026-12-25, F631).
-    fn ensure_started(&mut self, host: &dyn LspHost) -> Result<(), String> {
+    fn ensure_started(
+        &mut self,
+        host: &dyn LspHost,
+        baseline: InterruptBaseline,
+    ) -> Result<(), String> {
         self.sync_crash();
         match self.state {
             ServerState::Running | ServerState::Starting => return Ok(()),
@@ -3255,11 +3304,21 @@ impl Server {
             }
             return Err(self.last_error.clone().unwrap_or_default());
         }
-        self.restart(host)
+        self.restart(host, baseline)?;
+        if interrupt_epoch().shutdown != baseline.shutdown {
+            self.shutdown();
+            return Err(interrupted_request(&self.config.name, "initialize").message);
+        }
+        Ok(())
     }
 
-    fn restart(&mut self, host: &dyn LspHost) -> Result<(), String> {
+    fn restart(&mut self, host: &dyn LspHost, baseline: InterruptBaseline) -> Result<(), String> {
         self.dispose_process();
+        // The baseline came from before this start; a session shutdown that
+        // landed since must not spawn a replacement the teardown cannot see.
+        if interrupt_epoch().shutdown != baseline.shutdown {
+            return Err(interrupted_request(&self.config.name, "initialize").message);
+        }
         let spawned = match spawn_process(&self.config, host) {
             Ok(spawned) => spawned,
             Err(error) => {
@@ -3279,7 +3338,7 @@ impl Server {
         self.state = ServerState::Starting;
         self.initialized = false;
         self.crash_recorded = false;
-        self.initialize(host)
+        self.initialize(host, baseline)
     }
 
     /// Releases the current process's resources before a replacement start.
@@ -3294,7 +3353,11 @@ impl Server {
         self.dead.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
-    fn initialize(&mut self, host: &dyn LspHost) -> Result<(), String> {
+    fn initialize(
+        &mut self,
+        host: &dyn LspHost,
+        baseline: InterruptBaseline,
+    ) -> Result<(), String> {
         let (root_path, root_uri, folder_name) =
             workspace_initialize_fields(host.cwd(), self.config.workspace_folder.as_deref());
         let params = json!({
@@ -3325,8 +3388,10 @@ impl Server {
         // An interrupt while `initialize` is pending must not abandon or stop
         // a starting server: let the handshake complete, and the operation
         // request that follows reports the interruption once it settles
-        // (measured 2026-12-26, F644).
-        let policy = InterruptPolicy::ignore_turn(interrupt_epoch());
+        // (measured 2026-12-26, F644). The shutdown epoch came from before the
+        // spawn, so a session shutdown landing during startup aborts the
+        // handshake promptly instead of being missed.
+        let policy = InterruptPolicy::ignore_turn(baseline);
         if let Err(failure) = self.request_with_timeout("initialize", &params, timeout, policy) {
             self.wait_classified(Duration::from_millis(200));
             self.sync_crash();
@@ -4023,8 +4088,9 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
     let server_arc = match existing {
         Some(server) => {
             let started = {
+                let _in_flight = InFlightGuard::new(&server);
                 let mut locked = lock_server(&server);
-                locked.ensure_started(host)
+                locked.ensure_started(host, turn_baseline)
             };
             match started {
                 Ok(()) => server,
@@ -4038,7 +4104,7 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
                 }
             }
         }
-        None => match acquire(&config, host) {
+        None => match acquire(&config, host, turn_baseline) {
             Ok(server) => server,
             Err(error) => {
                 return result(
@@ -4238,10 +4304,12 @@ fn lock_server(server: &std::sync::Arc<Mutex<Server>>) -> std::sync::MutexGuard<
 fn acquire(
     config: &ServerConfig,
     host: &dyn LspHost,
+    baseline: InterruptBaseline,
 ) -> Result<std::sync::Arc<Mutex<Server>>, String> {
     let key = config.key();
     let existing = manager_guard().servers.get(&key).cloned();
     if let Some(existing) = existing {
+        let _in_flight = InFlightGuard::new(&existing);
         let (dead, crash) = {
             let server = lock_server(&existing);
             (server.dead.clone(), server.crash.clone())
@@ -4251,7 +4319,7 @@ fn acquire(
             let mut server = lock_server(&existing);
             server.sync_crash();
             if server.matches_config(config) {
-                server.ensure_started(host).map(|()| true)
+                server.ensure_started(host, baseline).map(|()| true)
             } else {
                 Ok(false)
             }
@@ -4262,8 +4330,17 @@ fn acquire(
             Err(error) => return Err(error),
         }
     }
+    // The baseline came from before this start; a session shutdown that
+    // landed since must not spawn a replacement the teardown cannot see.
+    if interrupt_epoch().shutdown != baseline.shutdown {
+        return Err(interrupted_request(&config.name, "initialize").message);
+    }
     // Spawn and handshake outside the registry lock.
-    let started = std::sync::Arc::new(Mutex::new(Server::start(config, host)?));
+    let started = Server::start(config, host, baseline)?;
+    if interrupt_epoch().shutdown != baseline.shutdown {
+        lock_server(&started).shutdown();
+        return Err(interrupted_request(&config.name, "initialize").message);
+    }
     loop {
         let existing = manager_guard().servers.get(&key).cloned();
         if let Some(existing) = existing {
@@ -4292,6 +4369,11 @@ fn acquire(
                 lock_server(&started).shutdown();
                 return Ok(existing);
             }
+            if interrupt_epoch().shutdown != baseline.shutdown {
+                drop(manager);
+                lock_server(&started).shutdown();
+                return Err(interrupted_request(&config.name, "initialize").message);
+            }
             manager.servers.insert(key.clone(), started.clone());
             drop(manager);
             stop_and_reap(&existing);
@@ -4300,6 +4382,11 @@ fn acquire(
         let mut manager = manager_guard();
         if manager.servers.contains_key(&key) {
             continue;
+        }
+        if interrupt_epoch().shutdown != baseline.shutdown {
+            drop(manager);
+            lock_server(&started).shutdown();
+            return Err(interrupted_request(&config.name, "initialize").message);
         }
         manager.servers.insert(key.clone(), started.clone());
         return Ok(started);
@@ -4364,7 +4451,7 @@ pub fn did_change(path: &Path, text: &str, host: &dyn LspHost) -> Result<(), Str
         return Ok(());
     };
     let lexical = resolve_path(&path.to_string_lossy(), host.cwd());
-    let server = acquire(&config, host)?;
+    let server = acquire(&config, host, interrupt_epoch())?;
     let mut server = lock_server(&server);
     server.change_file(&lexical, text)
 }
@@ -4470,7 +4557,7 @@ pub fn shutdown() {
     // child before the process exits.
     let pending: Vec<std::sync::Arc<Mutex<Server>>> = {
         let mut in_flight = in_flight().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        in_flight.drain(..).collect()
+        in_flight.drain(..).map(|tracked| tracked.server).collect()
     };
     for server in pending {
         lock_server(&server).shutdown();
@@ -6001,9 +6088,13 @@ process.stdin.on("data", (chunk) => {
         // Exit 0 on the definition request: the pending request waits for its
         // own timeout, not a disposed failure.
         let name = format!("hp-exit0-{}", uuid::Uuid::new_v4());
-        let mut server =
-            Server::start(&config(&name, &root.join("exit0.log"), "exit0-request"), &host)
-                .expect("the server starts");
+        let server_arc = Server::start(
+            &config(&name, &root.join("exit0.log"), "exit0-request"),
+            &host,
+            interrupt_epoch(),
+        )
+        .expect("the server starts");
+        let mut server = lock_server(&server_arc);
         let failure = server
             .request_with_timeout(
                 "textDocument/definition",
@@ -6023,11 +6114,17 @@ process.stdin.on("data", (chunk) => {
             "exit code 0 does not dispose the connection"
         );
         server.shutdown();
+        drop(server);
 
         // Exit code 2 on the request disposes it and records the crash.
         let name = format!("hp-exit2-{}", uuid::Uuid::new_v4());
-        let mut server = Server::start(&config(&name, &root.join("exit2.log"), "exit2"), &host)
-            .expect("the server starts");
+        let server_arc = Server::start(
+            &config(&name, &root.join("exit2.log"), "exit2"),
+            &host,
+            interrupt_epoch(),
+        )
+        .expect("the server starts");
+        let mut server = lock_server(&server_arc);
         let failure = server
             .request_with_timeout(
                 "textDocument/definition",
@@ -6046,15 +6143,20 @@ process.stdin.on("data", (chunk) => {
         server.sync_crash();
         assert_eq!(server.last_error, Some(format!("LSP server {name} crashed with exit code 2")));
         server.shutdown();
+        drop(server);
 
         // Exit 0 during initialize: the startup guard fires with the timeout
         // sentence rather than a disposed failure.
         let name = format!("hp-exit0-init-{}", uuid::Uuid::new_v4());
         TEST_STARTUP_GUARD.with(|cell| cell.set(Some(Duration::from_millis(150))));
         let started = Instant::now();
-        let failure = Server::start(&config(&name, &root.join("init.log"), "exit0-init"), &host)
-            .err()
-            .expect("the initialize never answers");
+        let failure = Server::start(
+            &config(&name, &root.join("init.log"), "exit0-init"),
+            &host,
+            interrupt_epoch(),
+        )
+        .err()
+        .expect("the initialize never answers");
         TEST_STARTUP_GUARD.with(|cell| cell.set(None));
         assert_eq!(
             failure,
@@ -6282,6 +6384,86 @@ process.stdin.on("data", (chunk) => {
             "the interrupted startup ran the whole handshake and operation"
         );
         stop_registered_servers();
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A session shutdown landing while a server is starting (spawned, its
+    /// `initialize` pending and not yet registered) aborts the handshake,
+    /// reaps the child, and leaves no server in the registry instead of
+    /// waiting out the startup timeout (F644).
+    #[test]
+    fn a_shutdown_during_startup_reaps_the_server_without_registering_it() {
+        let _manager = manager_test_lock();
+        let root =
+            std::env::temp_dir().join(format!("hp-lsp-startup-shutdown-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join(".claude")).expect("project config dir");
+        std::fs::write(root.join("x.rs"), "fn main() {}\n").expect("source file");
+        let script = write_held_init_lsp_script(&root);
+        let log = root.join("server.log");
+        let release = root.join("release");
+        std::fs::write(&log, "").expect("empty log");
+        let server = json!({
+            "command": "node",
+            "args": [
+                script.to_string_lossy(),
+                log.to_string_lossy(),
+                release.to_string_lossy(),
+            ],
+            "extensionToLanguage": {".rs": "rust"},
+            "startupTimeout": 10_000,
+            "shutdownTimeout": 200,
+        });
+        std::fs::write(root.join(".claude/lsp.json"), json!({"srv": server}).to_string())
+            .expect("lsp config");
+        let call_root = root.clone();
+        let scope = InterruptScope::new();
+        let turn_scope = scope.clone();
+        let call = std::thread::spawn(move || {
+            TEST_REQUEST_GUARD.with(|cell| cell.set(Some(Duration::from_secs(2))));
+            let host = MockHost::new(&call_root);
+            let input =
+                json!({"operation": "hover", "filePath": "x.rs", "line": 1, "character": 1});
+            let validated = validate(&input, &host).expect("the file validates");
+            let executed = with_scope(&turn_scope, || execute(&input, &validated, &host));
+            TEST_REQUEST_GUARD.with(|cell| cell.set(None));
+            executed
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !std::fs::read_to_string(&log).is_ok_and(|text| text.contains("\"initialize\"")) {
+            assert!(Instant::now() < deadline, "the server was never spawned into initialize");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let started = Instant::now();
+        shutdown();
+        let shutdown_elapsed = started.elapsed();
+        // Let the held initialize answer: a teardown that missed the starting
+        // server would register it and leave its child behind after this
+        // reply.
+        std::fs::write(&release, "go").expect("release the initialize reply");
+        let outcome = call.join().expect("the call thread");
+        let elapsed = started.elapsed();
+        assert!(
+            shutdown_elapsed < Duration::from_secs(2),
+            "shutdown waited on the starting server for {shutdown_elapsed:?}: {outcome:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "the starting call waited for the startup guard after shutdown: {elapsed:?}"
+        );
+        assert!(
+            !manager_guard().servers.contains_key(&project_key("srv")),
+            "the starting server was registered after shutdown"
+        );
+        let methods: Vec<String> = std::fs::read_to_string(&log)
+            .expect("the server log")
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter_map(|entry| entry["method"].as_str().map(str::to_owned))
+            .collect();
+        assert!(
+            !methods.iter().any(|method| method == "textDocument/hover"),
+            "the call ran an exchange after the shutdown: {methods:?}"
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -6621,9 +6803,9 @@ process.stdin.resume();
             max_restarts: None,
         };
         let started = Instant::now();
-        let failure = match Server::start(&config, &MockHost::new(&dir)) {
-            Ok(mut server) => {
-                server.shutdown();
+        let failure = match Server::start(&config, &MockHost::new(&dir), interrupt_epoch()) {
+            Ok(server) => {
+                lock_server(&server).shutdown();
                 panic!("a server that never answers initialize started anyway");
             }
             Err(failure) => failure,
@@ -6678,13 +6860,13 @@ process.stdin.resume();
         TEST_STARTUP_GUARD.with(|cell| cell.set(Some(Duration::from_millis(50))));
         TEST_REQUEST_GUARD.with(|cell| cell.set(Some(Duration::from_millis(200))));
         let started = Instant::now();
-        let result = Server::start(&config, &MockHost::new(&dir));
+        let result = Server::start(&config, &MockHost::new(&dir), interrupt_epoch());
         let elapsed = started.elapsed();
         TEST_STARTUP_GUARD.with(|cell| cell.set(None));
         TEST_REQUEST_GUARD.with(|cell| cell.set(None));
         let failure = match result {
-            Ok(mut server) => {
-                server.shutdown();
+            Ok(server) => {
+                lock_server(&server).shutdown();
                 panic!("a server that never answers initialize started anyway");
             }
             Err(failure) => failure,
@@ -6764,8 +6946,8 @@ process.stdin.on("data", (chunk) => {
             restart_on_crash: None,
             max_restarts: None,
         };
-        let mut server =
-            Server::start(&config, &MockHost::new(&dir)).expect("the fake server starts");
+        let server_arc = Server::start(&config, &MockHost::new(&dir), interrupt_epoch())
+            .expect("the fake server starts");
         let deadline = Instant::now() + Duration::from_secs(5);
         while !pid_file.exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
@@ -6775,7 +6957,7 @@ process.stdin.on("data", (chunk) => {
             .trim()
             .parse()
             .expect("a pid");
-        server.shutdown();
+        lock_server(&server_arc).shutdown();
         // A fixed sleep races the reparented grandchild's own reap; poll.
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut alive = true;
@@ -7071,7 +7253,7 @@ process.stdin.on("data", (chunk) => {
         std::fs::write(&noexec, "#!/bin/sh\nexit 0\n").expect("noexec script");
         let mut non_exec = config(&noexec.to_string_lossy(), &["--one"]);
         non_exec.name = format!("hp-noexec-{}", uuid::Uuid::new_v4());
-        let failure = Server::start(&non_exec, &MockHost::new(&root))
+        let failure = Server::start(&non_exec, &MockHost::new(&root), interrupt_epoch())
             .err()
             .expect("a non-executable command fails to spawn");
         assert_eq!(
@@ -7087,7 +7269,7 @@ process.stdin.on("data", (chunk) => {
         let mut file_folder = config("/bin/true", &[]);
         file_folder.name = format!("hp-enotdir-{}", uuid::Uuid::new_v4());
         file_folder.workspace_folder = Some(source.clone());
-        let failure = Server::start(&file_folder, &MockHost::new(&root))
+        let failure = Server::start(&file_folder, &MockHost::new(&root), interrupt_epoch())
             .err()
             .expect("a file workspaceFolder fails to spawn");
         assert_eq!(failure, "undefined is not an object (evaluating 'this.#handle')");
@@ -7967,8 +8149,9 @@ process.stdin.on("data", (chunk) => {
             restart_on_crash: Some(false),
             max_restarts: None,
         };
-        let mut server =
-            Server::start(&config, &MockHost::new(&root)).expect("the crash server starts");
+        let server_arc = Server::start(&config, &MockHost::new(&root), interrupt_epoch())
+            .expect("the crash server starts");
+        let mut server = lock_server(&server_arc);
         let failure = server
             .request_with_timeout(
                 "textDocument/definition",
