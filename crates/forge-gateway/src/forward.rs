@@ -1095,9 +1095,8 @@ impl Gateway {
             .chain(pin.fallback_accounts.iter())
             .filter_map(|name| {
                 let key = AccountKey(name.clone());
-                if self.pool.is_retired(&key)
+                if !self.pool.declares_selectable(&key, model)
                     || !rotation.is_cooling_down(&key, now)
-                    || !self.pool.declares(&key, model)
                 {
                     return None;
                 }
@@ -1330,7 +1329,7 @@ impl Gateway {
             .iter()
             .chain(pin.fallback_accounts.iter())
             .map(|name| AccountKey(name.clone()))
-            .find(|key| !self.pool.is_retired(key) && self.pool.declares(key, model))
+            .find(|key| self.pool.declares_selectable(key, model))
     }
 
     /// Select the account for an unbound session and bind it, so the
