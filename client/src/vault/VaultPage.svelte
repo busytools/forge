@@ -271,7 +271,7 @@
           if (form !== 'enrol') openForm('enrol', from);
           refusal =
             wire?.vault?.locked === false
-              ? 'the vault session has no enrolment material to hand over; retry'
+              ? 'this connection has not unlocked the vault: enter the master password to enrol this client'
               : 'the vault locked again; unlock it to enrol';
         }
         return;

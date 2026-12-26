@@ -883,7 +883,7 @@ describe('enrolling this client', () => {
     expect(dispatched.map(commandName)).toEqual(['vault_unlock']);
   });
 
-  it('keeps the form open with the no-material refusal when the core hands out nothing', async () => {
+  it('keeps the form open asking for the master password when an unlocked press gets no material', async () => {
     const { host, dispatched } = open({
       wire: wireWith(UNLOCKED, []),
       answers: () => null,
@@ -892,14 +892,16 @@ describe('enrolling this client', () => {
 
     button(host, 'enrol this client')?.click();
     await until(
-      () => text(host).includes('has no enrolment material to hand over'),
+      () => host.querySelector('form.vform .refusal') !== null,
       'the no-material refusal',
     );
 
     expect(dispatched.map(commandName)).toEqual(['vault_enrolment_material']);
-    expect(text(host)).toContain('the vault session has no enrolment material to hand over; retry');
-    expect(host.querySelector('form.vform .refusal')).not.toBeNull();
+    expect(host.querySelector('form.vform .refusal')?.textContent).toBe(
+      'this connection has not unlocked the vault: enter the master password to enrol this client',
+    );
     expect(text(host)).toContain('unlock to enrol this client');
+    expect(field(host, 'vault-enrol-password')).not.toBeNull();
   });
 
   it('says the vault locked again when the material vanishes after the unlock', async () => {
