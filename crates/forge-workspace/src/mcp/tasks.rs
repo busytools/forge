@@ -392,8 +392,9 @@ impl Tool for Create {
                 "detail": {
                     "type": "string",
                     "description": "Free prose: the why. Keep the row a pointer: target about \
-                                    2-4 KB and stay under about 5,200 characters, because a \
-                                    longer detail is silently tail-cut on the board: the create \
+                                    2-4 KB and stay under about 5,200 characters for margin - a \
+                                    detail past about 5,500 characters (the measured cut was near \
+                                    5,650) can be silently tail-cut on the board, and the create \
                                     still succeeds while the returned row - the row as the write \
                                     left it - carries the same cut; check its length and last line; \
                                     move long material to a file the row names (a `links` path or \
@@ -553,11 +554,12 @@ impl Tool for Update {
          whole detail rather than appending to it: send the full intended text - `tasks__get` \
          first if unsure - and check the returned record's detail against what you sent (its \
          length and last line). Keep a row a pointer: target about 2-4 KB and stay under about \
-         5,200 characters, because a longer `detail` is silently tail-cut on the board: the \
-         write still succeeds and bumps the version while the returned record - the row as \
-         the write left it - carries the same cut. Move long material to a file the row names \
-         (a `links` path or the path in `detail`), and `tasks__get` after a large write before \
-         believing it. Pass \
+         5,200 characters for margin - a `detail` past about 5,500 characters (the measured \
+         cut was near 5,650) can be silently tail-cut on the board, and the write still \
+         succeeds and bumps the version while the returned record - the row as the write left \
+         it - carries the same cut. Move long material to a file the row names (a `links` path \
+         or the path in `detail`), and `tasks__get` after a large write before believing it. \
+         Pass \
          `version` with the version \
          you read and a write that would land \
          on a row another writer has since changed is refused with the current version, so a \
@@ -686,13 +688,14 @@ impl Tool for Update {
                                     send the full intended text (`tasks__get` first if unsure) \
                                     and check the returned record's detail against what you sent \
                                     (its length and last line). Keep the row a pointer: target \
-                                    about 2-4 KB and stay under about 5,200 characters, because \
-                                    a longer detail is silently tail-cut on the board: the write \
-                                    still succeeds and bumps the version while the returned \
-                                    record - the row as the write left it - carries the same cut; \
-                                    move long material to a file the row names (a `links` path or \
-                                    the path in `detail`), and `tasks__get` after a large write \
-                                    before believing it.",
+                                    about 2-4 KB and stay under about 5,200 characters for margin \
+                                    - a detail past about 5,500 characters (the measured cut was \
+                                    near 5,650) can be silently tail-cut on the board, and the \
+                                    write still succeeds and bumps the version while the \
+                                    returned record - the row as the write left it - carries the \
+                                    same cut; move long material to a file the row names (a \
+                                    `links` path or the path in `detail`), and `tasks__get` after \
+                                    a large write before believing it.",
                 },
                 "status": {
                     "type": "string",
@@ -1327,10 +1330,11 @@ impl Tool for Get {
          full id or any unique prefix of one; an exact id wins over a longer id it prefixes, \
          and a prefix matching more than one row is refused with the matching rows named. Use \
          this after `tasks__list` names a row you need the rest of; keep the list read \
-         compact. After a write whose `detail` is near the bound (about 5,200 characters), \
-         `tasks__get` the row and check the returned detail against what you sent before \
-         believing it: a longer detail is silently tail-cut on the board while the write's \
-         returned record carries the same cut. Any session in the project may call this."
+         compact. After a write whose `detail` is past about 5,500 characters (keep rows under \
+         about 5,200 for margin), `tasks__get` the row and check the returned detail against \
+         what you sent (its length and last line) before believing it: a longer detail is \
+         silently tail-cut on the board, and the write's returned record carries the same cut. \
+         Any session in the project may call this."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -4180,6 +4184,7 @@ mod tests {
             "`tasks__get` first if unsure",
             "check the returned record's detail against what you sent (its length and last line)",
             "target about 2-4 KB and stay under about 5,200 characters",
+            "past about 5,500 characters (the measured cut was near 5,650)",
             "Keep a row a pointer",
             "the write still succeeds and bumps the version while the returned record - the \
              row as the write left it - carries the same cut",
@@ -4224,6 +4229,7 @@ mod tests {
             for clause in [
                 "2-4 KB",
                 "under about 5,200 characters",
+                "past about 5,500 characters (the measured cut was near 5,650)",
                 "Keep the row a pointer",
                 "silently tail-cut",
                 "the row as the write left it",
@@ -4269,9 +4275,9 @@ mod tests {
             "tasks__wait's detail property does not separate itself from the row: {wait_detail}",
         );
         for clause in [
-            "After a write whose `detail` is near the bound (about 5,200 characters), `tasks__get` \
-             the row and check the returned detail against what you sent before believing it",
-            "about 5,200 characters",
+            "After a write whose `detail` is past about 5,500 characters (keep rows under about \
+             5,200 for margin), `tasks__get` the row and check the returned detail against what \
+             you sent (its length and last line) before believing it",
             "silently tail-cut on the board",
             "the write's returned record carries the same cut",
         ] {
