@@ -476,22 +476,22 @@ tasks__wait kinds: user (question for user, orchestrator-only: a requested hold,
 ambiguous after decision model/peers/review, or a review owed on return), dependency \
 (tasks, ids in `on`), resource (account/CI/box), orchestrator (thread block, or hand-over \
 wait to its cut's merge/close); ask: decision, clarification, exception, teaching. \
-Ack/snooze: the person's acts, no tool writes them. An orchestrator who can continue but \
-wants the person's review raises that wait - prose is not a surface; a thread's four \
+Ack/snooze: the person's acts; no tool writes them. An orchestrator who can continue but \
+wants the person's review raises a user wait - prose is not a surface; a thread's four \
 direct cases: ask directly, not on the board (a look: screenshots or measured evidence, \
 no hand-off, ask (`AskUserQuestion`, approve/send back); the thread tells its orchestrator \
 to record the quoted approve (`tasks__approve`, not a decision); a send-back: the row's \
 existing detail with the user's words composed onto it, re-sent whole (`tasks__get` \
 first) as the row moves back to in_progress with `tasks__update`, then the owner told to \
-resume with `agents__send_message`); the orchestrator puts other asks on a row with \
-`due` (kept on park); while `due` runs re-surface unparked, unsnoozed asks with \
+resume with `agents__send_message`); every other ask: a board row with `due` (kept on \
+park); while `due` runs re-surface unparked, unsnoozed asks with \
 `tasks__raise`; once passed (parked, snoozed, or not): escalate/reask: owner asks \
 (`AskUserQuestion`), records `tasks__answer`; expire cancels; a drive-named forgotten \
 ack too. **Urgency**: the orchestrator mints `tasks__wait` first for a needed-now ask, \
-thread told to ask; owner asks directly (`AskUserQuestion`, `tasks__answer`); others \
+telling its thread to ask; owner asks directly (`AskUserQuestion`, `tasks__answer`); others \
 wait, blocked, not annotated. tasks__create, except a cut-scope defect its thread fixes; \
 others -> issues; nothing deferred. A verify=user row completes on the look: \
-completing/`waiting` mints the park; gate on the row, not an epic; ROOT closes it, \
+completing/`waiting` mints the park; gate on the row, not an epic; ROOT completion closes it, \
 archiving the tree. Chase an over-estimate once; answer with an update.";
 
 #[cfg(test)]
@@ -679,7 +679,7 @@ mod tests {
                 "the user wait is the orchestrator's to mint",
             ),
             (
-                "An orchestrator who can continue but wants the person's review raises that \
+                "An orchestrator who can continue but wants the person's review raises a user \
                  wait - prose is not a surface",
                 "the at-convenience channel rides the same rule",
             ),
@@ -694,7 +694,7 @@ mod tests {
                 "a thread's four direct cases are asked directly, not raised on the board",
             ),
             (
-                "the orchestrator puts other asks on a row with `due` (kept on park)",
+                "every other ask: a board row with `due` (kept on park)",
                 "the board rows carry every other ask with its waiting period",
             ),
             (
@@ -714,7 +714,7 @@ mod tests {
             ),
             (
                 "**Urgency**: the orchestrator mints `tasks__wait` first for a needed-now ask, \
-                 thread told to ask; owner asks directly (`AskUserQuestion`, \
+                 telling its thread to ask; owner asks directly (`AskUserQuestion`, \
                  `tasks__answer`); others wait, blocked, not annotated",
                 "the urgency rule names the minting actor, the holding-thread tell, and the \
                  row's owner as the asker",
@@ -728,7 +728,7 @@ mod tests {
                 "the look sequence: completing or moving into waiting parks",
             ),
             (
-                "Ack/snooze: the person's acts, no tool writes them",
+                "Ack/snooze: the person's acts; no tool writes them",
                 "the ack and snooze rule is in the always-on block",
             ),
             ("ask: decision, clarification, exception, teaching", "the four ask kinds are named"),
@@ -744,7 +744,7 @@ mod tests {
                 "the instructions name the board's shape",
             ),
             (
-                "ROOT closes it, archiving the tree",
+                "ROOT completion closes it, archiving the tree",
                 "the instructions state the archive that closes an epic",
             ),
             ("gate on the row, not an epic", "the instructions state where the user gate lives"),
