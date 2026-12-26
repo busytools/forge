@@ -854,16 +854,18 @@ fn the_charter_pulls_the_merge_queue_from_github() {
 fn orchestrator_charter_carries_the_github_rate_limit_rule() {
     for clause in [
         "The GitHub API limit is 5,000 requests an hour per user, and every session and \
-         subagent on the box shares it",
+         subagent on the machine shares it",
         "a burst can make `gh run view`, `gh run list`, `gh run watch`, `gh api` and at times \
          `gh pr checks` return 403",
         "while `git fetch`, `git push` and `git ls-remote` still work",
         "a background `gh run watch` dying with exit 1 on the 403 is not CI red",
         "On a 403 stop calling `gh`",
         "trust the reset timestamp `gh api rate_limit --jq '.resources.core.reset'` reports \
-         rather than the `remaining` count",
-        "schedule a report-only `cron__create` one-shot (`run_once_at`) wake at or just after \
-         that reset time, then re-read and batch the CI reads",
+         (epoch seconds - convert it to an RFC3339 timestamp for `run_once_at`) rather than \
+         the `remaining` count (which can still look unspent)",
+        "schedule a report-only `cron__create` one-shot (`run_once_at`) for at or just after \
+         that reset time, and on that wake re-read and batch the CI reads (one `gh pr checks` \
+         or run view per PR)",
     ] {
         assert!(
             DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
