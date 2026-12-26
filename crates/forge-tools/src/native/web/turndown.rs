@@ -202,6 +202,19 @@ fn tag(node: &Handle) -> Option<String> {
     }
 }
 
+/// The DOM's `nodeName` check for rules that compare it directly: only an
+/// HTML element carries the uppercased name, while a foreign element (SVG,
+/// MathML) keeps its lowercase local name.
+fn is_html_element(node: &Handle) -> bool {
+    matches!(&node.data, NodeData::Element { name, .. } if name.ns == html5ever::ns!(html))
+}
+
+/// Membership in the reference's uppercase `nodeName` lists: only an HTML
+/// element carries the uppercased name, so a foreign element never matches.
+fn is_html_tag(node: &Handle, tags: &[&str]) -> bool {
+    is_html_element(node) && tag(node).is_some_and(|name| tags.contains(&name.as_str()))
+}
+
 fn attribute(node: &Handle, name: &str) -> Option<String> {
     let NodeData::Element { attrs, .. } = &node.data else {
         return None;
@@ -277,10 +290,14 @@ fn collect_text(node: &Handle, out: &mut String) {
     }
 }
 
+/// The reference's `getElementsByTagName` lookup over the uppercase tag
+/// lists: an HTML context node matches its HTML-namespace descendants only,
+/// and a foreign context node matches nothing. Callers pass only an HTML
+/// node, so each candidate descendant must be an HTML element.
 fn has_descendant_in(node: &Handle, tags: &[&str]) -> bool {
     let mut stack: Vec<Handle> = node.children.borrow().iter().rev().cloned().collect();
     while let Some(current) = stack.pop() {
-        if tag(&current).is_some_and(|name| tags.contains(&name.as_str())) {
+        if is_html_tag(&current, tags) {
             return true;
         }
         let children = current.children.borrow();
@@ -290,11 +307,11 @@ fn has_descendant_in(node: &Handle, tags: &[&str]) -> bool {
 }
 
 fn is_block(node: &Handle) -> bool {
-    tag(node).is_some_and(|name| BLOCK_TAGS.contains(&name.as_str()))
+    is_html_tag(node, BLOCK_TAGS)
 }
 
 fn is_void(node: &Handle) -> bool {
-    tag(node).is_some_and(|name| VOID_TAGS.contains(&name.as_str()))
+    is_html_tag(node, VOID_TAGS)
 }
 
 fn is_pre(node: &Handle) -> bool {
@@ -317,10 +334,12 @@ fn is_code(node: &Handle) -> bool {
 
 fn is_blank(node: &Handle) -> bool {
     !is_void(node)
-        && !tag(node).is_some_and(|name| BLANK_EXEMPT.contains(&name.as_str()))
+        && !is_html_tag(node, BLANK_EXEMPT)
         && js_trim(&text_content(node)).is_empty()
-        && !has_descendant_in(node, VOID_TAGS)
-        && !has_descendant_in(node, BLANK_EXEMPT)
+        // A foreign context node's `getElementsByTagName` matches nothing.
+        && (!is_html_element(node)
+            || (!has_descendant_in(node, VOID_TAGS)
+                && !has_descendant_in(node, BLANK_EXEMPT)))
 }
 
 /// A text node's leading and trailing whitespace split like `Kf`.
@@ -513,7 +532,7 @@ fn collapse_whitespace(root: &Handle) {
             set_text_data(&node, collapsed);
             last_text = Some(node.clone());
         } else if tag(&node).is_some() {
-            if is_block(&node) || tag(&node).as_deref() == Some("br") {
+            if is_block(&node) || (is_html_element(&node) && tag(&node).as_deref() == Some("br")) {
                 if let Some(text) = &last_text {
                     let data = text_data(text).unwrap_or_default();
                     if data.ends_with(' ') {
@@ -587,7 +606,13 @@ fn rule_for(node: &Handle) -> Rule {
         "hr" => Rule::Horizontal,
         // JS truthiness: `getAttribute("href")` is falsy for an empty string,
         // so the reference's inlineLink filter falls through to plain text.
-        "a" if attribute(node, "href").is_some_and(|href| !href.is_empty()) => Rule::InlineLink,
+        // The filter also compares `nodeName === "A"`, which a foreign
+        // SVG/MathML anchor does not carry: it renders as plain text.
+        "a" if is_html_element(node)
+            && attribute(node, "href").is_some_and(|href| !href.is_empty()) =>
+        {
+            Rule::InlineLink
+        }
         "em" | "i" => Rule::Emphasis,
         "strong" | "b" => Rule::Strong,
         "code" => {
@@ -885,17 +910,20 @@ fn collapse_title(text: &str) -> String {
     RUN.as_ref().map_or_else(|| text.to_owned(), |run| run.replace_all(text, "\n").into_owned())
 }
 
-/// `Byt`'s conversion (the caller applies the 1 MiB slice and its suffix).
-pub fn turndown(html: &str) -> String {
+/// `turndown`'s conversion (the caller applies the 1 MiB slice and its
+/// suffix). `None` when the parser detached the `turndown-root` wrapper - a
+/// frameset-first page replaces the body with the frameset - because the
+/// reference's root lookup is null and its turndown throws.
+pub fn turndown(html: &str) -> Option<String> {
     if html.is_empty() {
-        return String::new();
+        return Some(String::new());
     }
     let dom = parse(html);
-    let root = find_by_id(&dom.document, "turndown-root").unwrap_or_else(|| dom.document.clone());
+    let root = find_by_id(&dom.document, "turndown-root")?;
     collapse_whitespace(&root);
     let body = process_children(&root);
     let trimmed = body.trim_start_matches(['\t', '\r', '\n']);
-    trimmed.trim_end_matches(is_js_space).to_owned()
+    Some(trimmed.trim_end_matches(is_js_space).to_owned())
 }
 
 #[cfg(test)]

@@ -405,6 +405,17 @@ fn the_summarizer_content_caps_match_the_reference() {
     let html = format!("<p>{}</p>", "a".repeat(1_048_576));
     let markdown = html_to_markdown_capped(&html);
     assert!(markdown.ends_with("\n\n[Content truncated due to length...]"));
+    // A frameset-first page detaches the turndown root; the reference's
+    // catch returns the full raw HTML input, uncut and without the note.
+    let frameset = r#"<frameset><frame src="x"></frameset><p>after</p>"#;
+    assert_eq!(html_to_markdown_capped(frameset), frameset);
+    let long = format!(r#"<frameset><frame src="x"></frameset><p>{}</p>"#, "a".repeat(1_048_576));
+    assert_eq!(html_to_markdown_capped(&long), long);
+    // A frameset after body content leaves the wrapper in place.
+    assert_eq!(
+        html_to_markdown_capped(r#"<p>before</p><frameset><frame src="x"></frameset>"#),
+        "before"
+    );
 }
 
 #[tokio::test]
@@ -1026,25 +1037,63 @@ fn web_tool_descriptions_carry_the_live_month_and_cache_ttl() {
 fn the_webfetch_description_reads_the_settings_env_not_the_process_env() {
     let mut host = MockWebHost::new();
     host.settings_env.insert("CLAUDE_CODE_WEBFETCH_CACHE_TTL_MS".to_owned(), "2".to_owned());
-    host.env.insert("CLAUDE_CODE_WEBFETCH_CACHE_TTL_MS".to_owned(), "9".to_owned());
+    host.env.insert("CLAUDE_CODE_WEBFETCH_CACHE_TTL_MS".to_owned(), "90000".to_owned());
     let fetch_tool = web_fetch_tool(&host);
     assert!(
-        fetch_tool.description.contains("Responses are cached for 2 minutes per URL."),
+        fetch_tool.description.contains("Responses are cached for 1 minute per URL."),
         "{}",
         fetch_tool.description
     );
-    assert!(!fetch_tool.description.contains("9 minutes"), "{}", fetch_tool.description);
+    assert!(!fetch_tool.description.contains("2 minutes"), "{}", fetch_tool.description);
     // The runtime TTL still reads the process environment.
-    assert_eq!(cache_ttl_ms(&host), 9);
+    assert_eq!(cache_ttl_ms(&host), 90_000);
     // A process-environment value alone does not retime the description.
     let mut process_only = MockWebHost::new();
-    process_only.env.insert("CLAUDE_CODE_WEBFETCH_CACHE_TTL_MS".to_owned(), "9".to_owned());
+    process_only.env.insert("CLAUDE_CODE_WEBFETCH_CACHE_TTL_MS".to_owned(), "90000".to_owned());
     let fetch_tool = web_fetch_tool(&process_only);
     assert!(
         fetch_tool.description.contains("Responses are cached for 15 minutes per URL."),
         "{}",
         fetch_tool.description
     );
+}
+
+/// The description reads `CLAUDE_CODE_WEBFETCH_CACHE_TTL_MS` as milliseconds
+/// through the int accessor (`min: 1`, digits only) and renders
+/// `Math.max(1, Math.round(ms / 60000))` minutes, singular for 1.
+#[test]
+fn the_webfetch_description_renders_milliseconds_as_rounded_minutes() {
+    let mut host = MockWebHost::new();
+    for (value, line) in [
+        ("1", "1 minute"),
+        ("2", "1 minute"),
+        ("1000", "1 minute"),
+        ("29999", "1 minute"),
+        ("30000", "1 minute"),
+        ("60000", "1 minute"),
+        ("89999", "1 minute"),
+        ("90000", "2 minutes"),
+        ("900000", "15 minutes"),
+        ("0", "15 minutes"),
+        ("-60000", "15 minutes"),
+        ("1.5", "15 minutes"),
+        (" 60000 ", "1 minute"),
+        ("+60000", "1 minute"),
+        ("0060000", "1 minute"),
+        ("60000abc", "15 minutes"),
+        ("1e5", "15 minutes"),
+        ("0x10000", "15 minutes"),
+        ("Infinity", "15 minutes"),
+        ("\u{85}60000", "15 minutes"),
+        ("\u{a0}60000", "1 minute"),
+        ("\u{feff}60000", "1 minute"),
+        ("999999999999999999999", "16666666666666666 minutes"),
+    ] {
+        host.settings_env.insert("CLAUDE_CODE_WEBFETCH_CACHE_TTL_MS".to_owned(), value.to_owned());
+        let description = web_fetch_tool(&host).description;
+        let expected = format!("Responses are cached for {line} per URL.");
+        assert!(description.contains(&expected), "{value:?}: {description}");
+    }
 }
 
 #[tokio::test]

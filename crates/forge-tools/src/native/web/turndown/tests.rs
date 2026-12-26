@@ -128,7 +128,7 @@ const CORPUS: &[(&str, &str, &str)] = &[
 /// `Number(start)` parse (hex, exponent, fraction).
 #[test]
 fn ordered_lists_number_elements_and_parse_js_starts() {
-    let text_node = turndown("<ol><li>a</li>x<li>b</li></ol>");
+    let text_node = turndown("<ol><li>a</li>x<li>b</li></ol>").expect("the wrapped root");
     assert!(text_node.contains("1.  a"), "{text_node}");
     assert!(text_node.contains("2.  b"), "the second element child is item two: {text_node}");
     assert!(!text_node.contains("3.  b"), "{text_node}");
@@ -146,7 +146,8 @@ fn ordered_lists_number_elements_and_parse_js_starts() {
         // A sign inside a radix literal is NaN.
         ("0x+10", "NaN.  a"),
     ] {
-        let list = turndown(&format!("<ol start=\"{start}\"><li>a</li></ol>"));
+        let list =
+            turndown(&format!("<ol start=\"{start}\"><li>a</li></ol>")).expect("the wrapped root");
         assert!(list.contains(marker), "{start}: {list}");
     }
 }
@@ -157,10 +158,10 @@ fn ordered_lists_number_elements_and_parse_js_starts() {
 /// case overflowed a 2 MiB worker stack when the DOM walk recursed.
 #[test]
 fn deeply_nested_elements_convert_without_a_stack_overflow() {
-    assert_eq!(turndown("<div>hello</div>"), "hello");
+    assert_eq!(turndown("<div>hello</div>").as_deref(), Some("hello"));
     let depth = 10_000;
     let html = format!("{}hello{}", "<div>".repeat(depth), "</div>".repeat(depth));
-    assert_eq!(turndown(&html), "hello");
+    assert_eq!(turndown(&html).as_deref(), Some("hello"));
 }
 
 /// The reference's inlineLink filter tests `getAttribute("href")` for JS
@@ -169,17 +170,88 @@ fn deeply_nested_elements_convert_without_a_stack_overflow() {
 #[test]
 fn an_empty_anchor_href_falls_to_plain_text() {
     assert_eq!(
-        turndown(r#"<p><a href="">empty</a> <a href="/x" title="  ">sp</a></p>"#),
-        r#"empty [sp](/x "  ")"#
+        turndown(r#"<p><a href="">empty</a> <a href="/x" title="  ">sp</a></p>"#).as_deref(),
+        Some(r#"empty [sp](/x "  ")"#)
     );
-    assert_eq!(turndown(r#"<p><a href=" ">sp</a></p>"#), "[sp]( )");
+    assert_eq!(turndown(r#"<p><a href=" ">sp</a></p>"#).as_deref(), Some("[sp]( )"));
 }
 
 /// ECMAScript's whitespace set keeps U+0085 (NEL), which Rust's Unicode
 /// `is_whitespace` includes: a paragraph holding only U+0085 is not blank.
 #[test]
 fn a_paragraph_of_u_0085_only_is_not_blank() {
-    assert_eq!(turndown("<p>\u{0085}</p>"), "\u{0085}");
+    assert_eq!(turndown("<p>\u{0085}</p>").as_deref(), Some("\u{0085}"));
+}
+
+/// The reference's inlineLink filter compares `nodeName === "A"`: only an
+/// HTML element carries the uppercased name, so an anchor inside SVG or
+/// MathML foreign content renders as plain text while an anchor inside an
+/// HTML integration point (`foreignObject`) stays a link. The SVG
+/// style/script removal matches on the lowercased name and still fires.
+#[test]
+fn foreign_content_anchors_render_as_plain_text() {
+    assert_eq!(turndown(r#"<svg><a href="/x">t</a></svg>"#).as_deref(), Some("t"));
+    assert_eq!(turndown(r#"<math><a href="/x">t</a></math>"#).as_deref(), Some("t"));
+    assert_eq!(
+        turndown(r#"<svg><foreignObject><a href="/x">t</a></foreignObject></svg>"#).as_deref(),
+        Some("[t](/x)")
+    );
+    assert_eq!(turndown(r"<svg><style>s</style><text>t</text></svg>").as_deref(), Some("t"));
+    assert_eq!(turndown(r"<svg><script>s</script><text>t</text></svg>").as_deref(), Some("t"));
+}
+
+/// The reference's block, void and blank-exempt checks compare `nodeName`
+/// case-sensitively against uppercase tag lists, and only HTML-namespace
+/// elements carry the uppercase name. A foreign block tag (SVG `<audio>`)
+/// stays inline, and a foreign void tag (SVG `<input>`) does not reset the
+/// whitespace collapse's after-void state.
+#[test]
+fn foreign_content_block_and_void_tags_keep_their_own_treatment() {
+    assert_eq!(turndown(r"<svg><audio>a</audio><text>b</text></svg>").as_deref(), Some("ab"));
+    assert_eq!(turndown(r"<svg><input> x</svg>").as_deref(), Some("x"));
+    // HTML-namespace controls keep the block and void treatment.
+    assert_eq!(turndown("<audio>a</audio><div>d</div>").as_deref(), Some("a\n\nd"));
+    assert_eq!(turndown("<p><input> x</p>").as_deref(), Some(" x"));
+}
+
+/// The reference's blank check looks up descendants through
+/// `getElementsByTagName` with uppercase tag lists: an HTML context node
+/// matches its HTML-namespace descendants only, and a foreign context node
+/// matches nothing. A foreign void or blank-exempt descendant therefore does
+/// not rescue a blank ancestor, and a foreign ancestor ignores HTML
+/// descendants inside an integration point.
+#[test]
+fn foreign_content_void_and_blank_exempt_descendants_do_not_rescue_a_blank_node() {
+    assert_eq!(turndown("<ul><li><svg><input></svg></li></ul>").as_deref(), Some(""));
+    assert_eq!(turndown("<ul><li><svg><audio></audio> </svg></li></ul>").as_deref(), Some(""));
+    assert_eq!(
+        turndown("<svg><foreignObject><br></br> </foreignObject></svg>tail").as_deref(),
+        Some("tail")
+    );
+    assert_eq!(turndown("<svg><foreignObject><hr></foreignObject></svg>").as_deref(), Some(""));
+    assert_eq!(turndown("<math><mtext><hr></mtext></math>").as_deref(), Some(""));
+    // HTML-namespace descendants still keep their ancestors non-blank.
+    assert_eq!(turndown("<ul><li><br></li></ul>").as_deref(), Some("*"));
+    assert_eq!(turndown("<ul><li><hr></li></ul>").as_deref(), Some("*   * * *"));
+}
+
+/// A frameset-first page makes the HTML parser replace the body and detach
+/// the `turndown-root` wrapper, so the root lookup finds nothing and the
+/// conversion reports no result; content before a frameset leaves the
+/// wrapper in place and a lone `<frame>` is ignored.
+#[test]
+fn a_detached_root_reports_no_conversion() {
+    assert_eq!(turndown(r#"<frameset><frame src="x"></frameset><p>after</p>"#), None);
+    assert_eq!(turndown("<frameset></frameset>"), None);
+    assert_eq!(turndown(r"<frameset><p>x</p></frameset>"), None);
+    assert_eq!(turndown(r#"<frameset cols="1"><frame src="x"></frameset>"#), None);
+    assert_eq!(turndown(r#"<html><head></head><frameset><frame src="x"></frameset></html>"#), None);
+    assert_eq!(turndown("<frameset><noframes>nf</noframes></frameset>"), None);
+    assert_eq!(
+        turndown(r#"<p>before</p><frameset><frame src="x"></frameset>"#).as_deref(),
+        Some("before")
+    );
+    assert_eq!(turndown(r#"<frame src="x"><p>after</p>"#).as_deref(), Some("after"));
 }
 
 #[test]
@@ -189,7 +261,7 @@ fn the_measured_turndown_corpus_matches_the_reference() {
     let mut failures = Vec::new();
     for (name, html, expected) in CORPUS {
         let actual = turndown(html);
-        if actual != *expected {
+        if actual.as_deref() != Some(*expected) {
             failures.push(format!("{name}:\n  expected {expected:?}\n  actual   {actual:?}"));
         }
     }

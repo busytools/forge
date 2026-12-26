@@ -119,9 +119,9 @@ pub fn tools(host: &dyn WebHost) -> Vec<NativeTool> {
 pub fn web_fetch_tool(host: &dyn WebHost) -> NativeTool {
     let mut description = WEB_FETCH_DESCRIPTION.to_owned();
     if let Some(ttl) = host.settings_env_value("CLAUDE_CODE_WEBFETCH_CACHE_TTL_MS")
-        && let Ok(minutes) = ttl.trim().parse::<f64>()
-        && minutes.is_finite()
+        && let Some(ms) = parsed_cache_ttl_ms(Some(&ttl))
     {
+        let minutes = cache_ttl_minutes(ms);
         let unit = if is_one_minute(minutes) { "minute" } else { "minutes" };
         let line = format!("Responses are cached for {} {unit} per URL.", js_float_string(minutes));
         description = description.replace("Responses are cached for 15 minutes per URL.", &line);
@@ -316,22 +316,36 @@ fn cache_ttl_ms(host: &dyn WebHost) -> u64 {
 
 /// The accessor's parse (`D.int({min:1,digitsOnly:true})`): a trimmed
 /// signed-digit string whose value is finite and at least 1; anything else
-/// (0, a fraction, junk) falls back to the 900,000 default.
-fn cache_ttl_ms_from(value: Option<&str>) -> u64 {
-    let Some(raw) = value else {
-        return FETCH_CACHE_TTL_MS;
-    };
+/// (0, a fraction, junk) is absent and its caller applies the 900,000
+/// default. The value stays a JavaScript number, so a huge entry keeps its
+/// rounded magnitude rather than saturating at `u64::MAX`.
+fn parsed_cache_ttl_ms(value: Option<&str>) -> Option<f64> {
+    let raw = value?;
     // The accessor trims JavaScript's whitespace set, not Unicode
     // White_Space: U+0085 stays (so it defeats the parse) and U+FEFF goes.
     let trimmed = raw.trim_matches(is_js_space);
     let digits = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return FETCH_CACHE_TTL_MS;
+        return None;
     }
     match trimmed.parse::<f64>() {
-        Ok(parsed) if parsed.is_finite() && parsed >= 1.0 => float_to_u64(parsed),
-        _ => FETCH_CACHE_TTL_MS,
+        Ok(parsed) if parsed.is_finite() && parsed >= 1.0 => Some(parsed),
+        _ => None,
     }
+}
+
+fn cache_ttl_ms_from(value: Option<&str>) -> u64 {
+    parsed_cache_ttl_ms(value).map_or(FETCH_CACHE_TTL_MS, float_to_u64)
+}
+
+/// `c()`'s `Math.max(1, Math.round(ms / 60000))`: Math.round leaves an
+/// integral value alone, so a large millisecond count keeps its exact
+/// rounded minutes instead of rounding through a lost `0.5`.
+fn cache_ttl_minutes(ms: f64) -> f64 {
+    let minutes = ms / 60_000.0;
+    let floor = minutes.floor();
+    let rounded = if minutes - floor >= 0.5 { floor + 1.0 } else { floor };
+    if rounded < 1.0 { 1.0 } else { rounded }
 }
 
 /// `Ypt`: `CLAUDE_CODE_WEBFETCH_DEADLINE_MS` (the int accessor with `min: 0`,
@@ -1124,11 +1138,16 @@ fn truncate_utf16(text: &str, limit: usize) -> (Cow<'_, str>, bool) {
 }
 
 /// `Byt`: the HTML is sliced to 1 MiB before turndown, and the converted
-/// markdown carries the truncation note when the input was longer.
+/// markdown carries the truncation note when the input was longer. A page
+/// whose root was detached (a frameset-first document) makes the reference's
+/// turndown throw, and its catch returns the full raw HTML input, uncut and
+/// without the truncation note.
 fn html_to_markdown_capped(html: &str) -> String {
     const HTML_CAP: usize = 1_048_576;
     let (sliced, truncated) = truncate_utf16(html, HTML_CAP);
-    let mut markdown = turndown(&sliced);
+    let Some(mut markdown) = turndown(&sliced) else {
+        return html.to_owned();
+    };
     if truncated {
         markdown.push_str("\n\n[Content truncated due to length...]");
     }
