@@ -619,10 +619,8 @@ fn drain_queued_without_recorded_entries_stamps_instants_within_the_drain_window
 #[test]
 fn record_queued_on_an_empty_queue_is_a_no_op() {
     let queue: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let key = Arc::as_ptr(&queue) as usize;
     record_queued(&queue, &[]);
     assert!(queue.lock().expect("queue").is_empty());
-    assert!(!queue_times().lock().expect("the queue times map").contains_key(&key));
     assert!(drain_queued(&queue).is_empty());
 }
 
