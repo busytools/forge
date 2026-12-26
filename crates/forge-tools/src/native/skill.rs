@@ -158,7 +158,11 @@ pub struct SkillRow {
     /// (`allowed-tools` entries, a disallowed list, hooks), so the Skill tool
     /// asks even in default mode.
     pub asks_permission: bool,
-    /// The raw frontmatter `description`, which the permission ask reports.
+    /// The row's prompt description as the connector computed it: the
+    /// frontmatter `description`, else the derived first body line with its
+    /// heading marker stripped; `None` for a built-in command row. Deriving
+    /// it is the connector's job, through `forge_skills::runtime`'s
+    /// `declared_description` and `derived_description`.
     pub prompt_description: Option<String>,
     /// A skill's validated frontmatter `hooks` map, registered into the
     /// session when the Skill tool launches it.
@@ -277,7 +281,12 @@ pub enum SkillOutcome {
         /// The call's input; the connector filters it to `skill` and `args`
         /// for the ask frame.
         input: Value,
-        /// The skill's raw frontmatter description, which the ask reports.
+        /// The row's prompt description as the connector computed it: the
+        /// frontmatter `description`, else the derived first body line with
+        /// its heading marker stripped; `None` for a built-in command row.
+        /// The connector derives it through
+        /// `forge_skills::runtime::declared_description` and
+        /// `derived_description`.
         description: Option<String>,
     },
     /// The same ask refused for want of a prompt surface: the connector

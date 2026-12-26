@@ -730,15 +730,17 @@ fn an_allowed_tools_file_skill_asks_before_loading() {
     // The raw frontmatter description, not the listing line with its
     // `when_to_use` suffix.
     assert_eq!(description.as_deref(), Some("Gate probe"));
-    // With no description the row carries nothing and the ask reports none.
+    // With no frontmatter description the row carries the derived first body
+    // line (heading stripped), and the ask reports it.
     let derived_name = format!("derived-probe-{}", Uuid::new_v4().simple());
     let (_, mut derived_row) = write_skill(
         &root,
         &derived_name,
-        &format!("---\nname: {derived_name}\nallowed-tools: Read\n---\nBody\n"),
+        &format!("---\nname: {derived_name}\nallowed-tools: Read\n---\n# Derived heading\nBody\n"),
     );
     derived_row.allowed_tools = vec!["Read".to_owned()];
     derived_row.asks_permission = true;
+    derived_row.prompt_description = Some("Derived heading".to_owned());
     let asking =
         MockHost { cwd: root.clone(), rows: vec![derived_row], ask: true, ..MockHost::default() };
     let SkillOutcome::NeedsPermission { description, .. } =
@@ -746,7 +748,18 @@ fn an_allowed_tools_file_skill_asks_before_loading() {
     else {
         panic!("the derived-description skill asks");
     };
-    assert_eq!(description, None);
+    assert_eq!(description.as_deref(), Some("Derived heading"));
+    // The workflow prompt carries the same row description.
+    let workflow_row = SkillRow {
+        name: "derived-flow".to_owned(),
+        workflow: true,
+        prompt_description: Some("Derived heading".to_owned()),
+        ..SkillRow::default()
+    };
+    assert_eq!(
+        workflow_prompt(&workflow_row, "", false),
+        "Run the \"derived-flow\" workflow.\n\nDerived heading\n\nInvoke: Workflow({ name: \"derived-flow\" })"
+    );
     let refusing = MockHost { cwd: root.clone(), rows: vec![row], ..MockHost::default() };
     let SkillOutcome::UserRejected { name } = execute(&json!({"skill": &skill_name}), &refusing)
     else {
