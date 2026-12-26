@@ -5572,26 +5572,22 @@ impl Workspace {
     /// Move the seat's gateway binding onto an account that declares
     /// `model` when the bound account does not: a `/model` switch must
     /// move the binding, since the forward gate refuses a bound account
-    /// that does not declare the request's model. The lookup rides the
-    /// pooled registration, the segment the child's base URL was stamped
-    /// with. A model no org account declares leaves the binding alone;
-    /// the CLI's validation request then reaches the gateway's 503 as
-    /// before.
-    fn rebind_gateway_for_model(&self, key: &SessionSlot, model: &str) {
-        let Some((org, project, session)) =
-            self.pool.lock().get(key).and_then(|entry| entry.registration.as_ref()).map(
-                |registration| {
-                    (
-                        registration.org.clone(),
-                        registration.project.clone(),
-                        registration.session.clone(),
-                    )
-                },
-            )
-        else {
-            return;
-        };
-        match self.gateway.rebind_session_for_model(&org, &project, &session, model) {
+    /// that does not declare the request's model. `org`, `project` and
+    /// `session` name the pooled registration's segment, the one the
+    /// child's base URL was stamped with. A model no org account declares
+    /// leaves the binding alone; the CLI's first request for the model
+    /// then reaches the gateway's 503 as before. A rebind that moved the
+    /// binding is recorded by the gateway; the seat rolls it back when
+    /// the CLI refuses the model.
+    fn rebind_gateway_for_model(
+        &self,
+        key: &SessionSlot,
+        org: &str,
+        project: &str,
+        session: &str,
+        model: &str,
+    ) {
+        match self.gateway.rebind_session_for_model(org, project, session, model) {
             forge_gateway::forward::ModelRebind::Rebound { from, to } => tracing::info!(
                 target: "forge_workspace::account",
                 event_name = "set_model_rebound_account",
@@ -5609,12 +5605,60 @@ impl Workspace {
                 slot = %key.display(),
                 org = %org,
                 model = %model,
-                "no account in the org declares the model; the gateway refuses the validation request as before",
+                "no account in the org declares the model; the gateway refuses the request as before",
             ),
             forge_gateway::forward::ModelRebind::NoBinding
             | forge_gateway::forward::ModelRebind::Kept
             | forge_gateway::forward::ModelRebind::Closed => {}
         }
+    }
+
+    /// Roll back a pending `/model` rebind for `key` when the CLI refuses
+    /// `model`: the pooled registration names the segment the binding is
+    /// keyed by.
+    pub(crate) fn rollback_model_rebind(&self, key: &SessionSlot, model: &str) {
+        let Some((org, project, session)) =
+            self.pool.lock().get(key).and_then(|entry| entry.registration.as_ref()).map(
+                |registration| {
+                    (
+                        registration.org.clone(),
+                        registration.project.clone(),
+                        registration.session.clone(),
+                    )
+                },
+            )
+        else {
+            return;
+        };
+        self.rollback_model_rebind_at(key, &org, &project, &session, model);
+    }
+
+    /// Roll back a pending `/model` rebind on the named segment and log
+    /// the restore. Shared by the actor's `SetModelFailed` path and the
+    /// route's failed-send path, which already holds the segment.
+    fn rollback_model_rebind_at(
+        &self,
+        key: &SessionSlot,
+        org: &str,
+        project: &str,
+        session: &str,
+        model: &str,
+    ) {
+        let Some((from, to)) = self.gateway.rollback_model_rebind(org, project, session, model)
+        else {
+            return;
+        };
+        tracing::info!(
+            target: "forge_workspace::account",
+            event_name = "set_model_rebind_rolled_back",
+            slot = %key.display(),
+            org = %org,
+            project = %project,
+            model = %model,
+            from = %from.0,
+            to = %to.0,
+            "the model switch failed; the seat is bound to its previous account again",
+        );
     }
 
     /// Stamp the engine the seat's launch runs on onto a launch.
@@ -8199,12 +8243,6 @@ impl Workspace {
             }
             _ => {}
         }
-        // A `/model` switch moves the seat's gateway binding to an account
-        // declaring the chosen model before the CLI's validation request
-        // is sent; the command itself routes on as usual.
-        if let Command::SetModel { key, model } = &cmd {
-            self.rebind_gateway_for_model(key, model);
-        }
         if let Some(key) = cmd.key() {
             // The /dictate override edits are workspace state on the
             // DomainSession, never agent traffic: apply inline and
@@ -8282,6 +8320,23 @@ impl Workspace {
                     }
                 }
             }
+            // The gateway segment a `/model` switch would move, read before
+            // the sender lock; the rebind itself runs only once a live
+            // sender is found, without taking the pool under that lock.
+            let set_model_segment = match &cmd {
+                Command::SetModel { .. } => {
+                    self.pool.lock().get(&key).and_then(|entry| entry.registration.as_ref()).map(
+                        |registration| {
+                            (
+                                registration.org.clone(),
+                                registration.project.clone(),
+                                registration.session.clone(),
+                            )
+                        },
+                    )
+                }
+                _ => None,
+            };
             let senders = self.command_senders.lock();
             if let Some(sender) = senders.get(&key) {
                 // Stamp turn_pending only on the routed path (set + route
@@ -8346,12 +8401,26 @@ impl Workspace {
                         guard.pending_cancel = true;
                     }
                 }
+                // **A `SetModel` moves the seat's gateway binding only once
+                // a live receiver is found, right before the send.** A
+                // command that returns UnknownSession never moves it, and a
+                // send that fails puts this move back.
+                let set_model_rebind = match (&cmd, &set_model_segment) {
+                    (Command::SetModel { model, .. }, Some((org, project, session))) => {
+                        self.rebind_gateway_for_model(&key, org, project, session, model);
+                        Some((org.clone(), project.clone(), session.clone(), model.clone()))
+                    }
+                    _ => None,
+                };
                 // **A send that never reached the task spends the turn it
                 // just committed.** No Result is coming for a prompt the task
                 // never saw, so leaving `turn_pending` set draws a turn in
                 // flight on the header that nothing can close.
                 if let Err(unsent) = sender.send(cmd) {
                     let _ = unsent;
+                    if let Some((org, project, session, model)) = &set_model_rebind {
+                        self.rollback_model_rebind_at(&key, org, project, session, model);
+                    }
                     if committed {
                         if let Some(domain) = self.domain_session_for(&key) {
                             domain.lock().uncommit_turn();

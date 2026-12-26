@@ -866,12 +866,27 @@ pub enum ModelRebind {
     Closed,
 }
 
+/// The account a pending `/model` switch moved a session off, kept until
+/// the CLI answers the switch so a failed model restores the previous
+/// binding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingModelRebind {
+    model: String,
+    previous: AccountKey,
+    rebound_to: AccountKey,
+}
+
 /// The gateway's route handler: bindings + the account pool +
 /// rotation state + the upstream client.
 pub struct Gateway {
     pub bindings: Bindings,
     pool: Arc<crate::AccountPool>,
     client: reqwest::Client,
+    /// Pending `/model` rebinds, keyed by the session's binding triple:
+    /// the account each switch moved off, cleared by a later switch the
+    /// binding already serves or replaced by the next rebind.
+    pending_model_rebinds:
+        parking_lot::Mutex<HashMap<(String, String, String), PendingModelRebind>>,
     /// Each org's walk order, from the config the caller loaded. Read
     /// when a session has no binding and selection must run.
     org_pins: parking_lot::Mutex<HashMap<String, crate::selection::OrgPin>>,
@@ -928,6 +943,7 @@ impl Gateway {
             bindings: Bindings::default(),
             pool,
             client,
+            pending_model_rebinds: parking_lot::Mutex::new(HashMap::new()),
             org_pins: parking_lot::Mutex::new(HashMap::new()),
             provider_routing: parking_lot::Mutex::new(HashMap::new()),
             rotation: parking_lot::Mutex::new(RotationState::new()),
@@ -1126,6 +1142,13 @@ impl Gateway {
             return ModelRebind::NoBinding;
         };
         if self.pool.declares(&bound, model) {
+            // A switch the binding already serves supersedes any earlier
+            // pending rollback.
+            self.pending_model_rebinds.lock().remove(&(
+                org.to_owned(),
+                project.to_owned(),
+                session.to_owned(),
+            ));
             return ModelRebind::Kept;
         }
         let target = self
@@ -1139,7 +1162,49 @@ impl Gateway {
         if !self.bindings.bind(org, project, session, target.clone()) {
             return ModelRebind::Closed;
         }
+        let pending = PendingModelRebind {
+            model: model.to_owned(),
+            previous: bound.clone(),
+            rebound_to: target.clone(),
+        };
+        self.pending_model_rebinds
+            .lock()
+            .insert((org.to_owned(), project.to_owned(), session.to_owned()), pending);
         ModelRebind::Rebound { from: bound, to: target }
+    }
+
+    /// Roll back a pending `/model` rebind when the CLI refuses `model`:
+    /// when the pending record matches the session triple and model and
+    /// the live binding still points at the account the switch moved to,
+    /// bind the previous account again and drop the pending record.
+    /// Returns the accounts moved between - the rebound account left and
+    /// the previous account restored - when a rollback happened.
+    pub fn rollback_model_rebind(
+        &self,
+        org: &str,
+        project: &str,
+        session: &str,
+        model: &str,
+    ) -> Option<(AccountKey, AccountKey)> {
+        let key = (org.to_owned(), project.to_owned(), session.to_owned());
+        let pending = {
+            let mut pending = self.pending_model_rebinds.lock();
+            if pending.get(&key).is_none_or(|record| record.model != model) {
+                return None;
+            }
+            pending.remove(&key)
+        }?;
+        let still_bound = self
+            .bindings
+            .binding_for(org, project, session)
+            .is_some_and(|bound| bound == pending.rebound_to);
+        if !still_bound {
+            return None;
+        }
+        if !self.bindings.bind(org, project, session, pending.previous.clone()) {
+            return None;
+        }
+        Some((pending.rebound_to, pending.previous))
     }
 
     /// The first account in `org`'s walk order (primary pin then
@@ -4948,6 +5013,58 @@ mod tests {
             harness.gateway.bindings.binding_for("Busytools", "forge", "ghost"),
             None,
             "an unbound session stays unbound",
+        );
+    }
+
+    /// A rolled-back model rebind leaves the old model passing the bound
+    /// gate on the restored account.
+    #[tokio::test]
+    async fn a_rolled_back_rebind_passes_the_gate_on_the_old_model() {
+        let harness = harness(Duration::ZERO).await;
+        replace_with_model_accounts(
+            &harness,
+            &[("Bound", &["glm-5.3-flash"]), ("Other", &["claude-opus-5"])],
+        );
+        mark_ready(&harness, &["Bound", "Other"]);
+        set_pin(&harness, &["Bound", "Other"], &[]);
+        assert!(
+            harness.gateway.bindings.bind(
+                "Busytools",
+                "forge",
+                "session-1",
+                AccountKey("Bound".to_owned()),
+            ),
+            "the helper segment binds Bound",
+        );
+        assert_eq!(
+            harness.gateway.rebind_session_for_model(
+                "Busytools",
+                "forge",
+                "session-1",
+                "claude-opus-5",
+            ),
+            ModelRebind::Rebound {
+                from: AccountKey("Bound".to_owned()),
+                to: AccountKey("Other".to_owned()),
+            },
+            "the switch moves the binding to Other",
+        );
+
+        assert_eq!(
+            harness.gateway.rollback_model_rebind(
+                "Busytools",
+                "forge",
+                "session-1",
+                "claude-opus-5"
+            ),
+            Some((AccountKey("Other".to_owned()), AccountKey("Bound".to_owned()))),
+            "the failed switch restores the previous binding",
+        );
+        let response = post_model(&harness.client_url, "glm-5.3-flash").await;
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "the forward naming the old model passes the bound-model gate on Bound",
         );
     }
 

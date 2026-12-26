@@ -1201,6 +1201,9 @@ impl SessionTask {
                 self.emit(SessionUpdate::SetModeFailed { key: self.key.clone(), mode, message });
             }
             AgentEvent::SetModelFailed { model, message, .. } => {
+                if let Some(workspace) = self.workspace.upgrade() {
+                    workspace.rollback_model_rebind(&self.key, &model);
+                }
                 self.emit(SessionUpdate::SetModelFailed { key: self.key.clone(), model, message });
             }
             AgentEvent::TurnError { message, class, .. } => {
@@ -2381,6 +2384,10 @@ impl SessionTask {
                     Command::PromptUnder { uuid, .. } => Some(uuid.clone()),
                     _ => None,
                 };
+                let set_model = match &other {
+                    Command::SetModel { model, .. } => Some(model.clone()),
+                    _ => None,
+                };
                 if let Err(err) = execute_command_via_handle(
                     &self.handle,
                     &self.key,
@@ -2388,6 +2395,14 @@ impl SessionTask {
                     fresh,
                     other,
                 ) {
+                    // A `SetModel` that never reached the CLI (no session id
+                    // stamped yet, or the dispatcher refused it) restores the
+                    // binding its rebind moved off.
+                    if let Some(model) = set_model.as_deref()
+                        && let Some(workspace) = self.workspace.upgrade()
+                    {
+                        workspace.rollback_model_rebind(&self.key, model);
+                    }
                     // The old occupant stays when the dispatch fails, so the
                     // remembered root goes back to the one it had before the
                     // stamp unless a later write has superseded it.
