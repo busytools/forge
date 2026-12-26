@@ -849,13 +849,16 @@
               </div>
             {/each}
           </div>
-          {#if revokeRefusal !== null}
-            <p class="refusal" role="alert">{revokeRefusal}</p>
-          {/if}
           <p class="note">
             A revoked device falls back to the Vaultwarden password on its next start until someone
             enrols it again. The list is the core's runtime state, not a <code>forge.toml</code> key.
           </p>
+        {/if}
+        {#if pendingRevoke !== null && (listFailure !== null || rows.length === 0)}
+          <p class="pending" role="status" aria-busy="true">revoking {pendingRevoke.purpose}...</p>
+        {/if}
+        {#if revokeRefusal !== null}
+          <p class="refusal" role="alert">{revokeRefusal}</p>
         {/if}
       </section>
     {/if}

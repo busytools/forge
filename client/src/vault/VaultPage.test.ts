@@ -195,7 +195,7 @@ function text(scope: HTMLElement): string {
 /** The refusal line under the clients block, or null when it draws none. */
 function clientsRefusal(scope: HTMLElement): string | null {
   const block = [...scope.querySelectorAll<HTMLElement>('section.block')][1];
-  return block?.querySelector<HTMLElement>('.refusal')?.textContent ?? null;
+  return block?.querySelector<HTMLElement>('.refusal[role="alert"]')?.textContent ?? null;
 }
 
 function button(scope: HTMLElement, label: string): HTMLButtonElement | null {
@@ -757,6 +757,63 @@ describe('the clients block', () => {
     } finally {
       warned.mockRestore();
     }
+  });
+
+  it('draws the revoke busy status when the list turns failed', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const own = enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]);
+    const other = enrolment('other-id', 'macOS app (7d1e4f20)', [{ purpose: 'vault' }]);
+    const { host, setWire } = openLive(wireWith(UNLOCKED, [own, other]));
+    await settled();
+    const otherRevoke = [
+      ...host.querySelectorAll<HTMLElement>('.client'),
+    ][1]?.querySelector<HTMLButtonElement>('button.rev');
+    otherRevoke?.click();
+    await settled();
+    expect(button(host, 'revoking...')).not.toBeNull();
+
+    setWire({
+      ...wireWith(UNLOCKED, [own, other]),
+      biometric: { outcome: 'failed', value: 'the table is down' },
+    });
+    await settled();
+
+    const clients = [...host.querySelectorAll<HTMLElement>('section.block')][1];
+    expect(clients?.querySelector('.clients-card'), 'the pressed row is gone').toBeNull();
+    expect(button(host, 'revoking...'), 'and so is its busy button').toBeNull();
+    const status = clients?.querySelector<HTMLElement>('[role="status"][aria-busy="true"]');
+    expect(status, 'the busy status line draws in its place').not.toBeNull();
+    expect(text(status ?? host), 'and names the pending revoke').toBe('revoking vault...');
+  });
+
+  it('draws a revoke refusal alert when the list read is failed', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const own = enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]);
+    const { host, emit, setWire } = openLive(wireWith(LOCKED, [own]));
+    await settled();
+    host.querySelector<HTMLButtonElement>('.client button.rev')?.click();
+    await settled();
+    setWire({
+      ...wireWith(LOCKED, [own]),
+      biometric: { outcome: 'failed', value: 'the table is down' },
+    });
+    await settled();
+
+    emit({
+      kind: 'error',
+      what: 'dispatch',
+      why: 'the connection has not unlocked the vault',
+      seat: null,
+    });
+    await settled();
+
+    const clients = [...host.querySelectorAll<HTMLElement>('section.block')][1];
+    const alerts = [...(clients?.querySelectorAll<HTMLElement>('.refusal[role="alert"]') ?? [])];
+    expect(alerts.map((alert) => alert.textContent)).toEqual([
+      'the connection has not unlocked the vault',
+    ]);
+    expect(clientsRefusal(host)).toBe('the connection has not unlocked the vault');
+    expect(button(host, 'revoking...'), 'the refusal ends the pending revoke').toBeNull();
   });
 
   it('holds the revoking state on another row until the wire folds the row away', async () => {
