@@ -5380,7 +5380,7 @@ process.stdin.on("data", (chunk) => {
         match outcome {
             NativeOutcome::Answered(result) => result.text(),
             NativeOutcome::Interrupted { message, .. } => message,
-            other @ NativeOutcome::Invalid(_) => {
+            other @ (NativeOutcome::Invalid(_) | NativeOutcome::Thrown { .. }) => {
                 panic!("the LSP answer is a successful result, got {other:?}")
             }
         }

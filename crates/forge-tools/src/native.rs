@@ -4,9 +4,10 @@
 //!
 //! A native tool family owns its description, input validation, execution
 //! and result formatting, and reads everything session-shaped through a host
-//! port that the connector implements ([`lsp::LspHost`], [`web::WebHost`]).
+//! port that the connector implements ([`lsp::LspHost`], [`monitor::MonitorHost`],
+//! [`web::WebHost`]).
 //! The family module supplies each tool's name, description and input schema
-//! ([`lsp::tool`], [`web::tools`]); the connector keeps which tools are
+//! ([`lsp::tool`], [`monitor::tool`], [`web::tools`]); the connector keeps which tools are
 //! advertised and their order, the schema coercions, the permission gate and
 //! its ask frames, the hooks, the `ToolContext` and the engine dispatch; a
 //! permission decision is therefore the host's, and nothing here builds a
@@ -22,6 +23,7 @@
 use serde_json::Value;
 
 pub mod lsp;
+pub mod monitor;
 pub mod web;
 
 mod js;
@@ -147,6 +149,14 @@ pub enum NativeOutcome {
     Answered(NativeResult),
     /// The input failed the tool's own validation before execution.
     Invalid(NativeInvalid),
+    /// An uncaught tool throw: the connector renders `message` as the failed
+    /// result content and records `message` itself as `tool_use_result` with
+    /// no `Error: ` prefix (Monitor's `ws` target guard throws its own
+    /// sentence).
+    Thrown {
+        /// The bare sentence the result carries.
+        message: String,
+    },
     /// An interrupt abandoned the call: the reference's synthetic message
     /// and its denial kind.
     Interrupted {
