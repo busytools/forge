@@ -56,8 +56,11 @@ pub(crate) struct VaultEnrolState {
     /// Bumped whenever every grant is cleared, so a grant inserted across a
     /// clear cannot be honoured later.
     pub(crate) workspace_epoch: u64,
-    /// Bumped whenever any grant is cleared, so an unlock proof whose network
-    /// work was in flight across the clear cannot insert a grant afterwards.
+    /// Bumped on every whole-store clear and every linked-enrolment revoke, so
+    /// an unlock proof or a fenced link in flight across such a clear cannot
+    /// insert a grant or link afterwards; a closing connection's grant is
+    /// dropped without it (the `open` set refuses that connection's later
+    /// proof) and a take spends without it.
     pub(crate) clear_seq: u64,
     /// The grant each connection holds: the session instance its unlock
     /// proved, that session's generation and the workspace epoch it was

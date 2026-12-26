@@ -9494,10 +9494,10 @@ impl Workspace {
                     }
                 }
                 Command::BiometricRevoke { enrolment, purpose, initiator } => {
-                    // A whole-device revoke and the vault purpose both close
-                    // the vault's door and take the grant; another purpose
-                    // keeps its ungated contract. Trim once so the gate and
-                    // the store agree on a padded purpose.
+                    // The gate requires the grant for a whole-device or
+                    // vault-purpose revoke; another purpose is ungated. Trim
+                    // once so the gate and the store agree on a padded
+                    // purpose.
                     let purpose = purpose.as_deref().map(str::trim);
                     let gated =
                         purpose.is_none_or(|purpose| purpose == crate::vault_host::VAULT_PURPOSE);
@@ -9512,10 +9512,12 @@ impl Workspace {
                             reason: crate::vault_host::VAULT_UNLOCK_FIRST_REVOKE.to_owned(),
                         });
                     }
-                    // A revoked enrolment's connections lose any grant they
-                    // held only when a vault purpose was actually removed; an
-                    // unrelated connection keeps its own, and a non-vault or
-                    // no-op revoke clears nothing.
+                    // After a successful revoke the linked connections' grants
+                    // are cleared only when the vault purpose was actually
+                    // removed: a whole-device revoke of an existing row reports
+                    // whether the row carried one, and a named non-vault or
+                    // no-op revoke clears nothing. An unrelated connection
+                    // keeps its own grant.
                     if self
                         .revoke_biometric(enrolment, purpose)
                         .map_err(|reason| DispatchError::BiometricRefused { reason })?

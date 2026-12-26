@@ -147,10 +147,12 @@ impl LoggingRuntime {
 ///
 /// `forge_workspace::vault_host` carries the vault host's `debug` records -
 /// a fill or origin read refused, and the enrolment authority's grant clears
-/// and spends - while `forge_workspace::account` carries the spawn, heal and
-/// model-switch account binding records. Both are forge's own bookkeeping
-/// about one connection or seat rather than its health, and without the
-/// directives they land nowhere.
+/// and spends - and `forge_workspace::account` carries its `debug` records:
+/// `set_model_no_declaring_account`, the usage-poll snapshot mapping and the
+/// rate-limit lines. Both are forge's own bookkeeping about one connection or
+/// seat rather than its health, and without the directives those `debug`
+/// records land nowhere; the account spawn, heal and model-switch info records
+/// and warns already clear the info baseline.
 ///
 /// `forge_workspace::slack` carries the Slack delivery records: the class
 /// each delivered block carried - the line that answers why a block stamped
