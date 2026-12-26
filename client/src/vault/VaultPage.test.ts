@@ -14,6 +14,7 @@ import { homeWire } from '../dev/fixture.data';
 import { setPlatform, type Platform } from '../platform';
 import { fakePlatform, type FakePlatform } from '../platform/testing';
 import type { Connection } from '../socket';
+import { violationsOf } from '../testing/axe';
 import type { BiometricEnrolment, HomeWire } from '../wire/home';
 import VaultLive from './testing/VaultLive.svelte';
 import VaultPage from './VaultPage.svelte';
@@ -1401,6 +1402,96 @@ describe('the focus after a form closes', () => {
     expect(document.activeElement, 'focus lands on the home link').toBe(
       host.querySelector('a.back'),
     );
+  });
+});
+
+describe('the page under axe', () => {
+  async function clean(scene: HTMLElement): Promise<void> {
+    expect(await violationsOf(scene.innerHTML)).toEqual([]);
+  }
+
+  it('draws the locked, enrolled page and the open unlock form with no violations', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const { host } = open({
+      wire: wireWith(LOCKED, [
+        enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
+      ]),
+    });
+    await settled();
+
+    expect(text(host)).toContain('enrolled');
+    expect(button(host, 'unlock')).not.toBeNull();
+    await clean(host);
+
+    button(host, 'unlock')?.click();
+    await settled();
+
+    expect(text(host)).toContain('unlock the vault');
+    expect(button(host, 'Unlock with this device')).not.toBeNull();
+    await clean(host);
+  });
+
+  it('draws the ready, locked page and the open enrol form with no violations', async () => {
+    const { host } = open({ wire: wireWith(LOCKED, []) });
+    await settled();
+
+    expect(text(host)).toContain('not enrolled');
+    expect(button(host, 'enrol this client')).not.toBeNull();
+    await clean(host);
+
+    button(host, 'enrol this client')?.click();
+    await settled();
+
+    expect(text(host)).toContain('unlock to enrol this client');
+    expect(field(host, 'vault-enrol-password')).not.toBeNull();
+    await clean(host);
+  });
+
+  it('draws the unavailable gate with no violations', async () => {
+    const { host } = open({
+      wire: wireWith(LOCKED, []),
+      platform: {
+        biometricAvailability: () =>
+          Promise.resolve({ available: false, biometric: false, reason: 'no sensor' }),
+      },
+    });
+    await settled();
+
+    expect(text(host)).toContain('unavailable');
+    expect(text(host)).toContain("cannot use this device's gesture: no sensor");
+    await clean(host);
+  });
+
+  it('draws the unreadable list, the empty list and the no-vault page with no violations', async () => {
+    const failed = open({
+      wire: {
+        ...wireWith(UNLOCKED),
+        biometric: { outcome: 'failed', value: 'the table is down' },
+      },
+    });
+    await settled();
+    expect(text(failed.host), 'the unreadable list refusal drew').toContain(
+      'The enrolment list could not be read: the table is down',
+    );
+    await clean(failed.host);
+    if (app !== null) await unmount(app);
+    app = null;
+    failed.host.remove();
+
+    const empty = open({ wire: wireWith(UNLOCKED, []) });
+    await settled();
+    expect(text(empty.host), 'the empty clients box drew').toContain('No client has enrolled');
+    await clean(empty.host);
+    if (app !== null) await unmount(app);
+    app = null;
+    empty.host.remove();
+
+    const none = open({ wire: wireWith(null) });
+    await settled();
+    expect(text(none.host), 'the no-vault sentence drew').toContain(
+      'No [vault] is configured, so there is no session to enrol against.',
+    );
+    await clean(none.host);
   });
 });
 
