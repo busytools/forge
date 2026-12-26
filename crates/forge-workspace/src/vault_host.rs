@@ -530,7 +530,7 @@ impl Workspace {
             self.clear_all_vault_grants("locked-observe");
             return false;
         }
-        let generation = session.as_ref().map(|session| session.approval_generation()).unwrap_or(0);
+        let generation = session.as_ref().map_or(0, |session| session.approval_generation());
         let mut state = self.vault_enrol.lock();
         let workspace_epoch = state.workspace_epoch;
         state.grants.retain(|_, grant| {
