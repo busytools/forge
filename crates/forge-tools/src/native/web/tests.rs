@@ -437,6 +437,13 @@ fn decode(header: &str, body: &[u8]) -> Result<Vec<u8>, String> {
     decoder.finish()
 }
 
+/// Decodes one response body through the status-gated decoder.
+fn decode_response(status: u16, header: &str, body: &[u8]) -> Result<Vec<u8>, String> {
+    let mut decoder = BodyDecoder::response(status, header);
+    decoder.push(body)?;
+    decoder.finish()
+}
+
 /// The page body's `content-encoding` decode: trimmed and lowercased single
 /// tokens select the gzip-family, br or deflate decoder, while a composite
 /// list, identity, an empty value and unknown tokens pass the bytes through.
@@ -537,6 +544,29 @@ fn content_encoding_accepts_incomplete_streams_like_the_reference_flush() {
         );
     }
     assert_eq!(decode("deflate", SYNC_FLUSH_RAW_DEFLATE), Ok(PLAIN.to_vec()));
+}
+
+/// The reference deletes `content-encoding` on a 204 response before choosing
+/// a decoder, and pipes every other response (non-2xx included) through the
+/// decoder before its status check.
+#[test]
+fn content_encoding_status_gating_matches_the_reference() {
+    // A 204 response skips the decoder: an empty gzip body is an empty page,
+    // and a non-empty one passes through untouched.
+    assert_eq!(decode_response(204, "gzip", &[]), Ok(Vec::new()));
+    assert_eq!(decode_response(204, "gzip", b"raw"), Ok(b"raw".to_vec()));
+    // A malformed encoded body on a 404 response reports the decoder
+    // sentence rather than the HTTP-error sentence.
+    let decoded = decode_response(404, "gzip", b"<p>hello</p>");
+    assert_eq!(decoded, Err("incorrect header check".to_owned()));
+    assert_eq!(non_success_result(decoded, 404, "Not Found", None), "incorrect header check");
+    // A well-formed encoded 404 body still reports the HTTP-error sentence.
+    let decoded = decode_response(404, "gzip", GZIP);
+    assert_eq!(decoded, Ok(PLAIN.to_vec()));
+    assert_eq!(
+        non_success_result(decoded, 404, "Not Found", None),
+        http_error_sentence(404, "Not Found", None)
+    );
 }
 
 /// The decoded bytes, not the compressed ones, are capped: a gzip body that

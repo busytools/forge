@@ -1260,6 +1260,22 @@ fn http_error_sentence(status: u16, code_text: &str, retry_after: Option<&str>) 
     )
 }
 
+/// A non-2xx response's outcome once its body has been read: the reference
+/// pipes every response body through its encoding decoder before the status
+/// check, so a decoder failure reports the decoder sentence instead of the
+/// HTTP-error sentence.
+fn non_success_result(
+    decoded: Result<Vec<u8>, String>,
+    status: u16,
+    code_text: &str,
+    retry_after: Option<&str>,
+) -> String {
+    match decoded {
+        Err(message) => message,
+        Ok(_) => http_error_sentence(status, code_text, retry_after),
+    }
+}
+
 /// The `REDIRECT DETECTED` result block for a cross-host redirect. An http(s)
 /// target is relayed up to 1000 UTF-16 units with a withheld-remainder count,
 /// and a hostname over 255 units gets its own note; only a non-http(s) target
@@ -1453,6 +1469,10 @@ fn content_codec(header: &str) -> Option<ContentCodec> {
     }
 }
 
+fn is_recognized_encoding(header: &str) -> bool {
+    content_codec(header).is_some()
+}
+
 /// One response body's decoder: the page body's `content-encoding` decode cut
 /// into the incremental form axios's `maxContentLength` applies, so a
 /// decompression bomb stops as soon as the decoded output crosses MAX_BODY
@@ -1471,6 +1491,13 @@ impl BodyDecoder {
             Some(ContentCodec::Brotli) => Self::Brotli(Box::new(BrotliDecoder::new())),
             None => Self::PassThrough(Vec::new()),
         }
+    }
+
+    /// A response's decoder: the reference deletes `content-encoding` on a
+    /// 204 response (and on HEAD, which WebFetch never sends) before choosing
+    /// one, so a 204 body passes through untouched.
+    fn response(status: u16, header: &str) -> Self {
+        if status == 204 { Self::PassThrough(Vec::new()) } else { Self::new(header) }
     }
 
     fn push(&mut self, chunk: &[u8]) -> Result<(), String> {
@@ -2275,20 +2302,6 @@ pub async fn fetch(web: &dyn WebHost, input: &Value) -> NativeOutcome {
             let bytes = result.len() as u64;
             return fetch_result(&result, bytes, status, code_text, started, raw);
         }
-        if !(200..300).contains(&status) {
-            let retry_after = response
-                .headers()
-                .get("retry-after")
-                .and_then(|value| value.to_str().ok())
-                .filter(|value| {
-                    !value.is_empty()
-                        && value.len() <= 6
-                        && value.chars().all(|c| c.is_ascii_digit())
-                })
-                .map(str::to_owned);
-            let result = http_error_sentence(status, code_text, retry_after.as_deref());
-            return fetch_result(&result, 0, status, code_text, started, raw);
-        }
         let content_type = response
             .headers()
             .get("content-type")
@@ -2304,12 +2317,30 @@ pub async fn fetch(web: &dyn WebHost, input: &Value) -> NativeOutcome {
             .map(|value| value.to_str().unwrap_or_default())
             .collect::<Vec<_>>()
             .join(", ");
+        let retry_after = response
+            .headers()
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok())
+            .filter(|value| {
+                !value.is_empty() && value.len() <= 6 && value.chars().all(|c| c.is_ascii_digit())
+            })
+            .map(str::to_owned);
+        let success = (200..300).contains(&status);
+        // The reference pipes every response body through its encoding
+        // decoder before the status check, so a malformed encoded body on a
+        // non-2xx response reports the decoder sentence. An unrecognized or
+        // absent encoding has nothing to decode, so the HTTP-error sentence
+        // needs no body read.
+        if !success && !is_recognized_encoding(&content_encoding) {
+            let result = http_error_sentence(status, code_text, retry_after.as_deref());
+            return fetch_result(&result, 0, status, code_text, started, raw);
+        }
         // `maxContentLength`: axios has no Content-Length precheck and caps
         // the decompressed stream, so the decoder applies MAX_BODY to the
         // decoded bytes as they arrive and never buffers the compressed body.
         let mut response = response;
-        let mut decoder = BodyDecoder::new(&content_encoding);
-        let body: Result<Vec<u8>, String> = loop {
+        let mut decoder = BodyDecoder::response(status, &content_encoding);
+        let body_result: Result<Vec<u8>, String> = loop {
             match response.chunk().await {
                 Ok(Some(chunk)) => {
                     if let Err(message) = decoder.push(&chunk) {
@@ -2325,7 +2356,11 @@ pub async fn fetch(web: &dyn WebHost, input: &Value) -> NativeOutcome {
                 }
             }
         };
-        let body = match body {
+        if !success {
+            let result = non_success_result(body_result, status, code_text, retry_after.as_deref());
+            return fetch_result(&result, 0, status, code_text, started, raw);
+        }
+        let body = match body_result {
             Ok(body) => body,
             Err(message) => return failed(message),
         };
