@@ -1351,6 +1351,29 @@ describe('the dispatch row, mounted', () => {
     }
   });
 
+  it('re-opens a fresh entry after a client_message refusal', () => {
+    const m = mounted();
+    try {
+      m.open();
+      m.stub.send({
+        kind: 'error',
+        what: 'client_message',
+        why: 'that is not a message this server knows',
+        seat: null,
+      });
+      expect(dispatches.view(ORCHESTRATOR, 'toolu_task')?.state, 'the loading entry fails').toBe(
+        'failed',
+      );
+      m.collapse();
+      m.open();
+      expect(m.stub.asks.dispatchPage, 'the re-open asks for the page again').toHaveLength(2);
+      answer(m, [dispatchFrame(), prose('p1', 'fresh-after-refusal')], null);
+      expect(m.row().textContent ?? '', 'the re-open page draws').toContain('fresh-after-refusal');
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
   it('keeps a loaded row drawing when a client_message refusal arrives', () => {
     const m = mounted();
     try {

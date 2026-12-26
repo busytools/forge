@@ -460,14 +460,19 @@ class Dispatches {
       (message.seat === null || message.seat === undefined)
     ) {
       // **A pre-dispatch server refuses the new frames as unknown
-      // `client_message`.** It answers no ask, so the pending queue is left
-      // untouched, and every loading entry holding nothing moves to failed
-      // with the server's sentence. A loaded timeline or buffered frames keep
-      // drawing (rule 25).
+      // `client_message`.** It answers no ask, so the pending ask each failed
+      // entry sent is consumed here - left queued, collapse could not detach
+      // and a re-open would pair its answer with a stale ask and drop it. A
+      // loaded timeline or buffered frames keep drawing (rule 25).
       for (const [key, entry] of [...this.#entries]) {
         if (entry.connection !== connection) continue;
         if (entry.loaded) continue;
         if (entry.buffered.length > 0 || entry.messages.length > 0) continue;
+        const stale = (ask: PendingAsk): boolean =>
+          subjectKey({ session: ask.slot }) === entry.seat && ask.dispatch === entry.dispatch;
+        while (this.#takeAsk(connection, stale) !== null) {
+          // Drain every queued ask this failed entry can no longer match.
+        }
         this.#entries.set(key, {
           ...entry,
           state: 'failed',
