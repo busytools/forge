@@ -9471,7 +9471,7 @@ impl Workspace {
                     let gated = purpose == crate::vault_host::VAULT_PURPOSE;
                     let taken = if gated {
                         let Some(taken) = self.take_vault_enrolment_grant(initiator) else {
-                            tracing::debug!(
+                            tracing::info!(
                                 event_name = "vault_enrol_gate_refused",
                                 connection = ?initiator,
                                 command = "biometric_enrol",
@@ -9547,7 +9547,7 @@ impl Workspace {
                     let gated =
                         purpose.is_none_or(|purpose| purpose == crate::vault_host::VAULT_PURPOSE);
                     if gated && !self.vault_enrolment_granted(initiator) {
-                        tracing::debug!(
+                        tracing::info!(
                             event_name = "vault_enrol_gate_refused",
                             connection = ?initiator,
                             command = "biometric_revoke",

@@ -145,6 +145,13 @@ impl LoggingRuntime {
 /// the brief's size and its two part counts, which is how the brief's shape
 /// is observed rather than asserted.
 ///
+/// `forge_workspace::vault_host` carries the vault host's `debug` records -
+/// a fill or origin read refused, and the enrolment authority's grant clears
+/// and spends - while `forge_workspace::account` carries the spawn, heal and
+/// model-switch account binding records. Both are forge's own bookkeeping
+/// about one connection or seat rather than its health, and without the
+/// directives they land nowhere.
+///
 /// `forge_workspace::slack` carries the Slack delivery records: the class
 /// each delivered block carried - the line that answers why a block stamped
 /// no thread high-water, and so why a reply duplicates after a restart
@@ -199,6 +206,8 @@ pub const DEFAULT_LOG_DIRECTIVES: &str = "info,\
     forge_workspace::mcp=debug,\
     forge_workspace::skills=debug,\
     forge_workspace::gotify=debug,\
+    forge_workspace::vault_host=debug,\
+    forge_workspace::account=debug,\
     forge_workspace::terminal=debug,\
     forge_terminal=debug,\
     forge_agent::mcp=debug,\
@@ -540,7 +549,7 @@ mod tests {
         // the sites emit under so renaming that constant cannot leave the
         // directive pointing at a name no record carries.
         let scan_directive = format!("{}=debug", forge_workspace::logging::targets::CATALOG_SCAN);
-        let cases: [(&str, &str); 27] = [
+        let cases: [(&str, &str); 29] = [
             ("app.input=debug", "input submission records stay readable"),
             ("bridge.lifecycle=debug", "connect and spawn records stay readable"),
             (
@@ -589,6 +598,14 @@ mod tests {
                 "forge_workspace::documents=debug",
                 "the document hand-off record keeps its directive",
             ),
+            (
+                "forge_workspace::vault_host=debug",
+                "the vault host's fill refusals and grant clear and spend records stay readable",
+            ),
+            (
+                "forge_workspace::account=debug",
+                "the spawn, heal and model-switch account binding records stay readable",
+            ),
         ];
         let directives: Vec<&str> = DEFAULT_LOG_DIRECTIVES.split(',').map(str::trim).collect();
         for (target, why) in cases {
@@ -626,6 +643,36 @@ mod tests {
             assert!(
                 !tracing::enabled!(target: "forge_workspace::unlisted", tracing::Level::DEBUG),
                 "an unlisted target keeps the info baseline",
+            );
+        });
+    }
+
+    /// **The `forge_workspace::vault_host` and `forge_workspace::account`
+    /// directives are applied by the default filter**: debug is enabled
+    /// under both targets while a trace past their ceiling is not.
+    #[test]
+    fn the_default_filter_enables_the_vault_host_and_account_targets_at_debug() {
+        let filter = tracing_subscriber::EnvFilter::try_new(DEFAULT_LOG_DIRECTIVES)
+            .expect("the default directives parse");
+        let subscriber = tracing_subscriber::fmt().with_env_filter(filter).finish();
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(
+                tracing::enabled!(target: "forge_workspace::vault_host", tracing::Level::DEBUG),
+                "the default filter must enable debug under the vault_host target: \
+                 {DEFAULT_LOG_DIRECTIVES}",
+            );
+            assert!(
+                !tracing::enabled!(target: "forge_workspace::vault_host", tracing::Level::TRACE),
+                "the vault_host directive sets debug, not trace",
+            );
+            assert!(
+                tracing::enabled!(target: "forge_workspace::account", tracing::Level::DEBUG),
+                "the default filter must enable debug under the account target: \
+                 {DEFAULT_LOG_DIRECTIVES}",
+            );
+            assert!(
+                !tracing::enabled!(target: "forge_workspace::account", tracing::Level::TRACE),
+                "the account directive sets debug, not trace",
             );
         });
     }
