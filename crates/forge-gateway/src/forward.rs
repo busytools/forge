@@ -1384,7 +1384,7 @@ impl Gateway {
                 // A newer switch is still in flight: it must keep serving
                 // the binding, and its rollback now restores the account
                 // (or unbound state) this failed switch moved off.
-                stack[index].previous = failed.previous.clone();
+                stack[index].previous.clone_from(&failed.previous);
                 return None;
             }
             if stack.is_empty() {
@@ -1395,25 +1395,22 @@ impl Gateway {
         // Restore or unbind only while the live binding still names the
         // account the switch moved to and the segment is open, so a
         // binding that moved after the rebind is never clobbered.
-        match failed.previous {
-            Some(previous) => {
-                if !self.bindings.replace_if(
-                    org,
-                    project,
-                    session,
-                    &failed.rebound_to,
-                    previous.clone(),
-                ) {
-                    return None;
-                }
-                Some(ModelRollback::Restored { from: failed.rebound_to, to: previous })
+        if let Some(previous) = failed.previous {
+            if !self.bindings.replace_if(
+                org,
+                project,
+                session,
+                &failed.rebound_to,
+                previous.clone(),
+            ) {
+                return None;
             }
-            None => {
-                if !self.bindings.unbind_if_account(org, project, session, &failed.rebound_to) {
-                    return None;
-                }
-                Some(ModelRollback::Unbound { from: failed.rebound_to })
+            Some(ModelRollback::Restored { from: failed.rebound_to, to: previous })
+        } else {
+            if !self.bindings.unbind_if_account(org, project, session, &failed.rebound_to) {
+                return None;
             }
+            Some(ModelRollback::Unbound { from: failed.rebound_to })
         }
     }
 
@@ -5357,7 +5354,7 @@ mod tests {
         );
         let body = response.text().await.expect("body");
         assert!(
-            body.contains("B") && body.contains("m1"),
+            body.contains('B') && body.contains("m1"),
             "the refusal names the bound account and model, got: {body}",
         );
         assert!(
