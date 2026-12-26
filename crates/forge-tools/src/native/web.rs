@@ -80,8 +80,12 @@ pub trait WebHost: Send + Sync {
     fn summarizer_output_config(&self) -> Option<Value>;
 
     /// The WebSearch nested request's `tool_choice`: `{"type": "tool",
-    /// "name": "web_search"}` while extended thinking is not active, and
-    /// `{"type": "auto"}` when it is.
+    /// "name": "web_search"}` when the nested call carries the disabled
+    /// thinking block on the wire (`nested_thinking()` is `Some`), and
+    /// `{"type": "auto"}` when thinking is enabled/adaptive, or when the
+    /// wire thinking is absent and the model rejects disabled thinking
+    /// (`opus-5-5`, an unknown model, including under
+    /// `CLAUDE_CODE_DISABLE_THINKING`).
     fn web_search_tool_choice(&self) -> Value;
 
     /// The WebSearch nested request's `output_config`: the session's effort
