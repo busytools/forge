@@ -691,15 +691,18 @@ fn plan_bounds_the_deadline_and_selects_the_source() {
     assert_eq!(invalid.content, "exactly one of command or ws is required");
     assert_eq!(invalid.tool_use_result, "Error: exactly one of command or ws is required");
 
-    let (content, tool_use_result) = monitor_ws_input_error("ftp://x", &[]).expect("the url issue");
     let input = json!({"description": "d", "ws": {"url": "ftp://x"}});
     let Err(invalid) = plan(&input, false) else {
         panic!("the invalid ws url is refused");
     };
-    assert_eq!(invalid.content, content);
-    assert_eq!(invalid.tool_use_result, tool_use_result);
-    assert!(invalid.content.starts_with("<tool_use_error>InputValidationError: "));
-    assert!(invalid.tool_use_result.starts_with("InputValidationError: "));
+    assert_eq!(
+        invalid.content,
+        "<tool_use_error>InputValidationError: [\n  {\n    \"code\": \"custom\",\n    \"path\": [\n      \"ws\",\n      \"url\"\n    ],\n    \"message\": \"url must be a valid ASCII ws:// or wss:// URL with no userinfo or whitespace\"\n  }\n]</tool_use_error>"
+    );
+    assert_eq!(
+        invalid.tool_use_result,
+        "InputValidationError: [\n  {\n    \"code\": \"custom\",\n    \"path\": [\n      \"ws\",\n      \"url\"\n    ],\n    \"message\": \"url must be a valid ASCII ws:// or wss:// URL with no userinfo or whitespace\"\n  }\n]"
+    );
 }
 
 #[test]
