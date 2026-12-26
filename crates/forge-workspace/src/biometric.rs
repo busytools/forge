@@ -1734,7 +1734,7 @@ email = \"vault@example.com\"
                 initiator: Some(7),
             })
             .expect("an sso enrol lands with a grant held");
-        assert!(workspace.test_vault_enrolment_granted(7), "an sso enrol does not spend the grant",);
+        assert!(workspace.test_vault_enrolment_granted(7), "an sso enrol does not spend the grant");
 
         // Revoking the sso row by a granted connection clears only links to
         // that row: the sso enrol recorded none, so connection 7 keeps its
