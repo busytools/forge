@@ -15,6 +15,7 @@
   import { VAULT_PURPOSE } from '../biometric/vault';
   import Brand from '../components/Brand.svelte';
   import { platform } from '../platform';
+  import { report } from '../report';
   import { hrefFor } from '../routes';
   import type { Connection } from '../socket';
   import type { HomeWire } from '../wire/home';
@@ -71,6 +72,12 @@
   const working = $derived(busy !== null && busy.run === formRun ? busy.kind : null);
   /** The refusal under the active form, in the bad tone. */
   let refusal = $state<string | null>(null);
+  /** The purpose row whose revoke is in flight, if any. */
+  let revoking = $state<{ enrolment: string; purpose: string } | null>(null);
+  /** The refusal a failed lock press draws under the session row. */
+  let lockRefusal = $state<string | null>(null);
+  /** The refusal a failed revoke press draws under the clients card. */
+  let revokeRefusal = $state<string | null>(null);
   /** Whether the unlock form's password fields were revealed by the link. */
   let passwordRevealed = $state(false);
   let password = $state('');
@@ -363,20 +370,40 @@
     void submitUnlock();
   }
 
-  function lock(): void {
-    void connection.dispatch('vault_lock');
+  /** Lock the shared vault; a closed socket reports instead of throwing. */
+  async function lock(): Promise<void> {
+    lockRefusal = null;
+    try {
+      await connection.dispatch('vault_lock');
+    } catch (why) {
+      report('the vault lock was not sent', why);
+      lockRefusal = reasonOf(why);
+    }
   }
 
   /** Revoke one purpose's blob, dropping this device's own local record with it. */
-  function revoke(enrolment: string, purpose: string): void {
-    void connection.dispatch({ biometric_revoke: { enrolment, purpose } });
-    if (purpose === VAULT_PURPOSE && enrolment === enrolmentIdIfMinted()) {
-      forgetVaultMaterial();
-      forgetVaultRotation();
-      void forgetVaultDevice().then(() => {
+  async function revoke(enrolment: string, purpose: string): Promise<void> {
+    if (working !== null || revoking !== null) return;
+    const mine = purpose === VAULT_PURPOSE && enrolment === enrolmentIdIfMinted();
+    revoking = { enrolment, purpose };
+    revokeRefusal = null;
+    try {
+      await connection.dispatch({ biometric_revoke: { enrolment, purpose } });
+    } catch (why) {
+      report('the revoke was not sent', why);
+      revokeRefusal = reasonOf(why);
+    } finally {
+      // **The local cleanup never waits on the wire.** A dispatch that threw
+      // still leaves this client holding a gate record for a row the person
+      // just asked to drop, and a refresh keeps the row honest either way.
+      if (mine) {
+        forgetVaultMaterial();
+        forgetVaultRotation();
+        await forgetVaultDevice();
         myId = enrolmentIdIfMinted();
-        return refreshDevice();
-      });
+        await refreshDevice();
+      }
+      revoking = null;
     }
   }
 </script>
@@ -416,10 +443,15 @@
           </div>
           {#if sessionState.canLock}
             <div class="rside">
-              <button type="button" class="btn" bind:this={lockEl} onclick={lock}>lock</button>
+              <button type="button" class="btn" bind:this={lockEl} onclick={() => void lock()}
+                >lock</button
+              >
             </div>
           {/if}
         </div>
+        {#if lockRefusal !== null}
+          <p class="refusal" role="alert">{lockRefusal}</p>
+        {/if}
         <div class="rowcard">
           <span class="role">this client</span>
           <div class="rfacts">
@@ -436,7 +468,7 @@
               <button
                 type="button"
                 class="btn go"
-                disabled={clientState.action.disabled || working !== null}
+                disabled={clientState.action.disabled || working !== null || revoking !== null}
                 onclick={(event) => deviceAction(clientState.action, event)}
               >
                 {clientState.action.label}
@@ -622,9 +654,12 @@
                       <button
                         type="button"
                         class="rev"
-                        disabled={working !== null}
+                        disabled={working !== null || revoking !== null}
                         aria-label={purpose.ariaLabel}
-                        onclick={() => revoke(entry.id, purpose.purpose)}>revoke</button
+                        onclick={() => void revoke(entry.id, purpose.purpose)}
+                        >{revoking?.enrolment === entry.id && revoking.purpose === purpose.purpose
+                          ? 'revoking...'
+                          : 'revoke'}</button
                       >
                     </div>
                   {/each}
@@ -632,6 +667,9 @@
               </div>
             {/each}
           </div>
+          {#if revokeRefusal !== null}
+            <p class="refusal" role="alert">{revokeRefusal}</p>
+          {/if}
           <p class="note">
             A revoked device falls back to the Vaultwarden password on its next start until someone
             enrols it again. The list is the core's runtime state, not a <code>forge.toml</code> key.

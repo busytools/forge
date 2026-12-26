@@ -292,6 +292,49 @@ describe('the session row and lock action', () => {
 
     expect(dispatched).toEqual(['vault_lock']);
   });
+
+  it('draws the refusal instead of throwing when the lock press finds a closed socket', async () => {
+    const { host } = open({
+      wire: wireWith(UNLOCKED),
+      dispatch: () => {
+        throw new Error('the socket is not open');
+      },
+    });
+    await settled();
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(() => button(host, 'lock')?.click()).not.toThrow();
+      await settled();
+
+      expect(host.querySelector('.refusal')?.textContent).toBe('the socket is not open');
+      expect(
+        warned.mock.calls.some((call) => String(call[0]).includes('the vault lock was not sent')),
+        'the closed socket is reported',
+      ).toBe(true);
+    } finally {
+      warned.mockRestore();
+    }
+  });
+
+  it('draws the refusal when the lock dispatch rejects', async () => {
+    const { host } = open({
+      wire: wireWith(UNLOCKED),
+      dispatch: () => Promise.reject(new Error('the socket is not open')),
+    });
+    await settled();
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      button(host, 'lock')?.click();
+      await settled();
+
+      expect(host.querySelector('.refusal')?.textContent).toBe('the socket is not open');
+      expect(
+        warned.mock.calls.some((call) => String(call[0]).includes('the vault lock was not sent')),
+      ).toBe(true);
+    } finally {
+      warned.mockRestore();
+    }
+  });
 });
 
 describe("this client's row", () => {
@@ -507,6 +550,84 @@ describe('the clients block', () => {
       'A revoked device falls back to the Vaultwarden password on its next start until someone enrols it again.',
     );
     expect(host.querySelector('.note code')?.textContent).toBe('forge.toml');
+  });
+
+  it('draws the refusal and runs the local cleanup when a revoke press throws', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const { host, platform } = open({
+      wire: wireWith(LOCKED, [
+        enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
+      ]),
+      dispatch: () => {
+        throw new Error('the socket is not open');
+      },
+    });
+    await settled();
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(() =>
+        host.querySelector<HTMLButtonElement>('.client button.rev')?.click(),
+      ).not.toThrow();
+      await settled();
+
+      expect(
+        platform.calls.some(
+          (call) => call.method === 'biometricRemove' && call.args[0] === 'vault',
+        ),
+        'the local gate record is dropped even though the dispatch threw',
+      ).toBe(true);
+      expect(globalThis.localStorage.getItem(ENROLMENT_KEY)).toBeNull();
+      expect(
+        [...host.querySelectorAll<HTMLElement>('section.block')][1]?.querySelector('.refusal')
+          ?.textContent,
+      ).toBe('the socket is not open');
+      expect(
+        warned.mock.calls.some((call) => String(call[0]).includes('the revoke was not sent')),
+        'the closed socket is reported',
+      ).toBe(true);
+      expect(button(host, 'revoking...')).toBeNull();
+      expect(text(host)).toContain('not enrolled');
+    } finally {
+      warned.mockRestore();
+    }
+  });
+
+  it('draws the revoking working state while the own-row cleanup is pending', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const pending = deferred<void>();
+    const { host, platform } = open({
+      wire: wireWith(LOCKED, [
+        enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
+        enrolment('other-id', 'macOS app (7d1e4f20)', [{ purpose: 'vault' }]),
+      ]),
+      platform: { biometricRemove: () => pending.promise },
+    });
+    await settled();
+
+    host.querySelector<HTMLButtonElement>('.client button.rev')?.click();
+    await settled();
+
+    const working = button(host, 'revoking...');
+    expect(working, 'the revoke press says it is revoking').not.toBeNull();
+    expect(working?.disabled, 'and cannot be pressed twice').toBe(true);
+    expect(button(host, 'unlock')?.disabled, 'the row action waits while revoking').toBe(true);
+    expect(
+      [...host.querySelectorAll<HTMLButtonElement>('.clients-card button.rev')].every(
+        (entry) => entry.disabled,
+      ),
+      'every revoke press waits while one revokes',
+    ).toBe(true);
+    expect(
+      platform.calls.some((call) => call.method === 'biometricRemove' && call.args[0] === 'vault'),
+      'the cleanup started',
+    ).toBe(true);
+
+    pending.resolve();
+    await settled();
+
+    expect(button(host, 'revoking...'), 'the busy label clears with the cleanup').toBeNull();
+    expect(globalThis.localStorage.getItem(ENROLMENT_KEY)).toBeNull();
+    expect(text(host)).toContain('not enrolled');
   });
 
   it('revokes another device without touching this device record', async () => {
