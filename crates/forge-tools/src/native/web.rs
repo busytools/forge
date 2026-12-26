@@ -76,8 +76,11 @@ pub trait WebHost: Send + Sync {
     /// that rejects disabled thinking (`opus-5-5`, an unknown model).
     fn nested_thinking(&self) -> Option<Value>;
 
-    /// The WebFetch summarizer request's `output_config`. The effort is the
-    /// shared `jR`/`Dle` mechanical side-call resolution: the model
+    /// The WebFetch summarizer request's `output_config`. On the first-party
+    /// provider (`first_party` true, the default Forge's environment leaves:
+    /// `CLAUDE_CODE_USE_GATEWAY=1` with a base URL and auth token selects the
+    /// gateway), the effort is the shared `jR`/`Dle` mechanical side-call
+    /// resolution: the model
     /// catalogue default overridden only by `CLAUDE_CODE_EFFORT_LEVEL` (the
     /// session's `--effort`, the control plane's `effort` setting and
     /// `settings.effortLevel` do not reach this side call), then clamped by
@@ -102,7 +105,15 @@ pub trait WebHost: Send + Sync {
     /// `claude-opus-4-0`/`4-1`, `claude-sonnet-4-0`/`4-5`, the `claude-3-*`
     /// family) yields the generic `{"effort": "max"}` when the env names no
     /// explicit level (unset, `auto`/`unset` or a numeric budget) and `None`
-    /// under a levelled `CLAUDE_CODE_EFFORT_LEVEL`.
+    /// under a levelled `CLAUDE_CODE_EFFORT_LEVEL`. On a gateway provider
+    /// (`CLAUDE_CODE_USE_GATEWAY=1` with a base URL and auth token,
+    /// `first_party` false) the capability gate's provider fallback is false:
+    /// an uncatalogued model or a catalogued model without effort capability
+    /// (e.g. `claude-opus-4-5`) is rejected by the gate and yields `None`
+    /// regardless of `CLAUDE_CODE_EFFORT_LEVEL`, so the `high` fallback and
+    /// the generic `{"effort": "max"}` rewrite do not apply (barring a
+    /// `CLAUDE_CODE_MODEL_CAPABILITIES` effort entry or
+    /// `CLAUDE_CODE_ALWAYS_ENABLE_EFFORT` that reopens the gate).
     fn summarizer_output_config(&self) -> Option<Value>;
 
     /// The WebSearch nested request's `tool_choice`: `{"type": "auto"}`
@@ -141,6 +152,20 @@ pub trait WebHost: Send + Sync {
     /// clamped effort equals the catalogue default); a rejected model yields
     /// `{"effort": "max"}` on both. When the thinking key is omitted
     /// (`CLAUDE_CODE_DISABLE_THINKING=1`) there is no clamp.
+    ///
+    /// The description above is the first-party provider that Forge's
+    /// environment leaves (`first_party` true; `CLAUDE_CODE_USE_GATEWAY=1`
+    /// with a base URL and auth token selects the gateway). On a gateway
+    /// provider (`first_party` false) the capability gate's provider fallback
+    /// is false, so an uncatalogued model or a catalogued model without effort
+    /// capability (e.g. `claude-opus-4-5`) is rejected by the gate and yields
+    /// `None` in every case, with or without a session layer and under any
+    /// `CLAUDE_CODE_EFFORT_LEVEL` value: the `high` fallback and the generic
+    /// `{"effort": "max"}` rewrite do not apply (barring a
+    /// `CLAUDE_CODE_MODEL_CAPABILITIES` effort entry or
+    /// `CLAUDE_CODE_ALWAYS_ENABLE_EFFORT` that reopens the gate). A model on
+    /// the effort-rejection list keeps its `{"effort": "max"}` / `None` rules
+    /// on the gateway too.
     fn web_search_output_config(&self) -> Option<Value>;
 
     /// The calling turn is the built-in `web-fetch` agent.
