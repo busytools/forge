@@ -166,12 +166,13 @@ pub enum NativeOutcome {
     Answered(NativeResult),
     /// The input failed the tool's own validation before execution.
     Invalid(NativeInvalid),
-    /// An uncaught tool throw: the connector renders `message` as the failed
-    /// result content and records `message` itself as `tool_use_result` with
-    /// no `Error: ` prefix (Monitor's `ws` target guard throws its own
+    /// An uncaught tool throw: the connector renders `message` verbatim as
+    /// the failed result content and records `message` with any
+    /// `<tool_use_error>` wrapper layers stripped and no `Error: ` prefix as
+    /// `tool_use_result` (Monitor's `ws` target guard throws its own bare
     /// sentence).
     Thrown {
-        /// The bare sentence the result carries.
+        /// The message the result carries.
         message: String,
     },
     /// An interrupt abandoned the call: the reference's synthetic message
