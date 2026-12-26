@@ -2341,14 +2341,14 @@ impl Requests {
         if policy.abandons(now) {
             return Err(interrupted_request(name, method));
         }
-        let deadline = Instant::now() + timeout;
-        if deadline.saturating_duration_since(Instant::now()).is_zero() {
+        if timeout.is_zero() {
             let now = interrupt_epoch();
             if policy.shutting_down(now) || policy.interrupted(now) {
-                return Err(interrupted_request(name, method));
+                return Err(interrupted_with(name, method, true, false));
             }
             return Err(timeout_error(name, method, timeout));
         }
+        let deadline = Instant::now() + timeout;
         self.next_id += 1;
         let id = self.next_id;
         // The stop sequence's `shutdown` omits `params` entirely, like the
@@ -5474,6 +5474,40 @@ mod tests {
         );
         manager_guard().servers.remove(&project_key(&name));
         stop_and_reap(&server);
+    }
+
+    /// A literal zero guard fails before any request frame is sent: a short
+    /// positive timeout is never misread as zero after preemption (F644).
+    #[test]
+    fn a_zero_guard_fails_without_sending_a_request_frame() {
+        let _manager = manager_test_lock();
+        let name = format!("hp-zero-guard-{}", uuid::Uuid::new_v4());
+        let (server, _replies, frames) = fake_server(&name);
+        let failure = lock_server(&server)
+            .request_with_timeout(
+                "textDocument/hover",
+                &json!({}),
+                Duration::ZERO,
+                InterruptPolicy::hold(interrupt_epoch()),
+            )
+            .expect_err("a zero guard fails the request");
+        assert!(failure.timed_out, "{}", failure.message);
+        assert!(
+            matches!(frames.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
+            "the zero guard sent a request frame"
+        );
+        // A positive short guard still sends its frame before timing out.
+        let short = lock_server(&server)
+            .request_with_timeout(
+                "textDocument/hover",
+                &json!({}),
+                Duration::from_millis(1),
+                InterruptPolicy::hold(interrupt_epoch()),
+            )
+            .expect_err("a 1 ms guard fails the request");
+        assert!(short.timed_out, "{}", short.message);
+        let frame = frames.try_recv().expect("a positive short guard sends its frame");
+        assert_eq!(frame["method"], "textDocument/hover");
     }
 
     /// A model-supplied extreme position clamps at the request edge (`i64::MIN`
