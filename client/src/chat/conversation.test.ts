@@ -3081,6 +3081,32 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
+   * **A swap restarts the empty-page beat.** The retry backoff belonged to the
+   * walk over the occupant that left; the successor's first empty page arms
+   * the first beat rather than a doubled one carried across the swap.
+   */
+  it('restarts the empty-page beat after an occupant swap', () => {
+    vi.useFakeTimers();
+    try {
+      const { server, chat, stop } = startedChat();
+      // Old occupant: an empty newest page arms its first beat.
+      server.send(page([], null));
+      expect(get(chat.value).reaskAt, 'precondition: the old occupant armed a beat').not.toBeNull();
+      server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
+      // The pushed record faults, so the chat asks its newest page.
+      server.refuse('snapshot_push', 'the pushed record could not be built in time', ORCHESTRATOR);
+      const before = Date.now();
+      server.send(page([], null));
+      expect(get(chat.value).reaskAt, 'the new occupant arms the first beat again').toBe(
+        before + 2_000,
+      );
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /**
    * **A held seat subscription owns the recovery read.** The seat watcher's
    * fresh read answers the fault, and its snapshot carries the conversation
    * page the chat takes - so the chat issues no newest-page read of its own.
