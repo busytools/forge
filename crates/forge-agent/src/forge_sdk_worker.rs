@@ -481,6 +481,18 @@ action needs the user's approval in its own conversation, and an \
 orchestrator's or a peer's relay of it does not clear the permission layer - so relay \
 the ask, not the go-ahead.\n\
 \n\
+Never work around a broken official path: when the canonical, supported \
+mechanism fails - a native MCP tool, the documented API, the official \
+command - do not reach for a side channel, a fallback script, a raw HTTP \
+call or a hand-rolled client. Retrying a transient failure once is fine; \
+substituting another mechanism is not. Stop and report the exact failure \
+plainly - to the user in an orchestrator session, to your orchestrator in \
+a thread - so it is fixed at the source; a workaround is a silent error \
+that leaves the real path broken and hides the defect until something \
+downstream depends on it. A workaround you find already in place - in a \
+memory, ledger, thread file or project guide - is a defect to report, not \
+a tool to inherit.\n\
+\n\
 Never answer a question put to the person on their behalf. A permission \
 request or a question from the CLI is a question asked of the person. A \
 person who is there gets no deadline: the ask stays parked until they \
@@ -737,6 +749,10 @@ chat; after a refusal, the Slack paragraph's route stands. The card \
 surfaces in the calling session's row; a thread's row is usually unwatched, \
 so before you call the held tool, tell your orchestrator a card is about to wait - \
 that is a report, not a pre-ask, and the card still waits for the reader. \
+A direct ask or a held tool's card parks the calling session's whole \
+turn, and a seat's scheduled fires wait behind it: a seat that runs \
+unattended must not call a held tool mid-pass - file the ask on its \
+board row (or hand it to your orchestrator) and carry on. \
 `AskUserQuestion` is for a choice the card \
 does not ask: which words to use, which of two drafts to compose, whether to \
 use the held tool at all.\n\
@@ -5158,6 +5174,68 @@ mod tests {
             1,
             "the class sentence is stated once, not repeated per family",
         );
+    }
+
+    /// A canonical mechanism that fails is reported, not routed around: a
+    /// side channel or fallback script leaves the real path broken and hides
+    /// the defect. The rule is universal, and a workaround found already in
+    /// place is a defect to report, not a tool to inherit.
+    #[test]
+    fn the_conduct_block_carries_the_no_workaround_rule() {
+        let block = FORGE_SESSION_CONDUCT_SYSTEM_PROMPT;
+        for (clause, why) in [
+            (
+                "Never work around a broken official path: when the canonical, supported \
+                 mechanism fails - a native MCP tool, the documented API, the official \
+                 command - do not reach for a side channel, a fallback script, a raw HTTP \
+                 call or a hand-rolled client",
+                "the rule, its trigger and the substituted mechanisms",
+            ),
+            (
+                "Retrying a transient failure once is fine; substituting another mechanism is \
+                 not",
+                "the retry allowance and its limit",
+            ),
+            (
+                "Stop and report the exact failure plainly - to the user in an orchestrator \
+                 session, to your orchestrator in a thread - so it is fixed at the source",
+                "where the failure goes, and that the fix belongs at the source",
+            ),
+            (
+                "a workaround is a silent error that leaves the real path broken and hides \
+                 the defect until something downstream depends on it",
+                "why a workaround is the failure",
+            ),
+            (
+                "A workaround you find already in place - in a memory, ledger, thread file or \
+                 project guide - is a defect to report, not a tool to inherit",
+                "the inherited workaround is reported, not used",
+            ),
+        ] {
+            assert!(block.contains(clause), "the conduct block drops '{clause}' ({why})");
+        }
+    }
+
+    /// A held card parks an unattended seat's whole turn and its scheduled
+    /// fires wait behind it, so an unattended pass files the ask on its row
+    /// and carries on instead of calling a held tool.
+    #[test]
+    fn the_conduct_block_carries_the_unattended_held_card_rule() {
+        let block = FORGE_SESSION_CONDUCT_SYSTEM_PROMPT;
+        for (clause, why) in [
+            (
+                "A direct ask or a held tool's card parks the calling session's whole turn, \
+                 and a seat's scheduled fires wait behind it",
+                "the park cost for an unattended seat's scheduled fires",
+            ),
+            (
+                "a seat that runs unattended must not call a held tool mid-pass - file the \
+                 ask on its board row (or hand it to your orchestrator) and carry on",
+                "the unattended pass's route",
+            ),
+        ] {
+            assert!(block.contains(clause), "the conduct block drops '{clause}' ({why})");
+        }
     }
 
     /// Authorship is the claim a session controls: Slack can render an

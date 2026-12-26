@@ -847,6 +847,31 @@ fn the_charter_pulls_the_merge_queue_from_github() {
     }
 }
 
+/// The GitHub API limit is 5,000 requests an hour per user and every
+/// session and subagent shares it, so a 403 can hit while git still works.
+/// The health check carries the stop, the reset timestamp and the wake.
+#[test]
+fn orchestrator_charter_carries_the_github_rate_limit_rule() {
+    for clause in [
+        "The GitHub API limit is 5,000 requests an hour per user, and every session and \
+         subagent on the box shares it",
+        "a burst can make `gh pr list`, `gh pr checks`, `gh run view` and `gh run watch` \
+         return 403",
+        "while `git fetch`, `git push` and `git ls-remote` still work",
+        "a background `gh run watch` dying with exit 1 on the 403 is not CI red",
+        "On a 403 stop calling `gh`",
+        "trust the reset timestamp `gh api rate_limit --jq '.resources.core.reset'` reports \
+         rather than the `remaining` count",
+        "schedule a report-only `cron__create` one-shot (`run_once_at`) wake at or just after \
+         that reset time, then re-read and batch the CI reads",
+    ] {
+        assert!(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
+            "the orchestrator charter does not carry the GitHub rate-limit rule: {clause}",
+        );
+    }
+}
+
 /// A turn that ends on stated intent schedules nothing, so making a
 /// thread the trigger for a timed or external condition leaves both
 /// sides idle. The report-only one-shot and the ban on one that

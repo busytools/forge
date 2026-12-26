@@ -474,6 +474,12 @@ impl Tool for SendMessage {
          session: a forge restart or a resume onto a new session id \
          drops it, and nothing errors. \
          \
+         Keep a message short: a long message - a findings list or a spec - \
+         can arrive silently truncated mid-sentence while the send still \
+         reports `sent`. For a long payload, write the full text to a \
+         uniquely named file and send its path with the key items inline, \
+         asking the recipient to confirm what arrived. \
+         \
          When the message you are about to send asserts that work is \
          done, reviewed, or verified, or hands over a pick where two or \
          more options you have enumerated survive your own reasoning and \
@@ -504,7 +510,7 @@ impl Tool for SendMessage {
                 },
                 "message": {
                     "type": "string",
-                    "description": "The message body. Rendered as a new user turn in the target's chat, so write it as you would address the target directly.",
+                    "description": "The message body. Rendered as a new user turn in the target's chat, so write it as you would address the target directly. Keep it short: a long message can arrive silently truncated while the send reports `sent` - write the full text to a uniquely named file and send the path with the key items inline, asking the recipient to confirm what arrived.",
                 },
             },
             "required": ["org", "project", "message"],
@@ -740,6 +746,14 @@ impl Tool for Spawn {
          automatically - its resume would have nowhere to start - so it \
          stops being offered until the worktree is back; passing \
          `resume_session` recreates that worktree and brings it back. \
+         A fresh spawn after a despawn that kept `worktree-<label>` (a \
+         `branch_cleanup_warning` naming its tip) recreates the worktree \
+         and RESETS that branch to the repo default-branch tip, dropping \
+         the thread's unlanded commits from the ref. Before the new \
+         session commits, check `git -C <worktree> log --oneline -1` \
+         against the tip the despawn named, restore with `git -C \
+         <worktree> reset --hard <old-tip>` if it moved, and name that \
+         tip in the kick. \
          DESPAWNED A THREAD WHOSE CONTEXT YOU STILL WANT? Re-spawn \
          the same label with `resume_session` set and its `cwd` \
          restated when the spawn named one: it resumes the label's \
@@ -1098,7 +1112,14 @@ impl Tool for Despawn {
          HEAD, so a branch \
          you already pushed still counts as reapable. One carrying \
          commits that exist nowhere else is left alone and named in a \
-         branch_cleanup_warning. Returns {status:\"despawned\"} (with an \
+         branch_cleanup_warning. \
+         A fresh spawn of that label recreates the worktree and resets \
+         `worktree-<label>` to the repo default-branch tip, so before the \
+         new session commits check `git -C <worktree> log --oneline -1` \
+         against the tip the warning named, restore with `git -C <worktree> \
+         reset --hard <old-tip>` if it moved, and name that tip in the \
+         kick. \
+         Returns {status:\"despawned\"} (with an \
          optional worktree_cleanup_warning when the worktree removal \
          itself failed, and an optional branch_cleanup_warning when the \
          branch was kept) or {status:\"blocked\", reason}. This is how you \
@@ -2192,6 +2213,44 @@ mod tests {
         );
     }
 
+    /// A long peer message can arrive silently truncated mid-sentence while
+    /// the send reports `sent`: the description and the message property
+    /// both say to keep it short and send a uniquely named file's path for a
+    /// long payload.
+    #[test]
+    fn send_description_carries_the_truncation_rule() {
+        let host = host();
+        let tool = SendMessage { dispatcher: Arc::clone(&host.dispatcher), slot: caller() };
+        for clause in [
+            "Keep a message short: a long message - a findings list or a spec - can arrive \
+             silently truncated mid-sentence while the send still reports `sent`",
+            "write the full text to a uniquely named file and send its path with the key \
+             items inline, asking the recipient to confirm what arrived",
+        ] {
+            assert!(
+                tool.description().contains(clause),
+                "the send description does not state the truncation rule ({clause}): {}",
+                tool.description(),
+            );
+        }
+        let message = tool.input_schema()["properties"]["message"]["description"]
+            .as_str()
+            .expect("the message property carries a description")
+            .to_owned();
+        for clause in [
+            "Keep it short",
+            "silently truncated while the send reports `sent`",
+            "uniquely named file",
+            "key items inline",
+            "asking the recipient to confirm what arrived",
+        ] {
+            assert!(
+                message.contains(clause),
+                "the message property does not state the truncation rule ({clause}): {message}",
+            );
+        }
+    }
+
     #[test]
     fn despawn_metadata_shape() {
         let host = host();
@@ -2315,6 +2374,47 @@ mod tests {
                 tool.description().contains(clause),
                 "the despawn's durable-state deletion stays stated ({clause}): {}",
                 tool.description()
+            );
+        }
+    }
+
+    /// A fresh spawn after a despawn that kept `worktree-<label>` resets the
+    /// branch to the default-branch tip: both the spawn that does it and the
+    /// despawn whose warning names the tip state the check, the restore and
+    /// the tip named in the kick.
+    #[test]
+    fn spawn_and_despawn_texts_carry_the_kept_branch_reset_rule() {
+        let host = host();
+        let spawn =
+            Spawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
+        let despawn =
+            Despawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
+        for clause in [
+            "A fresh spawn after a despawn that kept `worktree-<label>` (a \
+             `branch_cleanup_warning` naming its tip) recreates the worktree and RESETS that \
+             branch to the repo default-branch tip, dropping the thread's unlanded commits \
+             from the ref",
+            "check `git -C <worktree> log --oneline -1` against the tip the despawn named",
+            "restore with `git -C <worktree> reset --hard <old-tip>` if it moved",
+            "name that tip in the kick",
+        ] {
+            assert!(
+                spawn.description().contains(clause),
+                "the spawn description does not state the kept-branch reset ({clause}): {}",
+                spawn.description(),
+            );
+        }
+        for clause in [
+            "A fresh spawn of that label recreates the worktree and resets `worktree-<label>` \
+             to the repo default-branch tip",
+            "check `git -C <worktree> log --oneline -1` against the tip the warning named",
+            "restore with `git -C <worktree> reset --hard <old-tip>` if it moved",
+            "name that tip in the kick",
+        ] {
+            assert!(
+                despawn.description().contains(clause),
+                "the despawn description does not state the kept-branch reset ({clause}): {}",
+                despawn.description(),
             );
         }
     }
