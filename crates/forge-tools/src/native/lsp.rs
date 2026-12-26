@@ -326,6 +326,41 @@ fn interrupt_epoch() -> InterruptBaseline {
     }
 }
 
+/// How one pending exchange treats an interrupt that fires while it waits.
+#[derive(Clone, Copy)]
+struct InterruptPolicy {
+    /// The turn epoch to report once the exchange settles; `None` ignores
+    /// turn interrupts (the startup handshake), which lets `initialize`
+    /// complete and leaves the interruption for the operation request that
+    /// follows.
+    turn: Option<u64>,
+    /// The session shutdown epoch sampled before the wait. A change abandons
+    /// every pending exchange promptly, whatever the turn policy.
+    shutdown: u64,
+}
+
+impl InterruptPolicy {
+    /// A turn interrupt holds its rejection until the exchange settles
+    /// (measured 2026-12-26, F644).
+    fn hold(baseline: InterruptBaseline) -> Self {
+        Self { turn: Some(baseline.turn), shutdown: baseline.shutdown }
+    }
+
+    /// Turn interrupts do not affect this exchange; the startup handshake
+    /// still runs to its reply or guard.
+    fn ignore_turn(baseline: InterruptBaseline) -> Self {
+        Self { turn: None, shutdown: baseline.shutdown }
+    }
+
+    fn shutting_down(self, current: InterruptBaseline) -> bool {
+        current.shutdown != self.shutdown
+    }
+
+    fn interrupted(self, current: InterruptBaseline) -> bool {
+        self.turn.is_some_and(|turn| current.turn != turn)
+    }
+}
+
 /// Abandons the pending language-server waits of one turn. The signal and
 /// control paths call this with the aborting turn's scope because the blocked
 /// turn cannot observe the interrupt itself; requests that start afterwards
@@ -2237,11 +2272,10 @@ struct Requests {
 impl Requests {
     /// Sends one request and waits for its reply. The caller holds this
     /// state's lock for the whole exchange, which serializes requests on one
-    /// server; the server's own lock is not held. `interrupted` is the epoch
-    /// the caller read before it waited for the lock, so a request queued
-    /// behind another abandons the exchange as soon as it acquires the lock
-    /// after an interrupt rather than sending a frame for a turn that has
-    /// already moved on.
+    /// server; the server's own lock is not held. A turn interrupt does not
+    /// abandon the wait: `policy` decides whether the exchange reports it
+    /// once settled, or ignores it across the startup handshake; a session
+    /// shutdown still abandons every pending exchange promptly.
     fn request(
         &mut self,
         name: &str,
@@ -2250,9 +2284,10 @@ impl Requests {
         method: &str,
         params: Option<&Value>,
         timeout: Duration,
-        interrupted: InterruptBaseline,
+        policy: InterruptPolicy,
     ) -> Result<Value, RequestFailure> {
-        if interrupt_epoch() != interrupted {
+        let now = interrupt_epoch();
+        if policy.shutting_down(now) {
             return Err(interrupted_request(name, method));
         }
         self.next_id += 1;
@@ -2263,17 +2298,26 @@ impl Requests {
         if let Some(params) = params {
             frame["params"] = params.clone();
         }
-        writer.send(frame).map_err(|_| format!("LSP server '{name}' stdin closed"))?;
+        if writer.send(frame).is_err() {
+            let now = interrupt_epoch();
+            if policy.shutting_down(now) || policy.interrupted(now) {
+                return Err(interrupted_request(name, method));
+            }
+            return Err(format!("LSP server '{name}' stdin closed").into());
+        }
         let deadline = Instant::now() + timeout;
         loop {
-            // A signal or a control interrupt cannot reach the turn select
-            // while a tool blocks its future, so the wait watches the epoch
-            // itself.
-            if interrupt_epoch() != interrupted {
+            // A session shutdown cannot reach the turn select while a tool
+            // blocks its future, so the wait watches its epoch itself.
+            if policy.shutting_down(interrupt_epoch()) {
                 return Err(interrupted_request(name, method));
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
+                let now = interrupt_epoch();
+                if policy.shutting_down(now) || policy.interrupted(now) {
+                    return Err(interrupted_request(name, method));
+                }
                 return Err(timeout_error(name, method, timeout));
             }
             // The dead flag is re-checked on a short tick, so a wedged
@@ -2286,12 +2330,12 @@ impl Requests {
                         continue;
                     }
                     // A reply that lands after the interrupt must not win the
-                    // race: the reference rejects the tool deterministically,
-                    // so the epoch is re-read after the receive as well as
-                    // before it (measured 2026-11-25: a hover released right
-                    // after the interrupt ack answered normally in some runs
-                    // and was rejected in others).
-                    if interrupt_epoch() != interrupted {
+                    // race: the reference rejects the tool deterministically
+                    // once the exchange settles (measured 2026-11-25, F644:
+                    // the reply is awaited without a cancellation token, then
+                    // the interrupt is reported).
+                    let now = interrupt_epoch();
+                    if policy.shutting_down(now) || policy.interrupted(now) {
                         return Err(interrupted_request(name, method));
                     }
                     if let Some(error) = message.get("error").filter(|error| !error.is_null()) {
@@ -2315,10 +2359,20 @@ impl Requests {
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     if dead.load(std::sync::atomic::Ordering::SeqCst) {
+                        let now = interrupt_epoch();
+                        if policy.shutting_down(now) || policy.interrupted(now) {
+                            return Err(interrupted_request(name, method));
+                        }
                         return Err(disposed(name, method));
                     }
                 }
-                Err(RecvTimeoutError::Disconnected) => return Err(disposed(name, method)),
+                Err(RecvTimeoutError::Disconnected) => {
+                    let now = interrupt_epoch();
+                    if policy.shutting_down(now) || policy.interrupted(now) {
+                        return Err(interrupted_request(name, method));
+                    }
+                    return Err(disposed(name, method));
+                }
             }
         }
     }
@@ -3268,7 +3322,12 @@ impl Server {
             }
         });
         let timeout = startup_guard(self.config.startup_timeout);
-        if let Err(failure) = self.request_with_timeout("initialize", &params, timeout) {
+        // An interrupt while `initialize` is pending must not abandon or stop
+        // a starting server: let the handshake complete, and the operation
+        // request that follows reports the interruption once it settles
+        // (measured 2026-12-26, F644).
+        let policy = InterruptPolicy::ignore_turn(interrupt_epoch());
+        if let Err(failure) = self.request_with_timeout("initialize", &params, timeout, policy) {
             self.wait_classified(Duration::from_millis(200));
             self.sync_crash();
             let message = if self.crash_recorded {
@@ -3333,10 +3392,8 @@ impl Server {
         method: &str,
         params: &Value,
         timeout: Duration,
+        policy: InterruptPolicy,
     ) -> Result<Value, RequestFailure> {
-        // Read before the lock waits: a request queued behind a wedged one
-        // abandons its exchange once the lock is released after an interrupt.
-        let interrupted = interrupt_epoch();
         let mut requests = self.requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         requests.request(
             &self.config.name,
@@ -3345,7 +3402,7 @@ impl Server {
             method,
             Some(params),
             timeout,
-            interrupted,
+            policy,
         )
     }
 
@@ -3509,7 +3566,7 @@ impl Server {
                 "shutdown",
                 None,
                 timeout,
-                interrupted,
+                InterruptPolicy::hold(interrupted),
             );
         }
         drop(requests);
@@ -3865,6 +3922,11 @@ pub fn validate(input: &Value, host: &dyn LspHost) -> Result<Validated, NativeIn
 /// offloaded to another thread: the scope is a thread-local. A panic in
 /// `run` restores the previous scope.
 pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> NativeOutcome {
+    // Sample the turn's interrupt epoch before any wait (config reads, the
+    // startup handshake, the document open): an interrupt during startup
+    // lets the handshake finish, then the operation's own exchange reports
+    // the interruption once it settles (measured 2026-12-26, F644).
+    let turn_baseline = interrupt_epoch();
     let cwd = host.cwd();
     let operation = input["operation"].as_str().unwrap_or_default().to_owned();
     let raw_path = input["filePath"].as_str().unwrap_or_default();
@@ -4027,11 +4089,10 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
             (server.requests.clone(), server.dead.clone(), server.writer.clone())
         };
         // Both call-hierarchy requests share one queue lock, so another
-        // request cannot consume a reply between them. The baseline is read
-        // before the lock waits, so this call abandons its exchange once the
-        // lock is released after an interrupt instead of sending a frame and
-        // waiting out the guard.
-        let interrupted = interrupt_epoch();
+        // request cannot consume a reply between them. The turn baseline was
+        // sampled before the startup wait; an interrupt holds both exchanges
+        // until their own replies settle.
+        let policy = InterruptPolicy::hold(turn_baseline);
         let mut requests = requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut value = requests.request(
             &config.name,
@@ -4040,7 +4101,7 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
             method,
             Some(&params),
             request_guard(),
-            interrupted,
+            policy,
         )?;
         if operation == "incomingCalls" || operation == "outgoingCalls" {
             let items = value.as_array().cloned().unwrap_or_default();
@@ -4062,7 +4123,7 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
                 method,
                 Some(&json!({"item": items[0]})),
                 request_guard(),
-                interrupted,
+                policy,
             )?;
         }
         // The git-ignore filter can take seconds; the reply queue is free
@@ -4806,7 +4867,12 @@ mod tests {
         }));
         manager_guard().servers.insert(project_key(&name), server.clone());
         let failure = lock_server(&server)
-            .request_with_timeout("textDocument/hover", &json!({}), Duration::from_millis(1))
+            .request_with_timeout(
+                "textDocument/hover",
+                &json!({}),
+                Duration::from_millis(1),
+                InterruptPolicy::hold(interrupt_epoch()),
+            )
             .expect_err("no reply arrives");
         assert!(
             failure.timed_out,
@@ -4835,7 +4901,12 @@ mod tests {
             .send(json!({"jsonrpc": "2.0", "id": reply_id, "error": {"message": "boom"}}))
             .expect("the reply channel");
         let failure = lock_server(&server)
-            .request_with_timeout("textDocument/hover", &json!({}), Duration::from_millis(500))
+            .request_with_timeout(
+                "textDocument/hover",
+                &json!({}),
+                Duration::from_millis(500),
+                InterruptPolicy::hold(interrupt_epoch()),
+            )
             .expect_err("the error reply fails the request");
         assert!(!failure.timed_out, "{}", failure.message);
         evict_if_unusable(&project_key(&name), &server, failure.timed_out, false);
@@ -5422,7 +5493,12 @@ process.stdin.on("data", (chunk) => {
         let (server, _replies, _writer_rx) = fake_server(&name);
         manager_guard().servers.insert(project_key(&name), server.clone());
         let failure = lock_server(&server)
-            .request_with_timeout("textDocument/hover", &json!({}), Duration::from_millis(1))
+            .request_with_timeout(
+                "textDocument/hover",
+                &json!({}),
+                Duration::from_millis(1),
+                InterruptPolicy::hold(interrupt_epoch()),
+            )
             .expect_err("no reply arrives");
         let message = recover_failed_operation(
             &project_key(&name),
@@ -5929,7 +6005,12 @@ process.stdin.on("data", (chunk) => {
             Server::start(&config(&name, &root.join("exit0.log"), "exit0-request"), &host)
                 .expect("the server starts");
         let failure = server
-            .request_with_timeout("textDocument/definition", &json!({}), Duration::from_millis(200))
+            .request_with_timeout(
+                "textDocument/definition",
+                &json!({}),
+                Duration::from_millis(200),
+                InterruptPolicy::hold(interrupt_epoch()),
+            )
             .expect_err("no reply arrives");
         assert!(failure.timed_out, "{}", failure.message);
         assert!(!failure.message.contains("disposed"), "{}", failure.message);
@@ -5948,7 +6029,12 @@ process.stdin.on("data", (chunk) => {
         let mut server = Server::start(&config(&name, &root.join("exit2.log"), "exit2"), &host)
             .expect("the server starts");
         let failure = server
-            .request_with_timeout("textDocument/definition", &json!({}), Duration::from_millis(500))
+            .request_with_timeout(
+                "textDocument/definition",
+                &json!({}),
+                Duration::from_millis(500),
+                InterruptPolicy::hold(interrupt_epoch()),
+            )
             .expect_err("the crash fails the request");
         assert!(!failure.timed_out, "{}", failure.message);
         assert!(
@@ -6010,14 +6096,16 @@ process.stdin.on("data", (chunk) => {
         std::fs::remove_dir_all(&root).ok();
     }
 
-    /// An interrupt abandons a pending wait: the turn's select cannot be
-    /// polled until the blocking tool returns, so the request watches the
-    /// interrupt epoch itself rather than waiting out its guard.
+    /// An interrupt while a request is pending does not abandon its wait: the
+    /// reference awaits the language-server request without a cancellation
+    /// token, so the rejection is held until the exchange settles and the
+    /// reply that arrives after the interrupt loses to the deterministic
+    /// rejection (measured 2026-12-26, F644).
     #[test]
-    fn an_interrupted_request_abandons_its_wait() {
+    fn an_interrupted_request_holds_until_its_reply_settles() {
         let _manager = manager_test_lock();
         let name = format!("hp-lsp-interrupt-{}", uuid::Uuid::new_v4());
-        let (server, _replies, frames) = fake_server(&name);
+        let (server, replies, frames) = fake_server(&name);
         let (requests, dead, writer) = {
             let server = lock_server(&server);
             (server.requests.clone(), server.dead.clone(), server.writer.clone())
@@ -6038,7 +6126,7 @@ process.stdin.on("data", (chunk) => {
                         "textDocument/hover",
                         Some(&json!({})),
                         Duration::from_secs(2),
-                        interrupted,
+                        InterruptPolicy::hold(interrupted),
                     )
                     .map(|_| ())
             })
@@ -6053,18 +6141,148 @@ process.stdin.on("data", (chunk) => {
             assert!(Instant::now() < deadline, "the request was never written");
             std::thread::sleep(Duration::from_millis(5));
         }
-        let started = Instant::now();
         interrupt(&scope);
-        let failure =
-            request.join().expect("the request thread").expect_err("the interrupt fails the wait");
-        // The request's guard is 2 s; 1.5 s still catches an interrupt that
-        // was ignored, and leaves room for scheduling delay.
-        assert!(
-            started.elapsed() < Duration::from_millis(1500),
-            "the request waited out its guard instead of the interrupt"
-        );
+        // The server stays silent through this window: an immediate abort
+        // would already have returned the denial.
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(!request.is_finished(), "the rejection was emitted before the reply arrived");
+        replies
+            .send(json!({"jsonrpc": "2.0", "id": 1, "result": {"contents": "ok"}}))
+            .expect("the hover reply");
+        let failure = request
+            .join()
+            .expect("the request thread")
+            .expect_err("the interrupt denies the settled exchange");
+        assert!(failure.interrupted, "{}", failure.message);
         assert!(!failure.timed_out, "{}", failure.message);
         assert!(failure.message.contains("doesn't want to proceed"), "{}", failure.message);
+    }
+
+    /// Writes a language server that logs each method and holds `initialize`
+    /// until `release` exists, then answers hover so the call can settle.
+    fn write_held_init_lsp_script(dir: &Path) -> PathBuf {
+        let script = dir.join("held-init-lsp.mjs");
+        std::fs::write(
+            &script,
+            r#"import fs from "node:fs";
+const log = process.argv[2];
+const release = process.argv[3];
+let buffer = Buffer.alloc(0);
+let heldInit = null;
+function send(message) {
+  const body = Buffer.from(JSON.stringify(message));
+  process.stdout.write("Content-Length: " + body.length + "\r\n\r\n");
+  process.stdout.write(body);
+}
+function answerInitialization(message) {
+  return send({ jsonrpc: "2.0", id: message.id, result: { capabilities: { textDocumentSync: 1, hoverProvider: true } } });
+}
+function handle(message) {
+  fs.appendFileSync(log, JSON.stringify({ method: message.method }) + "\n");
+  if (message.method === "initialize") {
+    if (fs.existsSync(release)) return answerInitialization(message);
+    heldInit = message;
+    return;
+  }
+  if (message.method === "textDocument/hover") {
+    return send({ jsonrpc: "2.0", id: message.id, result: { contents: { kind: "markdown", value: "hp-result" }, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 2 } } } });
+  }
+  if (message.method === "shutdown") return send({ jsonrpc: "2.0", id: message.id, result: null });
+  if (message.method === "exit") process.exit(0);
+  if (message.id !== undefined) send({ jsonrpc: "2.0", id: message.id, result: null });
+}
+setInterval(() => {
+  if (heldInit && fs.existsSync(release)) {
+    const message = heldInit;
+    heldInit = null;
+    answerInitialization(message);
+  }
+}, 10).unref();
+process.stdin.on("data", (chunk) => {
+  buffer = Buffer.concat([buffer, chunk]);
+  for (;;) {
+    const headEnd = buffer.indexOf("\r\n\r\n");
+    if (headEnd < 0) return;
+    const head = buffer.subarray(0, headEnd).toString("latin1");
+    const length = Number(head.match(/content-length:\s*(\d+)/i)?.[1] ?? 0);
+    if (buffer.length < headEnd + 4 + length) return;
+    const body = buffer.subarray(headEnd + 4, headEnd + 4 + length).toString("utf8");
+    buffer = buffer.subarray(headEnd + 4 + length);
+    handle(JSON.parse(body));
+  }
+});
+"#,
+        )
+        .expect("held-init LSP server script");
+        script
+    }
+
+    /// An interrupt during the startup handshake does not abandon or stop a
+    /// starting server: the initialize exchange settles, the handshake
+    /// finishes (`initialized`, `didOpen`), the operation request is sent and
+    /// awaited, and only then does the call report the interruption
+    /// (measured 2026-12-26, F644).
+    #[test]
+    fn an_interrupted_startup_lets_the_handshake_and_operation_settle() {
+        let _manager = manager_test_lock();
+        let root = std::env::temp_dir().join(format!("hp-lsp-held-init-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join(".claude")).expect("project config dir");
+        std::fs::write(root.join("x.rs"), "fn main() {}\n").expect("source file");
+        let script = write_held_init_lsp_script(&root);
+        let log = root.join("server.log");
+        let release = root.join("release");
+        std::fs::write(&log, "").expect("empty log");
+        let server = json!({
+            "command": "node",
+            "args": [
+                script.to_string_lossy(),
+                log.to_string_lossy(),
+                release.to_string_lossy(),
+            ],
+            "extensionToLanguage": {".rs": "rust"},
+        });
+        std::fs::write(root.join(".claude/lsp.json"), json!({"srv": server}).to_string())
+            .expect("lsp config");
+        let call_root = root.clone();
+        let scope = InterruptScope::new();
+        let turn_scope = scope.clone();
+        let call = std::thread::spawn(move || {
+            TEST_REQUEST_GUARD.with(|cell| cell.set(Some(Duration::from_secs(2))));
+            let host = MockHost::new(&call_root);
+            let input =
+                json!({"operation": "hover", "filePath": "x.rs", "line": 1, "character": 1});
+            let validated = validate(&input, &host).expect("the file validates");
+            let executed = with_scope(&turn_scope, || execute(&input, &validated, &host));
+            TEST_REQUEST_GUARD.with(|cell| cell.set(None));
+            executed
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !std::fs::read_to_string(&log).is_ok_and(|text| text.contains("\"initialize\"")) {
+            assert!(Instant::now() < deadline, "the server was never initialized");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        interrupt(&scope);
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(!call.is_finished(), "the interrupt returned during the silent initialize");
+        std::fs::write(&release, "go").expect("release the initialize reply");
+        let outcome = call.join().expect("the call thread");
+        let NativeOutcome::Interrupted { message, .. } = outcome else {
+            panic!("expected an interrupted outcome, got {outcome:?}");
+        };
+        assert!(message.contains("doesn't want to proceed"), "{message}");
+        let methods: Vec<String> = std::fs::read_to_string(&log)
+            .expect("the server log")
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter_map(|entry| entry["method"].as_str().map(str::to_owned))
+            .collect();
+        assert_eq!(
+            methods,
+            vec!["initialize", "initialized", "textDocument/didOpen", "textDocument/hover"],
+            "the interrupted startup ran the whole handshake and operation"
+        );
+        stop_registered_servers();
+        std::fs::remove_dir_all(&root).ok();
     }
 
     /// The control reasons store their denial kind, content and line gate on
@@ -6123,7 +6341,7 @@ process.stdin.on("data", (chunk) => {
                     "textDocument/hover",
                     Some(&json!({})),
                     Duration::from_secs(5),
-                    interrupted,
+                    InterruptPolicy::hold(interrupted),
                 )
                 .map(|_| ())
         });
@@ -6147,12 +6365,12 @@ process.stdin.on("data", (chunk) => {
         assert!(started.elapsed() < Duration::from_millis(1500), "the wait outlived the shutdown");
     }
 
-    /// An interrupt reaches a request queued behind another: the queued call
-    /// reads the epoch before it waits for the reply queue, so it abandons
-    /// its exchange once the lock is released instead of sending a frame and
-    /// waiting out its guard.
+    /// An interrupt holds a request queued behind another too: the queued
+    /// call is outstanding once it starts, so it sends its frame when the
+    /// reply queue frees and reports the interruption once its own reply
+    /// settles (measured 2026-12-26, F644).
     #[test]
-    fn an_interrupt_reaches_a_request_queued_behind_another() {
+    fn an_interrupt_holds_a_request_queued_behind_another() {
         let _manager = manager_test_lock();
         let root = std::env::temp_dir().join(format!("hp-lsp-queued-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).expect("cwd");
@@ -6160,7 +6378,7 @@ process.stdin.on("data", (chunk) => {
         std::fs::write(root.join("y.rs"), "fn main() {}\n").expect("second file");
         install_operation_config(&root);
         let name = "srv".to_owned();
-        let (server, _replies, frames) = fake_server_for(&operation_config(&root));
+        let (server, replies, frames) = fake_server_for(&operation_config(&root));
         manager_guard().servers.insert(project_key(&name), server.clone());
         // The first call holds the reply queue while it waits on the silent
         // server. Both turns run under the interrupt scope that is fired.
@@ -6192,23 +6410,40 @@ process.stdin.on("data", (chunk) => {
             std::thread::sleep(Duration::from_millis(5));
         }
         std::thread::sleep(Duration::from_millis(200));
-        let started = Instant::now();
         interrupt(&scope);
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(!holder.is_finished(), "the pending request aborted before its reply");
+        assert!(
+            !waiter.is_finished(),
+            "the queued request returned before the pending exchange settled"
+        );
+        replies
+            .send(json!({"jsonrpc": "2.0", "id": 1, "result": {"contents": {"kind": "markdown", "value": "x"}}}))
+            .expect("the first hover reply");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match frames.try_recv() {
+                Ok(frame) if frame["method"] == "textDocument/hover" => {
+                    assert_eq!(frame["id"], 2, "the queued request's frame: {frame}");
+                    break;
+                }
+                Ok(_) => continue,
+                Err(_) => {}
+            }
+            assert!(Instant::now() < deadline, "the queued request never sent its frame");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        replies
+            .send(json!({"jsonrpc": "2.0", "id": 2, "result": {"contents": {"kind": "markdown", "value": "y"}}}))
+            .expect("the second hover reply");
         let holder = holder.join().expect("the first call thread");
         let waiter = waiter.join().expect("the second call thread");
-        let elapsed = started.elapsed();
         let holder_text = outcome_text(holder);
         let waiter_text = outcome_text(waiter);
         assert!(holder_text.contains("doesn't want to proceed"), "{holder_text}");
         assert!(
             waiter_text.contains("doesn't want to proceed"),
-            "the queued request did not see the interrupt: {waiter_text}"
-        );
-        // The requests' guard is 2 s; 1.5 s still catches a wait that ignored
-        // the interrupt, and leaves room for scheduling delay.
-        assert!(
-            elapsed < Duration::from_millis(1500),
-            "the queued request waited {elapsed:?} instead of the interrupt"
+            "the queued request did not report the interrupt: {waiter_text}"
         );
         manager_guard().servers.remove(&project_key(&name));
         std::fs::remove_dir_all(&root).ok();
@@ -6229,8 +6464,8 @@ process.stdin.on("data", (chunk) => {
             };
             (name, parts, replies, frames)
         };
-        let (name_a, (requests_a, dead_a, writer_a), _replies_a, frames_a) = silent("a");
-        let (name_b, (requests_b, dead_b, writer_b), _replies_b, frames_b) = silent("b");
+        let (name_a, (requests_a, dead_a, writer_a), replies_a, frames_a) = silent("a");
+        let (name_b, (requests_b, dead_b, writer_b), replies_b, frames_b) = silent("b");
         let (name_c, (requests_c, dead_c, writer_c), replies_c, frames_c) = silent("c");
         let scope_a = InterruptScope::new();
         // A subagent shares its parent's tree scope; a different tree does
@@ -6254,7 +6489,7 @@ process.stdin.on("data", (chunk) => {
                         "textDocument/hover",
                         Some(&json!({})),
                         Duration::from_secs(5),
-                        interrupted,
+                        InterruptPolicy::hold(interrupted),
                     )
                 })
             })
@@ -6283,24 +6518,39 @@ process.stdin.on("data", (chunk) => {
             }
         }
         interrupt(&scope_a);
-        let failure =
-            a.join().expect("the first call thread").expect_err("the interrupt fails the wait");
-        assert!(failure.message.contains("doesn't want to proceed"), "{}", failure.message);
-        // The subagent shares the parent's tree scope, so its wait aborts
-        // with the same sentence.
-        let sub = b
-            .join()
-            .expect("the second call thread")
-            .expect_err("the subagent's wait aborts with the tree");
-        assert!(sub.message.contains("doesn't want to proceed"), "{}", sub.message);
-        // The other tree's wait is outside the scope and keeps waiting.
+        // The reference has no cancellation token: every wait holds through
+        // the interrupt until its own exchange settles.
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(!a.is_finished(), "the parent's wait aborted before its reply");
+        assert!(!b.is_finished(), "the subagent's wait aborted before its reply");
         assert!(
             matches!(
-                done_rx.recv_timeout(Duration::from_millis(300)),
+                done_rx.recv_timeout(Duration::from_millis(100)),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout)
             ),
             "a wait outside the turn tree returned on its interrupt"
         );
+        replies_a
+            .send(json!({"jsonrpc": "2.0", "id": 1, "result": {"contents": "ok"}}))
+            .expect("the first reply");
+        replies_b
+            .send(json!({"jsonrpc": "2.0", "id": 1, "result": {"contents": "ok"}}))
+            .expect("the second reply");
+        let failure = a
+            .join()
+            .expect("the first call thread")
+            .expect_err("the interrupt denies the settled wait");
+        assert!(failure.interrupted, "{}", failure.message);
+        assert!(failure.message.contains("doesn't want to proceed"), "{}", failure.message);
+        // The subagent shares the parent's tree scope, so its settled wait is
+        // denied with the same sentence.
+        let sub = b
+            .join()
+            .expect("the second call thread")
+            .expect_err("the subagent's wait is denied with the tree");
+        assert!(sub.interrupted, "{}", sub.message);
+        assert!(sub.message.contains("doesn't want to proceed"), "{}", sub.message);
+        // The other tree's wait is outside the scope and answers its reply.
         replies_c
             .send(json!({"jsonrpc": "2.0", "id": 1, "result": {"contents": "ok"}}))
             .expect("the third reply");
@@ -7720,7 +7970,12 @@ process.stdin.on("data", (chunk) => {
         let mut server =
             Server::start(&config, &MockHost::new(&root)).expect("the crash server starts");
         let failure = server
-            .request_with_timeout("textDocument/definition", &json!({}), Duration::from_secs(2))
+            .request_with_timeout(
+                "textDocument/definition",
+                &json!({}),
+                Duration::from_secs(2),
+                InterruptPolicy::hold(interrupt_epoch()),
+            )
             .expect_err("the crashing request fails");
         assert!(failure.message.contains("Pending response rejected"), "{}", failure.message);
         server.wait_classified(Duration::from_millis(200));
