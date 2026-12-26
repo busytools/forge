@@ -282,31 +282,61 @@ fn monitor_validation_reports_wrong_types_spread_inputs_and_empty_protocol_token
 
 #[test]
 fn monitor_validation_bounds_timeout_ms() {
-    let invalid = validate_input(&json!({
+    let below = json!({
         "description": "probe",
         "command": "true",
         "timeout_ms": 500
-    }))
-    .expect("below the minimum");
-    assert!(invalid.content.contains("\"code\": \"too_small\""));
-    assert!(invalid.content.contains("\"minimum\": 1000"));
-    let invalid = validate_input(&json!({
+    });
+    let invalid = validate_input(&below).expect("below the minimum");
+    assert_eq!(
+        Value::Array(validation_issues(&below)),
+        json!([
+            {"origin": "number", "code": "too_small", "minimum": 1000, "inclusive": true, "path": ["timeout_ms"], "message": "Invalid input"}
+        ])
+    );
+    assert_eq!(
+        invalid.content,
+        "<tool_use_error>InputValidationError: [\n  {\n    \"origin\": \"number\",\n    \"code\": \"too_small\",\n    \"minimum\": 1000,\n    \"inclusive\": true,\n    \"path\": [\n      \"timeout_ms\"\n    ],\n    \"message\": \"Invalid input\"\n  }\n]</tool_use_error>"
+    );
+    assert_eq!(
+        invalid.tool_use_result,
+        "InputValidationError: [\n  {\n    \"origin\": \"number\",\n    \"code\": \"too_small\",\n    \"minimum\": 1000,\n    \"inclusive\": true,\n    \"path\": [\n      \"timeout_ms\"\n    ],\n    \"message\": \"Invalid input\"\n  }\n]"
+    );
+
+    let above = json!({
         "description": "probe",
         "command": "true",
         "timeout_ms": 3_600_001
-    }))
-    .expect("above the maximum");
-    assert!(invalid.content.contains("\"code\": \"too_big\""));
-    assert!(invalid.content.contains("\"maximum\": 3600000"));
-    assert!(invalid.content.contains("timeout_ms must be \u{2264} 3600000"));
-    assert!(
-        validate_input(&json!({
-            "description": "probe",
-            "command": "true",
-            "timeout_ms": 1500.5
-        }))
-        .is_none()
+    });
+    let invalid = validate_input(&above).expect("above the maximum");
+    assert_eq!(
+        Value::Array(validation_issues(&above)),
+        json!([
+            {"origin": "number", "code": "too_big", "maximum": 3_600_000, "inclusive": true, "path": ["timeout_ms"], "message": "timeout_ms must be \u{2264} 3600000"}
+        ])
     );
+    assert_eq!(
+        invalid.content,
+        "<tool_use_error>InputValidationError: [\n  {\n    \"origin\": \"number\",\n    \"code\": \"too_big\",\n    \"maximum\": 3600000,\n    \"inclusive\": true,\n    \"path\": [\n      \"timeout_ms\"\n    ],\n    \"message\": \"timeout_ms must be \u{2264} 3600000\"\n  }\n]</tool_use_error>"
+    );
+    assert_eq!(
+        invalid.tool_use_result,
+        "InputValidationError: [\n  {\n    \"origin\": \"number\",\n    \"code\": \"too_big\",\n    \"maximum\": 3600000,\n    \"inclusive\": true,\n    \"path\": [\n      \"timeout_ms\"\n    ],\n    \"message\": \"timeout_ms must be \u{2264} 3600000\"\n  }\n]"
+    );
+
+    // The bounds are inclusive, and a fractional value inside them is
+    // accepted.
+    for timeout_ms in [json!(1000), json!(3_600_000), json!(1500.5)] {
+        assert!(
+            validate_input(&json!({
+                "description": "probe",
+                "command": "true",
+                "timeout_ms": timeout_ms
+            }))
+            .is_none(),
+            "{timeout_ms}"
+        );
+    }
 }
 
 #[test]
