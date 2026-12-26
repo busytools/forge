@@ -182,6 +182,23 @@ fn a_paragraph_of_u_0085_only_is_not_blank() {
     assert_eq!(turndown("<p>\u{0085}</p>"), "\u{0085}");
 }
 
+/// The reference's inlineLink filter compares `nodeName === "A"`: only an
+/// HTML element carries the uppercased name, so an anchor inside SVG or
+/// MathML foreign content renders as plain text while an anchor inside an
+/// HTML integration point (`foreignObject`) stays a link. The SVG
+/// style/script removal matches on the lowercased name and still fires.
+#[test]
+fn foreign_content_anchors_render_as_plain_text() {
+    assert_eq!(turndown(r#"<svg><a href="/x">t</a></svg>"#), "t");
+    assert_eq!(turndown(r#"<math><a href="/x">t</a></math>"#), "t");
+    assert_eq!(
+        turndown(r#"<svg><foreignObject><a href="/x">t</a></foreignObject></svg>"#),
+        "[t](/x)"
+    );
+    assert_eq!(turndown(r"<svg><style>s</style><text>t</text></svg>"), "t");
+    assert_eq!(turndown(r"<svg><script>s</script><text>t</text></svg>"), "t");
+}
+
 #[test]
 fn the_measured_turndown_corpus_matches_the_reference() {
     // A dropped case must not shrink the corpus silently.
