@@ -101,6 +101,15 @@ fn task_stop_validates_its_schema_before_its_missing_check() {
         invalid.content,
         "<tool_use_error>InputValidationError: TaskStop failed due to the following issues:\nAn unexpected parameter `0` was provided\nAn unexpected parameter `1` was provided</tool_use_error>"
     );
+    let invalid = validate_input(&json!(["a"])).expect("the array elements are keys");
+    assert_eq!(
+        invalid.content,
+        "<tool_use_error>InputValidationError: TaskStop failed due to the following issue:\nAn unexpected parameter `0` was provided</tool_use_error>"
+    );
+    assert_eq!(
+        invalid.tool_use_result,
+        "InputValidationError: [\n  {\n    \"code\": \"unrecognized_keys\",\n    \"keys\": [\n      \"0\"\n    ],\n    \"path\": [],\n    \"message\": \"Invalid input\"\n  }\n]"
+    );
 }
 
 #[test]
@@ -123,7 +132,16 @@ fn task_stop_renders_the_shell_task_result() {
         result.text(),
         "{\"message\":\"Successfully stopped task: b12345678 (sleep 30)\",\"task_id\":\"b12345678\",\"task_type\":\"local_bash\",\"command\":\"sleep 30\"}"
     );
-    assert_eq!(host.stopped_ids.lock().expect("the stopped id list").as_slice(), ["b12345678"]);
+    let NativeOutcome::Answered(result) = execute(&json!({"shell_id": "b12345678"}), &host) else {
+        panic!("the shell stop answered through the shell_id alias");
+    };
+    assert!(!result.is_error);
+    assert_eq!(result.tool_use_result, Some(expected.clone()));
+    assert_eq!(result.text(), serde_json::to_string(&expected).expect("the serialized result"));
+    assert_eq!(
+        host.stopped_ids.lock().expect("the stopped id list").as_slice(),
+        ["b12345678", "b12345678"]
+    );
     assert!(host.agent_stopped_ids.lock().expect("the agent stop list").is_empty());
 }
 
@@ -187,6 +205,22 @@ fn task_stop_renders_the_agent_stop_outcomes() {
     assert!(result.tool_use_result.is_none());
 
     let host = MockHost::default();
+    *host.agent_stop.lock().expect("the agent stop outcome") = Some(AgentStop::NotRunning {
+        display: "worker (a01234)".to_owned(),
+        status: "killed".to_owned(),
+    });
+    let NativeOutcome::Answered(result) = execute(&json!({"shell_id": "worker"}), &host) else {
+        panic!("the agent stop answered through the shell_id alias");
+    };
+    assert!(result.is_error);
+    assert_eq!(
+        result.text(),
+        "<tool_use_error>Task worker (a01234) is not running (status: killed)</tool_use_error>"
+    );
+    assert!(result.tool_use_result.is_none());
+    assert_eq!(host.agent_stopped_ids.lock().expect("the agent stop list").as_slice(), ["worker"]);
+
+    let host = MockHost::default();
     *host.agent_stop.lock().expect("the agent stop outcome") = Some(AgentStop::NotFound {
         message: "No task found with ID: gone. Running named agents: worker".to_owned(),
     });
@@ -216,6 +250,17 @@ fn task_stop_renders_the_agent_stop_outcomes() {
     assert_eq!(
         host.agent_stopped_ids.lock().expect("the agent stop list").as_slice(),
         [id.as_str()]
+    );
+
+    let host = MockHost::default();
+    let NativeOutcome::Answered(result) = execute(&json!({"shell_id": "b12345678"}), &host) else {
+        panic!("the shell_id fallback answered");
+    };
+    assert!(result.is_error);
+    assert_eq!(result.text(), "<tool_use_error>No task found with ID: b12345678</tool_use_error>");
+    assert_eq!(
+        host.agent_stopped_ids.lock().expect("the agent stop list").as_slice(),
+        ["b12345678"]
     );
 }
 
