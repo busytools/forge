@@ -18,13 +18,15 @@ network and is never exposed publicly**, which is the whole reason the
 socket carries no authentication: the network is what the access control
 stands on, not a proxy in front of a public bind.
 
-**The socket is unauthenticated by design** (row `ab4a02a7`): any peer that
-can open the connection has the core's command surface, and the network
-bind is what bounds it. The vault's person-present gate narrows the
-enrolment doors without changing that model. The gate protects the user key
-in `vault_enrolment_material`, the creation and deletion of device
-enrolment rows through `biometric_enrol` and `biometric_revoke`, and the
-unlock verification in `vault_unlock`. What remains socket-trust until
+**The socket is unauthenticated by design**: any peer that can open the
+connection has the core's command surface, and the network bind is what
+bounds it. Authenticated sockets are tracked as a separate security
+follow-up; the origin gate checks only a present `Origin` (a request with
+none is a native client and is allowed). The vault's person-present gate
+narrows the enrolment doors without changing that model. The gate protects
+the user key in `vault_enrolment_material`, the creation and deletion of
+device enrolment rows through `biometric_enrol` and `biometric_revoke`, and
+the unlock verification in `vault_unlock`. What remains socket-trust until
 authenticated sockets land: `vault_enrolment_claim` hands the current
 refresh token to a connection naming an existing enrolment id,
 `biometric_release` returns the wrapped blob for an existing row,
@@ -590,8 +592,8 @@ abandoned one. **The
 answer is a local channel**: it travels the same connection the card came
 over, and the password's privacy is the socket's - `[server] bind` is the
 boundary, so a vault answer is only meaningful over loopback or the private
-network the config names. **The socket stays unauthenticated by design** (row
-`ab4a02a7`, see [Reaching it](#reaching-it)): the enrolment doors' person-present
+network the config names. **The socket stays unauthenticated by design**
+(see [Reaching it](#reaching-it)): the enrolment doors' person-present
 grant narrows those commands without changing what the bind protects.
 
 **A batch of vault calls parks as one card.** A `vault__batch` call takes up
