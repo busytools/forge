@@ -337,19 +337,30 @@ struct InterruptPolicy {
     /// The session shutdown epoch sampled before the wait. A change abandons
     /// every pending exchange promptly, whatever the turn policy.
     shutdown: u64,
+    /// Whether a turn interrupt abandons this wait at once instead of holding
+    /// the rejection until the exchange settles (the stop sequence's own
+    /// shutdown request).
+    abort_on_turn: bool,
 }
 
 impl InterruptPolicy {
     /// A turn interrupt holds its rejection until the exchange settles
     /// (measured 2026-12-26, F644).
     fn hold(baseline: InterruptBaseline) -> Self {
-        Self { turn: Some(baseline.turn), shutdown: baseline.shutdown }
+        Self { turn: Some(baseline.turn), shutdown: baseline.shutdown, abort_on_turn: false }
     }
 
     /// Turn interrupts do not affect this exchange; the startup handshake
-    /// still runs to its reply or guard.
+    /// still runs to its reply, its guard or a session shutdown.
     fn ignore_turn(baseline: InterruptBaseline) -> Self {
-        Self { turn: None, shutdown: baseline.shutdown }
+        Self { turn: None, shutdown: baseline.shutdown, abort_on_turn: false }
+    }
+
+    /// A stop sequence abandons its own wait promptly when either epoch moves,
+    /// so a turn interrupt during a stop cannot hold the teardown for the
+    /// shutdown timeout.
+    fn abort(baseline: InterruptBaseline) -> Self {
+        Self { turn: Some(baseline.turn), shutdown: baseline.shutdown, abort_on_turn: true }
     }
 
     fn shutting_down(self, current: InterruptBaseline) -> bool {
@@ -358,6 +369,11 @@ impl InterruptPolicy {
 
     fn interrupted(self, current: InterruptBaseline) -> bool {
         self.turn.is_some_and(|turn| current.turn != turn)
+    }
+
+    /// Whether this wait gives up at once on the epoch moving.
+    fn abandons(self, current: InterruptBaseline) -> bool {
+        self.shutting_down(current) || (self.abort_on_turn && self.interrupted(current))
     }
 }
 
@@ -2295,7 +2311,7 @@ impl Requests {
         policy: InterruptPolicy,
     ) -> Result<Value, RequestFailure> {
         let now = interrupt_epoch();
-        if policy.shutting_down(now) {
+        if policy.abandons(now) {
             return Err(interrupted_request(name, method));
         }
         self.next_id += 1;
@@ -2314,9 +2330,10 @@ impl Requests {
             return Err(format!("LSP server '{name}' stdin closed").into());
         }
         loop {
-            // A session shutdown cannot reach the turn select while a tool
-            // blocks its future, so the wait watches its epoch itself.
-            if policy.shutting_down(interrupt_epoch()) {
+            // A session shutdown or an aborting stop wait cannot reach the
+            // turn select while a tool blocks its future, so the wait watches
+            // its epoch itself.
+            if policy.abandons(interrupt_epoch()) {
                 return Err(interrupted_request(name, method));
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -3713,7 +3730,7 @@ impl Server {
                 None,
                 timeout,
                 deadline,
-                InterruptPolicy::hold(interrupted),
+                InterruptPolicy::abort(interrupted),
             );
         }
         drop(requests);
@@ -6426,6 +6443,50 @@ process.stdin.on("data", (chunk) => {
         request.join().expect("the request thread");
         manager_guard().servers.remove(&project_key(&name));
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A turn interrupt during the stop's graceful shutdown exchange aborts
+    /// that wait promptly instead of holding the teardown for the shutdown
+    /// timeout; `exit` is still sent and the group is still signalled (F644).
+    #[test]
+    fn a_stop_exchange_aborts_promptly_on_a_turn_interrupt() {
+        let _manager = manager_test_lock();
+        let name = format!("hp-lsp-stop-interrupt-{}", uuid::Uuid::new_v4());
+        let (server, _replies, frames) = fake_server(&name);
+        lock_server(&server).config.shutdown_timeout = Some(Duration::from_secs(2));
+        let scope = InterruptScope::new();
+        let turn_scope = scope.clone();
+        let stop_server = server.clone();
+        let stop = std::thread::spawn(move || {
+            with_scope(&turn_scope, || {
+                lock_server(&stop_server).shutdown();
+            });
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match frames.try_recv() {
+                Ok(frame) if frame["method"] == "shutdown" => break,
+                Ok(_) => continue,
+                Err(_) => {}
+            }
+            assert!(Instant::now() < deadline, "the stop never sent its shutdown request");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let started = Instant::now();
+        interrupt(&scope);
+        stop.join().expect("the stop thread");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "the stop exchange held through a turn interrupt for {elapsed:?}"
+        );
+        let mut methods = Vec::new();
+        while let Ok(frame) = frames.try_recv() {
+            if let Some(method) = frame["method"].as_str() {
+                methods.push(method.to_owned());
+            }
+        }
+        assert_eq!(methods, vec!["exit"], "the stop sent its exit notification: {methods:?}");
     }
 
     /// An interrupt while a request is pending does not abandon its wait: the
