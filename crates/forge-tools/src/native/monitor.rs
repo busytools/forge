@@ -72,7 +72,7 @@ pub trait MonitorHost: Send + Sync {
     fn start_command(&self, request: CommandStart<'_>) -> Result<String, String>;
 
     /// Spawns a WebSocket monitor through the host's shell-task registry and
-    /// returns its task id.
+    /// returns its task id; an `Err` is its bare spawn message.
     fn start_ws(&self, request: WsStart<'_>) -> Result<String, String>;
 }
 
