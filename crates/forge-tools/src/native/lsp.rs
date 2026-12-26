@@ -6596,15 +6596,22 @@ process.stdin.on("data", (chunk) => {
     }
 
     /// A file sync's wait on the server's own lock cancels promptly on the
-    /// caller's turn interrupt instead of parking behind the holder (F644).
+    /// caller's turn interrupt instead of parking behind the holder, driven
+    /// through `did_change`'s own baseline, acquire and policy hand-off
+    /// (F644).
     #[test]
     fn a_file_sync_server_lock_wait_cancels_on_the_turn_interrupt() {
         let _manager = manager_test_lock();
         let root =
             std::env::temp_dir().join(format!("hp-lsp-sync-cancel-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).expect("cwd");
-        let name = format!("hp-sync-cancel-{}", uuid::Uuid::new_v4());
-        let (server, _replies, frames) = fake_server(&name);
+        install_operation_config(&root);
+        let host = MockHost::new(&root);
+        let name = "srv".to_owned();
+        let config = operation_config(&root);
+        let (server, _replies, frames) = fake_server_for(&config);
+        manager_guard().servers.insert(project_key(&name), server.clone());
+        let path = resolve_path("x.rs", host.cwd());
         let (held_tx, held_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let held = server.clone();
@@ -6616,14 +6623,13 @@ process.stdin.on("data", (chunk) => {
         held_rx.recv_timeout(Duration::from_secs(2)).expect("the server lock is held");
         let scope = InterruptScope::new();
         let turn_scope = scope.clone();
-        let server_arc = server.clone();
-        let lexical = root.join("x.rs");
+        let call_root = root.clone();
         let (started_tx, started_rx) = std::sync::mpsc::channel();
         let waiter = std::thread::spawn(move || {
+            let host = MockHost::new(&call_root);
             with_scope(&turn_scope, || {
-                let policy = InterruptPolicy::hold(interrupt_epoch());
                 let _ = started_tx.send(());
-                change_server_document(&server_arc, &lexical, "fn changed() {}\n", policy)
+                did_change(&path, "fn changed() {}\n", &host)
             })
         });
         started_rx.recv_timeout(Duration::from_secs(2)).expect("the sync started");
@@ -6650,6 +6656,7 @@ process.stdin.on("data", (chunk) => {
             matches!(frames.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
             "the cancelled file sync sent a notification"
         );
+        manager_guard().servers.remove(&project_key(&name));
         std::fs::remove_dir_all(&root).ok();
     }
 
