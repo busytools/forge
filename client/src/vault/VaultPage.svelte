@@ -79,6 +79,11 @@
    * row away, a refusal lands, or the bounded fallback gives up.
    */
   let pendingRevoke = $state<PendingRevoke | null>(null);
+  /**
+   * The own-device cleanup still owed after the revoke's answer timer gave up.
+   * Kept separate from `pendingRevoke` so a late wire fold still runs it.
+   */
+  let owedOwnCleanup = $state<PendingRevoke | null>(null);
   /** The bounded wait for a revoke's answer, cleared when it settles. */
   let revokeTimer: ReturnType<typeof setTimeout> | null = null;
   /** The refusal a failed lock press draws under the session row. */
@@ -171,11 +176,14 @@
       nowSeconds = Math.floor(Date.now() / 1000);
     }, 30_000);
     const stopMessages = connection.onMessage((message) => {
-      if (pendingRevoke === null) return;
       if (message.kind !== 'error' || message.what !== 'dispatch') return;
       if (message.seat !== null && message.seat !== undefined) return;
-      clearPendingRevoke();
-      revokeRefusal = message.why;
+      if (pendingRevoke === null && owedOwnCleanup === null) return;
+      if (pendingRevoke !== null) {
+        clearPendingRevoke();
+        revokeRefusal = message.why;
+      }
+      owedOwnCleanup = null;
     });
     return () => {
       clearInterval(clock);
@@ -197,13 +205,22 @@
     clearRevokeTimer();
   }
 
+  /** Whether two revoke records name the same enrolment purpose. */
+  function sameRevoke(
+    a: { enrolment: string; purpose: string },
+    b: { enrolment: string; purpose: string },
+  ): boolean {
+    return a.enrolment === b.enrolment && a.purpose === b.purpose;
+  }
+
   /** Whether the pending revoke still names the same row. */
   function samePending(pending: PendingRevoke): boolean {
-    return (
-      pendingRevoke !== null &&
-      pendingRevoke.enrolment === pending.enrolment &&
-      pendingRevoke.purpose === pending.purpose
-    );
+    return pendingRevoke !== null && sameRevoke(pendingRevoke, pending);
+  }
+
+  /** Whether the owed own-device cleanup is still for this revoke. */
+  function owedFor(pending: PendingRevoke): boolean {
+    return owedOwnCleanup !== null && sameRevoke(owedOwnCleanup, pending);
   }
 
   /** Whether the read list no longer carries the pending revoke's purpose. */
@@ -228,19 +245,32 @@
     if (homeEl?.isConnected === true) homeEl.focus();
   }
 
+  /** Drop this client's own vault record: held material, rotation, gate and minted id. */
+  async function cleanupOwnDevice(): Promise<void> {
+    forgetVaultMaterial();
+    forgetVaultRotation();
+    await forgetVaultDevice();
+    myId = enrolmentIdIfMinted();
+    await refreshDevice();
+  }
+
   /** The wire folded the pending row away: clear it and drop this client's own record. */
   async function completeRevoke(pending: PendingRevoke): Promise<void> {
     if (!samePending(pending)) return;
     const handoff = revokeFocusLeaves;
     revokeFocusLeaves = false;
     clearPendingRevoke();
+    if (owedFor(pending)) owedOwnCleanup = null;
     if (handoff) focusAfterRowRemoval();
     if (!pending.mine) return;
-    forgetVaultMaterial();
-    forgetVaultRotation();
-    await forgetVaultDevice();
-    myId = enrolmentIdIfMinted();
-    await refreshDevice();
+    await cleanupOwnDevice();
+  }
+
+  /** Run the own-device cleanup the answer timer left owed once the late fold lands. */
+  async function completeOwedCleanup(owed: PendingRevoke): Promise<void> {
+    if (owedOwnCleanup === null || !sameRevoke(owedOwnCleanup, owed)) return;
+    owedOwnCleanup = null;
+    await cleanupOwnDevice();
   }
 
   // Before the row leaves the DOM, note whether the keyboard sat on its busy
@@ -258,9 +288,14 @@
 
   $effect(() => {
     const pending = pendingRevoke;
-    if (pending === null) return;
-    if (!revokedOnWire(pending)) return;
-    void completeRevoke(pending);
+    if (pending !== null && revokedOnWire(pending)) {
+      void completeRevoke(pending);
+      return;
+    }
+    const owed = owedOwnCleanup;
+    if (owed === null) return;
+    if (!revokedOnWire(owed)) return;
+    void completeOwedCleanup(owed);
   });
 
   /** A stable signature of the wire's biometric list, to notice when it moves. */
@@ -562,7 +597,9 @@
   async function revoke(enrolment: string, purpose: string): Promise<void> {
     if (working !== null || pendingRevoke !== null) return;
     const mine = purpose === VAULT_PURPOSE && enrolment === enrolmentIdIfMinted();
-    pendingRevoke = { enrolment, purpose, mine };
+    const pending: PendingRevoke = { enrolment, purpose, mine };
+    pendingRevoke = pending;
+    if (mine) owedOwnCleanup = pending;
     revokeRefusal = null;
     revokeTimer = setTimeout(() => {
       revokeTimer = null;
@@ -574,7 +611,8 @@
       await connection.dispatch({ biometric_revoke: { enrolment, purpose } });
     } catch (why) {
       report('the revoke was not sent', why);
-      if (!samePending({ enrolment, purpose, mine })) return;
+      if (owedFor(pending)) owedOwnCleanup = null;
+      if (!samePending(pending)) return;
       clearPendingRevoke();
       revokeRefusal = reasonOf(why);
     }

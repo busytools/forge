@@ -985,6 +985,173 @@ describe('the clients block', () => {
     }
   });
 
+  it('runs the owed own-device cleanup when the wire folds the row after the revoke timer', async () => {
+    vi.useFakeTimers();
+    try {
+      globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+      const { host, platform, setWire } = openLive(
+        wireWith(LOCKED, [
+          enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
+        ]),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+
+      host.querySelector<HTMLButtonElement>('.client button.rev')?.click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      await vi.advanceTimersByTimeAsync(15_000);
+      flushSync();
+      expect(clientsRefusal(host)).toBe('the revoke did not answer');
+
+      setWire(wireWith(LOCKED, []));
+      for (let turn = 0; turn < 4; turn += 1) {
+        await vi.advanceTimersByTimeAsync(0);
+        flushSync();
+      }
+
+      expect(forget.material, 'held material is forgotten on the late fold').toHaveBeenCalled();
+      expect(forget.rotation, 'the kept rotation is forgotten too').toHaveBeenCalled();
+      expect(
+        platform.calls.some(
+          (call) => call.method === 'biometricRemove' && call.args[0] === 'vault',
+        ),
+        'the gate record is dropped on the late fold',
+      ).toBe(true);
+      expect(
+        globalThis.localStorage.getItem(ENROLMENT_KEY),
+        'the minted enrolment id is forgotten',
+      ).toBeNull();
+      const clientRow = [...host.querySelectorAll<HTMLElement>('.rowcard')][1];
+      expect(text(clientRow ?? host)).toContain('not enrolled');
+      expect(button(host, 'enrol this client')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps this client record when an own revoke is refused after the answer timer', async () => {
+    vi.useFakeTimers();
+    try {
+      globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+      const { host, platform, emit, setWire } = openLive(
+        wireWith(LOCKED, [
+          enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
+        ]),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+
+      host.querySelector<HTMLButtonElement>('.client button.rev')?.click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      await vi.advanceTimersByTimeAsync(15_000);
+      flushSync();
+      expect(clientsRefusal(host)).toBe('the revoke did not answer');
+
+      emit({
+        kind: 'error',
+        what: 'dispatch',
+        why: 'the connection has not unlocked the vault',
+        seat: null,
+      });
+      flushSync();
+      setWire(wireWith(LOCKED, []));
+      for (let turn = 0; turn < 4; turn += 1) {
+        await vi.advanceTimersByTimeAsync(0);
+        flushSync();
+      }
+
+      expect(globalThis.localStorage.getItem(ENROLMENT_KEY)).toBe(LOCAL_ID);
+      expect(forget.material).not.toHaveBeenCalled();
+      expect(forget.rotation).not.toHaveBeenCalled();
+      expect(
+        platform.calls.some((call) => call.method === 'biometricRemove'),
+        'a refused revoke keeps the gate record',
+      ).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps this client record when an own revoke throws after the answer timer', async () => {
+    vi.useFakeTimers();
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+      let rejectDispatch: (why: Error) => void = () => {};
+      const { host, platform } = openLive(
+        wireWith(LOCKED, [
+          enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
+        ]),
+        {
+          dispatch: () =>
+            new Promise((_, reject) => {
+              rejectDispatch = reject;
+            }),
+        },
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+
+      host.querySelector<HTMLButtonElement>('.client button.rev')?.click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      await vi.advanceTimersByTimeAsync(15_000);
+      flushSync();
+      expect(clientsRefusal(host)).toBe('the revoke did not answer');
+
+      rejectDispatch(new Error('the socket is not open'));
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+
+      expect(clientsRefusal(host), 'the timeout sentence stays').toBe('the revoke did not answer');
+      expect(globalThis.localStorage.getItem(ENROLMENT_KEY)).toBe(LOCAL_ID);
+      expect(forget.material).not.toHaveBeenCalled();
+      expect(forget.rotation).not.toHaveBeenCalled();
+      expect(platform.calls.some((call) => call.method === 'biometricRemove')).toBe(false);
+    } finally {
+      warned.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('does nothing local when another device revoke times out and its row folds away', async () => {
+    vi.useFakeTimers();
+    try {
+      globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+      const own = enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]);
+      const other = enrolment('other-id', 'macOS app (7d1e4f20)', [{ purpose: 'vault' }]);
+      const { host, platform, setWire } = openLive(wireWith(UNLOCKED, [own, other]));
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+
+      const otherRevoke = [
+        ...host.querySelectorAll<HTMLElement>('.client'),
+      ][1]?.querySelector<HTMLButtonElement>('button.rev');
+      otherRevoke?.click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      await vi.advanceTimersByTimeAsync(15_000);
+      flushSync();
+      expect(button(host, 'revoking...')).toBeNull();
+      expect(clientsRefusal(host)).toBe('the revoke did not answer');
+
+      setWire(wireWith(UNLOCKED, [own]));
+      for (let turn = 0; turn < 4; turn += 1) {
+        await vi.advanceTimersByTimeAsync(0);
+        flushSync();
+      }
+
+      expect(globalThis.localStorage.getItem(ENROLMENT_KEY)).toBe(LOCAL_ID);
+      expect(forget.material).not.toHaveBeenCalled();
+      expect(forget.rotation).not.toHaveBeenCalled();
+      expect(platform.calls.some((call) => call.method === 'biometricRemove')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('revokes another device without touching this device record', async () => {
     globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
     const own = enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]);
