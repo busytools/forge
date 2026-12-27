@@ -238,10 +238,11 @@ export function conversationsFor(connection: Connection): Conversations {
  *
  * `connection` must be the same object reference the chat column was mounted
  * with, and the same object passed to `conversationsFor`, whose module-level
- * WeakMap is created on first use and keyed by that reference - the whole
- * `Connection`, or a component's narrowed Pick of that same object - not a
- * copy or a reactive (`$state`) proxy of it; any other object resolves to a
- * fresh, empty store and `followAnswer` silently does nothing.
+ * WeakMap is keyed by that reference, with the conversation maps for a
+ * connection made on first use - the whole `Connection`, or a component's
+ * narrowed Pick of that same object - not a copy or a reactive (`$state`)
+ * proxy of it; any other object resolves to a fresh, empty store and
+ * `followAnswer` silently does nothing.
  */
 export function followAnswer(
   connection: Pick<Connection, 'dispatch' | 'onMessage'>,
