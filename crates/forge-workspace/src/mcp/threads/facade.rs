@@ -105,11 +105,17 @@ pub enum ThreadSpawnError {
     /// could touch it.
     WorktreeCreationFailed { reason: String },
     /// `resume_session` was set and the label's prior session could not
-    /// be looked up: the transcript directory, or a transcript in it, is
-    /// there and unreadable. Nothing was spawned. A lookup that found
-    /// nothing is not this - that one falls back to a fresh session and
-    /// reports it.
+    /// be looked up: the transcript directory, a transcript in it, or the
+    /// row is unreadable, so the lookup could not answer. Nothing was
+    /// spawned. A label with no prior session is not this - that one falls
+    /// back to a fresh session and reports it - and a row naming a session
+    /// with no transcript on disk is `NothingToResume`.
     ResumeLookupFailed { label: String, message: String },
+    /// `resume_session` was set and the label's row names a session with no
+    /// transcript on disk: its spawn died before connecting, or it never ran
+    /// a turn. Nothing was spawned; the caller is told the fresh-spawn
+    /// route.
+    NothingToResume { label: String, session_id: String },
 }
 
 /// Synchronous error from `update_thread`. Gating (orchestrator-only, non-empty
@@ -309,10 +315,13 @@ pub trait ThreadFacade: Send + Sync {
     /// delivered. `interactive` keeps the built-in
     /// `AskUserQuestion` tool, which every other thread is denied.
     /// `resume_session` resumes the label's most recent prior session
-    /// instead of starting fresh. A label with none resolves to
-    /// `ResumeTarget::None`, which starts a fresh session and says so in
-    /// the reply's [`SessionChoice`]; only a lookup that failed is an
-    /// error.
+    /// instead of starting fresh. A label with no prior session resolves
+    /// to `ResumeTarget::None`, which starts a fresh session and says so
+    /// in the reply's [`SessionChoice`]; a row naming a session with no
+    /// transcript on disk returns `ThreadSpawnError::NothingToResume`; a
+    /// lookup that could not answer returns
+    /// `ThreadSpawnError::ResumeLookupFailed`. `spawn_thread_for_heal`
+    /// skips the no-transcript refusal.
     ///
     /// `cwd` names the tree the thread should run in when it is not the
     /// project's own - an absolute or `~`-prefixed path, resolved to its
@@ -338,6 +347,38 @@ pub trait ThreadFacade: Send + Sync {
         cwd: Option<String>,
         engine: Option<forge_agent::client::Engine>,
     ) -> Result<ThreadSpawnReply, ThreadSpawnError>;
+
+    /// The heal's resume: the same spawn with the no-transcript refusal
+    /// off, so a dead seat comes back exactly as it did before that check
+    /// existed. The default forwards to [`Self::spawn_thread`];
+    /// `ProdThreadFacade` overrides it to skip the check.
+    async fn spawn_thread_for_heal(
+        &self,
+        caller: &SessionSlot,
+        label: String,
+        charter: String,
+        kick: Option<String>,
+        resume_kick: Option<String>,
+        interactive: bool,
+        resume_session: bool,
+        mcp_families: Option<Vec<String>>,
+        cwd: Option<String>,
+        engine: Option<forge_agent::client::Engine>,
+    ) -> Result<ThreadSpawnReply, ThreadSpawnError> {
+        self.spawn_thread(
+            caller,
+            label,
+            charter,
+            kick,
+            resume_kick,
+            interactive,
+            resume_session,
+            mcp_families,
+            cwd,
+            engine,
+        )
+        .await
+    }
 
     /// Merge the supplied fields onto the stored dynamic-thread row for
     /// `label` in the caller's project, leaving a `None` field at its
@@ -506,6 +547,11 @@ impl ThreadSpawnError {
                  because a failed lookup is not the same answer as no prior session; retry, or \
                  spawn without resume_session to start fresh"
             ),
+            Self::NothingToResume { label, session_id } => format!(
+                "nothing to resume for '{label}': the session {session_id} its row names has no \
+                 transcript on disk, so there is nothing to continue; spawn without \
+                 resume_session to start a fresh session under this label"
+            ),
         }
     }
 }
@@ -607,17 +653,12 @@ impl ProdThreadFacade {
     pub fn from_arc(workspace: &Arc<Workspace>) -> Arc<dyn ThreadFacade> {
         Arc::new(Self { workspace: Arc::downgrade(workspace) })
     }
-}
 
-#[async_trait::async_trait]
-impl ThreadFacade for ProdThreadFacade {
-    fn caller_project(&self, caller: &SessionSlot) -> Option<CallerProject> {
-        let ws = self.workspace.upgrade()?;
-        let cx = crate::mcp::caller_context::caller_context(&ws, caller)?;
-        Some(CallerProject { project_key: cx.project_key, is_orchestrator: cx.is_orchestrator })
-    }
-
-    async fn spawn_thread(
+    // The spawn seam's column list is pinned by the trait, and the heal's
+    // flag only selects the no-transcript refusal; bundling the arguments
+    // would sweep every call site without changing what a column means.
+    #[allow(clippy::too_many_arguments)]
+    async fn spawn_thread_inner(
         &self,
         caller: &SessionSlot,
         label: String,
@@ -629,6 +670,7 @@ impl ThreadFacade for ProdThreadFacade {
         mcp_families: Option<Vec<String>>,
         cwd: Option<String>,
         engine: Option<forge_agent::client::Engine>,
+        check_transcript: bool,
     ) -> Result<ThreadSpawnReply, ThreadSpawnError> {
         let cp = self.caller_project(caller).ok_or(ThreadSpawnError::UnknownCallerProject)?;
         validate_thread_spawn(cp.is_orchestrator, &label, &charter)?;
@@ -852,6 +894,20 @@ impl ThreadFacade for ProdThreadFacade {
                 // new session and the reply says so. The worktree the
                 // ensure minted stays - it is where the new session runs.
                 Ok(ResumeTarget::None) => (None, SessionChoice::FreshWithoutPrior),
+                // The row names a session that never wrote a transcript:
+                // there is nothing on disk to continue, and passing the id
+                // to `--resume` only dies "No conversation found". Refuse
+                // the orchestrator's spawn and name the fresh route.
+                Ok(ResumeTarget::NoTranscript { session_id }) if check_transcript => {
+                    discard_refused_worktree(&ws, &cp.project_key, &base, &label, ensured.take());
+                    return Err(ThreadSpawnError::NothingToResume { label, session_id });
+                }
+                // The heal resumes a dead seat exactly as before the check:
+                // the engine reports a missing transcript through the failure
+                // the heal retries.
+                Ok(ResumeTarget::NoTranscript { session_id }) => {
+                    (Some(session_id), SessionChoice::Resumed)
+                }
                 // A lookup that failed is not an absence. Starting fresh
                 // on it would answer a question the lookup never
                 // answered, leaving the caller holding context it does
@@ -936,6 +992,73 @@ impl ThreadFacade for ProdThreadFacade {
                 message: "spawn handler dropped reply channel".into(),
             }),
         }
+    }
+}
+
+#[async_trait::async_trait]
+impl ThreadFacade for ProdThreadFacade {
+    fn caller_project(&self, caller: &SessionSlot) -> Option<CallerProject> {
+        let ws = self.workspace.upgrade()?;
+        let cx = crate::mcp::caller_context::caller_context(&ws, caller)?;
+        Some(CallerProject { project_key: cx.project_key, is_orchestrator: cx.is_orchestrator })
+    }
+
+    async fn spawn_thread(
+        &self,
+        caller: &SessionSlot,
+        label: String,
+        charter: String,
+        kick: Option<String>,
+        resume_kick: Option<String>,
+        interactive: bool,
+        resume_session: bool,
+        mcp_families: Option<Vec<String>>,
+        cwd: Option<String>,
+        engine: Option<forge_agent::client::Engine>,
+    ) -> Result<ThreadSpawnReply, ThreadSpawnError> {
+        self.spawn_thread_inner(
+            caller,
+            label,
+            charter,
+            kick,
+            resume_kick,
+            interactive,
+            resume_session,
+            mcp_families,
+            cwd,
+            engine,
+            true,
+        )
+        .await
+    }
+
+    async fn spawn_thread_for_heal(
+        &self,
+        caller: &SessionSlot,
+        label: String,
+        charter: String,
+        kick: Option<String>,
+        resume_kick: Option<String>,
+        interactive: bool,
+        resume_session: bool,
+        mcp_families: Option<Vec<String>>,
+        cwd: Option<String>,
+        engine: Option<forge_agent::client::Engine>,
+    ) -> Result<ThreadSpawnReply, ThreadSpawnError> {
+        self.spawn_thread_inner(
+            caller,
+            label,
+            charter,
+            kick,
+            resume_kick,
+            interactive,
+            resume_session,
+            mcp_families,
+            cwd,
+            engine,
+            false,
+        )
+        .await
     }
 
     fn update_thread(

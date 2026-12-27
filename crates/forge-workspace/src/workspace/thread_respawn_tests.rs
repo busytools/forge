@@ -1531,7 +1531,8 @@ async fn mcp_spawn_carries_from_boot_respawn_false() {
 async fn mcp_spawn_with_resume_session_threads_the_resolved_session() {
     let project = tempfile::tempdir().expect("project dir");
     let cfg = tempfile::tempdir().expect("cfg dir");
-    let (ws, _key, _path, session_id) = resumable_thread_fixture(&project, &cfg);
+    let (ws, _key, path, session_id) = resumable_thread_fixture(&project, &cfg);
+    write_tagged_transcript(&cfg, &path, &session_id, "steward");
     let facade = crate::mcp::threads::facade::ProdThreadFacade::from_arc(&ws);
 
     let spawner = tokio::spawn(async move {
@@ -1612,6 +1613,144 @@ async fn mcp_spawn_resume_without_prior_session_starts_fresh() {
         worktree.exists(),
         "the worktree the ensure minted is the directory the fresh session runs in",
     );
+}
+
+/// D1: a `resume_session` whose row names a session with no transcript on
+/// disk fails before anything is spawned - no dispatch, no entry, no
+/// worktree - names the fresh-spawn route, and does not fall back to
+/// another tagged transcript in the same directory.
+#[tokio::test]
+async fn a_recorded_session_with_no_transcript_refuses_the_resume() {
+    let project = tempfile::tempdir().expect("project dir");
+    let cfg = tempfile::tempdir().expect("cfg dir");
+    let (ws, key, worktree) = git_thread_fixture(&project, &cfg, "steward");
+    let stored_id = "550e8400-e29b-41d4-a716-446655440099";
+    let _store = seed_stored_session(&ws, "steward", stored_id);
+    ws.enable_test_dispatch_intercept();
+    std::fs::create_dir_all(&worktree).expect("worktree dir");
+    write_tagged_transcript(&cfg, &worktree, "660e8400-e29b-41d4-a716-4466554400aa", "steward");
+    let facade = crate::mcp::threads::facade::ProdThreadFacade::from_arc(&ws);
+
+    let err = facade
+        .spawn_thread(
+            &orchestrator_slot(),
+            "steward".to_owned(),
+            "charter".to_owned(),
+            None,
+            None,
+            false,
+            true,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect_err("a resume whose recorded session has no transcript is refused");
+    assert_eq!(
+        err,
+        crate::mcp::threads::facade::ThreadSpawnError::NothingToResume {
+            label: "steward".to_owned(),
+            session_id: stored_id.to_owned(),
+        },
+        "the refusal names the label and the row's session",
+    );
+    let message = err.message();
+    for clause in ["steward", stored_id, "no transcript", "spawn without resume_session"] {
+        assert!(message.contains(clause), "the refusal states '{clause}': {message}");
+    }
+    assert!(ws.drain_test_dispatch_buffer().is_empty(), "the refused resume dispatched nothing");
+    assert!(ws.list_live_threads(&key).is_empty(), "the refused resume added no entry");
+    assert!(!worktree.exists(), "the refused resume left no worktree behind");
+
+    // The control: with the row's own transcript on disk the same call
+    // dispatches the resume onto that session.
+    std::fs::create_dir_all(&worktree).expect("worktree dir");
+    write_tagged_transcript(&cfg, &worktree, stored_id, "steward");
+    let spawner = tokio::spawn(async move {
+        facade
+            .spawn_thread(
+                &orchestrator_slot(),
+                "steward".to_owned(),
+                "charter".to_owned(),
+                None,
+                None,
+                false,
+                true,
+                None,
+                None,
+                None,
+            )
+            .await
+    });
+    let Command::SpawnThread { resume_existing, return_to, .. } =
+        take_dispatched_spawn_thread(&ws).await
+    else {
+        panic!("expected the resume to dispatch a SpawnThread");
+    };
+    assert_eq!(
+        resume_existing.as_deref(),
+        Some(stored_id),
+        "with its transcript present the row's session is resumed",
+    );
+    return_to
+        .expect("a dispatch off the workspace's own bus carries a reply channel")
+        .send(Ok(ThreadSpawnReply {
+            session_id: stored_id.to_owned(),
+            tag: forge_primitives::thread_tag("steward"),
+            mcp_families: None,
+            rate_limited_account: None,
+            durability_warning: None,
+            worktree: None,
+            session_choice: SessionChoice::Resumed,
+        }))
+        .expect("the facade is awaiting its reply");
+    let reply = spawner.await.expect("facade task joins").expect("the resume is not an error");
+    assert_eq!(reply.session_choice, SessionChoice::Resumed, "the reply reports the resume");
+}
+
+/// T11: the heal's spawn skips the no-transcript refusal, so a dead seat
+/// comes back exactly as it did before that check: a row whose session
+/// never wrote a transcript still dispatches a resume.
+#[tokio::test]
+async fn the_heal_resume_skips_the_transcript_refusal() {
+    let project = tempfile::tempdir().expect("project dir");
+    let cfg = tempfile::tempdir().expect("cfg dir");
+    let (ws, _key, _worktree) = git_thread_fixture(&project, &cfg, "steward");
+    let stored_id = "550e8400-e29b-41d4-a716-446655440099";
+    let _store = seed_stored_session(&ws, "steward", stored_id);
+    ws.enable_test_dispatch_intercept();
+    let facade = crate::mcp::threads::facade::ProdThreadFacade::from_arc(&ws);
+
+    let spawner = tokio::spawn(async move {
+        facade
+            .spawn_thread_for_heal(
+                &orchestrator_slot(),
+                "steward".to_owned(),
+                "charter".to_owned(),
+                None,
+                None,
+                false,
+                true,
+                None,
+                None,
+                None,
+            )
+            .await
+    });
+    let resume_existing = poll_spawn_thread_field(&ws, |cmd| match cmd {
+        Command::SpawnThread { label, resume_existing, .. } if label == "steward" => {
+            Some(resume_existing.clone())
+        }
+        _ => None,
+    })
+    .await
+    .expect("the heal's resume dispatches despite the missing transcript");
+    assert_eq!(
+        resume_existing.as_deref(),
+        Some(stored_id),
+        "the heal resumes the row's session with no transcript check",
+    );
+    spawner.abort();
 }
 
 /// A one-commit git repo as the project plus a workspace booted over
@@ -1720,6 +1859,7 @@ async fn a_registered_labels_row_wins_over_its_transcripts() {
     let cfg = tempfile::tempdir().expect("cfg dir");
     let (ws, _key, worktree) = git_thread_fixture(&project, &cfg, "steward");
     std::fs::create_dir_all(&worktree).expect("worktree dir");
+    write_tagged_transcript(&cfg, &worktree, "bbbb", "steward");
     write_tagged_transcript(&cfg, &worktree, "aaaa", "steward");
     let _store = seed_stored_session(&ws, "steward", "bbbb");
 
@@ -2837,6 +2977,7 @@ async fn mcp_resume_does_not_ensure_a_worktree_the_row_does_not_use() {
         None,
     )
     .expect("seed the row that disagrees with the disk");
+    write_tagged_transcript(&cfg, project.path(), session_id, "steward");
     ws.enable_test_dispatch_intercept();
     let facade = crate::mcp::threads::facade::ProdThreadFacade::from_arc(&ws);
 
@@ -3240,11 +3381,13 @@ async fn a_resume_without_a_stated_cwd_adopts_the_rows_tree() {
     run_git_in(sibling.path(), &["config", "commit.gpgsign", "false"]);
     let root = std::fs::canonicalize(sibling.path()).expect("canonical sibling");
     ws.seed_test_thread_row_at(&view.key, "steward", &root.to_string_lossy(), true);
+    ws.record_session_id("TestOrg", "demo", "steward", "550e8400-e29b-41d4-a716-446655440099");
     let worktree = root.join(".claude").join("worktrees").join("steward");
     run_git_in(
         &root,
         &["worktree", "add", "-q", "-b", "worktree-steward", worktree.to_str().expect("utf8")],
     );
+    write_tagged_transcript(&cfg, &worktree, "550e8400-e29b-41d4-a716-446655440099", "steward");
     ws.enable_test_dispatch_intercept();
 
     let facade = crate::mcp::threads::facade::ProdThreadFacade::from_arc(&ws);
@@ -3306,6 +3449,7 @@ async fn a_resume_stating_a_different_tree_is_refused() {
     run_git_in(home_tree.path(), &["init", "-q"]);
     let home_root = std::fs::canonicalize(home_tree.path()).expect("canonical home");
     ws.seed_test_thread_row_at(&view.key, "steward", &home_root.to_string_lossy(), true);
+    ws.record_session_id("TestOrg", "demo", "steward", "550e8400-e29b-41d4-a716-446655440099");
     // A different tree the caller asks the resume to move to.
     let other = tempfile::tempdir().expect("other tree");
     run_git_in(other.path(), &["init", "-q"]);
@@ -3348,6 +3492,14 @@ async fn a_resume_stating_a_different_tree_is_refused() {
     // The control, and the arm a guard that refused every stated tree
     // would break: a resume stating the row's OWN tree is accepted, and
     // dispatches with that tree.
+    let home_worktree = home_root.join(".claude").join("worktrees").join("steward");
+    std::fs::create_dir_all(&home_worktree).expect("home worktree dir");
+    write_tagged_transcript(
+        &cfg,
+        &home_worktree,
+        "550e8400-e29b-41d4-a716-446655440099",
+        "steward",
+    );
     let stated = home_root.to_string_lossy().into_owned();
     let spawner = tokio::spawn(async move {
         facade

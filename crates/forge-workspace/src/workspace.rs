@@ -1527,6 +1527,11 @@ pub(crate) enum ResumeTarget {
     },
     /// The label has no prior session to resume.
     None,
+    /// The label's row names a session that never wrote a transcript (its
+    /// spawn died before connecting, or it never ran a turn): there is
+    /// nothing to resume, and a resume must not fall through to the tag
+    /// scan for some other session.
+    NoTranscript { session_id: String },
 }
 
 /// Kick off the catalog scan on the tokio runtime. Idempotent via
@@ -9876,18 +9881,22 @@ impl Workspace {
 
     /// The session a thread label resumes onto.
     ///
-    /// The row the label is registered under is authoritative while it is
-    /// there: a thread that has one opens as it always has. The
-    /// transcripts are the recovery path for a row that is gone - a
-    /// despawn deleted it, or this install never had it - and there the
-    /// newest transcript in `run_dir`'s directory carrying the label's
-    /// thread tag wins.
+    /// The row the label is registered under is authoritative while its
+    /// session's transcript is on disk: a thread that has one opens as it
+    /// always has. A row naming a session with no transcript on disk
+    /// answers `ResumeTarget::NoTranscript` and does not fall through to
+    /// the tag scan - there is nothing on disk to continue, and some other
+    /// session's history is not this label's to resume. The transcripts
+    /// are the recovery path for a row that is gone - a despawn deleted
+    /// it, or this install never had it - and there the newest transcript
+    /// in `run_dir`'s directory carrying the label's thread tag wins.
     ///
-    /// `Ok(ResumeTarget::None)` is a label with nothing in either, and
-    /// `Err` is a store, directory or transcript that is there but could
-    /// not be read. Only the first is a fallback: a caller that started a
-    /// fresh session on the second would be answering a question the
-    /// lookup never answered.
+    /// `Ok(ResumeTarget::None)` is a label with nothing in either,
+    /// `Ok(ResumeTarget::NoTranscript { .. })` is a row whose session
+    /// never wrote a transcript, and `Err` is a store, directory or
+    /// transcript that is there but could not be read. Only `None` is a
+    /// fresh fallback: a caller that started a fresh session on the error
+    /// would be answering a question the lookup never answered.
     pub(crate) fn resolve_thread_resume_session(
         &self,
         org: &str,
@@ -9896,7 +9905,15 @@ impl Workspace {
         label: &str,
     ) -> Result<ResumeTarget, anyhow::Error> {
         if let Some(session_id) = self.stored_session_id(org, project, label)? {
-            return Ok(ResumeTarget::Found { session_id, restamp: false });
+            return if forge_userdata::transcripts::session_transcript_exists(
+                &self.config_dir,
+                run_dir,
+                &session_id,
+            )? {
+                Ok(ResumeTarget::Found { session_id, restamp: false })
+            } else {
+                Ok(ResumeTarget::NoTranscript { session_id })
+            };
         }
         // The tag scan is what the store's cache is for: without it every
         // candidate transcript is read end to end, and the directory a

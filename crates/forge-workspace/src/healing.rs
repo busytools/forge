@@ -480,7 +480,7 @@ async fn restart_thread(
     let facade = crate::mcp::threads::facade::ProdThreadFacade::from_arc(workspace);
     let kick = heal_resume_kick(&row);
     facade
-        .spawn_thread(
+        .spawn_thread_for_heal(
             &orchestrator,
             slot.label().to_owned(),
             row.charter.unwrap_or_default(),

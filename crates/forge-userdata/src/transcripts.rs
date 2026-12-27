@@ -95,6 +95,27 @@ pub fn newest_thread_session(
     Ok(newest.map(|(_, session_id, restamp)| (session_id, restamp)))
 }
 
+/// Whether a transcript exists for `session_id` in `run_dir`'s directory:
+/// the JSONL that `--resume <session_id>` opens.
+///
+/// `Ok(false)` when the transcript or its directory is absent, or the path
+/// at it is not a file - a session that never connected wrote none, and
+/// there is nothing to resume. `Err` is a metadata call that failed (for
+/// example an unreadable parent directory), which is not "no transcript".
+pub fn session_transcript_exists(
+    config_dir: &Path,
+    run_dir: &Path,
+    session_id: &str,
+) -> Result<bool, TranscriptError> {
+    let key = project_key_for_directory(Some(&run_dir.to_string_lossy()));
+    let path = projects_dir_for(config_dir).join(key).join(format!("{session_id}.jsonl"));
+    match std::fs::metadata(&path) {
+        Ok(metadata) => Ok(metadata.is_file()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(TranscriptError::Unreadable { path, source }),
+    }
+}
+
 /// The last tag the transcript at `path` carries, and the project its row
 /// names when it carries one.
 fn read_tag(
@@ -253,6 +274,69 @@ mod tests {
             None,
         );
         assert_eq!(found.expect("a missing directory is not a failure"), None);
+    }
+
+    /// A transcript present for the row's session id is the file
+    /// `--resume <session_id>` opens.
+    #[test]
+    fn a_present_transcript_is_found() {
+        let root = tempfile::tempdir().expect("config dir");
+        let run_dir = Path::new("/p/.claude/worktrees/w");
+        let dir = transcript_dir(root.path(), run_dir);
+        write_session(&dir, "mine", "steward", 1_700_000_000);
+        let found = session_transcript_exists(root.path(), run_dir, "mine").expect("lookup");
+        assert!(found, "the row's session wrote its transcript in this directory");
+    }
+
+    #[test]
+    fn a_missing_session_id_is_no_transcript() {
+        let root = tempfile::tempdir().expect("config dir");
+        let run_dir = Path::new("/p/.claude/worktrees/w");
+        let dir = transcript_dir(root.path(), run_dir);
+        write_session(&dir, "mine", "steward", 1_700_000_000);
+        let found = session_transcript_exists(root.path(), run_dir, "other").expect("lookup");
+        assert!(!found, "another session's transcript is not this session's");
+    }
+
+    #[test]
+    fn an_absent_transcript_directory_is_no_transcript() {
+        let root = tempfile::tempdir().expect("config dir");
+        let found =
+            session_transcript_exists(root.path(), Path::new("/p/.claude/worktrees/never"), "mine")
+                .expect("an absent directory is not a failure");
+        assert!(!found, "a directory that never existed holds no transcript");
+    }
+
+    /// A directory standing where the transcript file would be is not a
+    /// transcript to resume onto.
+    #[test]
+    fn a_directory_at_the_transcript_path_is_no_transcript() {
+        let root = tempfile::tempdir().expect("config dir");
+        let run_dir = Path::new("/p/.claude/worktrees/w");
+        let dir = transcript_dir(root.path(), run_dir);
+        std::fs::create_dir_all(dir.join("mine.jsonl")).expect("directory named like a transcript");
+        let found = session_transcript_exists(root.path(), run_dir, "mine").expect("lookup");
+        assert!(!found, "a non-file at the transcript path is nothing to resume");
+    }
+
+    /// An unreadable transcript directory is a lookup failure, not
+    /// "no transcript": folding it into absence would start a fresh
+    /// session on an answer the lookup never gave.
+    #[test]
+    fn an_unreadable_transcript_directory_is_an_error() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = tempfile::tempdir().expect("config dir");
+        let run_dir = Path::new("/p/.claude/worktrees/w");
+        let dir = transcript_dir(root.path(), run_dir);
+        write_session(&dir, "mine", "steward", 1_700_000_000);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        let result = session_transcript_exists(root.path(), run_dir, "mine");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("chmod back");
+        assert!(
+            matches!(result, Err(TranscriptError::Unreadable { .. })),
+            "an unreadable directory is a failure, not an absence: {result:?}",
+        );
     }
 
     /// The label's transcript directory, created.

@@ -767,7 +767,10 @@ impl Tool for Spawn {
          restated when the spawn named one: it resumes the label's \
          most recent prior session instead of starting fresh. When the \
          label has no prior session a fresh one starts and the response \
-         says which session it landed on. \
+         says which session it landed on. A row naming a session with no \
+         transcript on disk (it died before connecting or never ran a turn) \
+         cannot be resumed: the call fails and tells you to spawn without \
+         `resume_session`, which starts a fresh session under the label. \
          PASS `resume_kick` FOR A LONG-LIVED THREAD whose restart \
          needs specific steps - re-read a file, catch up a queue, check \
          what was mid-run - rather than that generic continue; it \
@@ -950,7 +953,7 @@ impl Tool for Spawn {
                 },
                 "resume_session": {
                     "type": "boolean",
-                    "description": "Set true to RESUME this label's most recent prior session instead of starting fresh, so the old conversation arrives as history and the thread continues where it left off. The natural move after despawning a thread whose context you still want: re-spawn the same label with this set and its `cwd` restated when the spawn named one. The session is resolved from what the label is registered under, or from its own transcripts by thread tag once that is gone; if there is none to resume, a fresh one starts and the response says which happened. A live thread on the same label is still rejected; despawn or close it first. A git thread's worktree is recreated if despawn removed it, so the resumed session lands back in its run directory when the row still exists, when the resume states the same tree again with `cwd`, or when the thread was spawned without `cwd` and so always ran in the caller's project; only a thread spawned with a `cwd` starts fresh after a despawn that does not restate it, in the caller's project where its old conversation is not found.",
+                    "description": "Set true to RESUME this label's most recent prior session instead of starting fresh, so the old conversation arrives as history and the thread continues where it left off. The natural move after despawning a thread whose context you still want: re-spawn the same label with this set and its `cwd` restated when the spawn named one. The session is resolved from what the label is registered under, or from its own transcripts by thread tag once that is gone; if there is none to resume, a fresh one starts and the response says which happened. A row that names a session with no transcript on disk (a spawn that failed before connecting, or a thread that never ran a turn) cannot be resumed: the call fails and says to spawn without `resume_session`. A live thread on the same label is still rejected; despawn or close it first. A git thread's worktree is recreated if despawn removed it, so the resumed session lands back in its run directory when the row still exists, when the resume states the same tree again with `cwd`, or when the thread was spawned without `cwd` and so always ran in the caller's project; only a thread spawned with a `cwd` starts fresh after a despawn that does not restate it, in the caller's project where its old conversation is not found.",
                 },
                 "mcp_families": {
                     "type": "array",
@@ -2015,6 +2018,46 @@ mod tests {
             "a dated or one-time instruction ('do X, then we are done') becomes a delivery loop",
         ] {
             assert!(text.contains(clause), "the resume_kick argument states {clause}: {text}");
+        }
+    }
+
+    /// D1: a row whose session never wrote a transcript cannot be resumed,
+    /// and both shipped surfaces state the refusal and the fresh route. The
+    /// orchestrator reads the description before calling and the argument's
+    /// own text when deciding to set it.
+    #[test]
+    fn spawn_text_names_the_no_transcript_refusal() {
+        let host = host();
+        let tool =
+            Spawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
+        let schema = tool.input_schema();
+        let resume_session = schema["properties"]["resume_session"]["description"]
+            .as_str()
+            .expect("the resume_session argument carries a description");
+        for (surface, text, clause) in [
+            (
+                "the tool description",
+                tool.description(),
+                "A row naming a session with no transcript on disk (it died before connecting or \
+                 never ran a turn) cannot be resumed: the call fails and tells you to spawn \
+                 without `resume_session`, which starts a fresh session under the label.",
+            ),
+            (
+                "the resume_session schema",
+                resume_session,
+                "A row that names a session with no transcript on disk (a spawn that failed \
+                 before connecting, or a thread that never ran a turn) cannot be resumed: the \
+                 call fails and says to spawn without `resume_session`.",
+            ),
+        ] {
+            assert!(text.contains(clause), "{surface} drops the no-transcript refusal: {text}");
+            for fact in [
+                "a session with no transcript on disk",
+                "cannot be resumed: the call fails",
+                "spawn without `resume_session`",
+            ] {
+                assert!(text.contains(fact), "{surface} omits '{fact}': {text}");
+            }
         }
     }
 
