@@ -7635,6 +7635,10 @@ heal_stable = "30s"
             .expect("reply channel")
             .expect_err("the project declares no model, so the spawn fails synchronously");
         assert!(err.contains("declares no model"), "the synchronous refusal: {err}");
+        assert!(
+            err.contains("agent spawn failed"),
+            "the refusal carries the spawn handler's own message: {err}",
+        );
         let entries = workspace.list_live_threads(&key);
         assert_eq!(entries.len(), 1, "the superseded tombstone is restored");
         assert_eq!(entries[0].status, forge_primitives::ThreadLiveness::Failed);
