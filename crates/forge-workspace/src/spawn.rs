@@ -2501,11 +2501,11 @@ pub(crate) fn handle_despawn_thread_within(
         "despawn: starting",
     );
 
-    // A stranded row - or a failed thread's tombstone - whose worktree is
-    // already gone is the shape the boot wave skips: nothing is on disk to
-    // remove and nothing in it to lose, so the checks that guard live work
-    // stand down for it. A live thread's worktree vanishing is the opposite
-    // case, and keeps them.
+    // A stranded row - or a non-live thread's tombstone (`Failed` or
+    // `Restarting`) - whose worktree is already gone is the shape the boot
+    // wave skips: nothing is on disk to remove and nothing in it to lose, so
+    // the checks that guard live work stand down for it. A live thread's
+    // worktree vanishing is the opposite case, and keeps them.
     let worktree_already_gone = live.as_ref().is_none_or(|entry| !entry.is_live())
         && worktree_path.as_ref().is_some_and(|path| !path.exists());
 
