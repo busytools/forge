@@ -4325,7 +4325,8 @@ fix the parser, then the client row.";
                 "a failed one is the orchestrator's to spawn again with `agents__spawn`, \
                  reusing the charter `agents__list` reports - with `resume_session: true` when \
                  its session wrote a transcript, or without it to start fresh when it did not \
-                 (a resume of a session with no transcript is refused and names that route)",
+                 (a resume of a session with no transcript is refused and names that route; \
+                 restate `cwd` and `engine` if the failed spawn named them)",
                 "a failed thread's resume",
             ),
             ("a restarting one is already being healed", "a restarting thread's heal"),

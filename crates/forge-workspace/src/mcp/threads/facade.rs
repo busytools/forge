@@ -554,12 +554,14 @@ impl ThreadSpawnError {
                 Some(path) => format!(
                     "nothing to resume for '{label}': the session {session_id} named by the \
                      label's row has no transcript at {path}, so there is nothing to continue; \
-                     spawn without resume_session to start a fresh session under this label"
+                     spawn without resume_session to start a fresh session under this label, \
+                     restating cwd and engine if the failed spawn named them"
                 ),
                 None => format!(
                     "nothing to resume for '{label}': the session {session_id} named by the \
                      label's row has no transcript on disk, so there is nothing to continue; \
-                     spawn without resume_session to start a fresh session under this label"
+                     spawn without resume_session to start a fresh session under this label, \
+                     restating cwd and engine if the failed spawn named them"
                 ),
             },
         }

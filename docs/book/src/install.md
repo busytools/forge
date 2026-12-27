@@ -31,7 +31,8 @@
   the row), or despawn it. A row whose session never wrote a transcript
   cannot be resumed: spawn it fresh with `agents__spawn` under the same
   label without `resume_session`, passing the same `engine` argument
-  (`cli` here). Never install the port as `claude`:
+  (`cli` here) and the same `cwd` if the thread named one. Never install the
+  port as `claude`:
   that name is the `cli` engine's binary, and taking it over leaves every
   CLI session running the port. It takes the same arguments, stdin and
   environment as `claude -p`, and needs no config or side file; forge never
