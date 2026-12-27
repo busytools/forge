@@ -175,25 +175,29 @@ pub enum ThreadDespawnError {
     DispatchFailed { message: String },
 }
 
-/// Heuristic mapping from a raw spawn-error message + the thread's
-/// `is_git_repo_at_spawn` flag to a typed [`ThreadSpawnError`].
+/// Heuristic mapping from a raw spawn-error message, the typed `kind` and
+/// the thread's `is_git_repo_at_spawn` flag to a typed [`ThreadSpawnError`].
 ///
 /// Routing rules:
 ///
+/// - A typed named spawn failure kind (anything but
+///   `SpawnFailureKind::Unclassified`) is the truth and routes to
+///   [`ThreadSpawnError::DispatchFailed`] before any message heuristic
+///   runs.
+/// - Forge's own fixed refusal phrases are checked next, before the
+///   worktree heuristic, and stay [`ThreadSpawnError::DispatchFailed`]
+///   whatever they interpolate: the cap, cleanup, live-label,
+///   known-project, removed-account and no-project refusals, and the
+///   transient discard-claim refusal (a refused spawn's worktree rollback
+///   still running). Their fixed phrases are the part no interpolated
+///   path, label or project name can split, so a name spelling "worktree"
+///   cannot turn them into a worktree-creation failure.
 /// - The message mentions "worktree" verbatim, OR matches a known
 ///   worktree-creation failure pattern ("failed to resolve base branch",
 ///   "already used by worktree") AND the thread was actually spawned
 ///   in a git repo (so `--worktree=<label>` was on the argv) →
 ///   [`ThreadSpawnError::WorktreeCreationFailed`]. The original message
 ///   is forwarded verbatim as `reason`.
-/// - Forge's own refusal sentences are checked first and stay
-///   [`ThreadSpawnError::DispatchFailed`] whatever they interpolate: a
-///   *named* spawn failure kind, the cap, cleanup, live-label,
-///   known-project, removed-account and no-project refusals, and the
-///   transient discard-claim refusal (a refused spawn's worktree rollback
-///   still running). Their fixed phrases are the part no interpolated
-///   path, label or project name can split, so a name spelling
-///   "worktree" cannot turn them into a worktree-creation failure.
 /// - Everything else → [`ThreadSpawnError::DispatchFailed`].
 ///
 /// The `is_git_repo_at_spawn` guard exists because a thread spawned in
