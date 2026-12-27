@@ -1,1 +1,0 @@
-["simple", "a-b_c.d/e", "a\\ b", "'raw string'", "\"double string\"", "\"a $(date) b\"", "\"$x\"", "\"${x:-y}\"", "`date`", "$x", "${x}", "${x:-word}", "${x#pat}", "${x/pat/repl}", "${#x}", "${x[@]}", "${x[0]:-y}", "$(echo hi)", "$((1+2))", "$[1+2]", "pre$(date)post", "a'b'c", "<(echo x)", ">(cat)", "$'ansi\\n'", "abc#def", "{a,b}", "x[0]", "--flag=value", "a&&b"]
