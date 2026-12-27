@@ -95,9 +95,34 @@ pub fn newest_thread_session(
     Ok(newest.map(|(_, session_id, restamp)| (session_id, restamp)))
 }
 
+/// The transcript file `session_id` names in `run_dir`'s directory: the
+/// JSONL that `--resume <session_id>` opens.
+///
+/// `session_id` must be a single path component: an id that is empty,
+/// ".", "..", or carries '/' or '\\' would not name a file inside
+/// `<projects dir>/<project key>`, so those return `None`.
+pub fn session_transcript_path(
+    config_dir: &Path,
+    run_dir: &Path,
+    session_id: &str,
+) -> Option<PathBuf> {
+    if session_id.is_empty()
+        || session_id == "."
+        || session_id == ".."
+        || session_id.contains('/')
+        || session_id.contains('\\')
+    {
+        return None;
+    }
+    let key = project_key_for_directory(Some(&run_dir.to_string_lossy()));
+    Some(projects_dir_for(config_dir).join(key).join(format!("{session_id}.jsonl")))
+}
+
 /// Whether a transcript exists for `session_id` in `run_dir`'s directory:
 /// the JSONL that `--resume <session_id>` opens.
 ///
+/// `session_id` must be a single path component (see
+/// [`session_transcript_path`]); an id that is not answers `Ok(false)`.
 /// `Ok(false)` when the transcript or its directory is absent, or the path
 /// at it is not a file - a session that never connected wrote none, and
 /// there is nothing to resume. `Err` is a metadata call that failed (for
@@ -107,8 +132,9 @@ pub fn session_transcript_exists(
     run_dir: &Path,
     session_id: &str,
 ) -> Result<bool, TranscriptError> {
-    let key = project_key_for_directory(Some(&run_dir.to_string_lossy()));
-    let path = projects_dir_for(config_dir).join(key).join(format!("{session_id}.jsonl"));
+    let Some(path) = session_transcript_path(config_dir, run_dir, session_id) else {
+        return Ok(false);
+    };
     match std::fs::metadata(&path) {
         Ok(metadata) => Ok(metadata.is_file()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -337,6 +363,28 @@ mod tests {
             matches!(result, Err(TranscriptError::Unreadable { .. })),
             "an unreadable directory is a failure, not an absence: {result:?}",
         );
+    }
+
+    /// A session id is interpolated into the transcript path, so only a
+    /// single path component may become one: an id that is empty,
+    /// dot-only, or carries a separator would name a file outside
+    /// `projects/<key>`.
+    #[test]
+    fn a_path_like_session_id_is_rejected() {
+        let root = tempfile::tempdir().expect("config dir");
+        let run_dir = Path::new("/p/.claude/worktrees/w");
+        for session_id in ["", ".", "..", "../x", "/abs/x", "a/b", "a\\b"] {
+            assert_eq!(
+                session_transcript_path(root.path(), run_dir, session_id),
+                None,
+                "the id {session_id:?} is not a single path component",
+            );
+            assert!(
+                !session_transcript_exists(root.path(), run_dir, session_id)
+                    .expect("a rejected id is absence, not a lookup failure"),
+                "the id {session_id:?} names no transcript",
+            );
+        }
     }
 
     /// The label's transcript directory, created.
