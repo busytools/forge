@@ -544,6 +544,66 @@ async fn a_non_notfound_tag_failure_keeps_a_row_the_thread_already_holds() {
     );
 }
 
+/// A non-NotFound tag failure over a spawn that superseded a `Failed`
+/// tombstone restores the tombstone: the thread never established itself,
+/// so the registry reads as it did before the spawn, with the tombstone's
+/// own diagnostic and the spawn's entry gone.
+#[tokio::test]
+async fn a_non_notfound_tag_failure_restores_the_superseded_failed_tombstone() {
+    let (workspace, mut rx) = Workspace::testing_stub();
+    workspace.seed_test_project("forge", "/tmp/tag-rollback-tombstone");
+    let project_key = workspace.project_key_for_name("forge").expect("seeded project");
+    let session_key = SessionSlot::thread("TestOrg", "forge", "crashed");
+    let mut failed = fake_spawning_entry("crashed", &session_key, false);
+    failed.status = forge_primitives::ThreadLiveness::Failed;
+    failed.diagnostic = Some("earlier spawn failed".to_owned());
+    failed.session_id = Some(forge_primitives::SessionId::new("earlier-session"));
+    workspace.insert_live_thread(&project_key, failed);
+    let mut fresh = fake_spawning_entry("crashed", &session_key, true);
+    fresh.session_id = Some(forge_primitives::SessionId::new("not-a-uuid"));
+    workspace
+        .insert_live_thread_if_label_absent(&project_key, fresh, None)
+        .expect("the Failed tombstone does not hold the label");
+
+    let cfg = tempdir().expect("cfg");
+    let cwd = tempdir().expect("cwd");
+    workspace.apply_thread_tag_or_rollback_with_config_dir(
+        &session_key,
+        "not-a-uuid",
+        &project_key,
+        "crashed",
+        &cwd.path().to_string_lossy(),
+        false,
+        true,
+        false,
+        cfg.path(),
+    );
+
+    loop {
+        let frame = rx.recv().await.expect("the rollback emits an update");
+        if let SessionUpdate::ThreadStatusChanged { action, status, .. } =
+            std::sync::Arc::unwrap_or_clone(frame.update)
+            && action == crate::protocol::ThreadStatusAction::Removed
+        {
+            assert_eq!(status.label, "crashed", "the rolled-back thread is the one removed");
+            break;
+        }
+    }
+    let entries = workspace.list_live_threads(&project_key);
+    assert_eq!(entries.len(), 1, "the superseded Failed tombstone is back alone");
+    assert_eq!(entries[0].status, forge_primitives::ThreadLiveness::Failed);
+    assert_eq!(entries[0].diagnostic.as_deref(), Some("earlier spawn failed"));
+    assert_eq!(
+        entries[0].session_id.as_ref().map(forge_primitives::SessionId::as_str),
+        Some("earlier-session"),
+        "the restored entry is the superseded tombstone, not the failed spawn's",
+    );
+    assert!(
+        workspace.take_superseded_tombstones(&session_key, "not-a-uuid").is_empty(),
+        "the rollback takes the recorded tombstone once",
+    );
+}
+
 /// `apply_thread_tag_or_rollback_with_config_dir`: when the JSONL
 /// exists from the start, the retry succeeds on the first attempt,
 /// the thread transitions to Running, and `needs_tag` is cleared.
