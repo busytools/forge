@@ -509,25 +509,27 @@ pub fn mask_braces(text: &str) -> String {
 /// `Gwr`'s compound structure: a subshell anywhere in the command is the
 /// reference's shell-operators ask, before any rule or redirect analysis.
 pub fn has_subshell(tree: &Node) -> bool {
-    fn walk(node: &Node) -> bool {
+    let mut stack = vec![tree];
+    while let Some(node) = stack.pop() {
         if node.kind == "subshell" {
             return true;
         }
-        node.children.iter().any(walk)
+        stack.extend(node.children.iter());
     }
-    walk(tree)
+    false
 }
 
 /// A command group (`{ ...; }`) is the reference's generic compound-statement
 /// refusal, read after the subshell check.
 pub fn has_compound_statement(tree: &Node) -> bool {
-    fn walk(node: &Node) -> bool {
+    let mut stack = vec![tree];
+    while let Some(node) = stack.pop() {
         if node.kind == "compound_statement" {
             return true;
         }
-        node.children.iter().any(walk)
+        stack.extend(node.children.iter());
     }
-    walk(tree)
+    false
 }
 
 pub fn has_glob(text: &str) -> bool {

@@ -1970,26 +1970,31 @@ pub fn removal_guard(tree: &Node, cwd: &str, workspace: &[String]) -> Option<Gua
 }
 
 /// `g`: the substitution scripts a tree carries.
-fn collect_scripts(node: &Node, out: &mut Vec<String>) {
-    let script = expansion_script(node);
-    let substitution =
-        matches!(node.kind.as_str(), "command_substitution" | "process_substitution");
-    if substitution || script.is_some() {
-        let text = &node.text;
-        let start = if text.starts_with("$(") || text.starts_with("<(") || text.starts_with(">(") {
-            2
-        } else {
-            usize::from(text.starts_with('`'))
-        };
-        let end =
-            if text.ends_with(')') || text.ends_with('`') { text.len() - 1 } else { text.len() };
-        let body = script.unwrap_or_else(|| {
-            if end > start { text[start..end].trim().to_owned() } else { String::new() }
-        });
-        out.push(body);
-    }
-    for child in &node.children {
-        collect_scripts(child, out);
+fn collect_scripts(tree: &Node, out: &mut Vec<String>) {
+    let mut stack = vec![tree];
+    while let Some(node) = stack.pop() {
+        let script = expansion_script(node);
+        let substitution =
+            matches!(node.kind.as_str(), "command_substitution" | "process_substitution");
+        if substitution || script.is_some() {
+            let text = &node.text;
+            let start =
+                if text.starts_with("$(") || text.starts_with("<(") || text.starts_with(">(") {
+                    2
+                } else {
+                    usize::from(text.starts_with('`'))
+                };
+            let end = if text.ends_with(')') || text.ends_with('`') {
+                text.len() - 1
+            } else {
+                text.len()
+            };
+            let body = script.unwrap_or_else(|| {
+                if end > start { text[start..end].trim().to_owned() } else { String::new() }
+            });
+            out.push(body);
+        }
+        stack.extend(node.children.iter().rev());
     }
 }
 
@@ -2539,5 +2544,36 @@ mod tests {
             differences.len(),
             &differences[..differences.len().min(8)]
         );
+    }
+
+    /// The guard walks the parsed tree on the caller's stack; forge's workers
+    /// run on a 2 MiB stack, so a deeply nested command must not overflow it.
+    /// The tree's recursive drop also needs a large stack, so the test drops
+    /// it there and isolates the guard's own walk.
+    #[test]
+    fn removal_guard_walks_a_deeply_nested_command_without_overflowing() {
+        let command = format!("{}rm -rf /{}", "(".repeat(13_500), ")".repeat(13_500));
+        let tree = Parser::parse(&command).expect("the nested command parses");
+        let answer = std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .name("removal-guard-nested".to_owned())
+                .stack_size(2 * 1024 * 1024)
+                .spawn_scoped(scope, || removal_guard(&tree, "/tmp", &[]))
+                .expect("the worker thread spawns")
+                .join()
+                .expect("the guard returns without overflowing the 2 MiB stack")
+        });
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .name("removal-guard-drop".to_owned())
+                .stack_size(16 * 1024 * 1024)
+                .spawn_scoped(scope, move || drop(tree))
+                .expect("the drop thread spawns")
+                .join()
+                .expect("the tree drops");
+        });
+        // The command is over the analyzer's 10,000-unit gate, so the guard
+        // answers no ask; the point is that the walk itself completes.
+        assert!(answer.is_none(), "the over-length nested command asks nothing");
     }
 }
