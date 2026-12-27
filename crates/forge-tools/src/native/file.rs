@@ -272,13 +272,22 @@ pub trait FileHost: Send + Sync {
     /// (`seededFromContext`).
     fn seeded_context(&self, path: &Path) -> bool;
 
-    /// The connector's read auto-allow predicate for a path.
+    /// The connector's read auto-allow predicate for a path, the port's
+    /// `permission_auto_allows`: false when a bare Read deny or ask rule
+    /// exists or a path-shaped Read deny or ask rule matches the path;
+    /// otherwise true for `bypassPermissions`, a read spelling inside the
+    /// containment or the session's own transcript directory, or an allowed
+    /// spelling.
     fn permission_auto_allows(&self, path: &Path) -> bool;
 
-    /// Whether the read-before-write guard applies for a path.
+    /// Whether the read-before-write guard applies for a path, the port's
+    /// `write_guard_applies`: `read_guard || !permission_auto_allows(path)`,
+    /// with the decoded read-baseline roster as `read_guard`.
     fn write_guard_applies(&self, path: &Path) -> bool;
 
-    /// Whether a Read deny rule matches this path, for a walk filter.
+    /// Whether a Read deny rule matches this path, for the Grep walk filter:
+    /// the port's `permissions::rule_matches(deny, "Read", path, cwd)` (not
+    /// `rule_matches_specifier`); a bare Read deny rule filters every path.
     fn read_deny_matches(&self, path: &Path) -> bool;
 
     /// The Read permission gate: the connector runs its whole
@@ -331,34 +340,47 @@ pub trait FileHost: Send + Sync {
     /// Push a read-truncation notice for a tool-use id.
     fn push_read_notice(&self, tool_use_id: &str, notice: String);
 
-    /// The read token cap (`CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS`).
+    /// The read token cap, the port's `read_token_cap`:
+    /// `CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS`, JS-trimmed and parsed as an
+    /// `f64`, used when above zero, with 25,000 as the default.
     fn read_token_cap(&self) -> f64;
 
-    /// Whether the read dedup killswitch is set.
+    /// Whether the read dedup killswitch is set, the port's
+    /// `cached_growth_book_value("tengu_read_dedup_killswitch")` with JS
+    /// truthiness.
     fn read_dedup_killswitch(&self) -> bool;
 
-    /// One environment value the tools read.
+    /// One environment value the tools read, the port's
+    /// `settings::env_value`.
     fn env_value(&self, name: &str) -> Option<String>;
 
-    /// One environment value parsed as a number (`numeric_value` -> `Value(n)`).
+    /// One environment value parsed as a number, the port's
+    /// `protocol::usage::numeric_value`: `Some(n)` only for its `Value(n)`
+    /// arm.
     fn env_number(&self, name: &str) -> Option<f64>;
 
-    /// The port-side image pipeline.
+    /// The port-side image pipeline: the port's
+    /// `mcp_image::process_image(bytes, &DEFAULT_IMAGE_LIMITS)`.
     fn process_image(&self, bytes: &[u8]) -> ImageProcessing;
 
-    /// The image pipeline's limits.
+    /// The image pipeline's limits, the port's
+    /// `mcp_image::DEFAULT_IMAGE_LIMITS` (2000x2000 with the port's
+    /// 3,932,160-byte target raw size).
     fn image_limits(&self) -> ImageLimits;
 
-    /// The API client's maximum base64 payload size.
+    /// The API client's maximum base64 payload size, the port's
+    /// `mcp_image::MAX_BASE64_SIZE` (5,242,880).
     fn max_base64_size(&self) -> usize;
 
-    /// The session's tool-results directory, when it has one.
+    /// The session's tool-results directory, the port's
+    /// `bash::tool_results_dir(cwd, session_id)`, when it has one.
     fn tool_results_dir(&self) -> Option<PathBuf>;
 
-    /// The session's snapshot path, when it has one.
+    /// The session's snapshot path, the port's `child_env::snapshot_path`,
+    /// when it has one.
     fn snapshot_path(&self) -> Option<std::ffi::OsString>;
 
-    /// The port's process-path resolution.
+    /// The port's process-path resolution (`child_env::resolve_program`).
     fn resolve_program(
         &self,
         program: &str,
@@ -366,7 +388,8 @@ pub trait FileHost: Send + Sync {
         working: Option<&Path>,
     ) -> std::io::Result<PathBuf>;
 
-    /// Applies the port's environment scrubbing to a spawned command.
+    /// Applies the port's environment scrubbing to a spawned command
+    /// (`child_env::apply_unscrubbed`).
     fn apply_unscrubbed(&self, command: &mut std::process::Command);
 
     /// The port's `JSON.stringify` (`js_json::to_string`).
