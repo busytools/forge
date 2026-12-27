@@ -12,11 +12,11 @@ use std::time::SystemTime;
 #[derive(Debug, thiserror::Error)]
 pub enum TranscriptError {
     /// The directory, or a transcript in it, is there but could not be
-    /// read, so whether the label has a prior session is unknown. A
-    /// directory that is simply absent is `Ok(None)` instead - nothing
-    /// to resume is a fallback, while this is a failure: folded into the
-    /// fallback it would tell the caller there is nothing to resume,
-    /// which the lookup never answered.
+    /// read, so whether the label or session has a prior transcript is
+    /// unknown. An absent directory or transcript is `Ok(None)` or
+    /// `Ok(false)` instead - nothing to resume is a fallback, while this
+    /// is a failure: folded into the fallback it would tell the caller
+    /// there is nothing to resume, which the lookup never answered.
     #[error("could not read {path}: {source}")]
     Unreadable { path: PathBuf, source: std::io::Error },
 }
@@ -123,10 +123,12 @@ pub fn session_transcript_path(
 ///
 /// `session_id` must be a single path component (see
 /// [`session_transcript_path`]); an id that is not answers `Ok(false)`.
-/// `Ok(false)` when the transcript or its directory is absent, or the path
-/// at it is not a file - a session that never connected wrote none, and
-/// there is nothing to resume. `Err` is a metadata call that failed (for
-/// example an unreadable parent directory), which is not "no transcript".
+/// `Ok(false)` when the transcript or its directory is absent, or the
+/// path there is not a file - a session that never connected wrote none,
+/// and a session that connected but never ran a turn wrote no transcript
+/// either: in both cases there is nothing to resume. `Err` is a metadata
+/// call that failed (for example an unreadable parent directory), which
+/// is not "no transcript".
 pub fn session_transcript_exists(
     config_dir: &Path,
     run_dir: &Path,
