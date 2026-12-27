@@ -189,9 +189,12 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   its ws target guard and notification texts, behind `MonitorHost`),
   `native::task_stop` (TaskStop and its id display, behind `TaskStopHost`),
   `native::skill` (the Skill tool, its fork decision and prompt helpers,
-  behind `SkillHost`) and `native::worktree` (EnterWorktree and
+  behind `SkillHost`), `native::worktree` (EnterWorktree and
   ExitWorktree behind `WorktreeHost`, with the moved git worktree engine
-  the connector's launch and agent-isolation paths call directly); they
+  the connector's launch and agent-isolation paths call directly) and
+  `native::bash` (the pure shell command-analysis modules the connector's
+  Bash gate calls: the parser, the AST classifier, the removal guard and
+  the permission analyzer, behind `BashPermissionsHost`); they
   are not MCP tools and are not
   registered through `forge-mcp`'s `ToolProvider`. No generic connector
   trait: the variety is still small, and a trait waits until it is real.
@@ -395,7 +398,9 @@ ahead of the domain items below.
    through `forge-mcp`'s `ToolProvider`, never built against forge-sdk.
    A native tool moved out of the claude-headless port (LSP, WebFetch,
    WebSearch, Monitor, TaskStop, Skill, EnterWorktree, ExitWorktree and
-   the file tools: Read, Write, Edit, NotebookEdit, Glob and Grep today)
+   the file tools: Read, Write, Edit, NotebookEdit, Glob and Grep today),
+   or a pure command-analysis module of the Bash gate (the parser, the
+   AST classifier, the removal guard and the permission analyzer today),
    goes in `forge-tools`'s `native` module behind a host port the
    connector implements, not through `forge-mcp`'s `ToolProvider`, which
    is the MCP seam.

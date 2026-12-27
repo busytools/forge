@@ -7,7 +7,7 @@
 //! through a host port that the connector implements ([`file::FileHost`],
 //! [`file::FileState`], [`lsp::LspHost`], [`monitor::MonitorHost`],
 //! [`skill::SkillHost`], [`task_stop::TaskStopHost`], [`web::WebHost`],
-//! [`worktree::WorktreeHost`]).
+//! [`worktree::WorktreeHost`], [`bash::BashPermissionsHost`]).
 //! The family builders ([`file::read::tool`], [`file::write::tool`],
 //! [`file::edit::tool`], [`file::notebook::tool`],
 //! [`file::search::glob_tool`], [`file::search::grep_tool`], [`lsp::tool`],
@@ -41,7 +41,9 @@
 //! family (`EnterWorktree` and `ExitWorktree`) shares [`mod@worktree`] with
 //! the git worktree engine the connector's launch and agent-isolation paths
 //! call. The bash family ([`mod@bash`]) carries the pure shell
-//! command-analysis modules the connector's Bash gate calls.
+//! command-analysis modules the connector's Bash gate calls (the parser,
+//! the AST classifier, the removal guard and the permission analyzer),
+//! behind [`bash::BashPermissionsHost`].
 
 use serde_json::Value;
 

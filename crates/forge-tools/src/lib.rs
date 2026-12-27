@@ -28,8 +28,9 @@
 //! than over MCP: the moved families own their descriptions, validation,
 //! execution and formatting behind a host port, and the connector keeps the
 //! permission gate, the hooks and the session wiring. LSP, the web tools,
-//! Monitor, TaskStop, Skill, EnterWorktree and ExitWorktree, and the file
-//! tools (Read, Write, Edit, NotebookEdit, Glob and Grep) are there today.
+//! Monitor, TaskStop, Skill, EnterWorktree and ExitWorktree, the file
+//! tools (Read, Write, Edit, NotebookEdit, Glob and Grep) and the bash
+//! command-analysis modules the Bash gate calls are there today.
 //!
 //! Four integrations exist today, and there is still deliberately no generic
 //! connector trait: the ports differ because what each integration needs
