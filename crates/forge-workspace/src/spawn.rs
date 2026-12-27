@@ -12049,7 +12049,7 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
             "the worktree's own verdict: {reason}"
         );
         assert_eq!(workspace.list_live_threads(&project).len(), 1, "the entry stays");
-        assert_eq!(workspace.thread_rows_for_project(&project).len(), 1, "the durable row stays",);
+        assert_eq!(workspace.thread_rows_for_project(&project).len(), 1, "the durable row stays");
         assert!(worktree.exists(), "the dirty worktree stays on disk");
 
         let (tx, rx) = tokio::sync::oneshot::channel();
