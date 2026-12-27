@@ -14035,8 +14035,8 @@ enum TagWriteResult {
 /// spawn admitted for the slot is left untouched, so a stale tag task
 /// cannot flip a later occupant or clear its tombstone record. The
 /// transition and the record clear happen under one `live_threads` lock,
-/// so no concurrent insert can slip between them and have its record
-/// taken.
+/// so the match-and-clear is atomic for this spawn's own record; another
+/// spawn's record is never touched because it has its own nonce.
 fn transition_thread_to_running(
     workspace: &Arc<Workspace>,
     project_key: &ProjectKey,
@@ -14100,8 +14100,8 @@ fn transition_thread_to_running(
 /// spawn admitted for the slot is left untouched, so a stale heal or death
 /// task cannot mark a later occupant failed or clear its tombstone record.
 /// The transition and the record clear happen under one `live_threads`
-/// lock, so no concurrent insert can slip between them and have its record
-/// taken.
+/// lock, so the match-and-clear is atomic for this spawn's own record;
+/// another spawn's record is never touched because it has its own nonce.
 pub(crate) fn transition_thread_to_failed(
     workspace: &Arc<Workspace>,
     project_key: &ProjectKey,
