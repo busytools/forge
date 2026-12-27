@@ -842,12 +842,12 @@ circle counts what was missed**: the turns appended after the one the reader
 parked at ride a small badge that reads `9+` from nine, and following clears
 it. Sending from this client while the column is drawn - the composer, a
 takeover answer's note (the words typed in the hand-off's docked ask deck,
-sent as a prompt under the ending), the palette - is the reader asking for
+sent as a prompt under the answer), the palette - is the reader asking for
 the latest, so it goes there and follows; so is answering a prompt card
 from here - the question, permission, hand-off, held Slack draft, held
 configuration write or vault ask on the dock, or a hand-off from the docked
 ask deck on the browser or terminal takeover (one press sends the note and
-the ending): the answer resumes the turn, so the column goes to the foot
+the answer): the answer resumes the turn, so the column goes to the foot
 for the answer and the frames it draws after it. A message the reader sends
 from another client, or an answer given from another client, lands where
 they are: the message joins the count, while an answer continues the live
