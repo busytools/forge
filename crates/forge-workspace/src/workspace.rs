@@ -11925,8 +11925,8 @@ impl Workspace {
     }
 
     /// Drop the recorded superseded tombstones for `slot` and
-    /// `session_id`: a spawn that reached a terminal state, or a label
-    /// being closed, has no rollback left to restore them. Only the record
+    /// `session_id`: a spawn that reached Running or Failed, or was closed
+    /// or drained, has no rollback left to restore them. Only the record
     /// that spawn owns is cleared; a later occupant's record is its own.
     pub(crate) fn clear_superseded_tombstones(&self, slot: &SessionSlot, session_id: &str) {
         self.superseded_tombstones.lock().remove(&(slot.clone(), session_id.to_owned()));
