@@ -14797,3 +14797,90 @@ async fn a_late_set_model_failed_for_the_old_occupant_leaves_the_respawned_segme
         "the new occupant's own failure still restores its previous binding",
     );
 }
+
+/// **A `SetModel` that never reaches the CLI rolls its rebind back.** With
+/// a stamped session id the task rebinds the segment before the handle
+/// call; a closed dispatcher channel fails that call, and the rollback
+/// restores the previous binding and leaves no pending record for a later
+/// `SetModelFailed`.
+#[test]
+fn a_set_model_dispatch_failure_rolls_back_the_rebind() {
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let (workspace, _rx) = crate::Workspace::testing_stub();
+    let slot = SessionSlot::thread("Personal", "forge", "model-switch");
+    let (mut task, agent_cmds) = command_task_for(&workspace, &slot);
+    let segment = slot.display();
+    seed_model_switch_accounts(&workspace, &slot, &task.handle, &segment);
+    task.domain.lock().session_id = Some(forge_primitives::SessionId::new(segment.clone()));
+    drop(agent_cmds);
+    assert_eq!(
+        workspace.bound_account_for(&slot),
+        Some(forge_gateway::AccountKey("A".to_owned())),
+        "precondition: the fixture binds the segment to A",
+    );
+
+    let capture = LoggedEvent::default();
+    let subscriber = tracing_subscriber::registry().with(capture.clone());
+    tracing::subscriber::with_default(subscriber, || {
+        task.execute_command(Command::SetModel {
+            key: slot.clone(),
+            model: "claude-opus-5".to_owned(),
+        });
+    });
+
+    assert_eq!(
+        workspace.bound_account_for(&slot),
+        Some(forge_gateway::AccountKey("A".to_owned())),
+        "the failed dispatch rolls the rebind back to A",
+    );
+    {
+        let events = capture.0.lock().expect("capture");
+        let rebounded = events
+            .iter()
+            .position(|(_, fields)| fields.contains("event_name=\"set_model_rebound_account\""))
+            .unwrap_or_else(|| {
+                panic!("the SetModel rebinds before the handle call; saw {events:?}")
+            });
+        let rolled_back = events
+            .iter()
+            .position(|(_, fields)| fields.contains("event_name=\"set_model_rebind_rolled_back\""))
+            .unwrap_or_else(|| panic!("the failed dispatch rolls the rebind back; saw {events:?}"));
+        assert!(
+            rebounded < rolled_back,
+            "the rebind runs before the handle call and its rollback after: {events:?}",
+        );
+        assert!(
+            events[rebounded].1.contains("from_account=A")
+                && events[rebounded].1.contains("to_account=B"),
+            "the rebind moved A to B: {}",
+            events[rebounded].1,
+        );
+        assert!(
+            events[rolled_back].1.contains("from=B") && events[rolled_back].1.contains("to=A"),
+            "the rollback restored B to A: {}",
+            events[rolled_back].1,
+        );
+    }
+
+    let _ = task.translate_event(AgentEvent::SetModelFailed {
+        session_id: segment.clone(),
+        model: "claude-opus-5".to_owned(),
+        message: "not available".to_owned(),
+    });
+    assert_eq!(
+        workspace.bound_account_for(&slot),
+        Some(forge_gateway::AccountKey("A".to_owned())),
+        "a late SetModelFailed restores nothing: the dispatch failure consumed the pending \
+         record",
+    );
+    let events = capture.0.lock().expect("capture");
+    let rollbacks = events
+        .iter()
+        .filter(|(_, fields)| fields.contains("event_name=\"set_model_rebind_rolled_back\""))
+        .count();
+    assert_eq!(
+        rollbacks, 1,
+        "the later SetModelFailed found no pending rollback record: {events:?}",
+    );
+}
