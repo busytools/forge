@@ -40,10 +40,12 @@
 //! Grep; [`mod@file`] carries the seam and all six moved tools. The worktree
 //! family (`EnterWorktree` and `ExitWorktree`) shares [`mod@worktree`] with
 //! the git worktree engine the connector's launch and agent-isolation paths
-//! call.
+//! call. The bash family ([`mod@bash`]) carries the pure shell
+//! command-analysis modules the connector's Bash gate calls.
 
 use serde_json::Value;
 
+pub mod bash;
 pub mod file;
 pub mod lsp;
 pub mod monitor;
