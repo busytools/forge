@@ -1009,13 +1009,13 @@ fn create_snapshot(shell: &Path, host: &dyn BashHost) -> Option<PathBuf> {
         .unwrap_or_default();
     let snapshot = dir.join(format!("snapshot-{kind}-{stamp}-{}.sh", random_suffix(6)));
     let script = snapshot_creation_script(kind, &snapshot, config.as_deref(), host);
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+    let cwd = host.cwd();
     let _ = run_foreground(
         ForegroundRun {
             shell,
             script: &script,
             sandboxed: None,
-            cwd: &cwd,
+            cwd,
             timeout_ms: 10_000.0,
             login: true,
             auto_background: false,
@@ -2832,6 +2832,7 @@ mod tests {
         config_dir: Option<PathBuf>,
         events: Mutex<Vec<(String, Value)>>,
         post_events: Mutex<Vec<(String, Value)>>,
+        spawned_cwds: Mutex<Vec<PathBuf>>,
         task_counter: AtomicUsize,
     }
 
@@ -2845,6 +2846,7 @@ mod tests {
                 config_dir: None,
                 events: Mutex::new(Vec::new()),
                 post_events: Mutex::new(Vec::new()),
+                spawned_cwds: Mutex::new(Vec::new()),
                 task_counter: AtomicUsize::new(0),
             }
         }
@@ -3046,6 +3048,9 @@ mod tests {
             write_fd: OwnedFd,
             write_clone: OwnedFd,
         ) -> Result<Child, String> {
+            if let Ok(mut cwds) = self.spawned_cwds.lock() {
+                cwds.push(spawn.cwd.to_path_buf());
+            }
             let mut command = match spawn.sandboxed {
                 Some(line) => {
                     let mut command = Command::new("/bin/sh");
@@ -3342,6 +3347,21 @@ mod tests {
         let bash_without_rc = snapshot_creation_script("bash", snapshot, None, &host);
         assert!(!bash_without_rc.contains("# Shopt"));
         assert!(bash_without_rc.contains("echo \"shopt -s expand_aliases\" >> \"$SNAPSHOT_FILE\""));
+    }
+
+    /// The snapshot-creation login shell runs in the session's directory, not
+    /// the server's launch directory (hard rule 14).
+    #[test]
+    fn the_snapshot_shell_runs_in_the_session_cwd() {
+        let root = std::env::temp_dir().join(format!("hp-snapshot-cwd-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let mut host = MockBashHost::new(&root, "snapshot");
+        host.config_dir = Some(root.clone());
+        let _ = create_snapshot(Path::new("/nonexistent/bash"), &host);
+        let spawned = host.spawned_cwds.lock().expect("spawn record").clone();
+        assert_eq!(spawned, vec![root.clone()]);
+        assert_ne!(std::env::current_dir().expect("process cwd"), root);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// `eo`: bare only for the safe class, `''` for an empty value, and an
