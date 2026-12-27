@@ -990,8 +990,8 @@
       );
       // **The reader answered a hand-off in this client, which asks for the
       // latest.** The turn resumes with the hand-off's result and the frames
-      // after it, so the column goes to the foot for them - the arm their own
-      // send sets.
+      // after it, so the column goes to the foot for them - the `send_armed`
+      // follow arm their own send sets.
       followAnswer(connection, slot);
     } catch (error) {
       if (terminalAnsweredFor === id) terminalAnsweredFor = null;
