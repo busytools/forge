@@ -1806,13 +1806,13 @@ pub(crate) fn handle_spawn_thread(
                 Some(obstacle.clone()),
             );
         } else {
-            let _ = workspace.remove_latest_thread(&project_key, label);
-            for prior in superseded {
-                if matches!(prior.status, forge_primitives::ThreadLiveness::Failed) {
-                    workspace.insert_live_thread(&project_key, prior);
-                }
-            }
-            workspace.clear_superseded_tombstones(&slot);
+            let _ = workspace.roll_back_spawn(
+                &project_key,
+                label,
+                &slot,
+                session_id.as_str(),
+                superseded,
+            );
             // The refused entry is gone, so anything parked for its slot is
             // released for re-offer (#3284).
             workspace.expire_parked_for_slot(
@@ -2092,13 +2092,13 @@ pub(crate) fn handle_spawn_thread(
             // Roll back the live_threads entry we just inserted, and release
             // whatever was parked for its slot while it spawned - the
             // rolled-back entry is no drainer (#3284).
-            let removed = workspace.remove_latest_thread(&project_key, label);
-            for prior in superseded {
-                if matches!(prior.status, forge_primitives::ThreadLiveness::Failed) {
-                    workspace.insert_live_thread(&project_key, prior);
-                }
-            }
-            workspace.clear_superseded_tombstones(&slot);
+            let rolled = workspace.roll_back_spawn(
+                &project_key,
+                label,
+                &slot,
+                session_id.as_str(),
+                superseded,
+            );
             workspace.expire_parked_for_slot(
                 &slot,
                 crate::peers::PeerFailureReason::TargetConnectionFailed,
@@ -2107,7 +2107,7 @@ pub(crate) fn handle_spawn_thread(
             // cached vault approvals clear here, fenced on a live
             // replacement being absent.
             workspace.clear_vault_seat_approvals_after_failed_attempt(&slot);
-            if let Some(mut rolled) = removed {
+            if let Some(mut rolled) = rolled {
                 // The last-known snapshot is carried for symmetry, so the
                 // reason rides it too: a view that renders the event's
                 // status has the cause even though the entry is gone.

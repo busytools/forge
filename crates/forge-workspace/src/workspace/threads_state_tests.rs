@@ -229,6 +229,50 @@ fn a_superseded_tombstone_is_taken_once_and_cleared_by_terminal_transitions() {
     }
 }
 
+/// A refused spawn's rollback removes the exact entry it admitted and
+/// restores the Failed tombstone it superseded; when a close removed the
+/// entry in between, it does nothing and no tombstone comes back.
+#[test]
+fn a_spawn_rollback_identifies_its_entry_and_skips_a_closed_label() {
+    let (ws, _rx) = Workspace::testing_stub();
+    let project = ProjectKey::new("forge");
+    let mut failed = fake_entry("reviewer", "dead");
+    failed.status = ThreadLiveness::Failed;
+    failed.diagnostic = Some("first spawn failed".to_owned());
+    ws.insert_live_thread(&project, failed);
+    let mut fresh = fake_entry("reviewer", "fresh");
+    fresh.session_id = Some(forge_primitives::SessionId::new("fresh-session"));
+    let slot = fresh.slot.clone();
+    let superseded =
+        ws.insert_live_thread_if_label_absent(&project, fresh, None).expect("admitted");
+    let removed = ws
+        .roll_back_spawn(&project, "reviewer", &slot, "fresh-session", superseded)
+        .expect("the admitted entry is rolled back");
+    assert_eq!(removed.slot, slot, "the removed entry is the admitted one");
+    let entries = ws.list_live_threads(&project);
+    assert_eq!(entries.len(), 1, "the Failed tombstone is restored once");
+    assert_eq!(entries[0].status, ThreadLiveness::Failed);
+    assert_eq!(entries[0].diagnostic.as_deref(), Some("first spawn failed"));
+
+    let (ws, _rx) = Workspace::testing_stub();
+    let project = ProjectKey::new("forge");
+    let mut failed = fake_entry("reviewer", "dead");
+    failed.status = ThreadLiveness::Failed;
+    ws.insert_live_thread(&project, failed);
+    let mut fresh = fake_entry("reviewer", "fresh");
+    fresh.session_id = Some(forge_primitives::SessionId::new("fresh-session"));
+    let slot = fresh.slot.clone();
+    ws.insert_live_thread_if_label_absent(&project, fresh, None).expect("admitted");
+    let closed =
+        ws.remove_latest_thread(&project, "reviewer").expect("the close removed the entry");
+    assert_eq!(closed.slot, slot);
+    assert!(
+        ws.roll_back_spawn(&project, "reviewer", &slot, "fresh-session", Vec::new()).is_none(),
+        "an entry that is already gone is not rolled back"
+    );
+    assert!(ws.list_live_threads(&project).is_empty(), "and no tombstone is restored");
+}
+
 #[test]
 fn drain_for_project_clears_and_returns_all() {
     let (ws, _rx) = Workspace::testing_stub();

@@ -11899,6 +11899,52 @@ impl Workspace {
         self.superseded_tombstones.lock().remove(slot);
     }
 
+    /// Roll back an admitted spawn that was refused: under one
+    /// `live_threads` lock, remove the entry matching `label`, `slot` and
+    /// `session_id` (from the end) and restore the `Failed` tombstones it
+    /// superseded - the `superseded` entries the insert handed back plus
+    /// any recorded for `slot`, never a `Restarting` one. Returns the
+    /// removed entry, or `None` when the entry is already gone (closed or
+    /// despawned in between) and nothing is restored.
+    pub(crate) fn roll_back_spawn(
+        &self,
+        project_key: &ProjectKey,
+        label: &str,
+        slot: &SessionSlot,
+        session_id: &str,
+        superseded: Vec<crate::threads::ThreadEntry>,
+    ) -> Option<crate::threads::ThreadEntry> {
+        let mut threads = self.live_threads.lock();
+        let mut recorded = self.superseded_tombstones.lock();
+        let entries = threads.get_mut(project_key)?;
+        let idx = entries.iter().rposition(|entry| {
+            entry.label == label
+                && entry.slot == *slot
+                && entry.session_id.as_ref().is_some_and(|id| id.as_str() == session_id)
+        })?;
+        let removed = entries.remove(idx);
+        let mut restore: Vec<crate::threads::ThreadEntry> = superseded
+            .into_iter()
+            .filter(|prior| matches!(prior.status, forge_primitives::ThreadLiveness::Failed))
+            .collect();
+        for prior in recorded.remove(slot).unwrap_or_default() {
+            if !matches!(prior.status, forge_primitives::ThreadLiveness::Failed) {
+                continue;
+            }
+            let duplicate = restore.iter().any(|kept| {
+                kept.label == prior.label
+                    && kept.slot == prior.slot
+                    && kept.session_id == prior.session_id
+                    && kept.spawned_at == prior.spawned_at
+            });
+            if !duplicate {
+                restore.push(prior);
+            }
+        }
+        entries.extend(restore);
+        Some(removed)
+    }
+
     /// Mark `label`'s despawn cleanup as in flight in `project_key`, and
     /// hand back the guard that releases it.
     ///
