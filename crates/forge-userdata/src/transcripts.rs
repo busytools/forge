@@ -14,9 +14,11 @@ pub enum TranscriptError {
     /// The directory, or a transcript in it, is there but could not be
     /// read, so whether the label or session has a prior transcript is
     /// unknown. An absent directory or transcript is `Ok(None)` or
-    /// `Ok(false)` instead - nothing to resume is a fallback, while this
-    /// is a failure: folded into the fallback it would tell the caller
-    /// there is nothing to resume, which the lookup never answered.
+    /// `Ok(false)` instead: the tag scan's `Ok(None)` is a fresh fallback,
+    /// while a stored row's `Ok(false)` is the `NothingToResume` refusal.
+    /// This error is a failure the caller must not fold into either - it
+    /// would tell the caller there is nothing to resume, which the lookup
+    /// never answered.
     #[error("could not read {path}: {source}")]
     Unreadable { path: PathBuf, source: std::io::Error },
 }
