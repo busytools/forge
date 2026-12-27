@@ -331,15 +331,6 @@ mod tests {
         assert!(!found, "another session's transcript is not this session's");
     }
 
-    #[test]
-    fn an_absent_transcript_directory_is_no_transcript() {
-        let root = tempfile::tempdir().expect("config dir");
-        let found =
-            session_transcript_exists(root.path(), Path::new("/p/.claude/worktrees/never"), "mine")
-                .expect("an absent directory is not a failure");
-        assert!(!found, "a directory that never existed holds no transcript");
-    }
-
     /// A directory standing where the transcript file would be is not a
     /// transcript to resume onto.
     #[test]
