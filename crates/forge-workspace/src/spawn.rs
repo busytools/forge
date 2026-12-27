@@ -11433,6 +11433,10 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
 
         handle_close_thread(&workspace, &project, "reviewer");
         assert!(workspace.list_live_threads(&project).is_empty(), "the close removed the entry");
+        assert!(
+            workspace.take_superseded_tombstones(&slot, spawn_nonce).is_empty(),
+            "the close retired the spawn's tombstone record",
+        );
 
         // A stub pooled handle makes the tag task's trailing release
         // observable, so the assertion below runs after the rollback arm.
