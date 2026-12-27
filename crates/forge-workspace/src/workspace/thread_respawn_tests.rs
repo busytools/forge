@@ -1633,8 +1633,9 @@ async fn a_recorded_session_with_no_transcript_refuses_the_resume() {
     write_tagged_transcript(&cfg, &worktree, "660e8400-e29b-41d4-a716-4466554400aa", "steward");
     let facade = crate::mcp::threads::facade::ProdThreadFacade::from_arc(&ws);
 
-    let err = facade
-        .spawn_thread(
+    let err = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        facade.spawn_thread(
             &orchestrator_slot(),
             "steward".to_owned(),
             "charter".to_owned(),
@@ -1645,9 +1646,11 @@ async fn a_recorded_session_with_no_transcript_refuses_the_resume() {
             None,
             None,
             None,
-        )
-        .await
-        .expect_err("a resume whose recorded session has no transcript is refused");
+        ),
+    )
+    .await
+    .expect("a refusal returns instead of dispatching and waiting for a reply")
+    .expect_err("a resume whose recorded session has no transcript is refused");
     assert_eq!(
         err,
         crate::mcp::threads::facade::ThreadSpawnError::NothingToResume {

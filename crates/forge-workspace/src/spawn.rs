@@ -7705,8 +7705,9 @@ heal_stable = "30s"
 
         // 2. Resume with no transcript fails clearly; no dispatch, no Spawning row, no worktree.
         ws.enable_test_dispatch_intercept();
-        let err = facade
-            .spawn_thread(
+        let err = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            facade.spawn_thread(
                 &caller,
                 "repro".to_owned(),
                 "charter".to_owned(),
@@ -7717,9 +7718,11 @@ heal_stable = "30s"
                 None,
                 None,
                 None,
-            )
-            .await
-            .expect_err("a resume whose recorded session has no transcript is refused");
+            ),
+        )
+        .await
+        .expect("a refusal returns instead of dispatching and waiting for a reply")
+        .expect_err("a resume whose recorded session has no transcript is refused");
         assert!(
             ws.drain_test_dispatch_buffer().is_empty(),
             "the refused resume dispatched nothing"
