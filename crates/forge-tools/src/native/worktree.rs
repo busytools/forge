@@ -145,13 +145,17 @@ pub struct WorktreePermissionAsk {
 /// session-shaped or connector-owned they no longer read themselves.
 /// Implemented by the connector.
 pub trait WorktreeHost: Send + Sync {
-    /// The session's working directory: the base a model-supplied `path`
-    /// resolves against.
+    /// The port's `ToolContext::cwd`: for a subagent, the agent's own cell
+    /// (the locked `agent_cwd` when present, else the live cwd); the main
+    /// session's cwd otherwise. It is the base a model-supplied `path`
+    /// resolves against in `enter_for_agent` and the directory
+    /// `subagent_refusal` names in its refusal tail.
     fn cwd(&self) -> &Path;
 
     /// The session's live working directory, the port's
     /// `current_cwd(context.cwd)`: the installed cell when present, else
-    /// `cwd`.
+    /// `cwd`. The main `enter` resolves a model-supplied `path` against
+    /// this.
     fn current_cwd(&self) -> PathBuf;
 
     /// The session id the `worktree-state` rows carry.
@@ -163,15 +167,22 @@ pub trait WorktreeHost: Send + Sync {
 
     /// Whether the call was already granted (a `can_use_tool` answer, a
     /// `PermissionRequest` hook allow, or the legacy allow prompt) or the
-    /// session runs in bypass-permissions mode.
+    /// session runs in bypass-permissions mode. The exact port gate is
+    /// `context.granted || context.mode == Mode::BypassPermissions`: a
+    /// PreToolUse hook allow, the auto-mode classifier approval and an allow
+    /// rule are separate `ToolContext` fields the port's worktree gate
+    /// ignores and are not folded in here, so the reference's mandatory
+    /// `safetyCheck` ask still runs for an allow rule.
     fn permission_granted(&self) -> bool;
 
     /// Whether a prompt surface exists for the permission ask.
     fn permission_ask(&self) -> bool;
 
-    /// The subagent's own working-directory cell, which a subagent's
+    /// The subagent's own working-directory cell (the port's
+    /// `context.monitor.agent_cwd`), which a subagent's
     /// `EnterWorktree({path})` moves instead of the parent session's
-    /// process-wide cwd.
+    /// process-wide cwd. `None` skips the move while the call still
+    /// succeeds, the port's `if let Some(cell)` no-op.
     fn agent_cwd(&self) -> Option<Arc<Mutex<PathBuf>>>;
 
     /// The active `EnterWorktree` session, when one is active.
@@ -181,6 +192,11 @@ pub trait WorktreeHost: Send + Sync {
     fn set_state(&self, state: Option<WorktreeState>);
 
     /// Takes the hook step prepared for this call, when a hook prepared one.
+    /// One prepared step per process: the connector clears the slot at the
+    /// start of every hook run (the port's `run_hook` calls
+    /// `let _ = take_prepared();`), a non-subagent `enter` or `exit`
+    /// consumes it once, and the connector never awaits between preparing
+    /// and consuming it.
     fn take_prepared(&self) -> Option<WorktreePrepared>;
 
     /// Moves the session's working directory.
