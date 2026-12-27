@@ -2945,6 +2945,11 @@ fn the_pdf_page_range_parser_follows_the_reference() {
 }
 
 #[test]
+fn the_file_root_exports_the_image_extensions() {
+    assert_eq!(crate::native::file::IMAGE_EXTENSIONS, &[".png", ".jpg", ".jpeg", ".gif", ".webp"]);
+}
+
+#[test]
 fn image_headers_and_base64_follow_the_reference() {
     assert_eq!(read::base64_encode(b"hello"), "aGVsbG8=");
     assert_eq!(read::base64_encode(b"foobar"), "Zm9vYmFy");

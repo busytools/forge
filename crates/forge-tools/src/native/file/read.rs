@@ -917,7 +917,8 @@ fn seeded_context_reminder(path: &str) -> String {
     )
 }
 
-const IMAGE_EXTENSIONS: &[&str] = &[".png", ".jpg", ".jpeg", ".gif", ".webp"];
+/// The extensions the Read tool and the connector's restore treat as images.
+pub const IMAGE_EXTENSIONS: &[&str] = &[".png", ".jpg", ".jpeg", ".gif", ".webp"];
 
 /// The image formats the reference's magic check recognises.
 fn image_magic(bytes: &[u8]) -> bool {
