@@ -190,8 +190,9 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   `native::task_stop` (TaskStop and its id display, behind `TaskStopHost`),
   `native::skill` (the Skill tool, its fork decision and prompt helpers,
   behind `SkillHost`) and `native::worktree` (EnterWorktree and
-  ExitWorktree, with the moved git worktree engine, behind
-  `WorktreeHost`); they are not MCP tools and are not
+  ExitWorktree behind `WorktreeHost`, with the moved git worktree engine
+  the connector's launch and agent-isolation paths call directly); they
+  are not MCP tools and are not
   registered through `forge-mcp`'s `ToolProvider`. No generic connector
   trait: the variety is still small, and a trait waits until it is real.
 - **`forge-sdk`** - owns the agent subprocess (the certified
