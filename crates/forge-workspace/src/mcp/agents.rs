@@ -765,8 +765,9 @@ impl Tool for Spawn {
          DESPAWNED A THREAD WHOSE CONTEXT YOU STILL WANT? Re-spawn \
          the same label with `resume_session` set and restate its `cwd` \
          and `engine` - `agents__list` does not show a thread's `cwd` or \
-         `engine`, so take both from the predecessor's handoff note if there \
-         is one, otherwise from the spawn request that created the thread: \
+         `engine`, so take both from the handoff note the session that handed \
+         you this work wrote, if any, otherwise from the spawn request that \
+         created the thread: \
          it resumes the label's most recent prior session instead of starting \
          fresh. When the \
          label has no prior session a fresh one starts and the response \
@@ -774,9 +775,9 @@ impl Tool for Spawn {
          transcript on disk (the thread died before connecting or never ran a \
          turn) cannot be resumed: the call fails and tells you to spawn \
          without `resume_session`; that starts a fresh session under the \
-         label - restate its `cwd` and `engine` from the predecessor's handoff \
-         note if there is one, otherwise from the spawn request that created \
-         the thread. \
+         label - restate its `cwd` and `engine` from the handoff note the \
+         session that handed you this work wrote, if any, otherwise from the \
+         spawn request that created the thread. \
          PASS `resume_kick` FOR A LONG-LIVED THREAD whose restart \
          needs specific steps - re-read a file, catch up a queue, check \
          what was mid-run - rather than that generic continue; it \
@@ -959,7 +960,7 @@ impl Tool for Spawn {
                 },
                 "resume_session": {
                     "type": "boolean",
-                    "description": "Set true to RESUME this label's most recent prior session instead of starting fresh, so the old conversation arrives as history and the thread continues where it left off. The natural move after despawning a thread whose context you still want: re-spawn the same label with this set and restate its `cwd` and `engine`; `agents__list` does not show a thread's `cwd` or `engine`, so take both from the predecessor's handoff note if there is one, otherwise from the spawn request that created the thread. The session is resolved from what the label is registered under, or from its own transcripts by thread tag once that is gone; if the label has no prior session at all (no row and no tagged transcript), a fresh one starts and the response says which happened. A row that names a session with no transcript on disk (a spawn that failed before connecting, or a thread that never ran a turn) cannot be resumed: the call fails and says to spawn without `resume_session` - restate its `cwd` and `engine` from the predecessor's handoff note if there is one, otherwise from the spawn request that created the thread. A live thread on the same label is still rejected; despawn or close it first. A git thread's worktree is recreated if despawn removed it, so the resumed session lands back in its run directory when the row still exists, when the resume states the same tree again with `cwd`, or when the thread was spawned without `cwd` and so always ran in the caller's project; only a thread spawned with a `cwd` starts fresh after a despawn that does not restate it, in the caller's project where its old conversation is not found.",
+                    "description": "Set true to RESUME this label's most recent prior session instead of starting fresh, so the old conversation arrives as history and the thread continues where it left off. The natural move after despawning a thread whose context you still want: re-spawn the same label with this set and restate its `cwd` and `engine`; `agents__list` does not show a thread's `cwd` or `engine`, so take both from the handoff note the session that handed you this work wrote, if any, otherwise from the spawn request that created the thread. The session is resolved from what the label is registered under, or from its own transcripts by thread tag once that is gone; if the label has no prior session at all (no row and no tagged transcript), a fresh one starts and the response says which happened. A row that names a session with no transcript on disk (a spawn that failed before connecting, or a thread that never ran a turn) cannot be resumed: the call fails and says to spawn without `resume_session` - restate its `cwd` and `engine` from the handoff note the session that handed you this work wrote, if any, otherwise from the spawn request that created the thread. A live thread on the same label is still rejected; despawn or close it first. A git thread's worktree is recreated if despawn removed it, so the resumed session lands back in its run directory when the row still exists, when the resume states the same tree again with `cwd`, or when the thread was spawned without `cwd` and so always ran in the caller's project; only a thread spawned with a `cwd` starts fresh after a despawn that does not restate it, in the caller's project where its old conversation is not found.",
                 },
                 "mcp_families": {
                     "type": "array",
@@ -968,12 +969,12 @@ impl Tool for Spawn {
                 },
                 "cwd": {
                     "type": "string",
-                    "description": "Optional. The repository tree the thread runs in. Omit it for a thread whose work belongs to YOUR project - it runs in your project's own repo, the default. Pass it when the thread's work belongs to a DIFFERENT repository (a port repo, a sibling checkout): pass that repo's root, absolute or `~`-prefixed; a bare relative path is refused and a subdirectory resolves to its repo root. A port thread spawned without `cwd` runs in your project's tree and edits the wrong repo. A path inside a project declared in forge.toml is refused when it is your own or another project's: another project is driven by its own agent, so message it instead; for your own project, omit `cwd`. Recorded on the thread's row, so a resume of a thread whose row still exists lands back in the same tree; while the row exists a DIFFERENT tree on a `resume_session` is refused - move a thread between trees by despawning and spawning fresh. A despawn deletes the row and a fresh spawn over an existing row does not adopt the row's recorded tree: state `cwd` again whenever a new spawn of a thread whose spawn named one runs (after a despawn, or on the fresh-spawn recovery after a failed spawn); `agents__list` does not show a thread's `cwd` or `engine`, so take both from the predecessor's handoff note if there is one, otherwise from the spawn request that created the thread.",
+                    "description": "Optional. The repository tree the thread runs in. Omit it for a thread whose work belongs to YOUR project - it runs in your project's own repo, the default. Pass it when the thread's work belongs to a DIFFERENT repository (a port repo, a sibling checkout): pass that repo's root, absolute or `~`-prefixed; a bare relative path is refused and a subdirectory resolves to its repo root. A port thread spawned without `cwd` runs in your project's tree and edits the wrong repo. A path inside a project declared in forge.toml is refused when it is your own or another project's: another project is driven by its own agent, so message it instead; for your own project, omit `cwd`. Recorded on the thread's row, so a resume of a thread whose row still exists lands back in the same tree; while the row exists a DIFFERENT tree on a `resume_session` is refused - move a thread between trees by despawning and spawning fresh. A despawn deletes the row and a fresh spawn over an existing row does not adopt the row's recorded tree: state `cwd` again whenever a new spawn of a thread whose spawn named one runs (after a despawn, or on the fresh-spawn recovery after a failed spawn); `agents__list` does not show a thread's `cwd` or `engine`, so take both from the handoff note the session that handed you this work wrote, if any, otherwise from the spawn request that created the thread.",
                 },
                 "engine": {
                     "type": "string",
                     "enum": engines,
-                    "description": "Optional engine for THIS thread only. `cli` is the `claude` CLI; `forge` is the certified `claude-headless` port, which must be installed on PATH and is the built-in when nothing names one. Omit it and, on a fresh spawn, the project's `engine` in forge.toml applies, else its org's, else the built-in `forge`; a resume of a thread whose row records an engine takes that instead. A stated value outranks all of them, and it is recorded on the thread: its restart and heal, and a `resume_session` while its row still exists, come back on the same engine even if the project's key changes meanwhile. A resume that states one revises it; a despawn deletes the row, so a spawn after a despawn states the engine again or takes the project's key. A fresh spawn over an existing row does not adopt its recorded engine either: state it again on the fresh-spawn recovery after a failed spawn - `agents__list` does not show a thread's `cwd` or `engine`, so take both from the predecessor's handoff note if there is one, otherwise from the spawn request that created the thread. A machine without `claude-headless` fails a spawn that names `forge` with an error naming this argument, never falling back to `claude`; the omitted default needs the port too, and fails naming the built-in.",
+                    "description": "Optional engine for THIS thread only. `cli` is the `claude` CLI; `forge` is the certified `claude-headless` port, which must be installed on PATH and is the built-in when nothing names one. Omit it and, on a fresh spawn, the project's `engine` in forge.toml applies, else its org's, else the built-in `forge`; a resume of a thread whose row records an engine takes that instead. A stated value outranks all of them, and it is recorded on the thread: its restart and heal, and a `resume_session` while its row still exists, come back on the same engine even if the project's key changes meanwhile. A resume that states one revises it; a despawn deletes the row, so a spawn after a despawn states the engine again or takes the project's key. A fresh spawn over an existing row does not adopt its recorded engine either: state it again on the fresh-spawn recovery after a failed spawn - `agents__list` does not show a thread's `cwd` or `engine`, so take both from the handoff note the session that handed you this work wrote, if any, otherwise from the spawn request that created the thread. A machine without `claude-headless` fails a spawn that names `forge` with an error naming this argument, never falling back to `claude`; the omitted default needs the port too, and fails naming the built-in.",
                 },
             },
             "required": ["label", "charter"],
@@ -2047,8 +2048,9 @@ mod tests {
                 "A row naming a session with no transcript on disk (the thread died before \
                  connecting or never ran a turn) cannot be resumed: the call fails and tells you \
                  to spawn without `resume_session`; that starts a fresh session under the \
-                 label - restate its `cwd` and `engine` from the predecessor's handoff note if \
-                 there is one, otherwise from the spawn request that created the thread.",
+                 label - restate its `cwd` and `engine` from the handoff note the session that \
+                 handed you this work wrote, if any, otherwise from the spawn request that \
+                 created the thread.",
             ),
             (
                 "the resume_session schema",
@@ -2056,7 +2058,7 @@ mod tests {
                 "A row that names a session with no transcript on disk (a spawn that failed \
                  before connecting, or a thread that never ran a turn) cannot be resumed: the \
                  call fails and says to spawn without `resume_session` - restate its `cwd` and \
-                 `engine` from the predecessor's handoff note if there is one, otherwise from \
+                 `engine` from the handoff note the session that handed you this work wrote, if any, otherwise from \
                  the spawn request that created the thread.",
             ),
         ] {

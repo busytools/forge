@@ -565,16 +565,18 @@ impl ThreadSpawnError {
                      label's row has no transcript at {path}, so there is nothing to continue; \
                      spawn without resume_session to start a fresh session under this label, \
                      restating cwd and engine: agents__list does not show a thread's cwd or \
-                     engine, so take both from the predecessor's handoff note if there is one, \
-                     otherwise from the spawn request that created the thread"
+                     engine, so take both from the handoff note the session that handed you \
+                     this work wrote, if any, otherwise from the spawn request that created \
+                     the thread"
                 ),
                 None => format!(
                     "nothing to resume for '{label}': the session {session_id} named by the \
                      label's row has no transcript on disk, so there is nothing to continue; \
                      spawn without resume_session to start a fresh session under this label, \
                      restating cwd and engine: agents__list does not show a thread's cwd or \
-                     engine, so take both from the predecessor's handoff note if there is one, \
-                     otherwise from the spawn request that created the thread"
+                     engine, so take both from the handoff note the session that handed you \
+                     this work wrote, if any, otherwise from the spawn request that created \
+                     the thread"
                 ),
             },
         }
