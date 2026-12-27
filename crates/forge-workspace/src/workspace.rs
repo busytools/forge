@@ -5582,11 +5582,14 @@ impl Workspace {
     /// id the task's occupant runs under at execution time, which after a
     /// queued `/new` or `/resume` is the successor's segment rather than
     /// the registration's route-time value. A model no org account
-    /// declares, or a switch whose every attempt loses the binding to
-    /// concurrent writers, leaves the binding as it was; the CLI's first
-    /// request for the model then reaches the gateway's 503 as before. A
-    /// rebind or fresh bind is recorded by the gateway; the seat rolls it
-    /// back (or unbinds it again) when the CLI refuses the model.
+    /// declares leaves the binding as it was, and a switch whose every
+    /// attempt loses the binding to concurrent writers leaves it to
+    /// whatever the concurrent writer set; the CLI's first request for the
+    /// model then faces the gateway's bound-model gate (503 only when the
+    /// live binding names a non-declaring account; a declarer serves and
+    /// an unbound segment selects and binds one). A rebind or fresh bind
+    /// is recorded by the gateway; the seat rolls it back (or unbinds it
+    /// again) when the CLI refuses the model.
     pub(crate) fn rebind_gateway_for_model(&self, key: &SessionSlot, session: &str, model: &str) {
         let org = key.org();
         let project = key.project();
