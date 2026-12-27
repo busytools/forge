@@ -233,9 +233,9 @@ press and the this-client row action are marked `aria-disabled` and ignore
 presses - the pressed button is not `disabled`, so it keeps the keyboard.
 While a revoke is pending and the clients list cannot draw the pressed row
 (the read failed or the list is empty), a status line
-(`revoking <purpose>...`, `role="status"`) names the pending revoke in the
-clients section, drawn in place under the clients block rather than as the
-centered pending line. The wait ends on one of three
+(`revoking <purpose>...`, `role="status"`) names the pending revoke inside
+the clients block, under the read-failure line or empty box, rather than as
+the centered pending line. The wait ends on one of three
 signals: the home wire's readable enrolment list no longer carries that
 enrolment with that purpose (success, which folds the row away); a
 `{kind: 'error', what: 'dispatch', seat: null}` frame (the core's refusal,
@@ -257,14 +257,16 @@ own update (a row that stays because the device has other purposes loses
 its `this client` chip because the stored id is gone). A 15-second fallback
 leaves that cleanup owed for an own-device revoke, and it runs when a later
 readable list drops the row - never while the row is present, and never on
-a throw or refusal. If the keyboard sat on the pressed revoke button as its
-row left - the readable list dropping that enrolment purpose (including an
-owed cleanup's post-timeout fold), or the list turning unreadable and
-unmounting the clients card - focus moves to the `clients` heading (made
-focusable with `tabindex="-1"`), or to the home link when the heading is
-gone. Revoking another device, or another purpose on this client, leaves the
-local record alone. The revoke refusal clears when the home wire's enrolment
-list changes.
+a throw or refusal. While the press is pending or its own-device cleanup is
+owed, if the keyboard sat on the pressed revoke button as its row left -
+the readable list dropping that enrolment purpose (including an owed
+cleanup's post-timeout fold), or the list turning unreadable and unmounting
+the clients card - focus moves to the `clients` heading (made focusable with
+`tabindex="-1"`), or to the home link when the heading is gone. After a
+refusal or throw the press is settled and no handoff runs. Revoking
+another device, or another purpose on this client, leaves the local record
+alone. The revoke refusal clears when the home wire's enrolment list
+changes.
 
 A revoke press whose dispatch throws synchronously or rejects - a closed
 socket's `the socket is not open` - is caught, reported to the console
@@ -295,8 +297,8 @@ pending wait clears and no local cleanup runs.
   `aria-busy="true"` and a busy accessible name; every other revoke press
   and the this-client row action are `aria-disabled` and ignore presses;
   when the clients list cannot draw the pressed row (read failed or empty),
-  a status line `revoking <purpose>...` names the pending revoke in the
-  clients section, drawn in place under the clients block.
+  a status line `revoking <purpose>...` names the pending revoke inside the
+  clients block, under the read-failure line or empty box.
 - **Refusals**: a refused unlock draws in the bad tone under its form; an
   enrolment failure is the row's bad-tone line; a web focus refusal on an
   already-enrolled client is a status note beside the row, and on a first
@@ -320,7 +322,7 @@ pending wait clears and no local cleanup runs.
 - The flat dot discs from the band's state vocabulary.
 - The one-line pending treatment for the reading and no-vault lines; the
   pending-revoke status line takes its colour and size and draws left-aligned
-  in place under the clients block.
+  inside the clients block, under the read-failure line or empty box.
 - The page's rules are one `.vault-page` block in `client/src/assets/web.css`,
   scoped under the root and reading existing tokens only; the component adds
   the aria-disabled dimming for its action and revoke controls and the
