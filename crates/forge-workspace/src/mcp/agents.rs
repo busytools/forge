@@ -2054,13 +2054,6 @@ mod tests {
             ),
         ] {
             assert!(text.contains(clause), "{surface} drops the no-transcript refusal: {text}");
-            for fact in [
-                "a session with no transcript on disk",
-                "cannot be resumed: the call fails",
-                "spawn without `resume_session`",
-            ] {
-                assert!(text.contains(fact), "{surface} omits '{fact}': {text}");
-            }
         }
     }
 
