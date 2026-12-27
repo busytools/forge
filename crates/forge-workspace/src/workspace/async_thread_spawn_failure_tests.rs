@@ -491,10 +491,9 @@ async fn transition_thread_to_failed_idempotent_for_identical_diagnostic() {
     let session_key = SessionSlot::from_str_for_test(thread_key);
     // Threadstarts Spawning + needs_tag = true (mirrors
     // fresh-spawn state pre-Connected).
-    workspace.insert_live_thread(
-        &project_key,
-        fake_thread("reviewer", thread_key, "orchestrator", true),
-    );
+    let entry = fake_thread("reviewer", thread_key, "orchestrator", true);
+    let spawn_nonce = entry.spawn_nonce;
+    workspace.insert_live_thread(&project_key, entry);
 
     // First call: flips to Failed, records diagnostic, clears
     // needs_tag, emits ThreadStatusChanged.
@@ -502,6 +501,7 @@ async fn transition_thread_to_failed_idempotent_for_identical_diagnostic() {
         &workspace,
         &project_key,
         &session_key,
+        spawn_nonce,
         Some("spawn failed".to_owned()),
     );
 
@@ -519,6 +519,7 @@ async fn transition_thread_to_failed_idempotent_for_identical_diagnostic() {
         &workspace,
         &project_key,
         &session_key,
+        spawn_nonce,
         Some("spawn failed".to_owned()),
     );
     let second_event = update_rx.try_recv();
@@ -532,6 +533,7 @@ async fn transition_thread_to_failed_idempotent_for_identical_diagnostic() {
         &workspace,
         &project_key,
         &session_key,
+        spawn_nonce,
         Some("more specific reason".to_owned()),
     );
     let third_event = update_rx.try_recv();
@@ -549,10 +551,9 @@ fn a_transition_to_failed_releases_the_slots_park() {
     let (workspace, _rx) = Workspace::testing_stub();
     let project_key = ProjectKey::new("proj-x");
     let session_key = SessionSlot::from_str_for_test("thread-uuid");
-    workspace.insert_live_thread(
-        &project_key,
-        fake_thread("reviewer", "thread-uuid", "orchestrator", false),
-    );
+    let entry = fake_thread("reviewer", "thread-uuid", "orchestrator", false);
+    let spawn_nonce = entry.spawn_nonce;
+    workspace.insert_live_thread(&project_key, entry);
     let message = forge_primitives::slack::SlackMessage {
         workspace: "acme".to_owned(),
         conversation: "D1".to_owned(),
@@ -575,6 +576,7 @@ fn a_transition_to_failed_releases_the_slots_park() {
         &workspace,
         &project_key,
         &session_key,
+        spawn_nonce,
         Some("died before connecting".to_owned()),
     );
 
@@ -662,6 +664,7 @@ async fn transition_thread_to_running_clears_prior_failed_diagnostic() {
         &workspace,
         &project_key,
         &session_key,
+        spawn_nonce,
         Some("connection refused".to_owned()),
     );
     assert_eq!(

@@ -143,15 +143,19 @@ impl Healing {
             // is still the slot's owner: a stale death from a superseded
             // task must not wipe a live successor's cache.
             workspace.clear_vault_seat_approvals_on_death(slot, owner);
-            if !slot.is_orchestrator() {
+            if !slot.is_orchestrator()
+                && let Some(spawn_nonce) = workspace.live_thread_spawn_nonce(slot)
+            {
                 // The entry a heal had marked Restarting would otherwise
                 // keep that word with nothing behind it. The progress is
                 // cleared above, so the transition is not skipped as an
-                // in-flight heal.
+                // in-flight heal. The spawn identity keeps this transition
+                // on the occupant the heal saw, never a later one.
                 crate::workspace::transition_thread_to_failed(
                     &workspace,
                     &project_key,
                     slot,
+                    spawn_nonce,
                     Some(diagnostic.to_owned()),
                 );
             }
@@ -205,15 +209,19 @@ impl Healing {
             // The budget is spent: the seat stays failed with the last
             // diagnostic, and this line is the record of the giving-up.
             workspace.clear_heal_progress(slot);
-            if !slot.is_orchestrator() {
+            if !slot.is_orchestrator()
+                && let Some(spawn_nonce) = workspace.live_thread_spawn_nonce(slot)
+            {
                 // The row must stop saying Restarting even when no further
                 // death arrives to repaint it - a refused final attempt has
                 // none. The progress is already cleared, so the transition
-                // is not skipped as an in-flight heal.
+                // is not skipped as an in-flight heal. The spawn identity
+                // keeps this transition on the occupant the heal saw.
                 crate::workspace::transition_thread_to_failed(
                     workspace,
                     project_key,
                     slot,
+                    spawn_nonce,
                     Some(diagnostic.to_owned()),
                 );
             }

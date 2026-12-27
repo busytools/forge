@@ -1809,6 +1809,7 @@ pub(crate) fn handle_spawn_thread(
                 workspace,
                 &project_key,
                 &slot,
+                entry.spawn_nonce,
                 Some(obstacle.clone()),
             );
         } else {
@@ -2126,10 +2127,13 @@ pub(crate) fn handle_spawn_thread(
 
 /// Shared thread teardown used by both `handle_close_thread` (a view's
 /// X-button) and `handle_despawn_thread` (the `agents__despawn` MCP
-/// tool): remove the latest-spawned thread matching `label` from
+/// tool): remove the exact thread entry `expected` names from
 /// `live_threads[project_key]` and release its session (terminates the
-/// claude subprocess on drop). Returns
-/// the removed `ThreadEntry`, or `None` when no live thread matched.
+/// claude subprocess on drop). The entry is matched by slot and stable
+/// spawn identity, so a later occupant of the label is never torn down by
+/// a caller acting on the one it saw, and its tombstone record is retired
+/// in the same critical section that removes it. Returns the removed
+/// `ThreadEntry`, or `None` when that entry is already gone.
 /// JSONL on disk is NOT deleted - teardown only removes the in-memory
 /// live state.
 ///
@@ -2139,11 +2143,14 @@ fn teardown_thread(
     workspace: &Arc<Workspace>,
     project_key: &ProjectKey,
     label: &str,
+    expected: &crate::threads::ThreadEntry,
 ) -> Option<crate::threads::ThreadEntry> {
-    let entry = workspace.remove_latest_thread(project_key, label)?;
-    // The label is closed, so the superseded tombstone this spawn recorded
-    // has no rollback left to come back into.
-    workspace.clear_superseded_tombstones(&entry.slot, entry.spawn_nonce);
+    let entry = workspace.take_live_thread_by_identity(
+        project_key,
+        label,
+        &expected.slot,
+        expected.spawn_nonce,
+    )?;
     // Both entry points into this routine (the Projects-pane close and
     // the `agents__despawn` MCP tool) delete the persisted thread row so
     // it never re-spawns. Cancel and the orchestrator-close cascade go through
@@ -2198,9 +2205,9 @@ pub(crate) fn handle_close_thread(
     // Announced before the teardown, and only where a thread is really here:
     // other views' rows say where the seat is going for the seconds the close
     // takes, and a label with no live thread has no row to mark (#1930). The
-    // peek is the despawn handler's own shape, for the same reason - the
-    // single-threaded command loop means nothing moves between it and the
-    // teardown below.
+    // peek is the despawn handler's own shape; the teardown acts on the
+    // exact entry it names, so a spawn or close landing in between cannot
+    // redirect it to another occupant.
     let live = workspace
         .list_live_threads(project_key)
         .into_iter()
@@ -2217,13 +2224,25 @@ pub(crate) fn handle_close_thread(
         dismiss_failed_thread(workspace, project_key, label, live.as_ref());
         return;
     }
-    if let Some(entry) = live.as_ref() {
-        workspace.announce_release(&entry.slot);
-    }
-    let Some(entry) = teardown_thread(workspace, project_key, label) else {
+    let Some(expected) = live.as_ref() else {
         // No live entry: the seat may still be here as a persisted row with
         // a spawn failure that rolled its entry back. The close dismisses
         // that trace; with none, there is nothing to close.
+        if dismiss_failed_thread(workspace, project_key, label, None) {
+            return;
+        }
+        tracing::warn!(
+            target: "forge_workspace::spawn",
+            project = %project_key.as_str(),
+            label = %label,
+            "handle_close_thread: no matching live thread"
+        );
+        return;
+    };
+    workspace.announce_release(&expected.slot);
+    let Some(entry) = teardown_thread(workspace, project_key, label, expected) else {
+        // The entry vanished between the peek and the teardown; the close
+        // falls back to dismissing whatever failure trace is left.
         if dismiss_failed_thread(workspace, project_key, label, None) {
             return;
         }
@@ -2269,10 +2288,11 @@ fn dismiss_failed_thread(
         return false;
     }
     // The label is dismissed, so a superseded tombstone has no rollback
-    // left to come back into.
+    // left to come back into; the exact entry's record is retired in the
+    // same `live_threads` critical section that removes the entry, and a
+    // later occupant of the slot keeps its own.
     if let Some(entry) = entry {
-        workspace.clear_superseded_tombstones(&entry.slot, entry.spawn_nonce);
-        let _ = workspace.remove_thread_by_session_key(&entry.slot);
+        let _ = workspace.remove_live_thread_by_identity(&entry.slot, entry.spawn_nonce);
     }
     workspace.announce_release(&slot);
     workspace
@@ -2583,7 +2603,11 @@ pub(crate) fn handle_despawn_thread_within(
         // The single-threaded command loop means nothing mutated
         // `live_threads` between the peek above and here, but re-checking
         // the removal is defensive.
-        if teardown_thread(workspace, project_key, label).is_none() {
+        let Some(expected) = live.as_ref() else {
+            let _ = respond.send(DespawnResult::NotFound);
+            return;
+        };
+        if teardown_thread(workspace, project_key, label, expected).is_none() {
             let _ = respond.send(DespawnResult::NotFound);
             return;
         }

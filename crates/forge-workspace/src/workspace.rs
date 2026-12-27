@@ -10242,10 +10242,6 @@ impl Workspace {
         self.announce_release(session_key);
         if let Some(view) = cascade_project.as_ref() {
             for entry in self.drain_live_threads(&view.key) {
-                // The drain is a close, so the spawn that admitted this
-                // entry has no rollback left to restore its superseded
-                // tombstone.
-                self.clear_superseded_tombstones(&entry.slot, entry.spawn_nonce);
                 // An entry whose label has no persisted row is only here.
                 self.clear_spawn_failure(&entry.slot);
                 self.spend_death(&entry.slot);
@@ -12062,6 +12058,62 @@ impl Workspace {
         None
     }
 
+    /// The stable spawn identity of the thread entry currently filling
+    /// `slot`, when one stands. Callers that hold only a slot use it to
+    /// name the occupant they act on, so a later occupant is never
+    /// mistaken for the one they saw.
+    pub(crate) fn live_thread_spawn_nonce(&self, slot: &SessionSlot) -> Option<u64> {
+        let threads = self.live_threads.lock();
+        threads.values().flatten().find(|entry| entry.slot == *slot).map(|entry| entry.spawn_nonce)
+    }
+
+    /// Remove the exact thread entry an identity names: the one matching
+    /// `label`, `slot` and `spawn_nonce` in `project_key`, with the
+    /// tombstone record of that spawn retired in the same
+    /// `live_threads` critical section. A different occupant of the slot
+    /// is left standing and its record untouched.
+    pub(crate) fn take_live_thread_by_identity(
+        &self,
+        project_key: &ProjectKey,
+        label: &str,
+        slot: &SessionSlot,
+        spawn_nonce: u64,
+    ) -> Option<crate::threads::ThreadEntry> {
+        let mut threads = self.live_threads.lock();
+        let entries = threads.get_mut(project_key)?;
+        let idx = entries.iter().rposition(|entry| {
+            entry.label == label && entry.slot == *slot && entry.spawn_nonce == spawn_nonce
+        })?;
+        let removed = entries.remove(idx);
+        self.clear_superseded_tombstones(&removed.slot, removed.spawn_nonce);
+        Some(removed)
+    }
+
+    /// Remove the exact thread entry matching `slot` and `spawn_nonce`
+    /// across every project's `live_threads`, retiring that spawn's
+    /// tombstone record in the same `live_threads` critical section.
+    /// Returns the removed entry, or `None` when no entry matches; the
+    /// record for that identity is retired either way, so a spawn that
+    /// was already removed leaves nothing behind.
+    pub(crate) fn remove_live_thread_by_identity(
+        &self,
+        slot: &SessionSlot,
+        spawn_nonce: u64,
+    ) -> Option<crate::threads::ThreadEntry> {
+        let mut threads = self.live_threads.lock();
+        for entries in threads.values_mut() {
+            if let Some(idx) =
+                entries.iter().position(|e| e.slot == *slot && e.spawn_nonce == spawn_nonce)
+            {
+                let removed = entries.remove(idx);
+                self.clear_superseded_tombstones(slot, spawn_nonce);
+                return Some(removed);
+            }
+        }
+        self.clear_superseded_tombstones(slot, spawn_nonce);
+        None
+    }
+
     /// **Park a Slack batch only while the slot's live-thread entry still
     /// stands**, checked and inserted under the registry's lock. A close's
     /// teardown removes that entry under the same lock and expires the
@@ -12089,9 +12141,18 @@ impl Workspace {
     }
 
     /// Drain every thread entry for `project_key` and return them in
-    /// insertion order.
+    /// insertion order. The drain is a close, so each drained spawn's
+    /// tombstone record is retired in the same `live_threads` critical
+    /// section that removes its entry - a later occupant of the slot has
+    /// its own identity and its record is left alone.
     pub fn drain_live_threads(&self, project_key: &ProjectKey) -> Vec<crate::threads::ThreadEntry> {
-        self.live_threads.lock().remove(project_key).unwrap_or_default()
+        let mut threads = self.live_threads.lock();
+        let drained = threads.remove(project_key).unwrap_or_default();
+        let mut recorded = self.superseded_tombstones.lock();
+        for entry in &drained {
+            recorded.remove(&(entry.slot.clone(), entry.spawn_nonce));
+        }
+        drained
     }
 
     /// Locate `(project_key, label, is_git_repo_at_spawn, needs_tag,
@@ -13050,7 +13111,13 @@ impl Workspace {
             // it did pre-#245) and the user would be left wondering
             // why a team thread disappeared mid-flight.
             let diagnostic = message.lines().next().map(str::to_owned);
-            transition_thread_to_failed(self, &project_key, &entry.slot, diagnostic);
+            transition_thread_to_failed(
+                self,
+                &project_key,
+                &entry.slot,
+                entry.spawn_nonce,
+                diagnostic,
+            );
         }
         true
     }
@@ -13064,7 +13131,8 @@ impl Workspace {
     /// resumed thread connects with its worktree as cwd, and composing from
     /// that doubled the path in the reason.
     pub(crate) fn fail_thread_without_worktree(self: &Arc<Self>, slot: &SessionSlot) -> bool {
-        let Some((project_key, label, is_git, _, root)) = self.thread_lookup_for_session(slot)
+        let Some((project_key, label, is_git, _, root, spawn_nonce)) =
+            self.thread_lookup_with_nonce(slot)
         else {
             return false;
         };
@@ -13086,7 +13154,7 @@ impl Workspace {
             worktree = %path.display(),
             "the thread's worktree is not usable at connect; the thread is marked failed",
         );
-        transition_thread_to_failed(self, &project_key, slot, Some(reason));
+        transition_thread_to_failed(self, &project_key, slot, spawn_nonce, Some(reason));
         // A Failed row means nothing is running: every other Failed
         // transition releases the session, and a pooled handle here would let
         // a later re-spawn fast-path a child under an id the row no longer
@@ -13833,7 +13901,10 @@ enum TagWriteResult {
 ///
 /// `spawn_nonce` names the spawn the caller belongs to: an entry another
 /// spawn admitted for the slot is left untouched, so a stale tag task
-/// cannot flip a later occupant or clear its tombstone record.
+/// cannot flip a later occupant or clear its tombstone record. The
+/// transition and the record clear happen under one `live_threads` lock,
+/// so no concurrent insert can slip between them and have its record
+/// taken.
 fn transition_thread_to_running(
     workspace: &Arc<Workspace>,
     project_key: &ProjectKey,
@@ -13843,7 +13914,7 @@ fn transition_thread_to_running(
 ) {
     let updated = {
         let mut threads = workspace.live_threads.lock();
-        threads.get_mut(project_key).and_then(|entries| {
+        let matched = threads.get_mut(project_key).and_then(|entries| {
             entries.iter_mut().find(|e| e.slot == *session_key && e.spawn_nonce == spawn_nonce).map(
                 |entry| {
                     entry.status = forge_primitives::ThreadLiveness::Running;
@@ -13854,7 +13925,13 @@ fn transition_thread_to_running(
                     entry.to_status()
                 },
             )
-        })
+        });
+        if matched.is_some() {
+            // Only the record this spawn owns is cleared: a later occupant
+            // of the slot has its own.
+            workspace.clear_superseded_tombstones(session_key, spawn_nonce);
+        }
+        matched
     };
     if let Some(status) = updated {
         let _ = workspace.update_tx.send(SessionUpdate::ThreadStatusChanged {
@@ -13862,9 +13939,6 @@ fn transition_thread_to_running(
             action: crate::protocol::ThreadStatusAction::StatusChanged,
             status,
         });
-        // Only the record this spawn owns is cleared: a later occupant of
-        // the slot has its own.
-        workspace.clear_superseded_tombstones(session_key, spawn_nonce);
     }
 }
 
@@ -13893,27 +13967,26 @@ pub(crate) fn transition_thread_to_failed(
     workspace: &Arc<Workspace>,
     project_key: &ProjectKey,
     session_key: &SessionSlot,
+    spawn_nonce: u64,
     diagnostic: Option<String>,
 ) {
-    let (updated, spawn_nonce) = {
+    let updated = {
         let mut threads = workspace.live_threads.lock();
-        match threads
-            .get_mut(project_key)
-            .and_then(|entries| entries.iter_mut().find(|e| e.slot == *session_key))
-        {
-            None => (None, None),
+        let (matched, updated) = match threads.get_mut(project_key).and_then(|entries| {
+            entries.iter_mut().find(|e| e.slot == *session_key && e.spawn_nonce == spawn_nonce)
+        }) {
+            None => (false, None),
             Some(entry) => {
-                let spawn_nonce = entry.spawn_nonce;
                 // A seat the supervisor is already bringing back keeps its
                 // `Restarting`: this failure is the death it is healing, and
                 // the row must not be repainted failed under it.
                 if workspace.heal_progress(&entry.slot).is_some() {
-                    (None, Some(spawn_nonce))
+                    (true, None)
                 } else if entry.status == forge_primitives::ThreadLiveness::Failed
                     && entry.diagnostic == diagnostic
                 {
                     // Idempotency: same status + same diagnostic -> no-op.
-                    (None, Some(spawn_nonce))
+                    (true, None)
                 } else {
                     entry.status = forge_primitives::ThreadLiveness::Failed;
                     entry.diagnostic = diagnostic;
@@ -13922,16 +13995,18 @@ pub(crate) fn transition_thread_to_failed(
                     // set would keep stale state if the entry later
                     // transitions back to Running on a successful resume.
                     entry.needs_tag = false;
-                    (Some(entry.to_status()), Some(spawn_nonce))
+                    (true, Some(entry.to_status()))
                 }
             }
+        };
+        if matched {
+            // Only the record this entry's spawn owns is cleared: a later
+            // occupant of the slot has its own. Retired in the same
+            // `live_threads` critical section that decided the transition.
+            workspace.clear_superseded_tombstones(session_key, spawn_nonce);
         }
+        updated
     };
-    if let Some(spawn_nonce) = spawn_nonce {
-        // Only the record this entry's spawn owns is cleared: a later
-        // occupant of the slot has its own.
-        workspace.clear_superseded_tombstones(session_key, spawn_nonce);
-    }
     if let Some(status) = updated {
         tracing::warn!(
             target: "forge_workspace::workspace",

@@ -287,7 +287,13 @@ fn a_superseded_tombstone_is_taken_once_and_cleared_by_terminal_transitions() {
                 TagWriteResult::Succeeded,
             );
         } else {
-            transition_thread_to_failed(&ws, &project, &slot, Some("second failed".to_owned()));
+            transition_thread_to_failed(
+                &ws,
+                &project,
+                &slot,
+                spawn_nonce,
+                Some("second failed".to_owned()),
+            );
         }
         assert!(
             ws.take_superseded_tombstones(&slot, spawn_nonce).is_empty(),
@@ -367,6 +373,159 @@ fn a_session_id_rewrite_keeps_the_record_and_rollback_bound_to_the_spawn() {
     assert!(
         ws.take_superseded_tombstones(&slot, spawn_nonce).is_empty(),
         "the rollback took the record once",
+    );
+}
+
+/// A later spawn of the same slot with its own superseded Failed tombstone:
+/// the early spawn's entry is removed and its record retired, then the
+/// later spawn is admitted over a fresh Failed tombstone with the same
+/// label. Returns the workspace, project, slot and both spawn identities.
+fn two_spawns_of_one_slot() -> (Arc<Workspace>, ProjectKey, SessionSlot, u64, u64) {
+    let (ws, _rx) = Workspace::testing_stub();
+    let project = ProjectKey::new("forge");
+    let slot = SessionSlot::from_str_for_test("reviewer");
+    let mut early_tombstone = fake_entry("reviewer", "reviewer");
+    early_tombstone.status = ThreadLiveness::Failed;
+    early_tombstone.diagnostic = Some("old failure".to_owned());
+    ws.insert_live_thread(&project, early_tombstone);
+    let mut early = fake_entry("reviewer", "reviewer");
+    early.session_id = Some(forge_primitives::SessionId::new("early-session"));
+    early.status = ThreadLiveness::Spawning;
+    let early_nonce = early.spawn_nonce;
+    ws.insert_live_thread_if_label_absent(&project, early, None)
+        .expect("the early spawn is admitted");
+    let removed = ws
+        .take_live_thread_by_identity(&project, "reviewer", &slot, early_nonce)
+        .expect("the early spawn's exact entry is removed");
+    assert_eq!(removed.spawn_nonce, early_nonce);
+    assert!(
+        ws.take_superseded_tombstones(&slot, early_nonce).is_empty(),
+        "removing the exact entry retires its tombstone record in the same lock",
+    );
+    let mut later_tombstone = fake_entry("reviewer", "reviewer");
+    later_tombstone.status = ThreadLiveness::Failed;
+    later_tombstone.diagnostic = Some("later failure".to_owned());
+    ws.insert_live_thread(&project, later_tombstone);
+    let mut later = fake_entry("reviewer", "reviewer");
+    later.session_id = Some(forge_primitives::SessionId::new("later-session"));
+    later.status = ThreadLiveness::Spawning;
+    let later_nonce = later.spawn_nonce;
+    ws.insert_live_thread_if_label_absent(&project, later, None)
+        .expect("the later spawn is admitted");
+    (ws, project, slot, early_nonce, later_nonce)
+}
+
+/// A stale Running transition for an earlier spawn leaves the later
+/// occupant of the slot and its superseded-tombstone record untouched: the
+/// transition matches slot AND spawn identity, so a tag task that outlived
+/// its spawn cannot flip the occupant that replaced it or take its record.
+#[test]
+fn a_stale_running_transition_leaves_the_later_occupant_and_its_record() {
+    let (ws, project, slot, early_nonce, later_nonce) = two_spawns_of_one_slot();
+
+    transition_thread_to_running(&ws, &project, &slot, early_nonce, TagWriteResult::Succeeded);
+
+    let entries = ws.list_live_threads(&project);
+    assert_eq!(entries.len(), 1, "the later occupant stands alone");
+    assert_eq!(entries[0].spawn_nonce, later_nonce);
+    assert_eq!(
+        entries[0].status,
+        ThreadLiveness::Spawning,
+        "the stale transition does not flip the later occupant",
+    );
+    assert_eq!(
+        ws.take_superseded_tombstones(&slot, later_nonce).len(),
+        1,
+        "the stale transition does not clear the later spawn's record",
+    );
+    assert!(
+        ws.take_superseded_tombstones(&slot, early_nonce).is_empty(),
+        "the earlier spawn's record was retired with its entry",
+    );
+}
+
+/// A stale Failed transition for an earlier spawn leaves the later
+/// occupant and its record untouched, with no diagnostic painted on the
+/// occupant that replaced it.
+#[test]
+fn a_stale_failed_transition_leaves_the_later_occupant_and_its_record() {
+    let (ws, project, slot, early_nonce, later_nonce) = two_spawns_of_one_slot();
+
+    transition_thread_to_failed(
+        &ws,
+        &project,
+        &slot,
+        early_nonce,
+        Some("stale failure".to_owned()),
+    );
+
+    let entries = ws.list_live_threads(&project);
+    assert_eq!(entries.len(), 1, "the later occupant stands alone");
+    assert_eq!(entries[0].spawn_nonce, later_nonce);
+    assert_eq!(
+        entries[0].status,
+        ThreadLiveness::Spawning,
+        "the stale transition does not repaint the later occupant Failed",
+    );
+    assert!(entries[0].diagnostic.is_none(), "and paints no diagnostic on it");
+    assert_eq!(
+        ws.take_superseded_tombstones(&slot, later_nonce).len(),
+        1,
+        "the stale transition does not clear the later spawn's record",
+    );
+}
+
+/// Two spawns of one slot that ran under the same session id cannot share
+/// a tombstone record: the record is keyed by spawn identity, so a clear
+/// for the earlier spawn leaves the later spawn's record alone - the ABA a
+/// session-id key allowed once the guard was released.
+#[test]
+fn a_clear_for_an_earlier_spawn_under_the_same_session_id_keeps_the_later_record() {
+    let (ws, _rx) = Workspace::testing_stub();
+    let project = ProjectKey::new("forge");
+    let slot = SessionSlot::from_str_for_test("reviewer");
+    let mut dead = fake_entry("reviewer", "reviewer");
+    dead.status = ThreadLiveness::Failed;
+    dead.session_id = Some(forge_primitives::SessionId::new("shared-session"));
+    ws.insert_live_thread(&project, dead);
+    let mut early = fake_entry("reviewer", "reviewer");
+    early.session_id = Some(forge_primitives::SessionId::new("shared-session"));
+    early.status = ThreadLiveness::Spawning;
+    let early_nonce = early.spawn_nonce;
+    ws.insert_live_thread_if_label_absent(&project, early, None)
+        .expect("the early spawn is admitted");
+    transition_thread_to_running(&ws, &project, &slot, early_nonce, TagWriteResult::Succeeded);
+    assert!(
+        ws.take_superseded_tombstones(&slot, early_nonce).is_empty(),
+        "the transition clears the early spawn's record",
+    );
+    let removed = ws
+        .take_live_thread_by_identity(&project, "reviewer", &slot, early_nonce)
+        .expect("the early spawn's exact entry is removed");
+    assert_eq!(removed.spawn_nonce, early_nonce);
+
+    let mut dead_later = fake_entry("reviewer", "reviewer");
+    dead_later.status = ThreadLiveness::Failed;
+    dead_later.session_id = Some(forge_primitives::SessionId::new("shared-session"));
+    ws.insert_live_thread(&project, dead_later);
+    let mut later = fake_entry("reviewer", "reviewer");
+    later.session_id = Some(forge_primitives::SessionId::new("shared-session"));
+    later.status = ThreadLiveness::Spawning;
+    let later_nonce = later.spawn_nonce;
+    ws.insert_live_thread_if_label_absent(&project, later, None)
+        .expect("the later spawn is admitted");
+
+    transition_thread_to_running(&ws, &project, &slot, early_nonce, TagWriteResult::Succeeded);
+
+    let entries = ws.list_live_threads(&project);
+    assert_eq!(entries.len(), 1, "the later occupant stands alone");
+    assert_eq!(entries[0].spawn_nonce, later_nonce);
+    assert_eq!(entries[0].status, ThreadLiveness::Spawning);
+    assert_eq!(
+        ws.take_superseded_tombstones(&slot, later_nonce).len(),
+        1,
+        "the later spawn's record survives a clear keyed by the earlier spawn - even under the \
+         same session id",
     );
 }
 
