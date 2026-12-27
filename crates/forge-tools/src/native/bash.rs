@@ -1,14 +1,20 @@
-//! The Bash command-analysis seam: the pure shell command-analysis modules
-//! and the host port the connector's Bash permission gate implements.
+//! The Bash command-analysis seam and tool body: the pure shell
+//! command-analysis modules, the host port the connector's Bash permission
+//! gate implements, and the Bash tool body behind [`BashHost`].
 //!
 //! `parser` carries the extracted Bash parser (the lexer, the word parser
 //! and the statement parser); `ast` carries the analyzer's AST walk that
 //! classifies a command; `guard` carries the static removal guard's text
 //! and parse half; `permissions` carries the command-target path policy and
 //! the removal policy. The parser, AST classifier and removal guard are
-//! host-free and called directly by the connector. The Bash tool body, its
-//! permission engine, the sandbox and the task registry stay connector-side,
-//! so only the path-gate answers arrive through [`BashPermissionsHost`].
+//! host-free and called directly by the connector. `tool` carries the Bash
+//! tool body moved from the claude-headless port - shell selection and
+//! snapshots, the foreground spawn and capture, output shaping and
+//! persistence, the git-operation detection and the entrypoints - which
+//! reads everything session-shaped through [`BashHost`]. The port's
+//! permission engine and gate, sandbox, shell-task registry, process spawn
+//! and hooks stay connector-side, so only the path-gate answers arrive
+//! through [`BashPermissionsHost`] and the rest through [`BashHost`].
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

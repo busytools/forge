@@ -30,10 +30,12 @@
 //! permission gate, the hooks and the session wiring. LSP, the web tools,
 //! Monitor, TaskStop, Skill, EnterWorktree and ExitWorktree and the file
 //! tools (Read, Write, Edit, NotebookEdit, Glob and Grep) are the moved
-//! families there today, beside `native::bash`, an analysis seam whose
-//! parser, AST classifier and removal guard are host-free and called
-//! directly by the connector's Bash gate while only its path-gate answers
-//! arrive through a host port; the Bash tool body stays connector-side.
+//! families there today, beside `native::bash`, which carries the Bash
+//! gate's command-analysis seam (its parser, AST classifier and removal
+//! guard host-free and called directly by the connector's Bash gate, its
+//! path-gate answers arriving through a host port) and the Bash tool body
+//! behind its own host port; the port's permission gate, sandbox,
+//! shell-task registry, process spawn and hooks stay connector-side.
 //!
 //! Four integrations exist today, and there is still deliberately no generic
 //! connector trait: the ports differ because what each integration needs

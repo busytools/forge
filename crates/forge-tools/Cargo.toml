@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "One module per integration: the Gotify connector, the Slack and cron families' subsystems, facades and tools, the outbound Vaultwarden client, the vault family's session, tools and held asks, the settings and documents MCP families, and the native-tool seam for LSP, the web tools, Monitor, TaskStop, Skill, the worktree tools, the file tools and the bash command-analysis modules moved from the claude-headless port."
+description = "One module per integration: the Gotify connector, the Slack and cron families' subsystems, facades and tools, the outbound Vaultwarden client, the vault family's session, tools and held asks, the settings and documents MCP families, and the native-tool seam for LSP, the web tools, Monitor, TaskStop, Skill, the worktree tools, the file tools, the bash command-analysis modules and the Bash tool body moved from the claude-headless port."
 publish = false
 
 [lints]
