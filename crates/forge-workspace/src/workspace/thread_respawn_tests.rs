@@ -1718,6 +1718,61 @@ async fn a_recorded_session_with_no_transcript_refuses_the_resume() {
     assert_eq!(reply.session_choice, SessionChoice::Resumed, "the reply reports the resume");
 }
 
+/// A stored session id the transcript path guard rejects (`..` names no
+/// file under the project's transcripts dir) still refuses the resume
+/// without a path to name: `NothingToResume` carries `transcript_path:
+/// None`, and its message takes the no-path arm.
+#[tokio::test]
+async fn a_recorded_session_id_the_path_guard_rejects_refuses_without_a_path() {
+    let project = tempfile::tempdir().expect("project dir");
+    let cfg = tempfile::tempdir().expect("cfg dir");
+    let (ws, key, worktree) = git_thread_fixture(&project, &cfg, "steward");
+    let stored_id = "..";
+    let _store = seed_stored_session(&ws, "steward", stored_id);
+    ws.enable_test_dispatch_intercept();
+    std::fs::create_dir_all(&worktree).expect("worktree dir");
+    let facade = crate::mcp::threads::facade::ProdThreadFacade::from_arc(&ws);
+
+    let err = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        facade.spawn_thread(
+            &orchestrator_slot(),
+            "steward".to_owned(),
+            "charter".to_owned(),
+            None,
+            None,
+            false,
+            true,
+            None,
+            None,
+            None,
+        ),
+    )
+    .await
+    .expect("a refusal returns instead of dispatching and waiting for a reply")
+    .expect_err("a resume whose stored id names no transcript is refused");
+    assert_eq!(
+        err,
+        crate::mcp::threads::facade::ThreadSpawnError::NothingToResume {
+            label: "steward".to_owned(),
+            session_id: stored_id.to_owned(),
+            transcript_path: None,
+        },
+        "the rejected id carries no transcript path to name",
+    );
+    let message = err.message();
+    for clause in ["steward", "session .. named", "no transcript", "spawn without resume_session"] {
+        assert!(message.contains(clause), "the refusal states '{clause}': {message}");
+    }
+    assert!(
+        !message.contains("has no transcript at "),
+        "the refusal takes the no-path arm, naming no file: {message}",
+    );
+    assert!(ws.drain_test_dispatch_buffer().is_empty(), "the refused resume dispatched nothing");
+    assert!(ws.list_live_threads(&key).is_empty(), "the refused resume added no entry");
+    assert!(!worktree.exists(), "the refused resume left no worktree behind");
+}
+
 /// T11: the heal's spawn skips the no-transcript refusal, so a dead seat
 /// comes back exactly as it did before that check: a row whose session
 /// never wrote a transcript still dispatches a resume.
