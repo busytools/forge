@@ -12067,6 +12067,33 @@ impl Workspace {
         threads.values().flatten().find(|entry| entry.slot == *slot).map(|entry| entry.spawn_nonce)
     }
 
+    /// Whether the occupant holding `label` in `project_key` differs from
+    /// the `peeked` snapshot: a different spawn identity, a different
+    /// slot, an entry that appeared where the snapshot had none, or an
+    /// entry that is live where the snapshot was not. Read under the
+    /// live registry's lock, so it answers against the registry's current
+    /// state rather than a stale snapshot.
+    pub(crate) fn label_occupant_changed(
+        &self,
+        project_key: &ProjectKey,
+        label: &str,
+        peeked: Option<&crate::threads::ThreadEntry>,
+    ) -> bool {
+        let threads = self.live_threads.lock();
+        let now = threads
+            .get(project_key)
+            .and_then(|entries| entries.iter().rev().find(|entry| entry.label == label));
+        match (peeked, now) {
+            (None, None) => false,
+            (Some(peeked), Some(now)) => {
+                peeked.slot != now.slot
+                    || peeked.spawn_nonce != now.spawn_nonce
+                    || (now.is_live() && !peeked.is_live())
+            }
+            _ => true,
+        }
+    }
+
     /// Remove the exact thread entry an identity names: the one matching
     /// `label`, `slot` and `spawn_nonce` in `project_key`, with the
     /// tombstone record of that spawn retired in the same

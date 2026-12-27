@@ -2582,6 +2582,22 @@ pub(crate) fn handle_despawn_thread_within(
     // returns before the mark, so a blocked or absent despawn frees
     // nothing it did not take.
     let cleanup_pending = workspace.mark_despawn_cleanup_pending(project_key, label);
+    // The peek, the claim and the cleanup mark run in sequence, so a spawn
+    // admitted between the peek and the mark is not the entry this despawn
+    // saw: the mark now keeps further spawns out, and re-reading under the
+    // registry's lock is definitive. When the occupant changed, give the
+    // mark back and ask the caller to retry rather than tear down a thread
+    // it never saw.
+    if workspace.label_occupant_changed(project_key, label, live.as_ref()) {
+        drop(cleanup_pending);
+        let _ = respond.send(DespawnResult::Blocked {
+            reason: format!(
+                "the thread for '{label}' changed while the despawn was starting; retry the \
+                 despawn"
+            ),
+        });
+        return;
+    }
 
     // Teardown. A live thread goes through `teardown_thread`, which kills
     // the subprocess on drop, removes the entry, deletes the row and
@@ -2591,22 +2607,18 @@ pub(crate) fn handle_despawn_thread_within(
     // it, so it goes here with the records and payloads its label still
     // owns. Without that, a despawn would report a thread gone while
     // leaving exactly what the live path exists to clear (#1142).
-    if live.is_some() {
+    if let Some(expected) = live.as_ref() {
         // Announced here rather than at the removal below: this despawn's
         // own frame only goes out once the worktree cleanup finishes, and
         // that can run for minutes - so other views' rows read the seat as
         // working for the whole cleanup without this (#1930). Every refusal
         // path returned above, so a blocked or absent despawn marks nothing.
-        if let Some(entry) = live.as_ref() {
-            workspace.announce_release(&entry.slot);
-        }
-        // The single-threaded command loop means nothing mutated
-        // `live_threads` between the peek above and here, but re-checking
-        // the removal is defensive.
-        let Some(expected) = live.as_ref() else {
-            let _ = respond.send(DespawnResult::NotFound);
-            return;
-        };
+        workspace.announce_release(&expected.slot);
+        // Spawn and despawn handlers run inline from concurrent MCP
+        // dispatch tasks as well as the socket loop, so the registry can
+        // move between the peek and here; the re-read under the cleanup
+        // mark named the exact occupant, and it is removed by that
+        // identity rather than by label.
         if teardown_thread(workspace, project_key, label, expected).is_none() {
             let _ = respond.send(DespawnResult::NotFound);
             return;

@@ -616,6 +616,76 @@ fn a_rollback_for_an_earlier_occupant_leaves_the_newer_entry() {
     );
 }
 
+/// The despawn's re-read catches a label whose occupant changed after the
+/// peek: an entry admitted where the snapshot had none, a later spawn on
+/// the slot, and an entry that became live where the snapshot was not are
+/// all changes, while the same entry reads unchanged.
+#[test]
+fn label_occupant_change_is_detected_under_the_registry_lock() {
+    let (ws, _rx) = Workspace::testing_stub();
+    let project = ProjectKey::new("forge");
+    assert!(
+        !ws.label_occupant_changed(&project, "reviewer", None),
+        "nothing to nothing is unchanged",
+    );
+    let first = fake_entry("reviewer", "reviewer");
+    ws.insert_live_thread(&project, first.clone());
+    assert!(
+        ws.label_occupant_changed(&project, "reviewer", None),
+        "an entry admitted after the peek changed the occupant",
+    );
+    assert!(
+        !ws.label_occupant_changed(&project, "reviewer", Some(&first)),
+        "the same entry is the peeked occupant",
+    );
+
+    ws.remove_latest_thread(&project, "reviewer");
+    let second = fake_entry("reviewer", "reviewer");
+    ws.insert_live_thread(&project, second);
+    assert!(
+        ws.label_occupant_changed(&project, "reviewer", Some(&first)),
+        "a later spawn on the slot is a different identity",
+    );
+
+    ws.remove_latest_thread(&project, "reviewer");
+    let mut failed = fake_entry("reviewer", "reviewer");
+    failed.status = ThreadLiveness::Failed;
+    ws.insert_live_thread(&project, failed.clone());
+    let mut live_same = failed.clone();
+    live_same.status = ThreadLiveness::Running;
+    ws.remove_latest_thread(&project, "reviewer");
+    ws.insert_live_thread(&project, live_same);
+    assert!(
+        ws.label_occupant_changed(&project, "reviewer", Some(&failed)),
+        "live where the snapshot was not is a changed occupant",
+    );
+}
+
+/// Removing by identity takes the exact peeked occupant, not the
+/// latest-by-label entry a later spawn appended on the same slot.
+#[test]
+fn a_take_by_identity_removes_only_the_named_occupant() {
+    let (ws, _rx) = Workspace::testing_stub();
+    let project = ProjectKey::new("forge");
+    let older = fake_entry("reviewer", "reviewer");
+    let newer = fake_entry("reviewer", "reviewer");
+    ws.insert_live_thread(&project, older.clone());
+    ws.insert_live_thread(&project, newer.clone());
+
+    let removed = ws
+        .take_live_thread_by_identity(&project, "reviewer", &older.slot, older.spawn_nonce)
+        .expect("the named entry is removed");
+    assert_eq!(removed.spawn_nonce, older.spawn_nonce, "the peeked occupant is the one taken");
+    let remaining = ws.list_live_threads(&project);
+    assert_eq!(remaining.len(), 1, "the later occupant is left standing");
+    assert_eq!(remaining[0].spawn_nonce, newer.spawn_nonce);
+    assert!(
+        ws.take_live_thread_by_identity(&project, "reviewer", &older.slot, older.spawn_nonce)
+            .is_none(),
+        "the same identity is gone once",
+    );
+}
+
 #[test]
 fn drain_for_project_clears_and_returns_all() {
     let (ws, _rx) = Workspace::testing_stub();
