@@ -1964,6 +1964,60 @@ async fn an_unreadable_transcript_directory_is_a_failure_not_an_absence() {
     );
 }
 
+/// D1: a stored row whose transcript directory cannot be read is a lookup
+/// failure, not "nothing to resume": the resume is refused with
+/// `ResumeLookupFailed` naming the path it could not read, never the
+/// fresh-spawn refusal, and nothing is dispatched.
+#[tokio::test]
+async fn a_stored_rows_unreadable_transcript_directory_is_a_lookup_failure() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let project = tempfile::tempdir().expect("project dir");
+    let cfg = tempfile::tempdir().expect("cfg dir");
+    let (ws, _key, worktree) = git_thread_fixture(&project, &cfg, "steward");
+    let stored_id = "550e8400-e29b-41d4-a716-446655440099";
+    let _store = seed_stored_session(&ws, "steward", stored_id);
+    std::fs::create_dir_all(&worktree).expect("worktree dir");
+    write_tagged_transcript(&cfg, &worktree, stored_id, "steward");
+    let dir = thread_transcript_dir(&cfg, &worktree);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    ws.enable_test_dispatch_intercept();
+    let facade = crate::mcp::threads::facade::ProdThreadFacade::from_arc(&ws);
+
+    let err = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        facade.spawn_thread(
+            &orchestrator_slot(),
+            "steward".to_owned(),
+            "charter".to_owned(),
+            None,
+            None,
+            false,
+            true,
+            None,
+            None,
+            None,
+        ),
+    )
+    .await
+    .expect("a failed lookup returns instead of dispatching and waiting for a reply")
+    .expect_err("an unreadable transcript directory is a lookup failure");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("chmod back");
+
+    match err {
+        crate::mcp::threads::facade::ThreadSpawnError::ResumeLookupFailed { message, .. } => {
+            assert!(
+                message.contains(&dir.to_string_lossy().to_string()),
+                "the failure names the transcript directory it could not read: {message}",
+            );
+        }
+        other => panic!(
+            "an unreadable transcript directory is a lookup failure, not a refusal: {other:?}"
+        ),
+    }
+    assert!(ws.drain_test_dispatch_buffer().is_empty(), "a failed lookup dispatches nothing");
+}
+
 /// Write a `forge:thread:<label>` tagged transcript under the storage
 /// key of `run_dir` - a worktree, or a project root for a thread with
 /// no worktree of its own - computed while that directory exists, the
