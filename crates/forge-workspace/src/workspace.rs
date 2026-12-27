@@ -12392,10 +12392,11 @@ impl Workspace {
 
     /// What a composed path is held by, when it is held by anything other
     /// than a spawn of `own`/`own_label` or the caller's own discard
-    /// claim: an in-flight claim of another owner or operation, or a live
-    /// seat of ANY project (a same-project winner of a spawn race
-    /// included). Used by a rollback deciding whether a tree it minted is
-    /// still its own.
+    /// claim: a re-entrant same-owner same-label spawn claim (two claims
+    /// in flight, count > 1), an in-flight claim of another owner or
+    /// operation, or a live seat of ANY project (a same-project winner of
+    /// a spawn race included). Used by a rollback deciding whether a tree
+    /// it minted is still its own.
     pub(crate) fn worktree_held_elsewhere(
         &self,
         path: &std::path::Path,
