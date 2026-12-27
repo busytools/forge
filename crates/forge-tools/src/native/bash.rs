@@ -414,6 +414,9 @@ pub trait BashHost: Send + Sync {
 
     /// Port `tasks_dir(cwd, session_id)`:
     /// `<CLAUDE_CODE_TMPDIR or /tmp>/claude-<uid>/<slug>/<session>/tasks`.
+    /// The temp root is canonicalised, so the reference prints the task
+    /// directory with its resolved spelling (`/private/tmp/...` for
+    /// `/tmp/...`) while the child's `TMPDIR` stays as typed.
     fn tasks_dir(&self, cwd: &Path, session_id: &str) -> PathBuf;
 
     /// Port `tool_results_dir(cwd, session_id)`:
