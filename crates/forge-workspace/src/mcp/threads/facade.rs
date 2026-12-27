@@ -622,17 +622,31 @@ pub(super) fn validate_thread_spawn(
 /// created, so a refusal strands neither worktree nor branch. `ensured`
 /// is `None` when this spawn never touched a worktree.
 ///
-/// A concurrent spawn anywhere in the repository that won this tree holds
-/// it now - a claim, or a live seat, in ANY project - so the rollback
-/// leaves it alone.
+/// The decision and the removal are one critical section under
+/// `worktree_claims`: this spawn's own claim turns into the discard claim
+/// first, which refuses a re-entrant spawn of the same owner and label
+/// until the guard drops, so no spawn can be admitted in between and lose
+/// the tree it ensured. A concurrent spawn anywhere in the repository
+/// that won this tree holds it now - a claim, or a live seat, in ANY
+/// project - so the rollback leaves it alone.
 fn discard_refused_worktree(
     ws: &Workspace,
     project_key: &crate::target::ProjectKey,
     repo: &std::path::Path,
     label: &str,
     ensured: Option<(std::path::PathBuf, forge_env::worktree::WorktreeEnsure)>,
+    claim: Option<&crate::workspace::WorktreeClaimGuard>,
 ) {
     let Some((worktree, outcome)) = ensured else { return };
+    if !ws.begin_worktree_discard(claim, project_key, label) {
+        tracing::debug!(
+            target: "forge_workspace::mcp::threads",
+            %label,
+            worktree = %worktree.display(),
+            "a refused spawn's worktree is held by another claim; the rollback leaves it",
+        );
+        return;
+    }
     if let Some(holder) = ws.worktree_held_elsewhere(&worktree, project_key, label) {
         tracing::debug!(
             target: "forge_workspace::mcp::threads",
@@ -822,7 +836,7 @@ impl ProdThreadFacade {
         let base = forge_env::worktree::worktree_base(&root);
         // Held until this function returns, after the core has inserted
         // the thread or refused it.
-        let mut _worktree_claim: Option<crate::workspace::WorktreeClaimGuard> = None;
+        let mut worktree_claim: Option<crate::workspace::WorktreeClaimGuard> = None;
         let (resume_existing, session_choice) = if resume_session {
             // The directory the label's sessions ran in: its worktree, or
             // the project root for a thread spawned without one. The
@@ -865,7 +879,7 @@ impl ProdThreadFacade {
                 }
                 // Released when this function returns, after the core has
                 // inserted the thread or refused it.
-                _worktree_claim = Some(claim);
+                worktree_claim = Some(claim);
                 match forge_env::worktree::ensure_worker_worktree(&base, &label, &run_dir) {
                     Ok(outcome) => ensured = Some((run_dir.clone(), outcome)),
                     Err(err) => {
@@ -912,6 +926,7 @@ impl ProdThreadFacade {
                                 &base,
                                 &label,
                                 ensured.take(),
+                                worktree_claim.as_ref(),
                             );
                             return Err(ThreadSpawnError::DispatchFailed {
                                 message: format!(
@@ -942,7 +957,14 @@ impl ProdThreadFacade {
                         "the label's row names a session with no transcript on disk; refusing \
                          the resume",
                     );
-                    discard_refused_worktree(&ws, &cp.project_key, &base, &label, ensured.take());
+                    discard_refused_worktree(
+                        &ws,
+                        &cp.project_key,
+                        &base,
+                        &label,
+                        ensured.take(),
+                        worktree_claim.as_ref(),
+                    );
                     return Err(ThreadSpawnError::NothingToResume {
                         label,
                         session_id,
@@ -954,7 +976,14 @@ impl ProdThreadFacade {
                 // answered, leaving the caller holding context it does
                 // not have.
                 Err(error) => {
-                    discard_refused_worktree(&ws, &cp.project_key, &base, &label, ensured.take());
+                    discard_refused_worktree(
+                        &ws,
+                        &cp.project_key,
+                        &base,
+                        &label,
+                        ensured.take(),
+                        worktree_claim.as_ref(),
+                    );
                     return Err(ThreadSpawnError::ResumeLookupFailed {
                         label,
                         message: error.to_string(),
@@ -996,7 +1025,14 @@ impl ProdThreadFacade {
             return_to: Some(tx),
         };
         if let Err(err) = ws.dispatch(cmd) {
-            discard_refused_worktree(&ws, &cp.project_key, &base, &spawn_label, ensured.take());
+            discard_refused_worktree(
+                &ws,
+                &cp.project_key,
+                &base,
+                &spawn_label,
+                ensured.take(),
+                worktree_claim.as_ref(),
+            );
             return Err(ThreadSpawnError::DispatchFailed {
                 message: format!("dispatch failed: {err:?}"),
             });
@@ -1017,7 +1053,14 @@ impl ProdThreadFacade {
                 Ok(reply)
             }
             Ok(Err(message)) => {
-                discard_refused_worktree(&ws, &cp.project_key, &base, &spawn_label, ensured.take());
+                discard_refused_worktree(
+                    &ws,
+                    &cp.project_key,
+                    &base,
+                    &spawn_label,
+                    ensured.take(),
+                    worktree_claim.as_ref(),
+                );
                 // The sync path's reply is a string the spawn handler
                 // built, not an SDK error, so there is no variant to
                 // name and the heuristics answer.
@@ -2417,6 +2460,14 @@ mod discard_tests {
         let (ws, main, _keep) = linked_projects();
         let shared = shared_worktree(&main);
         ws.insert_live_thread(&key_of(&ws, "proj-a"), winner_entry("proj-a", "shared"));
+        let claim = ws
+            .claim_worktree(
+                &shared,
+                &key_of(&ws, "proj-b"),
+                "shared",
+                crate::workspace::WorktreeOp::Spawn,
+            )
+            .expect("the losing spawn's claim");
 
         discard_refused_worktree(
             &ws,
@@ -2424,6 +2475,7 @@ mod discard_tests {
             &main,
             "shared",
             Some((shared.clone(), forge_env::worktree::WorktreeEnsure::CreatedWithNewBranch)),
+            Some(&claim),
         );
 
         assert!(shared.exists(), "another project's live thread's tree must survive the rollback");
@@ -2441,6 +2493,14 @@ mod discard_tests {
         let (ws, main, _keep) = linked_projects();
         let shared = shared_worktree(&main);
         ws.insert_live_thread(&key_of(&ws, "proj-a"), winner_entry("proj-a", "shared"));
+        let claim = ws
+            .claim_worktree(
+                &shared,
+                &key_of(&ws, "proj-a"),
+                "shared",
+                crate::workspace::WorktreeOp::Spawn,
+            )
+            .expect("the losing spawn's claim");
 
         discard_refused_worktree(
             &ws,
@@ -2448,6 +2508,7 @@ mod discard_tests {
             &main,
             "shared",
             Some((shared.clone(), forge_env::worktree::WorktreeEnsure::CreatedWithNewBranch)),
+            Some(&claim),
         );
 
         assert!(shared.exists(), "the winner's tree survives the losing resume's rollback");

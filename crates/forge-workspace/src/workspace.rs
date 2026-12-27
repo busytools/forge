@@ -752,6 +752,11 @@ pub struct HealProgress {
 pub(crate) enum WorktreeOp {
     Spawn,
     Despawn,
+    /// A refused spawn's rollback removing the worktree it minted. The
+    /// rejecting spawn's own claim turns into this state, so no
+    /// re-entrant spawn of the same owner and label is admitted for the
+    /// whole decision-and-removal window.
+    Discard,
 }
 
 #[derive(Debug, Clone)]
@@ -12293,7 +12298,9 @@ impl Workspace {
     /// core handler's claim are one spawn. Refused when another project
     /// or label holds it, which is the repository-wide half of the
     /// one-live rule - the live registry is per project, and two projects
-    /// of one repository compose the same path.
+    /// of one repository compose the same path. A discard claim - a
+    /// refused spawn's rollback removing the tree it minted - refuses
+    /// every operation, the same owner and label included.
     pub(crate) fn claim_worktree(
         &self,
         path: &std::path::Path,
@@ -12331,6 +12338,33 @@ impl Workspace {
         Ok(WorktreeClaimGuard { claims: Arc::clone(&self.worktree_claims), path })
     }
 
+    /// Turn the caller's spawn claim into the discard claim, under the
+    /// claims lock, so `claim_worktree` refuses a re-entrant spawn of the
+    /// same owner and label for the whole decision-and-removal window.
+    /// Answers `false` when the caller holds no claim or does not hold it
+    /// alone - another in-flight claim of the same owner and label, or a
+    /// claim of another owner or operation - and the path is therefore not
+    /// the caller's to discard.
+    pub(crate) fn begin_worktree_discard(
+        &self,
+        claim: Option<&WorktreeClaimGuard>,
+        own: &ProjectKey,
+        own_label: &str,
+    ) -> bool {
+        let Some(guard) = claim else { return false };
+        let mut claims = self.worktree_claims.lock();
+        let Some(entry) = claims.get_mut(&guard.path) else { return false };
+        if entry.project_key != *own
+            || entry.label != own_label
+            || entry.op != WorktreeOp::Spawn
+            || entry.count != 1
+        {
+            return false;
+        }
+        entry.op = WorktreeOp::Discard;
+        true
+    }
+
     /// What a composed path is claimed by, when a seat other than
     /// `own`/`own_label` on the SAME operation holds it. A different
     /// operation on the same owner and label is a conflict: a despawn must
@@ -12365,14 +12399,21 @@ impl Workspace {
                 claim.label,
                 path.display()
             ),
+            WorktreeOp::Discard => format!(
+                "the worktree '{}' is in use by the thread '{}' of project '{project}' while a \
+                 refused spawn removes it",
+                path.display(),
+                claim.label
+            ),
         }
     }
 
     /// What a composed path is held by, when it is held by anything other
-    /// than a spawn of `own`/`own_label`: an in-flight claim of another
-    /// owner or operation, or a live seat of ANY project (a same-project
-    /// winner of a spawn race included). Used by a rollback deciding
-    /// whether a tree it minted is still its own.
+    /// than a spawn of `own`/`own_label` or the caller's own discard
+    /// claim: an in-flight claim of another owner or operation, or a live
+    /// seat of ANY project (a same-project winner of a spawn race
+    /// included). Used by a rollback deciding whether a tree it minted is
+    /// still its own.
     pub(crate) fn worktree_held_elsewhere(
         &self,
         path: &std::path::Path,
@@ -12382,20 +12423,24 @@ impl Workspace {
         let composed = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         {
             let claims = self.worktree_claims.lock();
-            if let Some(claim) = claims.get(&composed)
-                && claim.project_key == *own
-                && claim.label == own_label
-                && claim.op == WorktreeOp::Spawn
-                && claim.count > 1
-            {
-                return Some(format!(
-                    "the worktree '{}' is in use by another spawn of the thread '{own_label}'",
-                    path.display()
-                ));
+            if let Some(claim) = claims.get(&composed) {
+                let ours = claim.project_key == *own && claim.label == own_label;
+                if ours && claim.op == WorktreeOp::Discard && claim.count == 1 {
+                    // The caller's own rollback claim, taken before the
+                    // decision: not held elsewhere.
+                } else if ours && claim.op == WorktreeOp::Spawn {
+                    if claim.count > 1 {
+                        return Some(format!(
+                            "the worktree '{}' is in use by another spawn of the thread \
+                             '{own_label}'",
+                            path.display()
+                        ));
+                    }
+                    // The caller's own single spawn claim.
+                } else {
+                    return Some(self.claim_message(claim, path));
+                }
             }
-        }
-        if let Some(reason) = self.claim_conflict(&composed, own, own_label, WorktreeOp::Spawn) {
-            return Some(reason);
         }
         let seats: Vec<(ProjectKey, String, bool, Option<std::path::PathBuf>)> = {
             let threads = self.live_threads.lock();

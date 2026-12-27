@@ -111,6 +111,34 @@ fn a_reentrant_spawn_claim_still_holds_the_worktree_elsewhere() {
     drop(first);
 }
 
+/// A refused spawn's rollback turns its claim into the discard claim
+/// before deciding: the path stays closed to a re-entrant spawn of the
+/// same owner and label until the guard drops, and the caller's own
+/// discard claim is not held elsewhere.
+#[test]
+fn a_discard_claim_refuses_a_reentrant_spawn_until_it_drops() {
+    let (ws, _rx) = Workspace::testing_stub();
+    let path = std::path::Path::new("/tmp/discard-claimed-worktree");
+    let proj = ProjectKey::new("proj-a");
+    let guard =
+        ws.claim_worktree(path, &proj, "shared", WorktreeOp::Spawn).expect("the spawn claim");
+    assert!(
+        ws.begin_worktree_discard(Some(&guard), &proj, "shared"),
+        "the sole spawn claim turns into the discard claim"
+    );
+    assert!(
+        ws.worktree_held_elsewhere(path, &proj, "shared").is_none(),
+        "the caller's own discard claim is not held elsewhere"
+    );
+    let refused = ws
+        .claim_worktree(path, &proj, "shared", WorktreeOp::Spawn)
+        .expect_err("a re-entrant spawn of the same label cannot enter the discard");
+    assert!(refused.contains("shared"), "the refusal names the holder: {refused}");
+    drop(guard);
+    ws.claim_worktree(path, &proj, "shared", WorktreeOp::Spawn)
+        .expect("free once the discard guard drops");
+}
+
 #[test]
 fn insert_then_list_returns_entry() {
     let (ws, _rx) = Workspace::testing_stub();
