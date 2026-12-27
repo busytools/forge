@@ -11425,10 +11425,11 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
         // A stub pooled handle makes the tag task's trailing release
         // observable, so the assertion below runs after the rollback arm.
         let (handle, _commands) = Workspace::testing_stub_handle();
+        let handle = Arc::new(handle);
         workspace.pool.lock().insert(
             slot.clone(),
             crate::workspace::PooledAgent {
-                handle: Arc::new(handle),
+                handle: Arc::clone(&handle),
                 account: forge_gateway::AccountKey("Stargate".to_owned()),
                 permission_mode: None,
                 registration: None,
@@ -11448,6 +11449,7 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
             true,
             false,
             cfg.path(),
+            Some(handle),
         );
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while workspace.pool.lock().contains_key(&slot) {

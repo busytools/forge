@@ -13201,6 +13201,7 @@ impl Workspace {
         session_id: &str,
         cwd: &str,
         minted_row: bool,
+        handle: Arc<AgentHandle>,
     ) {
         let Some((project_key, label, is_git_repo_at_spawn, needs_tag, _, spawn_nonce)) =
             self.thread_lookup_with_nonce(session_key)
@@ -13228,6 +13229,7 @@ impl Workspace {
             needs_tag,
             minted_row,
             &config_dir,
+            Some(handle),
         );
     }
 
@@ -13260,6 +13262,7 @@ impl Workspace {
         needs_tag: bool,
         minted_row: bool,
         config_dir: &std::path::Path,
+        handle: Option<Arc<AgentHandle>>,
     ) {
         let effective_cwd =
             crate::threads::thread_tag_dir(std::path::Path::new(cwd), label, is_git_repo_at_spawn);
@@ -13281,6 +13284,7 @@ impl Workspace {
                 max_attempts: THREAD_TAG_RETRY_ATTEMPTS,
                 delay: THREAD_TAG_RETRY_DELAY,
             },
+            handle,
         );
     }
 
@@ -13299,6 +13303,7 @@ impl Workspace {
         facts: ThreadTagFacts,
         config_dir: &std::path::Path,
         budget: ThreadTagRetryBudget,
+        handle: Option<Arc<AgentHandle>>,
     ) {
         use tracing::Instrument;
         let ThreadTagFacts { needs_tag, minted_row } = facts;
@@ -13425,7 +13430,27 @@ impl Workspace {
                             status: entry.to_status(),
                         });
                     }
-                    workspace.release_session(&session_key);
+                    // **Only the captured occupant's pooled session is
+                    // released.** The old release was slot-scoped, so a
+                    // rollback that ran after a later occupant took the
+                    // slot released that occupant's session. The pooled
+                    // handle is the identity that tells them apart; a
+                    // newer occupant's pooled session is left alone.
+                    if let Some(handle) = handle.as_ref()
+                        && workspace.release_session_if_current(&session_key, handle)
+                    {
+                        workspace.clear_vault_seat_approvals(&session_key);
+                        workspace.release_browser_seat(&session_key);
+                        workspace.close_terminal(&session_key);
+                        crate::dictate::teardown_for_closed_session(
+                            &workspace.dictate,
+                            &session_key,
+                        );
+                        workspace.expire_parked_for_slot(
+                            &session_key,
+                            crate::peers::PeerFailureReason::TargetConnectionFailed,
+                        );
+                    }
                 }
             }
         }

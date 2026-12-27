@@ -238,6 +238,7 @@ async fn notfound_keeps_thread_with_needs_tag_flag() {
         ThreadTagFacts { needs_tag: true, minted_row: true },
         cfg.path(),
         retry_budget,
+        None,
     );
 
     // The detached task sleeps once per attempt - after the last one
@@ -493,6 +494,7 @@ async fn non_notfound_rollback_leftover_row(
         needs_tag,
         minted_row,
         cfg.path(),
+        None,
     );
 
     loop {
@@ -587,6 +589,7 @@ async fn a_non_notfound_tag_failure_restores_the_superseded_failed_tombstone() {
         true,
         false,
         cfg.path(),
+        None,
     );
 
     loop {
@@ -611,6 +614,70 @@ async fn a_non_notfound_tag_failure_restores_the_superseded_failed_tombstone() {
     assert!(
         workspace.take_superseded_tombstones(&session_key, spawn_nonce).is_empty(),
         "the rollback takes the recorded tombstone once",
+    );
+}
+
+/// The tag-write rollback releases only the captured spawn's pooled
+/// session: when a newer occupant's session is pooled at the slot, the
+/// rollback leaves that pooled entry alone.
+#[tokio::test]
+async fn a_tag_rollback_leaves_a_newer_occupants_pooled_session_alone() {
+    let (workspace, mut rx) = Workspace::testing_stub();
+    workspace.seed_test_project("forge", "/tmp/tag-rollback-newer-pooled");
+    let project_key = workspace.project_key_for_name("forge").expect("seeded project");
+    let slot = SessionSlot::thread("TestOrg", "forge", "crashed");
+    let mut fresh = fake_spawning_entry("crashed", &slot, true);
+    fresh.session_id = Some(forge_primitives::SessionId::new("not-a-uuid"));
+    let spawn_nonce = fresh.spawn_nonce;
+    workspace.insert_live_thread(&project_key, fresh);
+
+    let (old_handle, _old_commands) = Workspace::testing_stub_handle();
+    let old_handle = Arc::new(old_handle);
+    let (newer_handle, _newer_commands) = Workspace::testing_stub_handle();
+    workspace.pool.lock().insert(
+        slot.clone(),
+        crate::workspace::PooledAgent {
+            handle: Arc::new(newer_handle),
+            account: forge_gateway::AccountKey("Stargate".to_owned()),
+            permission_mode: None,
+            registration: None,
+            session_id: "newer-occupant-session".to_owned(),
+        },
+    );
+    let cfg = tempdir().expect("cfg");
+    let cwd = tempdir().expect("cwd");
+    workspace.apply_thread_tag_or_rollback_with_config_dir(
+        &slot,
+        "not-a-uuid",
+        spawn_nonce,
+        &project_key,
+        "crashed",
+        &cwd.path().to_string_lossy(),
+        false,
+        true,
+        false,
+        cfg.path(),
+        Some(old_handle),
+    );
+
+    loop {
+        let frame = rx.recv().await.expect("the rollback emits an update");
+        if let SessionUpdate::ThreadStatusChanged { action, status, .. } =
+            std::sync::Arc::unwrap_or_clone(frame.update)
+            && action == crate::protocol::ThreadStatusAction::Removed
+        {
+            assert_eq!(status.label, "crashed", "the rolled-back spawn is the one removed");
+            break;
+        }
+    }
+    {
+        let pooled = workspace.pool.lock();
+        let entry = pooled.get(&slot).expect("the newer occupant's pooled session is not released");
+        assert_eq!(entry.session_id, "newer-occupant-session");
+    }
+    assert!(
+        workspace.list_live_threads(&project_key).is_empty(),
+        "the rolled-back spawn's own entry is gone",
     );
 }
 
@@ -646,6 +713,7 @@ async fn jsonl_present_clears_needs_tag() {
         true,
         true,
         cfg.path(),
+        None,
     );
 
     // Wait for the StatusChanged emit.
@@ -773,6 +841,7 @@ async fn thread_tag_re_applied_after_new_session_rekey() {
         true,
         true,
         cfg.path(),
+        None,
     );
     tokio::time::timeout(Duration::from_secs(2), async {
         while let Some(frame) = rx.recv().await {
@@ -822,6 +891,7 @@ async fn thread_tag_re_applied_after_new_session_rekey() {
         true,
         true,
         cfg.path(),
+        None,
     );
     tokio::time::timeout(Duration::from_secs(2), async {
         while let Some(frame) = rx.recv().await {
@@ -909,6 +979,7 @@ async fn git_repo_thread_tag_lands_under_worktree_path() {
         true,
         true,
         cfg.path(),
+        None,
     );
 
     tokio::time::timeout(Duration::from_secs(2), async {
