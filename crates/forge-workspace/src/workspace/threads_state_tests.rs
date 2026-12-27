@@ -86,6 +86,31 @@ fn a_worktree_claim_admits_one_owner_across_projects() {
         .expect("free once every claim is released");
 }
 
+/// A re-entrant Spawn claim (the owner has two in flight) still holds the
+/// path against others: a rollback deciding whether its minted tree is its
+/// own must not discard a worktree another spawn holds.
+#[test]
+fn a_reentrant_spawn_claim_still_holds_the_worktree_elsewhere() {
+    let (ws, _rx) = Workspace::testing_stub();
+    let path = std::path::Path::new("/tmp/reentrant-claimed-worktree");
+    let proj = ProjectKey::new("proj-a");
+    let first =
+        ws.claim_worktree(path, &proj, "shared", WorktreeOp::Spawn).expect("the first claim");
+    let second = ws
+        .claim_worktree(path, &proj, "shared", WorktreeOp::Spawn)
+        .expect("the same owner may claim twice");
+    assert!(
+        ws.worktree_held_elsewhere(path, &proj, "shared").is_some(),
+        "a second in-flight spawn of the same label still holds the path"
+    );
+    drop(second);
+    assert!(
+        ws.worktree_held_elsewhere(path, &proj, "shared").is_none(),
+        "the single remaining claim is the caller's own"
+    );
+    drop(first);
+}
+
 #[test]
 fn insert_then_list_returns_entry() {
     let (ws, _rx) = Workspace::testing_stub();

@@ -12345,6 +12345,20 @@ impl Workspace {
         own_label: &str,
     ) -> Option<String> {
         let composed = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        {
+            let claims = self.worktree_claims.lock();
+            if let Some(claim) = claims.get(&composed)
+                && claim.project_key == *own
+                && claim.label == own_label
+                && claim.op == WorktreeOp::Spawn
+                && claim.count > 1
+            {
+                return Some(format!(
+                    "the worktree '{}' is in use by another spawn of the thread '{own_label}'",
+                    path.display()
+                ));
+            }
+        }
         if let Some(reason) = self.claim_conflict(&composed, own, own_label, WorktreeOp::Spawn) {
             return Some(reason);
         }
