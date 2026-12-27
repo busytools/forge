@@ -1692,7 +1692,7 @@ pub fn em_path_decision(
         }
         _ => path.to_owned(),
     };
-    let mut decision = ctx.host.em_decision(&target, operation);
+    let mut decision = ctx.host.em_decision(&target, operation, ctx.rules);
     if let Some(rule) = collapsed_deny_rule(&decision.resolved_path, operation, ctx) {
         decision.allowed = false;
         decision.reason = DecisionReason::Rule(rule);
@@ -3250,7 +3250,12 @@ mod tests {
             self.block_reads
         }
 
-        fn em_decision(&self, raw: &str, _operation: PathOperation) -> PathDecision {
+        fn em_decision(
+            &self,
+            raw: &str,
+            _operation: PathOperation,
+            _rules: &PathRules,
+        ) -> PathDecision {
             let typed = PathBuf::from(raw);
             let resolved = if typed.is_absolute() {
                 std::fs::canonicalize(&typed).unwrap_or(typed)

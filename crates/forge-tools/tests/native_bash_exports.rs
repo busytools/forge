@@ -34,7 +34,12 @@ impl BashPermissionsHost for TestHost {
         false
     }
 
-    fn em_decision(&self, raw: &str, _operation: PathOperation) -> PathDecision {
+    fn em_decision(
+        &self,
+        raw: &str,
+        _operation: PathOperation,
+        _rules: &PathRules,
+    ) -> PathDecision {
         PathDecision {
             allowed: true,
             reason: DecisionReason::Other { reason: String::new(), bash_miss_kind: None },

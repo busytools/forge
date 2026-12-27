@@ -81,8 +81,8 @@ pub trait BashPermissionsHost: Send + Sync {
     /// Port `GateContext.block_reads_outside_working_directories`.
     fn block_reads_outside_working_directories(&self) -> bool;
     /// Port `em_decision(raw, operation, gate, rules)` over the connector's
-    /// gate and rules.
-    fn em_decision(&self, raw: &str, operation: PathOperation) -> PathDecision;
+    /// gate and the passed rules.
+    fn em_decision(&self, raw: &str, operation: PathOperation, rules: &PathRules) -> PathDecision;
     /// Port `matching_path_rules(rules, tool, path, cwd, all_spellings)` with
     /// the host's cwd.
     fn matching_path_rules(
