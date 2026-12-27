@@ -2630,6 +2630,104 @@ async fn mcp_resume_refuses_a_worktree_another_project_holds() {
         "and nothing was ensured against the other project's tree",
     );
     assert!(shared.exists(), "the other project's tree is untouched");
+
+    // ...and the same tree mid-rollback is a transient refusal rather than
+    // a shared-worktree conflict: the discard claim says to retry once the
+    // rollback finishes, with none of the permanent suffixes.
+    let proj_a = key_of("proj-a");
+    let guard = ws
+        .claim_worktree(&shared, &proj_a, "shared", crate::workspace::WorktreeOp::Spawn)
+        .expect("proj-a's rollback claims the shared tree");
+    assert!(
+        ws.begin_worktree_discard(Some(&guard), &proj_a, "shared"),
+        "precondition: the spawn claim turns into the discard claim",
+    );
+    let facade = crate::mcp::threads::facade::ProdThreadFacade::from_arc(&ws);
+    let err = facade
+        .spawn_thread(
+            &SessionSlot::orchestrator("TestOrg", "proj-b"),
+            "shared".to_owned(),
+            "charter".to_owned(),
+            None,
+            None,
+            false,
+            true,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect_err("a discard claim refuses the resume");
+    let crate::mcp::threads::facade::ThreadSpawnError::DispatchFailed { message } = err else {
+        panic!("a transient refusal is a dispatch failure: {err:?}");
+    };
+    assert!(
+        message.contains("is being removed after a refused spawn"),
+        "the refusal names the rollback: {message}",
+    );
+    assert!(message.contains("retry once the rollback finishes"), "and the retry: {message}");
+    assert!(
+        !message.contains("spawn under a different label")
+            && !message.contains("remove it by hand"),
+        "and carries neither permanent suffix: {message}",
+    );
+    assert!(shared.exists(), "the tree the rollback is removing is still untouched");
+    drop(guard);
+}
+
+/// A fresh spawn refused by a refused-spawn rollback's discard claim gets
+/// the transient refusal from the core handler, not the shared-worktree
+/// conflict, and the classifier keeps it a dispatch failure even though
+/// the sentence embeds the worktree path.
+#[tokio::test]
+async fn mcp_fresh_spawn_reports_a_transient_discard_claim_as_dispatch_failed() {
+    let holder = tempfile::tempdir().expect("holder");
+    let main = git_main_checkout(holder.path());
+    let linked_a = holder.path().join("proj-a");
+    let linked_b = holder.path().join("proj-b");
+    run_git_in(&main, &["worktree", "add", "-q", "-b", "proj-a", linked_a.to_str().expect("utf8")]);
+    run_git_in(&main, &["worktree", "add", "-q", "-b", "proj-b", linked_b.to_str().expect("utf8")]);
+    let (_cfg, _store, ws) = projects_workspace(&[("proj-a", &linked_a), ("proj-b", &linked_b)]);
+    let proj_a = ws.list_projects().into_iter().find(|v| v.name == "proj-a").expect("project").key;
+    let shared = main.join(".claude").join("worktrees").join("shared");
+    std::fs::create_dir_all(shared.parent().expect("worktrees root")).expect("mkdir");
+    let guard = ws
+        .claim_worktree(&shared, &proj_a, "shared", crate::workspace::WorktreeOp::Spawn)
+        .expect("proj-a's rollback claims the shared tree");
+    assert!(
+        ws.begin_worktree_discard(Some(&guard), &proj_a, "shared"),
+        "precondition: the spawn claim turns into the discard claim",
+    );
+    let facade = crate::mcp::threads::facade::ProdThreadFacade::from_arc(&ws);
+    let err = facade
+        .spawn_thread(
+            &SessionSlot::orchestrator("TestOrg", "proj-b"),
+            "shared".to_owned(),
+            "charter".to_owned(),
+            None,
+            None,
+            false,
+            false,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect_err("a discard claim refuses the fresh spawn");
+    let crate::mcp::threads::facade::ThreadSpawnError::DispatchFailed { message } = err else {
+        panic!("a transient refusal is a dispatch failure: {err:?}");
+    };
+    assert!(
+        message.contains("is being removed after a refused spawn"),
+        "the refusal names the rollback: {message}",
+    );
+    assert!(message.contains("retry once the rollback finishes"), "and the retry: {message}");
+    assert!(
+        !message.contains("spawn under a different label")
+            && !message.contains("remove it by hand"),
+        "and carries neither permanent suffix: {message}",
+    );
+    drop(guard);
 }
 
 /// A resume in one project never adopts another project's conversation:

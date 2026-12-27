@@ -11206,6 +11206,36 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
         );
     }
 
+    /// A despawn refused by a refused-spawn rollback's discard claim gets
+    /// the transient retry reason, not the shared-worktree conflict, and
+    /// leaves the tree the rollback is removing alone.
+    #[tokio::test]
+    async fn a_despawn_reports_a_transient_discard_claim_as_a_retry() {
+        let (workspace, project_key, wt, _repo, _config) = git_despawn_fixture("shared");
+        let guard = workspace
+            .claim_worktree(&wt, &project_key, "shared", crate::workspace::WorktreeOp::Spawn)
+            .expect("the rollback claims the tree");
+        assert!(
+            workspace.begin_worktree_discard(Some(&guard), &project_key, "shared"),
+            "precondition: the spawn claim turns into the discard claim",
+        );
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project_key, "shared", false, tx);
+        let result = rx.await.expect("the despawn answers");
+        let crate::protocol::DespawnResult::Failed { reason } = result else {
+            panic!("the discard claim refuses the despawn: {result:?}");
+        };
+        assert!(
+            reason.contains("is being removed after a refused spawn"),
+            "the refusal names the rollback: {reason}",
+        );
+        assert!(reason.contains("retry once the rollback finishes"), "and the retry: {reason}");
+        assert!(!reason.contains("remove it by hand"), "not the permanent suffix: {reason}");
+        assert!(wt.exists(), "the tree the rollback is removing is untouched");
+        drop(guard);
+    }
+
     /// A git thread with a clean worktree despawns AND removes the
     /// worktree AND reaps the `worktree-<label>` branch behind it.
     #[tokio::test]
