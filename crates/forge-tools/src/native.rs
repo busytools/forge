@@ -2,18 +2,25 @@
 //! opposed to the MCP families [`crate::settings`] and [`crate::documents`]
 //! answer through [`forge_mcp::ToolProvider`].
 //!
-//! A native tool family owns its description, input validation, execution
-//! and result formatting, and reads everything session-shaped through a host
-//! port that the connector implements ([`lsp::LspHost`],
+//! A native tool family owns its description, input schema, validation,
+//! execution and result formatting, and reads everything session-shaped
+//! through a host port that the connector implements ([`lsp::LspHost`],
 //! [`monitor::MonitorHost`], [`skill::SkillHost`], [`task_stop::TaskStopHost`],
-//! [`web::WebHost`]).
-//! The family module supplies each tool's name, description and input
-//! schema ([`lsp::tool`], [`monitor::tool`], [`skill::tool`],
-//! [`task_stop::tool`], [`web::tools`]); the connector keeps which tools are
-//! advertised and their order, the schema coercions, the permission gate and
-//! its ask frames, the hooks, the `ToolContext` and the engine dispatch; a
-//! permission decision is therefore the host's, and nothing here builds a
-//! second permission engine.
+//! [`web::WebHost`]). The family builders ([`lsp::tool`], [`monitor::tool`],
+//! [`skill::tool`], [`task_stop::tool`], [`web::tools`],
+//! [`web::web_fetch_tool`], [`web::web_search_tool`]) are what a connector
+//! wiring them would advertise; the connector currently advertises its own
+//! captured copies of the descriptions and schemas from its tool table,
+//! with its own captured-copy rewrites (the month and cache-TTL lines and
+//! the wider non-single-shot Monitor deadlines), and calls this module for
+//! validation, execution and the fork decision, the rule, host and
+//! formatting helpers, and the prompt and notification-queue helpers (the
+//! web, monitor, skill and task_stop builders are exercised by this
+//! crate's tests). The connector keeps
+//! which tools are advertised and their order, the schema coercions, the
+//! permission gate and its ask frames, the hooks, the `ToolContext` and the
+//! engine dispatch; a permission decision is therefore the host's, and
+//! nothing here builds a second permission engine.
 //!
 //! The seam's shapes come from what the moved families actually return:
 //! [`NativeTool`] is a tool's name, description and input schema,

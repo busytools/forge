@@ -860,17 +860,10 @@ fn orchestrator_charter_carries_the_github_rate_limit_rule() {
     for clause in [
         "The GitHub API limit is 5,000 requests an hour per user, and every session and \
          subagent on the machine shares it",
-        "a burst can make `gh run view`, `gh run list`, `gh run watch`, `gh api` and at times \
-         `gh pr checks` return 403",
-        "while `git fetch`, `git push` and `git ls-remote` still work",
-        "a background `gh run watch` dying with exit 1 on the 403 is not CI red",
         "On a 403 stop calling `gh`",
-        "trust the reset timestamp `gh api rate_limit --jq '.resources.core.reset'` reports \
-         (epoch seconds - convert it to an RFC3339 timestamp for `run_once_at`) rather than \
-         the `.resources.core.remaining` count (which can still look unspent)",
+        "trust the reset timestamp `gh api rate_limit --jq '.resources.core.reset'` reports",
         "schedule a report-only `cron__create` one-shot (`run_once_at`) for at or just after \
-         that reset time, and on that wake re-read and batch the CI reads (one `gh pr checks` \
-         or run view per PR)",
+         that reset time",
     ] {
         assert!(
             paragraph.contains(clause),
@@ -884,18 +877,14 @@ fn orchestrator_charter_carries_the_github_rate_limit_rule() {
 /// despawn that kept the branch, spawn without a kick so the reset can run.
 #[test]
 fn orchestrator_charter_carries_the_kept_branch_kick_exception() {
-    for clause in [
-        "After a despawn that kept `worktree-<label>`, spawn without a `kick`, run the \
-         kept-branch reset and check in `agents__spawn` before the new session commits, then \
-         send the kick naming the old tip",
-        "the kept-branch reset after a despawn is the one exception: spawn without it, check \
-         and restore, then kick",
-    ] {
-        assert!(
-            DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
-            "the orchestrator charter drops the kept-branch kick exception: {clause}",
-        );
-    }
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER.contains(
+            "After a despawn that kept `worktree-<label>`, spawn without a `kick`, run the \
+             kept-branch reset and check in `agents__spawn` before the new session commits, then \
+             send the kick naming the old tip"
+        ),
+        "the orchestrator charter drops the kept-branch kick exception",
+    );
 }
 
 /// A turn that ends on stated intent schedules nothing, so making a

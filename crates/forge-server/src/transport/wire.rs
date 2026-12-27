@@ -9382,15 +9382,6 @@ provider = "anthropic"
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         let workspace = fleet.workspace();
         let id = uuid::Uuid::new_v4();
-        workspace
-            .dispatch(forge_workspace::Command::BiometricEnrol {
-                enrolment: id,
-                device: "this device".to_owned(),
-                purpose: "vault".to_owned(),
-                blob: forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
-                respond: None,
-            })
-            .expect("the enrolment lands");
         let config = forge_tools::vault::VaultConfig {
             url: "http://127.0.0.1:1".to_owned(),
             email: "vault@example.com".to_owned(),
@@ -9399,7 +9390,29 @@ provider = "anthropic"
         let session = Arc::new(
             forge_tools::vault::session::test_session(&config, None, "test").expect("a session"),
         );
-        workspace.test_install_vault_session(session);
+        forge_tools::vault::session::test_install_unlocked(
+            &session,
+            forge_tools::vault::crypto::Unlocked {
+                user_key: forge_tools::vault::crypto::make_symmetric_key(),
+                private_key: None,
+                org_keys: std::collections::HashMap::new(),
+                failed_orgs: Vec::new(),
+                user_key_fingerprint: String::new(),
+            },
+        );
+        workspace.test_install_vault_session(Arc::clone(&session));
+        workspace.test_grant_vault_enrolment(7);
+        workspace
+            .dispatch(forge_workspace::Command::BiometricEnrol {
+                enrolment: id,
+                device: "this device".to_owned(),
+                purpose: "vault".to_owned(),
+                blob: forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
+                respond: None,
+                initiator: Some(7),
+            })
+            .expect("the enrolment lands");
+        session.lock();
         let state = state_for(&fleet);
 
         let encoded = encode_subject(&state, &Subject::Home).await.expect("encode");

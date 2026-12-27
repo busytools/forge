@@ -45,10 +45,11 @@ pub struct OverrideSubject<'a> {
 }
 
 /// The `skillOverrides` objects the resolver reads: the merged settings
-/// document's, then the policy and flag tiers. An exact-name entry in the
-/// policy or flag tier replaces the lower value whatever its severity, as
-/// the reference folds it into the merged settings by tier precedence; an
-/// alias entry in those tiers may only tighten the value.
+/// document's, then the policy and flag tiers. Exact-name entries fold by
+/// precedence (policy, then flag, then merged): the first tier naming the
+/// entry replaces the lower values whatever its severity and ends the
+/// search. Alias entries from the tiers above the one that committed (every
+/// tier when the value came from merged) may only tighten the value.
 #[derive(Clone, Copy, Default)]
 pub struct SkillOverrides<'a> {
     /// The merged settings' `skillOverrides` value, if present.
@@ -64,35 +65,48 @@ fn own_override(overrides: Option<&serde_json::Value>, name: &str) -> Option<Ove
     overrides?.as_object()?.get(name).and_then(OverrideState::parse)
 }
 
-/// The reference's `ywn`: the merged settings' override for the entry, with an
-/// exact-name policy or flag tier entry replacing it by merge precedence
-/// (policy highest, then flag) and an alias entry raising it to a more
+/// The reference's `ywn`: the merged settings' override for the entry, with
+/// exact-name policy and flag tier entries folding over it by precedence
+/// (policy, then flag, then merged) and ending the search, and alias
+/// entries in the tiers above the committing one raising it to a more
 /// restrictive value.
 pub fn override_state(
     overrides: &SkillOverrides<'_>,
     subject: &OverrideSubject<'_>,
 ) -> OverrideState {
-    let mut state = own_override(overrides.merged, subject.name);
-    let names: Vec<&str> = subject.aliases.iter().map(String::as_str).collect();
-    for tier in [overrides.policy, overrides.flag] {
-        let Some(value) = tier else {
-            continue;
-        };
-        // A tier that names the entry outright is folded into the merged
-        // settings at its precedence, so it replaces the lower value in both
-        // directions and ends the search.
-        if let Some(outright) = own_override(Some(value), subject.name) {
+    let tiers = [overrides.policy, overrides.flag];
+    // The first exact-name tier in precedence order supplies the base value
+    // and ends the search; tiers below it are not consulted.
+    let mut state = None;
+    let mut committing = None;
+    for (index, tier) in tiers.iter().enumerate() {
+        if let Some(outright) = own_override(*tier, subject.name) {
             state = Some(outright);
+            committing = Some(index);
             break;
         }
-        if let Some(ranked) = names
-            .iter()
-            .filter_map(|name| own_override(Some(value), name))
-            .max_by_key(|state| state.severity())
-            && state.is_none_or(|current| ranked.severity() > current.severity())
-        {
-            state = Some(ranked);
+    }
+    // Alias entries only tighten, and only from the tiers above the one that
+    // committed; with no exact-name tier the merged value is the base and
+    // every tier may tighten it.
+    let alias_tiers: &[Option<&serde_json::Value>] = match committing {
+        Some(0) => &[],
+        Some(index) => &tiers[..index],
+        None => {
+            state = own_override(overrides.merged, subject.name);
+            &tiers
         }
+    };
+    let alias = alias_tiers
+        .iter()
+        .flat_map(|tier| {
+            subject.aliases.iter().filter_map(|name| own_override(*tier, name.as_str()))
+        })
+        .max_by_key(|state| state.severity());
+    if let Some(alias) = alias
+        && state.is_none_or(|current| alias.severity() > current.severity())
+    {
+        state = Some(alias);
     }
     state.unwrap_or(OverrideState::On)
 }
@@ -319,6 +333,22 @@ mod tests {
             override_state(&overrides, &subject),
             OverrideState::Off,
             "the more restrictive flag alias wins"
+        );
+    }
+
+    #[test]
+    fn a_flag_exact_name_must_not_undo_a_higher_policy_alias() {
+        let merged = json!({"mine": "on"});
+        let policy = json!({"alias": "off"});
+        let flag = json!({"mine": "on"});
+        let overrides =
+            SkillOverrides { merged: Some(&merged), policy: Some(&policy), flag: Some(&flag) };
+        let aliases = vec!["alias".to_owned()];
+        let subject = OverrideSubject { name: "mine", aliases: &aliases };
+        assert_eq!(
+            override_state(&overrides, &subject),
+            OverrideState::Off,
+            "the policy alias still tightens the flag exact-name value"
         );
     }
 

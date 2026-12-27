@@ -1,11 +1,12 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
 
-  import { reasonOf, remove } from '../biometric';
+  import { reasonOf } from '../biometric';
   import { readDeviceGate, type DeviceGate } from '../biometric/device';
   import {
     enrolVault,
     enrolmentIdIfMinted,
+    forgetVaultDevice,
     forgetVaultMaterial,
     forgetVaultRotation,
     releaseVaultMaterial,
@@ -14,6 +15,7 @@
   import { VAULT_PURPOSE } from '../biometric/vault';
   import Brand from '../components/Brand.svelte';
   import { platform } from '../platform';
+  import { report } from '../report';
   import { hrefFor } from '../routes';
   import type { Connection } from '../socket';
   import type { HomeWire } from '../wire/home';
@@ -46,7 +48,8 @@
     mark?: string | null;
   } = $props();
 
-  const nowSeconds = Math.floor(Date.now() / 1000);
+  /** The clock the clients list's ages read against; ticking keeps a sitting page honest. */
+  let nowSeconds = $state(Math.floor(Date.now() / 1000));
 
   /** This client's gate state; `reading` until the local read lands. */
   let device = $state<DeviceGate>({ outcome: 'reading' });
@@ -70,6 +73,24 @@
   const working = $derived(busy !== null && busy.run === formRun ? busy.kind : null);
   /** The refusal under the active form, in the bad tone. */
   let refusal = $state<string | null>(null);
+  /**
+   * The revoke press waiting on its wire answer, if any. A revoke command is
+   * fire-and-forget, so this holds from the press until the list folds the
+   * row away, a refusal lands, or the bounded fallback gives up. Raw state so
+   * each press record keeps its own identity across comparisons.
+   */
+  let pendingRevoke = $state.raw<PendingRevoke | null>(null);
+  /**
+   * The own-device cleanup still owed after the revoke's answer timer gave up.
+   * Kept separate from `pendingRevoke` so a late wire fold still runs it.
+   */
+  let owedOwnCleanup = $state.raw<PendingRevoke | null>(null);
+  /** The bounded wait for a revoke's answer, cleared when it settles. */
+  let revokeTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The refusal a failed lock press draws under the session row. */
+  let lockRefusal = $state<string | null>(null);
+  /** The refusal a failed revoke press draws under the clients card. */
+  let revokeRefusal = $state<string | null>(null);
   /** Whether the unlock form's password fields were revealed by the link. */
   let passwordRevealed = $state(false);
   let password = $state('');
@@ -81,6 +102,8 @@
   /** Stable controls to fall back to when the trigger left with its row. */
   let lockEl: HTMLButtonElement | undefined = $state();
   let homeEl: HTMLAnchorElement | undefined = $state();
+  /** The clients heading, to take the keyboard when a revoking row leaves. */
+  let clientsHeadingEl: HTMLHeadingElement | undefined = $state();
 
   interface InFlight {
     kind: 'enrol' | 'gesture' | 'unlock';
@@ -89,6 +112,16 @@
     /** Unique per request, so only its own end clears the busy it took. */
     token: number;
   }
+
+  interface PendingRevoke {
+    enrolment: string;
+    purpose: string;
+    /** Whether the row is this client's own vault enrolment. */
+    mine: boolean;
+  }
+
+  /** How long a revoke press waits for its wire end before it gives up. */
+  const REVOKE_ANSWER_MS = 15_000;
 
   const vault = $derived(wire?.vault ?? null);
   const list = $derived(wire?.biometric ?? null);
@@ -140,6 +173,194 @@
 
   onMount(() => {
     void refreshDevice();
+    const clock = setInterval(() => {
+      nowSeconds = Math.floor(Date.now() / 1000);
+    }, 30_000);
+    const stopMessages = connection.onMessage((message) => {
+      if (message.kind !== 'error' || message.what !== 'dispatch') return;
+      if (message.seat !== null && message.seat !== undefined) return;
+      // A prompt refusal names the dispatch it answered; it is not this revoke's.
+      if (typeof message.dispatch_id === 'number') return;
+      if (pendingRevoke !== null) {
+        const settled = pendingRevoke;
+        clearPendingRevoke();
+        revokeRefusal = message.why;
+        // The refusal answers this record only; an unrelated owed cleanup
+        // stands for its own wire fold.
+        if (owedOwnCleanup === settled) owedOwnCleanup = null;
+        clearRevokePress(settled);
+        return;
+      }
+      const owed = owedOwnCleanup;
+      if (owed === null) return;
+      owedOwnCleanup = null;
+      revokeRefusal = message.why;
+      clearRevokePress(owed);
+    });
+    return () => {
+      clearInterval(clock);
+      stopMessages();
+      clearRevokeTimer();
+    };
+  });
+
+  /** Stop the bounded revoke wait, if one runs. */
+  function clearRevokeTimer(): void {
+    if (revokeTimer === null) return;
+    clearTimeout(revokeTimer);
+    revokeTimer = null;
+  }
+
+  /** Clear the pending revoke and its fallback wait. */
+  function clearPendingRevoke(): void {
+    pendingRevoke = null;
+    clearRevokeTimer();
+  }
+
+  /** Whether the read list no longer carries the given enrolment purpose. */
+  function revokedOnWire(revoke: { enrolment: string; purpose: string }): boolean {
+    if (list === null || list.outcome !== 'read') return false;
+    return !list.value.some(
+      (entry) =>
+        entry.id === revoke.enrolment &&
+        entry.purposes.some((purpose) => purpose.purpose === revoke.purpose),
+    );
+  }
+
+  /**
+   * The revoke press and control the user pressed, kept while its row or card
+   * can still leave the DOM so the removal can note whether the keyboard sat on
+   * it.
+   */
+  let revokePress: { press: PendingRevoke; control: HTMLElement | null } | null = null;
+
+  /** Whether the pressed revoke control held the keyboard as its row/card left. */
+  let revokeFocusLeaves = false;
+
+  /** Forget the tracked revoke press; `match` narrows it to that exact press. */
+  function clearRevokePress(match?: PendingRevoke): void {
+    if (match !== undefined && revokePress?.press !== match) return;
+    revokePress = null;
+  }
+
+  /** Hand the keyboard to the clients heading when the revoking row leaves. */
+  function focusAfterRowRemoval(): void {
+    if (clientsHeadingEl?.isConnected === true) {
+      clientsHeadingEl.focus();
+      return;
+    }
+    if (homeEl?.isConnected === true) homeEl.focus();
+  }
+
+  /** Drop this client's own vault record: held material, rotation, gate and minted id. */
+  async function cleanupOwnDevice(): Promise<void> {
+    forgetVaultMaterial();
+    forgetVaultRotation();
+    await forgetVaultDevice();
+    myId = enrolmentIdIfMinted();
+    await refreshDevice();
+  }
+
+  /** The wire folded the pending row away: clear it and drop this client's own record. */
+  async function completeRevoke(pending: PendingRevoke): Promise<void> {
+    if (pendingRevoke !== pending) return;
+    const handoff = revokeFocusLeaves;
+    revokeFocusLeaves = false;
+    clearPendingRevoke();
+    // The own cleanup this fold runs satisfies any cleanup an earlier press left owed.
+    if (pending.mine) owedOwnCleanup = null;
+    clearRevokePress(pending);
+    if (handoff) focusAfterRowRemoval();
+    if (!pending.mine) return;
+    await cleanupOwnDevice();
+  }
+
+  /** Run the own-device cleanup the answer timer left owed once the late fold lands. */
+  async function completeOwedCleanup(owed: PendingRevoke): Promise<void> {
+    if (owedOwnCleanup !== owed) return;
+    const handoff = revokeFocusLeaves;
+    revokeFocusLeaves = false;
+    owedOwnCleanup = null;
+    clearRevokePress(owed);
+    if (handoff) focusAfterRowRemoval();
+    await cleanupOwnDevice();
+  }
+
+  // Before the row or the clients card leaves the DOM, note whether the
+  // keyboard sat on the pressed revoke control, so the removal hands focus
+  // somewhere deliberate instead of dropping it on the body.
+  $effect.pre(() => {
+    const unread = list === null || list.outcome !== 'read';
+    const press = revokePress;
+    if (press === null || press.control === null) return;
+    if (!unread && !revokedOnWire(press.press)) return;
+    if (document.activeElement === press.control) revokeFocusLeaves = true;
+  });
+
+  $effect(() => {
+    const pending = pendingRevoke;
+    if (pending !== null && revokedOnWire(pending)) {
+      void completeRevoke(pending);
+      return;
+    }
+    const owed = owedOwnCleanup;
+    if (owed !== null && revokedOnWire(owed)) {
+      void completeOwedCleanup(owed);
+      return;
+    }
+    const press = revokePress;
+    if (press === null) return;
+    const unread = list === null || list.outcome !== 'read';
+    if (!revokeFocusLeaves || (!unread && !revokedOnWire(press.press))) return;
+    revokeFocusLeaves = false;
+    clearRevokePress();
+    focusAfterRowRemoval();
+  });
+
+  /** A stable signature of the wire's biometric list, to notice when it moves. */
+  function listSignature(biometric: HomeWire['biometric'] | null): string {
+    if (biometric === null) return 'none';
+    if (biometric.outcome !== 'read') return `failed:${biometric.value}`;
+    return JSON.stringify(
+      biometric.value.map((entry) => [
+        entry.id,
+        entry.device,
+        entry.purposes.map((purpose) => [
+          purpose.purpose,
+          purpose.last_used_at?.secs_since_epoch ?? null,
+        ]),
+      ]),
+    );
+  }
+
+  // A refusal describes the wire it was refused against; once that state moves
+  // it is stale, so the lines clear with the lock state and the clients list.
+  let seenLocked: boolean | undefined;
+  let lockSeen = false;
+  $effect(() => {
+    const locked = wire?.vault?.locked;
+    if (!lockSeen) {
+      lockSeen = true;
+      seenLocked = locked;
+      return;
+    }
+    if (locked === seenLocked) return;
+    seenLocked = locked;
+    lockRefusal = null;
+  });
+
+  let seenList: string | null = null;
+  let listSeen = false;
+  $effect(() => {
+    const signature = listSignature(wire?.biometric ?? null);
+    if (!listSeen) {
+      listSeen = true;
+      seenList = signature;
+      return;
+    }
+    if (signature === seenList) return;
+    seenList = signature;
+    revokeRefusal = null;
   });
 
   /** Put the keyboard where the opened form begins. */
@@ -222,6 +443,7 @@
   /** The this-client row's one action: open its form, or enrol at once when open. */
   function deviceAction(action: DeviceAction | null, event: MouseEvent): void {
     if (action === null) return;
+    if (working !== null || pendingRevoke !== null) return;
     const from = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
     if (action.kind === 'unlock') {
       openForm('unlock', from);
@@ -236,7 +458,11 @@
   }
 
   /** Enrol this client against the material the open session hands out. */
-  async function enrolDevice(from: HTMLElement | null, held?: InFlight): Promise<void> {
+  async function enrolDevice(
+    from: HTMLElement | null,
+    held?: InFlight,
+    unlockedHere = false,
+  ): Promise<void> {
     if (device.outcome === 'enrolling') return;
     const request = held ?? begin('enrol');
     if (request === null) return;
@@ -253,12 +479,28 @@
         return;
       }
       if (result.outcome === 'no_material') {
+        if (unlockedHere) {
+          if (wire?.vault?.locked === true) {
+            device = previous;
+            if (run === formRun) {
+              if (form !== 'enrol') openForm('enrol', from);
+              refusal = 'the vault locked again; unlock it to enrol';
+            }
+            return;
+          }
+          device = {
+            outcome: 'failed',
+            reason: 'the unlocked vault session holds no refresh token to enrol this client with',
+          };
+          if (run === formRun) closeForm();
+          return;
+        }
         device = previous;
         if (run === formRun) {
           if (form !== 'enrol') openForm('enrol', from);
           refusal =
             wire?.vault?.locked === false
-              ? 'the vault session has no enrolment material to hand over; retry'
+              ? 'this connection has not unlocked the vault: enter the master password to enrol this client'
               : 'the vault locked again; unlock it to enrol';
         }
         return;
@@ -324,7 +566,7 @@
         refusal = answer.reason;
         return;
       }
-      await enrolDevice(trigger, request);
+      await enrolDevice(trigger, request, true);
     } catch (why) {
       if (current(request)) refusal = reasonOf(why);
     } finally {
@@ -362,19 +604,56 @@
     void submitUnlock();
   }
 
-  function lock(): void {
-    void connection.dispatch('vault_lock');
+  /** Lock the shared vault; a closed socket reports instead of throwing. */
+  async function lock(): Promise<void> {
+    lockRefusal = null;
+    try {
+      await connection.dispatch('vault_lock');
+    } catch (why) {
+      report('the vault lock was not sent', why);
+      lockRefusal = reasonOf(why);
+    }
   }
 
-  /** Revoke one purpose's blob, dropping this device's own local record with it. */
-  function revoke(enrolment: string, purpose: string): void {
-    void connection.dispatch({ biometric_revoke: { enrolment, purpose } });
-    if (purpose === VAULT_PURPOSE && enrolment === enrolmentIdIfMinted()) {
-      forgetVaultMaterial();
-      forgetVaultRotation();
-      void remove(VAULT_PURPOSE)
-        .catch(() => {})
-        .then(refreshDevice);
+  /**
+   * Revoke one purpose's blob: the press holds until the list folds the row
+   * away, a seatless dispatch refusal lands, or the fallback gives up. A
+   * dispatch that throws did not cross, so it only refuses and keeps this
+   * client's own id and gate record for a retry.
+   */
+  async function revoke(
+    enrolment: string,
+    purpose: string,
+    control: EventTarget | null,
+  ): Promise<void> {
+    if (working !== null || pendingRevoke !== null) return;
+    const mine = purpose === VAULT_PURPOSE && enrolment === enrolmentIdIfMinted();
+    const pending: PendingRevoke = { enrolment, purpose, mine };
+    revokePress = {
+      press: pending,
+      control: control instanceof HTMLElement ? control : null,
+    };
+    pendingRevoke = pending;
+    if (mine && owedOwnCleanup === null) owedOwnCleanup = pending;
+    revokeRefusal = null;
+    revokeTimer = setTimeout(() => {
+      revokeTimer = null;
+      if (pendingRevoke !== pending) return;
+      clearPendingRevoke();
+      revokeRefusal = 'the revoke did not answer';
+    }, REVOKE_ANSWER_MS);
+    try {
+      await connection.dispatch({ biometric_revoke: { enrolment, purpose } });
+    } catch (why) {
+      report('the revoke was not sent', why);
+      if (owedOwnCleanup === pending && pendingRevoke === pending) owedOwnCleanup = null;
+      if (pendingRevoke !== pending) {
+        clearRevokePress(pending);
+        return;
+      }
+      clearPendingRevoke();
+      revokeRefusal = reasonOf(why);
+      clearRevokePress(pending);
     }
   }
 </script>
@@ -414,10 +693,15 @@
           </div>
           {#if sessionState.canLock}
             <div class="rside">
-              <button type="button" class="btn" bind:this={lockEl} onclick={lock}>lock</button>
+              <button type="button" class="btn" bind:this={lockEl} onclick={() => void lock()}
+                >lock</button
+              >
             </div>
           {/if}
         </div>
+        {#if lockRefusal !== null}
+          <p class="refusal" role="alert">{lockRefusal}</p>
+        {/if}
         <div class="rowcard">
           <span class="role">this client</span>
           <div class="rfacts">
@@ -435,6 +719,10 @@
                 type="button"
                 class="btn go"
                 disabled={clientState.action.disabled || working !== null}
+                aria-disabled={clientState.action.disabled ||
+                  working !== null ||
+                  pendingRevoke !== null ||
+                  undefined}
                 onclick={(event) => deviceAction(clientState.action, event)}
               >
                 {clientState.action.label}
@@ -572,7 +860,7 @@
       </section>
 
       <section class="block">
-        <h2 class="hd4">
+        <h2 class="hd4" tabindex="-1" bind:this={clientsHeadingEl}>
           clients
           {#if count !== null}<span class="ct">{count}</span>{/if}
           <span class="why">every device the core holds; revoke drops one purpose's blob</span>
@@ -614,6 +902,9 @@
                 </div>
                 <div class="plist">
                   {#each entry.purposes as purpose (purpose.purpose)}
+                    {@const revoking =
+                      pendingRevoke?.enrolment === entry.id &&
+                      pendingRevoke.purpose === purpose.purpose}
                     <div class="prow">
                       <span class="pcode">{purpose.purpose}</span>
                       <span class="use">{purpose.use}</span>
@@ -621,8 +912,14 @@
                         type="button"
                         class="rev"
                         disabled={working !== null}
-                        aria-label={purpose.ariaLabel}
-                        onclick={() => revoke(entry.id, purpose.purpose)}>revoke</button
+                        aria-disabled={working !== null || pendingRevoke !== null || undefined}
+                        aria-busy={revoking ? 'true' : undefined}
+                        aria-label={revoking
+                          ? `revoking ${purpose.purpose} on ${entry.device}`
+                          : purpose.ariaLabel}
+                        onclick={(event) =>
+                          void revoke(entry.id, purpose.purpose, event.currentTarget)}
+                        >{revoking ? 'revoking...' : 'revoke'}</button
                       >
                     </div>
                   {/each}
@@ -635,7 +932,36 @@
             enrols it again. The list is the core's runtime state, not a <code>forge.toml</code> key.
           </p>
         {/if}
+        {#if pendingRevoke !== null && (listFailure !== null || rows.length === 0)}
+          <p class="pending pending-status" role="status">revoking {pendingRevoke.purpose}...</p>
+        {/if}
+        {#if revokeRefusal !== null}
+          <p class="refusal" role="alert">{revokeRefusal}</p>
+        {/if}
       </section>
     {/if}
   </main>
 {/if}
+
+<style>
+  .vault-page .btn[aria-disabled='true'],
+  .vault-page .rev[aria-disabled='true'] {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .vault-page .btn[aria-disabled='true']:hover {
+    border-color: var(--line);
+    color: var(--muted);
+  }
+  .vault-page .btn.go[aria-disabled='true']:hover {
+    color: var(--accent);
+  }
+  .vault-page .rev[aria-disabled='true']:hover {
+    color: var(--dim);
+    border-color: var(--line);
+  }
+  .vault-page .pending.pending-status {
+    margin-top: 10px;
+    text-align: left;
+  }
+</style>

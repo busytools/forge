@@ -3,6 +3,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { stubDictation } from '../session/testing/palette-voice.svelte';
+import { cssRules } from '../testing/css';
 import { RAW_SHEET as SHEET, sheetRuleSlice as rule } from '../testing/sheet';
 import DictateControl from './DictateControl.svelte';
 import TakeCard from './TakeCard.svelte';
@@ -233,8 +234,14 @@ describe('the take row at a phone width under a finger', () => {
     expect(rule('.files-filterrow.on .mic'), 'the files filter row lost its hot mic').toContain(
       'color: var(--hot)',
     );
-    expect(coarse(), 'the palette input lost its finger floor').toMatch(
-      /\.pal \.pin input \{ min-height: 44px; \}/,
+    const palette = cssRules(SHEET).find(
+      (candidate) =>
+        candidate.selector === '.pal .pin input' &&
+        candidate.preludes.includes('@media (pointer: coarse)'),
+    );
+    expect(palette, 'the palette input lost its finger floor').toBeDefined();
+    expect(palette?.declarations, 'the palette input lost its finger floor').toContain(
+      'min-height: 44px',
     );
   });
 
@@ -250,9 +257,24 @@ describe('the take row at a phone width under a finger', () => {
    * and paint over the card.
    */
   it('keeps the state word, spinner and way out inside a narrow transcribing card', () => {
-    expect(SHEET, 'the readings no longer leave ahead of the state word on a narrow card').toMatch(
-      /@container take \(max-width: 330px\) \{[\s\S]*?\.tc:has\(\.phase\) \.fr,[\s\S]*?\.tc:has\(\.phase\) \.kb,[\s\S]*?\.tc:has\(\.phase\) \.pace \{ display: none; \}/,
+    const narrowed = cssRules(SHEET).filter((candidate) =>
+      candidate.preludes.includes('@container take (max-width: 330px)'),
     );
+    for (const selector of [
+      '.tc:has(.phase) .fr',
+      '.tc:has(.phase) .kb',
+      '.tc:has(.phase) .pace',
+    ]) {
+      const reading = narrowed.find((candidate) => candidate.selectors.includes(selector));
+      expect(
+        reading,
+        `the readings no longer leave ahead of the state word on a narrow card (${selector})`,
+      ).toBeDefined();
+      expect(
+        reading?.declarations,
+        `the readings no longer leave ahead of the state word on a narrow card (${selector})`,
+      ).toContain('display: none');
+    }
   });
 });
 

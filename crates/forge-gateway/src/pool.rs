@@ -178,6 +178,15 @@ impl AccountPool {
             .is_some_and(|account| account_serves(&account.models, &account.model_aliases, model))
     }
 
+    /// `true` when the account exists, is not retired, and serves
+    /// `model`, read under one pool lock so a reload between the two
+    /// checks cannot retire an account into a selection.
+    pub fn declares_selectable(&self, key: &AccountKey, model: &str) -> bool {
+        self.accounts.lock().by_key.get(key).is_some_and(|account| {
+            !account.retired && account_serves(&account.models, &account.model_aliases, model)
+        })
+    }
+
     /// The upstream slug the account maps `canonical` to, when the
     /// account declares a different upstream spelling. `None` forwards
     /// the canonical name unchanged.
@@ -350,6 +359,36 @@ mod tests {
                 org: "Org".to_owned(),
             }),
             "a retired account is not offered to a new selection",
+        );
+    }
+
+    /// A retired account that still declares the model answers
+    /// `declares_selectable` false under one lock, while an active
+    /// declarer answers true.
+    #[test]
+    fn a_retired_declarer_is_not_selectable() {
+        let pool = AccountPool::new(&[account("Kept"), account("Gone")]);
+        let kept = AccountKey("Kept".to_owned());
+        let gone = AccountKey("Gone".to_owned());
+        pool.replace_accounts(&[account("Kept")]);
+
+        assert!(
+            pool.declares(&gone, "test-model"),
+            "precondition: the retired entry still declares the model",
+        );
+        assert!(
+            !pool.declares_selectable(&gone, "test-model"),
+            "a retired account that still declares the model is not selectable",
+        );
+        assert!(pool.declares_selectable(&kept, "test-model"), "an active declarer is selectable");
+        assert!(
+            !pool.declares_selectable(&kept, "other-model"),
+            "an active account that does not declare the model is not selectable",
+        );
+        let missing = AccountKey("Missing".to_owned());
+        assert!(
+            !pool.declares_selectable(&missing, "test-model"),
+            "a missing account is not selectable",
         );
     }
 

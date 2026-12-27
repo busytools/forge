@@ -4,7 +4,7 @@
  * notice handed over again differs from a take that spoke the same words.
  */
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Landing, noticeIdentity, rememberBoot } from './landing';
 import type { Notice } from './wire';
@@ -140,6 +140,46 @@ describe('a landing', () => {
     const landing = new Landing('composer');
     expect(landing.place(SEAT, words)).toBeNull();
     expect(landing.holds(words), 'and it holds none of the words').toBe(false);
+  });
+
+  /**
+   * **A bare value from an older build belongs to the run it was written
+   * under.** That build wiped bare takes whenever the run changed, so a bare
+   * value still present when this page loads is the run the boot key named
+   * then. A server restart while the page was closed leaves a stale value,
+   * and adopting it under the new run would let that run's reused generation
+   * place another client's words here for a release.
+   */
+  it('refuses a bare value from an older build when the run changed while the page was closed', async () => {
+    const older: Notice = {
+      kind: 'landed',
+      text: 'older words',
+      truncated: false,
+      generation: 5,
+      carried: true,
+    };
+    localStorage.setItem('forge.dictate.boot', 'run-a');
+    localStorage.setItem(`forge.dictate.take.${SEAT}`, '5');
+    vi.resetModules();
+    const fresh = await import('./landing');
+    // The home answer of this page names a new server run.
+    localStorage.setItem('forge.dictate.boot', 'run-b');
+    const landing = new fresh.Landing('composer');
+    expect(
+      landing.place(SEAT, older),
+      'a bare value written under another run was adopted',
+    ).toBeNull();
+    expect(
+      globalThis.localStorage?.getItem(`forge.dictate.take.${SEAT}`),
+      'the refused bare value is removed',
+    ).toBeNull();
+
+    // A second load under the new run: the refused value is gone, so the
+    // fresh run cannot adopt the stale bare value as its own.
+    vi.resetModules();
+    const again = await import('./landing');
+    const own = new again.Landing('composer');
+    expect(own.place(SEAT, older), 'a stale bare value was adopted by the next load').toBeNull();
   });
 
   /**
@@ -769,10 +809,50 @@ describe('a landing', () => {
     ).toBe('this read is the whole input');
   });
 
-  /// **A bare value is refused under a known run**: the current format tags
-  /// every take with its run, so an untagged value cannot be matched to one.
-  it('refuses a bare generation under a known run', () => {
+  /**
+   * **A value an older build wrote is adopted once a run is known.** That
+   * build kept a bare generation and wiped a seat's takes on every run
+   * change, so a bare value that remains belongs to the run the boot key
+   * names; refusing it would lose the words of a landing nobody sent across
+   * the client update.
+   */
+  it('adopts a bare generation an older build stored', async () => {
     rememberBoot('run-a');
+    globalThis.localStorage?.setItem(`forge.dictate.take.${SEAT}`, '3');
+    vi.resetModules();
+    const fresh = await import('./landing');
+    const carried: Notice = {
+      kind: 'landed',
+      text: 'the words from before the update',
+      truncated: false,
+      generation: 3,
+      carried: true,
+    };
+    expect(
+      new fresh.Landing('composer').place(SEAT, carried),
+      'a pre-tag value was refused after the update',
+    ).toBe('the words from before the update');
+    expect(
+      globalThis.localStorage?.getItem(`forge.dictate.take.${SEAT}`),
+      'adoption tags the key with the run named at load',
+    ).toBe('run-a:3');
+
+    // Even a read that refuses its notice retags the bare value first.
+    globalThis.localStorage?.setItem(`forge.dictate.take.${SEAT}`, '4');
+    const other: Notice = { ...carried, generation: 5 };
+    expect(
+      new fresh.Landing('composer').place(SEAT, other),
+      'a bare value of another take places nothing',
+    ).toBeNull();
+    expect(
+      globalThis.localStorage?.getItem(`forge.dictate.take.${SEAT}`),
+      'adoption rewrites the key with its run before matching',
+    ).toBe('run-a:4');
+  });
+
+  /// **A bare value with no run heard is refused**: nothing attributes it to
+  /// a run, and a restart's reused number could otherwise match it.
+  it('refuses a bare generation before any run has been heard', () => {
     globalThis.localStorage?.setItem(`forge.dictate.take.${SEAT}`, '3');
     const carried: Notice = {
       kind: 'landed',
@@ -782,6 +862,33 @@ describe('a landing', () => {
       carried: true,
     };
     expect(new Landing('composer').place(SEAT, carried)).toBeNull();
+  });
+
+  /**
+   * **A bare value loaded before any run was heard cannot be adopted.** The
+   * boot key arrives with the home answer, after this module loaded: hearing
+   * a run afterwards must not attribute the value to it.
+   */
+  it('refuses a bare generation loaded before the run was heard', async () => {
+    globalThis.localStorage?.setItem(`forge.dictate.take.${SEAT}`, '3');
+    vi.resetModules();
+    const fresh = await import('./landing');
+    fresh.rememberBoot('run-a');
+    const carried: Notice = {
+      kind: 'landed',
+      text: 'the words',
+      truncated: false,
+      generation: 3,
+      carried: true,
+    };
+    expect(
+      new fresh.Landing('composer').place(SEAT, carried),
+      'a bare value loaded with no run was adopted',
+    ).toBeNull();
+    expect(
+      globalThis.localStorage?.getItem(`forge.dictate.take.${SEAT}`),
+      'and the unattributable bare value is removed',
+    ).toBeNull();
   });
 
   /**

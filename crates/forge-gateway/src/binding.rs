@@ -112,6 +112,19 @@ pub struct Bindings {
     state: Mutex<BindingState>,
 }
 
+/// The outcome of a compare-and-insert for one session triple: an open
+/// unbound triple takes the account, an occupied one keeps what it
+/// already holds, and a closed one refuses the insert.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InsertOutcome {
+    /// The triple was open and unbound; `account` is now bound.
+    Inserted,
+    /// The triple already named an account, returned unchanged.
+    Occupied(AccountKey),
+    /// The triple is closed; nothing was bound.
+    Closed,
+}
+
 impl Bindings {
     /// The env set a child is stamped with for `registration`, derived
     /// from the account's real env. The five gateway-owned keys are
@@ -261,6 +274,29 @@ impl Bindings {
         true
     }
 
+    /// Bind `account` to the three routing segments only while the triple
+    /// is open and unbound, under one state lock. An already-bound triple
+    /// returns its existing account so a route serves the binding that won
+    /// instead of overwriting it; a closed triple refuses the insert.
+    pub fn insert_if_absent(
+        &self,
+        org: &str,
+        project: &str,
+        session: &str,
+        account: AccountKey,
+    ) -> InsertOutcome {
+        let segments = (org.to_owned(), project.to_owned(), session.to_owned());
+        let mut state = self.state.lock();
+        if state.closed.contains(&segments) {
+            return InsertOutcome::Closed;
+        }
+        if let Some(existing) = state.by_session.get(&segments) {
+            return InsertOutcome::Occupied(existing.clone());
+        }
+        state.by_session.insert(segments, account);
+        InsertOutcome::Inserted
+    }
+
     /// Drop the binding, so the session's next request selects again.
     pub fn unbind(&self, org: &str, project: &str, session: &str) {
         self.state.lock().by_session.remove(&(
@@ -286,6 +322,28 @@ impl Bindings {
             return false;
         }
         state.by_session.remove(&segments);
+        true
+    }
+
+    /// Replace the binding for the three routing segments only when it
+    /// still names `expected` and the triple is not closed, under one
+    /// state lock. A rebind or rollback uses this so a respawn or route
+    /// bind that moved the binding in between is never clobbered. Returns
+    /// whether `new` was bound.
+    pub fn replace_if(
+        &self,
+        org: &str,
+        project: &str,
+        session: &str,
+        expected: &AccountKey,
+        new: AccountKey,
+    ) -> bool {
+        let segments = (org.to_owned(), project.to_owned(), session.to_owned());
+        let mut state = self.state.lock();
+        if state.closed.contains(&segments) || state.by_session.get(&segments) != Some(expected) {
+            return false;
+        }
+        state.by_session.insert(segments, new);
         true
     }
 
@@ -622,6 +680,44 @@ mod tests {
     }
 
     #[test]
+    fn insert_if_absent_inserts_only_an_open_unbound_triple() {
+        let bindings = Bindings::default();
+        let first = AccountKey("OpenRouter".to_owned());
+        let second = AccountKey("Anthropic".to_owned());
+        assert_eq!(
+            bindings.insert_if_absent("Busytools", "forge", "session-1", first.clone()),
+            InsertOutcome::Inserted,
+            "an open unbound triple takes the insert",
+        );
+        assert_eq!(
+            bindings.binding_for("Busytools", "forge", "session-1"),
+            Some(first.clone()),
+            "the inserted account is bound",
+        );
+        assert_eq!(
+            bindings.insert_if_absent("Busytools", "forge", "session-1", second.clone()),
+            InsertOutcome::Occupied(first.clone()),
+            "an occupied triple returns its existing account instead of overwriting it",
+        );
+        assert_eq!(
+            bindings.binding_for("Busytools", "forge", "session-1"),
+            Some(first),
+            "the existing binding stays",
+        );
+        bindings.close("Busytools", "forge", "session-1");
+        assert_eq!(
+            bindings.insert_if_absent("Busytools", "forge", "session-1", second),
+            InsertOutcome::Closed,
+            "a closed triple refuses the insert",
+        );
+        assert_eq!(
+            bindings.binding_for("Busytools", "forge", "session-1"),
+            None,
+            "a closed triple stays unbound",
+        );
+    }
+
+    #[test]
     fn unbind_if_account_only_removes_the_matching_account() {
         let bindings = Bindings::default();
         let bound = AccountKey("OpenRouter".to_owned());
@@ -648,6 +744,54 @@ mod tests {
             bindings.binding_for("Busytools", "forge", "session-1"),
             None,
             "the cleared binding is gone",
+        );
+    }
+
+    #[test]
+    fn replace_if_binds_only_while_the_binding_still_matches() {
+        let bindings = Bindings::default();
+        let bound = AccountKey("OpenRouter".to_owned());
+        let next = AccountKey("Anthropic".to_owned());
+        bindings.bind("Busytools", "forge", "session-1", bound.clone());
+        assert!(
+            bindings.replace_if("Busytools", "forge", "session-1", &bound, next.clone()),
+            "a matching binding is replaced",
+        );
+        assert_eq!(
+            bindings.binding_for("Busytools", "forge", "session-1"),
+            Some(next.clone()),
+            "the replacement lands",
+        );
+        assert!(
+            !bindings.replace_if(
+                "Busytools",
+                "forge",
+                "session-1",
+                &bound,
+                AccountKey("Third".to_owned()),
+            ),
+            "a stale expectation is refused",
+        );
+        assert_eq!(
+            bindings.binding_for("Busytools", "forge", "session-1"),
+            Some(next.clone()),
+            "the refused replace leaves the live binding",
+        );
+        bindings.close("Busytools", "forge", "session-1");
+        assert!(
+            !bindings.replace_if(
+                "Busytools",
+                "forge",
+                "session-1",
+                &next,
+                AccountKey("Third".to_owned()),
+            ),
+            "a closed triple refuses the replace",
+        );
+        assert_eq!(
+            bindings.binding_for("Busytools", "forge", "session-1"),
+            None,
+            "the closed triple stays unbound",
         );
     }
 
