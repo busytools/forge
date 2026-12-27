@@ -25,7 +25,7 @@ use crate::native::web::byte_size;
 
 use super::{
     BashBackgroundRequest, BashConvertedTask, BashForegroundSpawn, BashHost, BashOutcome,
-    BashPromptShellFailure, BashSandboxed, CwdChange,
+    BashPromptShellFailure, BashSandboxed, CwdChange, split_shell_parts,
 };
 
 /// `h`: the floor the auto-background cap never drops below.
@@ -45,8 +45,8 @@ pub struct CommandPart {
 /// reference's bundled parser the Bash tool's own checks need: the first word
 /// of each part for `noOutputExpected`, and the command word for the
 /// exit-code interpretation.
-pub fn split_commands(command: &str, host: &dyn BashHost) -> Vec<CommandPart> {
-    host.split_shell_parts(command).into_iter().map(|text| CommandPart { text }).collect()
+pub fn split_commands(command: &str) -> Vec<CommandPart> {
+    split_shell_parts(command).into_iter().map(|text| CommandPart { text }).collect()
 }
 
 /// The first word of a simple command, with a leading assignment or wrapper
@@ -57,12 +57,12 @@ pub fn first_word(command: &str) -> Option<&str> {
 
 /// `cYr`: every part's first word is a mutating builtin, so a silent success
 /// is expected.
-fn no_output_expected(command: &str, host: &dyn BashHost) -> bool {
+fn no_output_expected(command: &str) -> bool {
     const MUTATING: &[&str] = &[
         "mv", "cp", "rm", "mkdir", "rmdir", "chmod", "chown", "chgrp", "touch", "ln", "cd",
         "export", "unset", "wait",
     ];
-    let parts = split_commands(command, host);
+    let parts = split_commands(command);
     if parts.is_empty() {
         return false;
     }
@@ -82,8 +82,8 @@ fn no_output_expected(command: &str, host: &dyn BashHost) -> bool {
 /// `kYr`: a command may be moved to the background at its timeout unless its
 /// first simple command is a bare `sleep` (`gYr`), which the model is expected
 /// to wait out.
-fn auto_background_candidate(command: &str, host: &dyn BashHost) -> bool {
-    let parts = split_commands(command, host);
+fn auto_background_candidate(command: &str) -> bool {
+    let parts = split_commands(command);
     let Some(first) = parts.first() else {
         return true;
     };
@@ -139,13 +139,12 @@ struct ExitMeaning {
     message: Option<String>,
 }
 
-fn interpret_exit(command: &str, code: i32, host: &dyn BashHost) -> ExitMeaning {
+fn interpret_exit(command: &str, code: i32) -> ExitMeaning {
     // `a$e` classifies by the LAST command segment's word (`Hl(e).at(-1)`),
     // and `git` by its subcommand: `git diff` and `git grep` carry the same
     // benign exit-1 meanings as the bare commands.
-    let last = split_commands(command, host)
-        .last()
-        .map_or_else(|| command.to_owned(), |part| part.text.clone());
+    let last =
+        split_commands(command).last().map_or_else(|| command.to_owned(), |part| part.text.clone());
     let word = command_word(&last);
     if word == "git"
         && let Some(subcommand) = git_subcommand(&last)
@@ -1892,7 +1891,6 @@ pub fn detect_git_operation(
     output: &str,
     cwd: &Path,
     exit_code: i32,
-    host: &dyn BashHost,
 ) -> GitOperation {
     let mut operation = GitOperation::default();
 
@@ -1977,7 +1975,7 @@ pub fn detect_git_operation(
         operation.frames.push((kind, None));
     }
 
-    for part in split_commands(command, host) {
+    for part in split_commands(command) {
         let words: Vec<&str> = part.text.split_whitespace().collect();
         if words.first() == Some(&"gh")
             && words.get(1) == Some(&"pr")
@@ -2081,8 +2079,8 @@ fn push_foreground_frames(
 }
 
 /// `lP`: whether any top-level part changes the shell's directory.
-pub fn has_directory_change(command: &str, host: &dyn BashHost) -> bool {
-    split_commands(command, host).iter().any(|part| {
+pub fn has_directory_change(command: &str) -> bool {
+    split_commands(command).iter().any(|part| {
         let word = first_word(&part.text).unwrap_or_default();
         let word = word.rsplit('/').next().unwrap_or(word);
         matches!(word, "cd" | "pushd" | "popd" | "chdir")
@@ -2282,7 +2280,7 @@ fn move_to_background(move_: BackgroundMove<'_>, host: &dyn BashHost) -> BashOut
             shape_output(&text)
         };
         let violations = host.violation_block(tool_use_id);
-        let meaning = interpret_exit(command, code, host);
+        let meaning = interpret_exit(command, code);
         if meaning.is_error {
             if prompt_shell {
                 return BashOutcome::PromptShellFailed(BashPromptShellFailure::Shell {
@@ -2301,7 +2299,7 @@ fn move_to_background(move_: BackgroundMove<'_>, host: &dyn BashHost) -> BashOut
             "Command running in background with ID: {id}. Output is being written to: {}. You will be notified when it completes. To check interim output, use Read on that file path.",
             output_file.to_string_lossy()
         );
-        let hint = has_directory_change(command, host).then(|| {
+        let hint = has_directory_change(command).then(|| {
             format!(
                 "Session cwd remains {}; directory changes made by the backgrounded command do not apply to subsequent commands.",
                 cwd.to_string_lossy()
@@ -2329,7 +2327,7 @@ fn move_to_background(move_: BackgroundMove<'_>, host: &dyn BashHost) -> BashOut
             "stderr": "",
             "interrupted": false,
             "isImage": image.is_some(),
-            "noOutputExpected": no_output_expected(command, host),
+            "noOutputExpected": no_output_expected(command),
             "backgroundTaskId": id,
         });
         if let Some(hint) = hint {
@@ -2366,11 +2364,11 @@ fn move_to_background(move_: BackgroundMove<'_>, host: &dyn BashHost) -> BashOut
         "stderr": "",
         "interrupted": false,
         "isImage": false,
-        "noOutputExpected": no_output_expected(command, host),
+        "noOutputExpected": no_output_expected(command),
         "backgroundTaskId": id,
         "timedOutAfterMs": timeout_ms_json(timeout_ms),
     });
-    if has_directory_change(command, host) {
+    if has_directory_change(command) {
         let cwd = cwd.to_string_lossy();
         let hint = format!(
             "Session cwd remains {cwd}; directory changes made by the backgrounded command do not apply to subsequent commands."
@@ -2431,7 +2429,7 @@ fn execute_with(
     // reference also refuses it under a shell wall cap and a per-call
     // `background: "forbidden"` constraint, neither of which the port models.
     let auto_background =
-        !background_forbidden && !background && auto_background_candidate(command, host);
+        !background_forbidden && !background && auto_background_candidate(command);
     let session_id = host.session_id();
     let invocation = shell_invocation(&shell, command, !background, session_id, host);
     let script = invocation.script;
@@ -2480,7 +2478,7 @@ fn execute_with(
             "noOutputExpected": false,
             "backgroundTaskId": task,
         });
-        if has_directory_change(command, host) {
+        if has_directory_change(command) {
             let cwd = host.cwd().to_string_lossy();
             let hint = format!(
                 "Session cwd remains {cwd}; directory changes made by the backgrounded command do not apply to subsequent commands."
@@ -2633,11 +2631,11 @@ fn execute_with(
     } else {
         shape_output(&capture.output)
     };
-    let meaning = interpret_exit(command, capture.code, host);
+    let meaning = interpret_exit(command, capture.code);
     // A failing command throws in the reference before its VCS detection runs,
     // so an error result carries neither a frame nor a gitOperation.
     let operation = if !meaning.is_error && !capture.timed_out {
-        detect_git_operation(command, &capture.output, host.cwd(), capture.code, host)
+        detect_git_operation(command, &capture.output, host.cwd(), capture.code)
     } else {
         GitOperation::default()
     };
@@ -2764,7 +2762,7 @@ fn execute_with(
     tool_use_result.insert("stderr".to_owned(), json!(stderr));
     tool_use_result.insert("interrupted".to_owned(), json!(false));
     tool_use_result.insert("isImage".to_owned(), json!(image.is_some()));
-    tool_use_result.insert("noOutputExpected".to_owned(), json!(no_output_expected(command, host)));
+    tool_use_result.insert("noOutputExpected".to_owned(), json!(no_output_expected(command)));
     // `Oo`: the parsed input's own parameter is echoed; `undefined` (an
     // absent key) is dropped by the reference's serialization.
     if let Some(disabled) = input.get("dangerouslyDisableSandbox") {
@@ -2981,10 +2979,6 @@ mod tests {
             false
         }
 
-        fn split_shell_parts(&self, command: &str) -> Vec<String> {
-            mock_split_shell_parts(command)
-        }
-
         fn is_network_path(&self, _path: &str) -> bool {
             false
         }
@@ -3151,157 +3145,6 @@ mod tests {
         fn finish(self: Box<Self>) -> Option<Value> {
             None
         }
-    }
-
-    const SHELL_MASK: char = '\u{E020}';
-
-    /// The connector's `permissions::split_shell_parts` over one command: the
-    /// port's snapshot of the connector helper, enough for the moved tests'
-    /// commands (quotes, escapes, substitutions and comments masked).
-    fn mock_split_shell_parts(command: &str) -> Vec<String> {
-        let chars: Vec<char> = command.chars().collect();
-        let masked = mock_mask_shell_text(&chars);
-        let mut parts = Vec::new();
-        let mut current = String::new();
-        for (index, character) in chars.iter().copied().enumerate() {
-            if masked[index] == character && matches!(character, ';' | '\n' | '&' | '|') {
-                let previous = index.checked_sub(1).map(|at| masked[at]);
-                let redirect = (character == '&'
-                    && (matches!(previous, Some('>' | '<')) || chars.get(index + 1) == Some(&'>')))
-                    || (character == '|' && previous == Some('>'));
-                if !redirect {
-                    let text = current.trim();
-                    if !text.is_empty() {
-                        parts.push(text.to_owned());
-                    }
-                    current.clear();
-                    continue;
-                }
-            }
-            current.push(character);
-        }
-        let text = current.trim();
-        if !text.is_empty() {
-            parts.push(text.to_owned());
-        }
-        parts
-    }
-
-    fn mock_shell_word_boundary(character: char) -> bool {
-        matches!(character, ' ' | '\t' | '\n' | ';' | '|' | '&' | '(' | ')')
-    }
-
-    /// The port's `mask_shell_text` over one command.
-    fn mock_mask_shell_text(chars: &[char]) -> Vec<char> {
-        let mut masked = chars.to_vec();
-        let mut quote: Option<char> = None;
-        let mut index = 0;
-        while index < chars.len() {
-            let character = chars[index];
-            if let Some(open) = quote {
-                masked[index] = SHELL_MASK;
-                if character == '\\' && open != '\'' && index + 1 < chars.len() {
-                    masked[index + 1] = SHELL_MASK;
-                    index += 2;
-                    continue;
-                }
-                if character == open {
-                    quote = None;
-                }
-                index += 1;
-                continue;
-            }
-            match character {
-                '\'' | '"' => {
-                    quote = Some(character);
-                    masked[index] = SHELL_MASK;
-                    index += 1;
-                }
-                '\\' => {
-                    masked[index] = SHELL_MASK;
-                    if index + 1 < chars.len() {
-                        masked[index + 1] = SHELL_MASK;
-                    }
-                    index += 2;
-                }
-                '#' if index == 0 || mock_shell_word_boundary(masked[index - 1]) => {
-                    index += 1;
-                    while index < chars.len() && chars[index] != '\n' {
-                        masked[index] = SHELL_MASK;
-                        index += 1;
-                    }
-                }
-                '`' => {
-                    masked[index] = SHELL_MASK;
-                    index += 1;
-                    while index < chars.len() {
-                        masked[index] = SHELL_MASK;
-                        if chars[index] == '\\' && index + 1 < chars.len() {
-                            masked[index + 1] = SHELL_MASK;
-                            index += 2;
-                            continue;
-                        }
-                        if chars[index] == '`' {
-                            index += 1;
-                            break;
-                        }
-                        index += 1;
-                    }
-                }
-                '$' | '<' | '>' if chars.get(index + 1) == Some(&'(') => {
-                    let open = character;
-                    masked[index] = SHELL_MASK;
-                    masked[index + 1] = SHELL_MASK;
-                    let mut depth = 1usize;
-                    let mut inner: Option<char> = None;
-                    index += 2;
-                    while index < chars.len() {
-                        let current = chars[index];
-                        masked[index] = SHELL_MASK;
-                        if let Some(inner_open) = inner {
-                            if current == '\\' && inner_open != '\'' && index + 1 < chars.len() {
-                                masked[index + 1] = SHELL_MASK;
-                                index += 2;
-                                continue;
-                            }
-                            if current == inner_open {
-                                inner = None;
-                            }
-                            index += 1;
-                            continue;
-                        }
-                        match current {
-                            '\'' | '"' => inner = Some(current),
-                            '\\' if index + 1 < chars.len() => {
-                                masked[index + 1] = SHELL_MASK;
-                                index += 2;
-                                continue;
-                            }
-                            '(' if open == '$' => depth += 1,
-                            ')' if open == '$' => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    index += 1;
-                                    break;
-                                }
-                            }
-                            '<' | '>' if open != '$' => depth += 1,
-                            ')' if open != '$' => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    index += 1;
-                                    break;
-                                }
-                            }
-                            _ => {}
-                        }
-                        index += 1;
-                    }
-                }
-                _ => index += 1,
-            }
-        }
-        masked
     }
 
     /// The reference's natural-exit mapping (`sde.#b`): a real code passes
@@ -3525,12 +3368,11 @@ mod tests {
     /// background).
     #[test]
     fn a_bare_sleep_is_not_auto_backgrounded() {
-        let host = MockBashHost::new(Path::new("/tmp"), "sleep");
-        assert!(!auto_background_candidate("sleep 5", &host));
-        assert!(!auto_background_candidate("sleep 5 && echo done", &host));
-        assert!(auto_background_candidate("sh -c 'sleep 5'", &host));
-        assert!(auto_background_candidate("echo hi; sleep 5", &host));
-        assert!(auto_background_candidate("", &host));
+        assert!(!auto_background_candidate("sleep 5"));
+        assert!(!auto_background_candidate("sleep 5 && echo done"));
+        assert!(auto_background_candidate("sh -c 'sleep 5'"));
+        assert!(auto_background_candidate("echo hi; sleep 5"));
+        assert!(auto_background_candidate(""));
     }
 
     /// `u8t`: the cap is `max(value, 2000)` and only applies to a main-agent
@@ -3991,13 +3833,12 @@ mod tests {
 
     #[test]
     fn split_commands_keeps_quoted_separators() {
-        let host = MockBashHost::new(Path::new("/tmp"), "split");
         assert_eq!(
-            split_commands("echo 'a;b' && echo c", &host).len(),
+            split_commands("echo 'a;b' && echo c").len(),
             2,
             "a quoted separator does not split"
         );
-        let parts = split_commands("cd /tmp && echo hi | cat", &host);
+        let parts = split_commands("cd /tmp && echo hi | cat");
         assert_eq!(parts.len(), 3);
         assert_eq!(parts[0].text, "cd /tmp");
         assert_eq!(parts[1].text, "echo hi");
@@ -4006,21 +3847,19 @@ mod tests {
 
     #[test]
     fn no_output_expected_needs_every_part_to_mutate() {
-        let host = MockBashHost::new(Path::new("/tmp"), "mutate");
-        assert!(!no_output_expected("true", &host));
-        assert!(no_output_expected("mv a b", &host));
-        assert!(no_output_expected("cd /tmp && export A=1", &host));
-        assert!(!no_output_expected("rm a && echo done", &host));
-        assert!(!no_output_expected("", &host));
+        assert!(!no_output_expected("true"));
+        assert!(no_output_expected("mv a b"));
+        assert!(no_output_expected("cd /tmp && export A=1"));
+        assert!(!no_output_expected("rm a && echo done"));
+        assert!(!no_output_expected(""));
     }
 
     #[test]
     fn grep_exit_one_is_not_an_error() {
-        let host = MockBashHost::new(Path::new("/tmp"), "exit");
-        let meaning = interpret_exit("grep needle file", 1, &host);
+        let meaning = interpret_exit("grep needle file", 1);
         assert!(!meaning.is_error);
         assert_eq!(meaning.message.as_deref(), Some("No matches found"));
-        let meaning = interpret_exit("grep needle file", 2, &host);
+        let meaning = interpret_exit("grep needle file", 2);
         assert!(meaning.is_error);
         assert_eq!(meaning.message, None);
     }
@@ -4031,27 +3870,26 @@ mod tests {
     /// sentence, exit 2 stays an error).
     #[test]
     fn the_benign_exit_one_map_matches_the_reference() {
-        let host = MockBashHost::new(Path::new("/tmp"), "exit");
         for command in ["test -t 1", "test 1 -eq 2", "[ -t 1 ]", "[ 1 = 2 ]"] {
-            let meaning = interpret_exit(command, 1, &host);
+            let meaning = interpret_exit(command, 1);
             assert!(!meaning.is_error, "{command}");
             assert_eq!(meaning.message.as_deref(), Some("Condition is false"));
-            assert!(interpret_exit(command, 2, &host).is_error, "{command}");
+            assert!(interpret_exit(command, 2).is_error, "{command}");
         }
-        let meaning = interpret_exit("find /nonexistent", 1, &host);
+        let meaning = interpret_exit("find /nonexistent", 1);
         assert!(!meaning.is_error);
         assert_eq!(meaning.message.as_deref(), Some("Some directories were inaccessible"));
-        let meaning = interpret_exit("git -C repo diff --quiet", 1, &host);
+        let meaning = interpret_exit("git -C repo diff --quiet", 1);
         assert!(!meaning.is_error);
         assert_eq!(meaning.message.as_deref(), Some("Files differ"));
-        let meaning = interpret_exit("git grep --quiet nope", 1, &host);
+        let meaning = interpret_exit("git grep --quiet nope", 1);
         assert!(!meaning.is_error);
         assert_eq!(meaning.message.as_deref(), Some("No matches found"));
         // The classifier reads the LAST segment's word.
-        let meaning = interpret_exit("echo x; test -t 1", 1, &host);
+        let meaning = interpret_exit("echo x; test -t 1", 1);
         assert!(!meaning.is_error);
         // An external `test` is not the builtin the map names.
-        let meaning = interpret_exit("/bin/test -t 1", 1, &host);
+        let meaning = interpret_exit("/bin/test -t 1", 1);
         assert!(meaning.is_error);
         assert_eq!(meaning.message.as_deref(), Some("Command failed with exit code 1"));
     }
@@ -4149,13 +3987,11 @@ mod tests {
     /// the frame without a branch and the tool value carries no push entry.
     #[test]
     fn a_no_op_push_omits_the_branch() {
-        let host = MockBashHost::new(Path::new("/nonexistent"), "git");
         let operation = detect_git_operation(
             "git push origin main",
             "Everything up-to-date\n",
             Path::new("/nonexistent"),
             0,
-            &host,
         );
         assert_eq!(operation.frames, vec![("push", None)]);
         assert!(operation.value.is_empty());
@@ -4165,13 +4001,11 @@ mod tests {
     /// reference does not treat as a merge: no frame and no tool value.
     #[test]
     fn a_no_op_merge_emits_no_frame() {
-        let host = MockBashHost::new(Path::new("/nonexistent"), "git");
         let operation = detect_git_operation(
             "git merge feature",
             "Already up to date.\n",
             Path::new("/nonexistent"),
             0,
-            &host,
         );
         assert!(operation.frames.is_empty());
         assert!(operation.value.is_empty());
@@ -4181,13 +4015,11 @@ mod tests {
     /// leaves the field off rather than writing a null.
     #[test]
     fn a_published_change_outside_a_repo_omits_the_branch() {
-        let host = MockBashHost::new(Path::new("/nonexistent"), "git");
         let operation = detect_git_operation(
             "gh pr create --title probe --body body",
             "https://github.com/probe/repo/pull/42\n",
             Path::new("/nonexistent"),
             0,
-            &host,
         );
         let published = operation.published.expect("the published frame");
         assert_eq!(published["identifier"], "42");
@@ -4198,13 +4030,11 @@ mod tests {
     /// reference's git regex, so `git -c k=v commit` is still a commit.
     #[test]
     fn git_global_options_before_the_subcommand_are_detected() {
-        let host = MockBashHost::new(Path::new("/nonexistent"), "git");
         let operation = detect_git_operation(
             "git -c commit.gpgsign=false commit --allow-empty -m probe",
             "[main abc1234] probe\n",
             Path::new("/nonexistent"),
             0,
-            &host,
         );
         assert_eq!(operation.frames, vec![("commit", Some("main".to_owned()))]);
         assert_eq!(operation.value["commit"]["kind"], "committed");
@@ -4214,13 +4044,11 @@ mod tests {
     /// subcommand; `git --no-pager push` is not a push to the reference.
     #[test]
     fn a_pager_flag_before_push_is_not_detected() {
-        let host = MockBashHost::new(Path::new("/nonexistent"), "git");
         let operation = detect_git_operation(
             "git --no-pager push origin main",
             "To /tmp/origin.git\n * [new branch]      main -> main\n",
             Path::new("/nonexistent"),
             0,
-            &host,
         );
         assert!(operation.frames.is_empty());
         assert!(operation.value.is_empty());
@@ -4230,13 +4058,11 @@ mod tests {
     /// push, however the shell ran the two operations.
     #[test]
     fn a_compound_command_emits_commit_before_push() {
-        let host = MockBashHost::new(Path::new("/nonexistent"), "git");
         let operation = detect_git_operation(
             "git push origin main && git commit --allow-empty -m probe",
             "To /tmp/origin.git\n * [new branch]      main -> main\n[main abc1234] probe\n",
             Path::new("/nonexistent"),
             0,
-            &host,
         );
         assert_eq!(
             operation.frames,
@@ -4248,13 +4074,11 @@ mod tests {
     /// cherry-pick takes precedence over `--amend`.
     #[test]
     fn amended_and_cherry_picked_commits_name_their_kind() {
-        let host = MockBashHost::new(Path::new("/nonexistent"), "git");
         let amended = detect_git_operation(
             "git commit --allow-empty --amend -m probe",
             "[main abc1234] probe\n",
             Path::new("/nonexistent"),
             0,
-            &host,
         );
         assert_eq!(amended.value["commit"]["kind"], "amended");
         let cherry_picked = detect_git_operation(
@@ -4262,7 +4086,6 @@ mod tests {
             "[main abc1234] feature work\n",
             Path::new("/nonexistent"),
             0,
-            &host,
         );
         assert_eq!(cherry_picked.value["commit"]["kind"], "cherry-picked");
     }

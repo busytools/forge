@@ -43,9 +43,9 @@ pub use guard::{
 pub use parser::{Node, Parser};
 pub use permissions::{
     COMMAND_DIRECTIONS, PathAsk, PathPolicy, PolicyContext, PolicyNode, ReadBlockWalk,
-    cd_resolved_path, command_verb, em_path_decision, env_prefix_unsafe, home_dir,
+    cd_resolved_path, command_verb, em_path_decision, env_prefix_unsafe, home_dir, mask_shell_text,
     per_command_policy, read_block_walk, read_paths_for_command, rule_behavior, sed_reads_only,
-    sed_script_is_read_only, suggestion_directory,
+    sed_script_is_read_only, shell_word_boundary, split_shell_parts, suggestion_directory,
 };
 pub use tool::{
     CommandPart, GitOperation, KILL_BACKSTOP, KILLED_EXIT_CODE, ShellInvocation,
@@ -467,11 +467,6 @@ pub trait BashHost: Send + Sync {
     /// Port `maintain_project_working_dir()`
     /// (`CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR`).
     fn maintain_project_working_dir(&self) -> bool;
-
-    /// Port `permissions::split_shell_parts(command)`: splits a shell
-    /// command at top-level separators, ignoring quoted text and digits that
-    /// follow a redirection.
-    fn split_shell_parts(&self, command: &str) -> Vec<String>;
 
     /// Port `marked::is_network_path`.
     fn is_network_path(&self, path: &str) -> bool;

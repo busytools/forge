@@ -23,11 +23,11 @@ use forge_tools::native::bash::{
     cd_resolved_path, classify, command_verb, detect_git_operation, em_path_decision,
     env_prefix_unsafe, execute, execute_prompt_shell, first_word, gap_has_newline,
     has_compound_statement, has_directory_change, has_glob, has_subshell, home_dir,
-    is_standalone_assignment, is_write_command, per_command_policy, quote_word, read_block_walk,
-    read_paths_for_command, removal_guard, rule_behavior, run_skill_block, screen_cwd_read_back,
-    sed_reads_only, sed_script_is_read_only, select_shell, shape_output, shell_exit_code,
-    shell_invocation, split_commands, split_guard_commands, spot, suggestion_directory,
-    system_event, variable_removal_guard,
+    is_standalone_assignment, is_write_command, mask_shell_text, per_command_policy, quote_word,
+    read_block_walk, read_paths_for_command, removal_guard, rule_behavior, run_skill_block,
+    screen_cwd_read_back, sed_reads_only, sed_script_is_read_only, select_shell, shape_output,
+    shell_exit_code, shell_invocation, shell_word_boundary, split_commands, split_guard_commands,
+    split_shell_parts, spot, suggestion_directory, system_event, variable_removal_guard,
 };
 
 /// A host over one session cwd whose path gate admits every path.
@@ -158,6 +158,19 @@ fn the_root_export_keeps_the_permission_helpers() {
     };
     let cat_args = ["a.txt".to_owned()];
     assert_eq!(read_paths_for_command("cat", &cat_args, Some(&node)), vec!["a.txt".to_owned()]);
+}
+
+#[test]
+fn the_root_export_keeps_the_shell_split_helpers() {
+    assert!(shell_word_boundary(' '));
+    assert!(!shell_word_boundary('a'));
+    let chars: Vec<char> = "'a;b'".chars().collect();
+    let masked = mask_shell_text(&chars);
+    assert!(masked.iter().all(|character| *character == '\u{E020}'));
+    assert_eq!(
+        split_shell_parts("cd /tmp && echo hi | cat"),
+        vec!["cd /tmp".to_owned(), "echo hi".to_owned(), "cat".to_owned()]
+    );
 }
 
 #[test]
@@ -319,19 +332,6 @@ impl BashHost for TestBashHost {
         false
     }
 
-    fn split_shell_parts(&self, command: &str) -> Vec<String> {
-        let mut parts = Vec::new();
-        for piece in command.split([';', '|']) {
-            for part in piece.split("&&") {
-                let part = part.trim();
-                if !part.is_empty() {
-                    parts.push(part.to_owned());
-                }
-            }
-        }
-        parts
-    }
-
     fn is_network_path(&self, _path: &str) -> bool {
         false
     }
@@ -459,11 +459,11 @@ fn the_root_export_keeps_the_tool_body_helpers() {
         Complexity::TooComplex { .. } => None,
     };
     assert_eq!(ast_command.map(|command| command.text.as_str()), Some("echo hi"));
-    let parts: Vec<CommandPart> = split_commands("echo hi", &host);
+    let parts: Vec<CommandPart> = split_commands("echo hi");
     assert_eq!(parts.first().map(|part| part.text.as_str()), Some("echo hi"));
     assert_eq!(first_word("cd /tmp && echo hi"), Some("cd"));
-    assert!(has_directory_change("cd /tmp", &host));
-    assert!(!has_directory_change("echo hi", &host));
+    assert!(has_directory_change("cd /tmp"));
+    assert!(!has_directory_change("echo hi"));
 
     let shell = select_shell(&host).expect("a shell on the test host");
     let invocation: ShellInvocation = shell_invocation(&shell, "echo hi", false, "s", &host);
@@ -493,13 +493,11 @@ fn the_root_export_keeps_the_tool_body_helpers() {
 
 #[test]
 fn the_root_export_keeps_the_git_operation_detection() {
-    let host = TestBashHost { cwd: PathBuf::from("/tmp") };
     let operation: GitOperation = detect_git_operation(
         "git push origin main",
         "Everything up-to-date\n",
         Path::new("/nonexistent"),
         0,
-        &host,
     );
     assert_eq!(operation.frames, vec![("push", None)]);
     assert!(operation.published.is_none());
