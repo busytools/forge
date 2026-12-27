@@ -2474,15 +2474,28 @@ pub(crate) fn handle_despawn_thread_within(
             crate::workspace::WorktreeOp::Despawn,
         )
     {
-        tracing::warn!(
-            target: "forge_workspace::spawn",
-            event_name = "despawn_refused_shared_worktree",
-            project = %project_key.as_str(),
-            label = %label,
-            worktree = %path.display(),
-            reason = %collision,
-            "the thread's worktree is shared with another project, so the despawn is refused",
-        );
+        if collision.is_transient() {
+            tracing::warn!(
+                target: "forge_workspace::spawn",
+                event_name = "despawn_refused_worktree_claim",
+                project = %project_key.as_str(),
+                label = %label,
+                worktree = %path.display(),
+                reason = %collision,
+                "a refused-spawn rollback is still removing the thread's worktree, so the \
+                 despawn is refused; retry once it finishes",
+            );
+        } else {
+            tracing::warn!(
+                target: "forge_workspace::spawn",
+                event_name = "despawn_refused_shared_worktree",
+                project = %project_key.as_str(),
+                label = %label,
+                worktree = %path.display(),
+                reason = %collision,
+                "the thread's worktree is shared with another project, so the despawn is refused",
+            );
+        }
         let reason = if collision.is_transient() {
             format!("refusing to despawn '{label}': {collision}")
         } else {
