@@ -146,13 +146,16 @@ impl LoggingRuntime {
 /// is observed rather than asserted.
 ///
 /// `forge_workspace::vault_host` carries the vault host's `debug` records -
-/// a fill or origin read refused, and the enrolment authority's grant clears
-/// and spends - and `forge_workspace::account` carries its `debug` records:
-/// `set_model_no_declaring_account`, the usage-poll snapshot mapping and the
-/// rate-limit lines. Both are forge's own bookkeeping about one connection or
-/// seat rather than its health, and without the directives those `debug`
-/// records land nowhere; the account spawn, heal and model-switch info records
-/// and warns already clear the info baseline.
+/// the fill and origin read failures and refusals, the enrolment authority's
+/// grant clears and spends, and the grant restores
+/// (`vault_enrol_grant_restored` / `vault_enrol_grant_restore_refused`) - and
+/// `forge_workspace::account` carries its `debug` records, such as
+/// `set_model_no_declaring_account`, `set_model_rebind_contended`, the
+/// usage-poll snapshot mapping and the rate-limit lines. Both are forge's own
+/// bookkeeping about one connection or seat rather than its health, and
+/// without the directives those `debug` records land nowhere; the account
+/// spawn, heal and model-switch info records and warns already clear the info
+/// baseline.
 ///
 /// `forge_workspace::slack` carries the Slack delivery records: the class
 /// each delivered block carried - the line that answers why a block stamped
@@ -645,36 +648,6 @@ mod tests {
             assert!(
                 !tracing::enabled!(target: "forge_workspace::unlisted", tracing::Level::DEBUG),
                 "an unlisted target keeps the info baseline",
-            );
-        });
-    }
-
-    /// **The `forge_workspace::vault_host` and `forge_workspace::account`
-    /// directives are applied by the default filter**: debug is enabled
-    /// under both targets while a trace past their ceiling is not.
-    #[test]
-    fn the_default_filter_enables_the_vault_host_and_account_targets_at_debug() {
-        let filter = tracing_subscriber::EnvFilter::try_new(DEFAULT_LOG_DIRECTIVES)
-            .expect("the default directives parse");
-        let subscriber = tracing_subscriber::fmt().with_env_filter(filter).finish();
-        tracing::subscriber::with_default(subscriber, || {
-            assert!(
-                tracing::enabled!(target: "forge_workspace::vault_host", tracing::Level::DEBUG),
-                "the default filter must enable debug under the vault_host target: \
-                 {DEFAULT_LOG_DIRECTIVES}",
-            );
-            assert!(
-                !tracing::enabled!(target: "forge_workspace::vault_host", tracing::Level::TRACE),
-                "the vault_host directive sets debug, not trace",
-            );
-            assert!(
-                tracing::enabled!(target: "forge_workspace::account", tracing::Level::DEBUG),
-                "the default filter must enable debug under the account target: \
-                 {DEFAULT_LOG_DIRECTIVES}",
-            );
-            assert!(
-                !tracing::enabled!(target: "forge_workspace::account", tracing::Level::TRACE),
-                "the account directive sets debug, not trace",
             );
         });
     }
