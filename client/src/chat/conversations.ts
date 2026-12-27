@@ -236,9 +236,11 @@ export function conversationsFor(connection: Connection): Conversations {
  * down, and one already at it follows on. A seat whose column holds no live
  * conversation has nothing to move, so this does nothing.
  *
- * `connection` is any handle on the connection the page is built on - the
- * whole `Connection`, or a component's narrowed Pick of the same object,
- * which is the identity the store is keyed by.
+ * `connection` must be the same object reference the connection-keyed store
+ * (and the chat column) was mounted with - the whole `Connection`, or a
+ * component's narrowed Pick of that same object - not a copy or a reactive
+ * (`$state`) proxy of it; any other object resolves to a fresh, empty store
+ * and `followAnswer` silently does nothing.
  */
 export function followAnswer(connection: object, seat: SessionSlot): void {
   conversationsFor(connection as Connection)
