@@ -2069,6 +2069,10 @@ pub fn persisted_extension(content_type: &str) -> &'static str {
 /// `Dt`: a byte count in the reference's units. The one-decimal step is the
 /// JavaScript `toFixed(1)` rule (ties pick the larger digit), not Rust's
 /// banker's rounding: 1280 bytes is 1.3KB, where `{:.1}` alone would say 1.2.
+/// The Read byte and token caps and image refusals call this, while the
+/// notebook and PDF sizes call `js_byte_size`, which keeps the half-even
+/// `{:.1}` tie (`1.2KB`); both rules existed separately in the port, so
+/// neither is changed here.
 #[allow(
     clippy::cast_precision_loss,
     reason = "the byte count renders as a JavaScript f64 for its toFixed(1) sizing"
