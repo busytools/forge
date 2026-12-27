@@ -98,9 +98,12 @@ pub fn newest_thread_session(
 /// The transcript file `session_id` names in `run_dir`'s directory: the
 /// JSONL that `--resume <session_id>` opens.
 ///
-/// `session_id` must be a single path component: an id that is empty,
-/// ".", "..", or carries '/' or '\\' would not name a file inside
-/// `<projects dir>/<project key>`, so those return `None`.
+/// `session_id` must be a single path component: an id carrying '/' or
+/// '\\' (or an absolute id) could leave `<projects dir>/<project key>`
+/// once `{session_id}.jsonl` is joined, so those return `None`. An empty,
+/// "." or ".." id would form a filename that stays inside the directory
+/// (`.jsonl`, `..jsonl`, `...jsonl`), but none is a session id, so those
+/// return `None` too.
 pub fn session_transcript_path(
     config_dir: &Path,
     run_dir: &Path,
@@ -122,13 +125,13 @@ pub fn session_transcript_path(
 /// the JSONL that `--resume <session_id>` opens.
 ///
 /// `session_id` must be a single path component (see
-/// [`session_transcript_path`]); an id that is not answers `Ok(false)`.
-/// `Ok(false)` when the transcript or its directory is absent, or the
-/// path there is not a file - a session that never connected wrote none,
-/// and a session that connected but never ran a turn wrote no transcript
-/// either: in both cases there is nothing to resume. `Err` is a metadata
-/// call that failed (for example an unreadable parent directory), which
-/// is not "no transcript".
+/// [`session_transcript_path`]); a session id that is not one answers
+/// `Ok(false)`. Also `Ok(false)` when the transcript or its directory is
+/// absent, or the path there is not a file - a session that never connected
+/// wrote none, and a session that connected but never ran a turn wrote no
+/// transcript either: in both cases there is nothing to resume. `Err` is a
+/// metadata call that failed (for example an unreadable parent directory),
+/// which is not "no transcript".
 pub fn session_transcript_exists(
     config_dir: &Path,
     run_dir: &Path,
@@ -367,10 +370,10 @@ mod tests {
         );
     }
 
-    /// A session id is interpolated into the transcript path, so only a
-    /// single path component may become one: an id that is empty,
-    /// dot-only, or carries a separator would name a file outside
-    /// `projects/<key>`.
+    /// A session id is interpolated into the transcript path as
+    /// `<id>.jsonl`, so only a single path component may become one: an id
+    /// that carries a separator or is absolute would leave
+    /// `projects/<key>`, and an empty or dot-only id is not a session id.
     #[test]
     fn a_path_like_session_id_is_rejected() {
         let root = tempfile::tempdir().expect("config dir");

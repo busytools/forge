@@ -1544,7 +1544,8 @@ pub(crate) enum ResumeTarget {
     /// thread died before connecting, or never ran a turn): there is
     /// nothing to resume, and a resume must not fall through to the tag
     /// scan for some other session. `transcript_path` is the file the
-    /// check looked for, when the id names one.
+    /// check looked for, or `None` when `session_transcript_path` rejects
+    /// the id.
     NoTranscript { session_id: String, transcript_path: Option<std::path::PathBuf> },
 }
 
