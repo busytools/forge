@@ -564,9 +564,9 @@ pub trait BashHost: Send + Sync {
     fn push_post_event(&self, session_id: &str, event: Value);
 
     /// Port `emit_foreground_task_frame(session_id, event)`: delivers a
-    /// foreground task frame when it happens - through
-    /// `protocol::control::bridge()`'s `emit` when a control bridge is
-    /// attached, else through `push_event`.
+    /// foreground task frame when it happens - through the control bridge's
+    /// `emit` when a bridge is attached and `emit` returns true, otherwise
+    /// through `push_event`.
     fn emit_foreground_task_frame(&self, session_id: &str, event: Value);
 
     /// Port `live_tasks_with(session_id, id, description, task_type)`: the
