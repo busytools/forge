@@ -281,6 +281,43 @@ fn insert_if_label_absent_supersedes_a_restarting_tombstone() {
     assert_eq!(ws.count_live_threads(&project), 1, "and the cap counts the slot once");
 }
 
+/// **A superseded `Restarting` prior loses its own tombstone record too.**
+/// The record was keyed by the prior spawn's identity, and the prior can
+/// never have it restored once a fresh spawn replaced it, so the insert
+/// that retires the entry retires its record in the same lock.
+#[test]
+fn insert_if_label_absent_retires_the_restarting_priors_tombstone_record() {
+    let (ws, _rx) = Workspace::testing_stub();
+    let project = ProjectKey::new("forge");
+    let slot = SessionSlot::from_str_for_test("reviewer");
+    let mut failed = fake_entry("reviewer", "reviewer");
+    failed.status = ThreadLiveness::Failed;
+    failed.diagnostic = Some("earlier failure".to_owned());
+    ws.insert_live_thread(&project, failed);
+    // The prior spawn supersedes the Failed tombstone, so it carries a
+    // record of its own; the heal then marks it Restarting.
+    let mut prior = fake_entry("reviewer", "reviewer");
+    prior.status = ThreadLiveness::Failed;
+    prior.session_id = Some(forge_primitives::SessionId::new("prior-session"));
+    let prior_nonce = prior.spawn_nonce;
+    ws.insert_live_thread_if_label_absent(&project, prior, None)
+        .expect("the prior spawn is admitted over the Failed tombstone");
+    ws.mark_thread_restarting(&project, &slot);
+    assert!(
+        ws.superseded_tombstones.lock().contains_key(&(slot.clone(), prior_nonce)),
+        "precondition: the Restarting prior carries a tombstone record",
+    );
+
+    ws.insert_live_thread_if_label_absent(&project, fake_entry("reviewer", "reviewer"), None)
+        .expect("a Restarting entry does not hold the label");
+
+    assert!(
+        !ws.superseded_tombstones.lock().contains_key(&(slot.clone(), prior_nonce)),
+        "the superseded Restarting prior's record is retired with it",
+    );
+    assert_eq!(ws.list_live_threads(&project).len(), 1, "only the fresh spawn stands");
+}
+
 /// The Failed tombstone a spawn superseded is recorded under the spawn's
 /// slot: a later rollback takes it once, and a terminal transition drops
 /// it so it cannot be restored under a live thread.
