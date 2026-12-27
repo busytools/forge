@@ -11506,6 +11506,38 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
         );
     }
 
+    /// A live thread whose worktree vanished is the anomalous shape, so
+    /// the missing directory does not exempt it from the dirty probe: an
+    /// unforced despawn blocks on the unreadable worktree, and `force`
+    /// still despawns it.
+    #[tokio::test]
+    async fn a_live_thread_whose_worktree_is_gone_still_takes_the_dirty_probe() {
+        let (workspace, project_key, wt, repo, _config) = git_despawn_fixture("reviewer");
+        run_git(repo.path(), &["worktree", "remove", wt.to_str().expect("utf8 path")]);
+        assert!(!wt.exists(), "fixture precondition: the worktree is gone");
+
+        let (tx, resp_rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project_key, "reviewer", false, tx);
+        let result = resp_rx.await.expect("result");
+        let crate::protocol::DespawnResult::Blocked { reason } = result else {
+            panic!("a live thread with a missing worktree blocks without force: {result:?}");
+        };
+        assert!(
+            reason.contains("could not determine the worktree's git status"),
+            "the dirty probe's verdict on the unreadable tree: {reason}"
+        );
+        assert_eq!(workspace.list_live_threads(&project_key).len(), 1, "the entry stays");
+
+        let (tx, resp_rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project_key, "reviewer", true, tx);
+        let result = resp_rx.await.expect("result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "force despawns: {result:?}"
+        );
+        assert!(workspace.list_live_threads(&project_key).is_empty(), "the entry is gone");
+    }
+
     /// The sync spawn rollback rolls the live entry back and releases
     /// whatever was parked for its slot. The `ghost` project is advertised
     /// by the `list_projects` overlay but absent from `config.projects`,
