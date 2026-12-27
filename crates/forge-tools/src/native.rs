@@ -39,7 +39,8 @@
 //! The file tools are the family Read, Write, Edit, NotebookEdit, Glob and
 //! Grep; [`mod@file`] carries the seam and all six moved tools. The worktree
 //! family (`EnterWorktree` and `ExitWorktree`) shares [`mod@worktree`] with
-//! the git worktree engine its launch and agent-isolation paths call.
+//! the git worktree engine the connector's launch and agent-isolation paths
+//! call.
 
 use serde_json::Value;
 
