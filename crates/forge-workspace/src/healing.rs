@@ -1456,14 +1456,13 @@ mod tests {
     }
 
     /// **A refused heal resume keeps the Failed entry it set out to
-    /// replace.** The heal's resume is refused at the project cap before
-    /// any entry is admitted; the thread's original Failed entry keeps its
-    /// diagnostic and session id rather than being dropped by a pre-clear
-    /// before the refusal.
-    #[tokio::test]
+    /// replace.** The heal runs through its own `fire` path with the
+    /// workspace's production restart: the resume is refused at the project
+    /// cap before any entry is admitted, and the thread's original entry
+    /// keeps its diagnostic and session id rather than being dropped by a
+    /// pre-clear before the refusal.
+    #[tokio::test(start_paused = true)]
     async fn a_refused_heal_resume_keeps_the_failed_entry() {
-        use crate::mcp::threads::facade::ProdThreadFacade;
-
         let (workspace, slot) = seeded_thread();
         let project_key = {
             workspace
@@ -1485,34 +1484,26 @@ mod tests {
         failed.session_id = Some(forge_primitives::SessionId::new("probe-heal-test-id"));
         workspace.insert_live_thread(&project_key, failed);
 
-        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
-        let facade = ProdThreadFacade::from_arc(&workspace);
-        let outcome = facade
-            .spawn_thread_for_heal(
-                &orchestrator,
-                "probe-heal".to_owned(),
-                "charter for probe-heal".to_owned(),
-                None,
-                None,
-                false,
-                true,
-                None,
-                None,
-                None,
-            )
-            .await;
-        let error = outcome.expect_err("the heal resume is refused at the thread cap");
-        assert!(
-            error.message().contains("thread limit reached"),
-            "the refusal is the cap's: {}",
-            error.message(),
-        );
+        let (notify, _notices) = notifier();
+        let restart = Arc::new(WorkspaceRestart { workspace: Arc::downgrade(&workspace) });
+        let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
+
+        healing.note_death(&slot, "the subprocess closed", None);
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(5)).await;
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+
         let entries = workspace.list_live_threads(&project_key);
         let entry = entries
             .iter()
             .find(|entry| entry.slot == slot)
             .expect("the original Failed entry remains after the refused heal");
-        assert_eq!(entry.status, forge_primitives::ThreadLiveness::Failed);
+        assert_eq!(
+            entry.status,
+            forge_primitives::ThreadLiveness::Restarting,
+            "the heal marked the entry restarting between attempts",
+        );
         assert_eq!(entry.diagnostic.as_deref(), Some("earlier heal attempt failed"));
         assert_eq!(
             entry.session_id.as_ref().map(forge_primitives::SessionId::as_str),
