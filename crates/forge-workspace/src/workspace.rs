@@ -1536,8 +1536,9 @@ pub(crate) enum ResumeTarget {
     /// The label's row names a session that never wrote a transcript (its
     /// spawn died before connecting, or it never ran a turn): there is
     /// nothing to resume, and a resume must not fall through to the tag
-    /// scan for some other session.
-    NoTranscript { session_id: String },
+    /// scan for some other session. `transcript_path` is the file the
+    /// check looked for, when the id names one.
+    NoTranscript { session_id: String, transcript_path: Option<std::path::PathBuf> },
 }
 
 /// Kick off the catalog scan on the tokio runtime. Idempotent via
@@ -9929,7 +9930,12 @@ impl Workspace {
             )? {
                 Ok(ResumeTarget::Found { session_id, restamp: false })
             } else {
-                Ok(ResumeTarget::NoTranscript { session_id })
+                let transcript_path = forge_userdata::transcripts::session_transcript_path(
+                    &self.config_dir,
+                    run_dir,
+                    &session_id,
+                );
+                Ok(ResumeTarget::NoTranscript { session_id, transcript_path })
             };
         }
         // The tag scan is what the store's cache is for: without it every

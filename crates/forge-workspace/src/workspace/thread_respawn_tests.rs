@@ -1628,6 +1628,8 @@ async fn a_recorded_session_with_no_transcript_refuses_the_resume() {
     let _store = seed_stored_session(&ws, "steward", stored_id);
     ws.enable_test_dispatch_intercept();
     std::fs::create_dir_all(&worktree).expect("worktree dir");
+    let expected_transcript =
+        thread_transcript_dir(&cfg, &worktree).join(format!("{stored_id}.jsonl"));
     write_tagged_transcript(&cfg, &worktree, "660e8400-e29b-41d4-a716-4466554400aa", "steward");
     let facade = crate::mcp::threads::facade::ProdThreadFacade::from_arc(&ws);
 
@@ -1651,13 +1653,18 @@ async fn a_recorded_session_with_no_transcript_refuses_the_resume() {
         crate::mcp::threads::facade::ThreadSpawnError::NothingToResume {
             label: "steward".to_owned(),
             session_id: stored_id.to_owned(),
+            transcript_path: Some(expected_transcript.display().to_string()),
         },
-        "the refusal names the label and the row's session",
+        "the refusal names the label, the row's session and the transcript path it checked",
     );
     let message = err.message();
     for clause in ["steward", stored_id, "no transcript", "spawn without resume_session"] {
         assert!(message.contains(clause), "the refusal states '{clause}': {message}");
     }
+    assert!(
+        message.contains(&format!("{stored_id}.jsonl")),
+        "the refusal names the transcript path it checked: {message}",
+    );
     assert!(ws.drain_test_dispatch_buffer().is_empty(), "the refused resume dispatched nothing");
     assert!(ws.list_live_threads(&key).is_empty(), "the refused resume added no entry");
     assert!(!worktree.exists(), "the refused resume left no worktree behind");

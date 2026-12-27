@@ -114,8 +114,9 @@ pub enum ThreadSpawnError {
     /// `resume_session` was set and the label's row names a session with no
     /// transcript on disk: its spawn died before connecting, or it never ran
     /// a turn. Nothing was spawned; the caller is told the fresh-spawn
-    /// route.
-    NothingToResume { label: String, session_id: String },
+    /// route. `transcript_path` is the file the check looked for, when the
+    /// session id names one.
+    NothingToResume { label: String, session_id: String, transcript_path: Option<String> },
 }
 
 /// Synchronous error from `update_thread`. Gating (orchestrator-only, non-empty
@@ -549,11 +550,18 @@ impl ThreadSpawnError {
                  because a failed lookup is not the same answer as no prior session; retry, or \
                  spawn without resume_session to start fresh"
             ),
-            Self::NothingToResume { label, session_id } => format!(
-                "nothing to resume for '{label}': the session {session_id} its row names has no \
-                 transcript on disk, so there is nothing to continue; spawn without \
-                 resume_session to start a fresh session under this label"
-            ),
+            Self::NothingToResume { label, session_id, transcript_path } => match transcript_path {
+                Some(path) => format!(
+                    "nothing to resume for '{label}': the session {session_id} named by the \
+                     label's row has no transcript at {path}, so there is nothing to continue; \
+                     spawn without resume_session to start a fresh session under this label"
+                ),
+                None => format!(
+                    "nothing to resume for '{label}': the session {session_id} named by the \
+                     label's row has no transcript on disk, so there is nothing to continue; \
+                     spawn without resume_session to start a fresh session under this label"
+                ),
+            },
         }
     }
 }
@@ -906,9 +914,24 @@ impl ProdThreadFacade {
                 // there is nothing on disk to continue, and passing the id
                 // to `--resume` only dies "No conversation found". Refuse
                 // the orchestrator's spawn and name the fresh route.
-                Ok(ResumeTarget::NoTranscript { session_id }) => {
+                Ok(ResumeTarget::NoTranscript { session_id, transcript_path }) => {
+                    let transcript_path = transcript_path.map(|path| path.display().to_string());
+                    tracing::debug!(
+                        target: "forge_workspace::mcp::threads",
+                        event_name = "thread_resume_no_transcript",
+                        project = %cp.project_key.as_str(),
+                        label = %label,
+                        session_id = %session_id,
+                        transcript_path = transcript_path.as_deref().unwrap_or("none"),
+                        "the label's row names a session with no transcript on disk; refusing \
+                         the resume",
+                    );
                     discard_refused_worktree(&ws, &cp.project_key, &base, &label, ensured.take());
-                    return Err(ThreadSpawnError::NothingToResume { label, session_id });
+                    return Err(ThreadSpawnError::NothingToResume {
+                        label,
+                        session_id,
+                        transcript_path,
+                    });
                 }
                 // A lookup that failed is not an absence. Starting fresh
                 // on it would answer a question the lookup never
