@@ -123,6 +123,18 @@ fn a_discard_claim_refuses_a_reentrant_spawn_until_it_drops() {
     let proj = ProjectKey::new("proj-a");
     let guard =
         ws.claim_worktree(path, &proj, "shared", WorktreeOp::Spawn).expect("the spawn claim");
+    let second = ws
+        .claim_worktree(path, &proj, "shared", WorktreeOp::Spawn)
+        .expect("the same owner may claim twice");
+    assert!(
+        !ws.begin_worktree_discard(Some(&guard), &proj, "shared"),
+        "a claim held twice is not the caller's to discard"
+    );
+    assert!(
+        ws.worktree_held_elsewhere(path, &proj, "shared").is_some(),
+        "the re-entrant spawn of the same label still holds the path elsewhere"
+    );
+    drop(second);
     assert!(
         ws.begin_worktree_discard(Some(&guard), &proj, "shared"),
         "the sole spawn claim turns into the discard claim"
