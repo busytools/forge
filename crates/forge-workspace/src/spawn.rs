@@ -11378,6 +11378,74 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
         assert!(wt.exists(), "the x button does not touch the worktree");
     }
 
+    /// A closed label's superseded tombstone cannot come back: the close
+    /// retires the spawn's record with the entry, so a late tag rollback
+    /// for the spawn it tore down restores nothing into the empty registry.
+    #[tokio::test]
+    async fn a_closed_spawns_late_tag_rollback_restores_no_tombstone() {
+        let (workspace, _rx) = Workspace::testing_stub();
+        workspace.seed_test_project("forge", "/tmp/close-then-tag-rollback");
+        let project = workspace.project_key_for_name("forge").expect("seeded project");
+        let slot = SessionSlot::thread("TestOrg", "forge", "reviewer");
+
+        let mut failed = fake_thread_entry("reviewer", "reviewer");
+        failed.slot = slot.clone();
+        failed.status = forge_primitives::ThreadLiveness::Failed;
+        failed.diagnostic = Some("earlier spawn failed".to_owned());
+        failed.session_id = Some(forge_primitives::SessionId::new("earlier-session"));
+        workspace.insert_live_thread(&project, failed);
+
+        let mut fresh = fake_thread_entry("reviewer", "reviewer");
+        fresh.slot = slot.clone();
+        fresh.session_id = Some(forge_primitives::SessionId::new("not-a-uuid"));
+        fresh.status = forge_primitives::ThreadLiveness::Spawning;
+        fresh.needs_tag = true;
+        workspace
+            .insert_live_thread_if_label_absent(&project, fresh, None)
+            .expect("the Failed tombstone does not hold the label");
+
+        handle_close_thread(&workspace, &project, "reviewer");
+        assert!(workspace.list_live_threads(&project).is_empty(), "the close removed the entry");
+
+        // A stub pooled handle makes the tag task's trailing release
+        // observable, so the assertion below runs after the rollback arm.
+        let (handle, _commands) = Workspace::testing_stub_handle();
+        workspace.pool.lock().insert(
+            slot.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::new(handle),
+                account: forge_gateway::AccountKey("Stargate".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "pooled-session".to_owned(),
+            },
+        );
+        let cfg = tempdir().expect("cfg");
+        let cwd = tempdir().expect("cwd");
+        workspace.apply_thread_tag_or_rollback_with_config_dir(
+            &slot,
+            "not-a-uuid",
+            &project,
+            "reviewer",
+            &cwd.path().to_string_lossy(),
+            false,
+            true,
+            false,
+            cfg.path(),
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while workspace.pool.lock().contains_key(&slot) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the tag rollback arm releases the session");
+        assert!(
+            workspace.list_live_threads(&project).is_empty(),
+            "a closed spawn's late tag rollback restores no superseded tombstone",
+        );
+    }
+
     /// A despawn whose removal FAILED leaves something on disk, and the
     /// result carries the warning that says so. The leftovers the fallback
     /// may delete are removed (see the deregistered-leftover test above),
