@@ -800,7 +800,7 @@ mod tests {
             caught.contains("forge_workspace::spawn"),
             "and carry the target its directive names: {caught}",
         );
-        assert!(caught.contains("probe-heal"), "and name the label whose entry vanished: {caught}",);
+        assert!(caught.contains("probe-heal"), "and name the label whose entry vanished: {caught}");
     }
 
     /// **The vault ask lifecycle is `debug`, so the default directives are
