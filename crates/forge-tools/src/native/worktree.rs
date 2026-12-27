@@ -97,8 +97,6 @@ pub enum WorktreeOutcome {
         /// The rendered result content.
         message: String,
     },
-    /// The input failed the tool's own validation before execution.
-    Invalid(NativeInvalid),
     /// The permission layer refused the call.
     Denied {
         /// The denial message.
