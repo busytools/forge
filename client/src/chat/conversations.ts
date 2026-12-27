@@ -236,11 +236,12 @@ export function conversationsFor(connection: Connection): Conversations {
  * down, and one already at it follows on. A seat whose column holds no live
  * conversation has nothing to move, so this does nothing.
  *
- * `connection` must be the same object reference the connection-keyed store
- * (and the chat column) was mounted with - the whole `Connection`, or a
- * component's narrowed Pick of that same object - not a copy or a reactive
- * (`$state`) proxy of it; any other object resolves to a fresh, empty store
- * and `followAnswer` silently does nothing.
+ * `connection` must be the same object reference the chat column was mounted
+ * with, and the same object passed to `conversationsFor`, whose module-level
+ * WeakMap is created on first use and keyed by that reference - the whole
+ * `Connection`, or a component's narrowed Pick of that same object - not a
+ * copy or a reactive (`$state`) proxy of it; any other object resolves to a
+ * fresh, empty store and `followAnswer` silently does nothing.
  */
 export function followAnswer(
   connection: Pick<Connection, 'dispatch' | 'onMessage'>,
