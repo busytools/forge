@@ -629,6 +629,35 @@
     },
   };
 
+  const settingsRemoved = {
+    kind: 'settings_write',
+    request: {
+      id: '0192e1c0-0000-7000-8000-0000000000cd',
+      edits: [
+        {
+          key: 'accounts.Qwen4-Local',
+          current: {
+            display_name: 'Qwen4-Local',
+            provider: 'anthropic',
+            base_url: 'http://127.0.0.1:4010',
+            token: '<masked>',
+            models: ['qwen4-35b-a3b'],
+          },
+          proposed: null,
+          unset: true,
+          removed: true,
+        },
+        {
+          key: 'orgs.Default.accounts',
+          current: ['Stargate', 'Qwen4-Local'],
+          proposed: ['Stargate'],
+          unset: false,
+          removed: false,
+        },
+      ],
+    },
+  };
+
   /**
    * One specimen: what it is called, the composer it draws, and - for a state
    * only the reader can produce - the text to type, the send that follows it,
@@ -912,6 +941,10 @@
     {
       label: 'dock · held config write · clearing a key',
       props: { record: { ...blank(), pending_asks: [settingsUnset] } },
+    },
+    {
+      label: 'dock · held config write · removing an account',
+      props: { record: { ...blank(), pending_asks: [settingsRemoved] } },
     },
     {
       label: 'dock · browser hand-off',

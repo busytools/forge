@@ -807,6 +807,46 @@ describe('a call whose title depends on how far it got', () => {
   });
 });
 
+describe('a settled settings unset on its row', () => {
+  /**
+   * The settled result sentence carries the verb, so the leaf has to hand it
+   * to the title; a title built from the key alone cannot tell a removed
+   * account entry from a cleared leaf.
+   */
+  it('reads the verb from the settled result sentence', () => {
+    const removed = leafOf(
+      't1',
+      'mcp__forge__settings__unset',
+      { key: 'accounts.Qwen.token' },
+      {
+        type: 'tool_result',
+        content: [
+          {
+            type: 'text',
+            text: 'the reader approved; `accounts.Qwen.token` was removed and takes effect live',
+          },
+        ],
+      },
+    );
+    expect(removed.title).toBe('settings \u{b7} remove accounts.Qwen.token');
+    const cleared = leafOf(
+      't2',
+      'mcp__forge__settings__unset',
+      { key: 'client.theme' },
+      {
+        type: 'tool_result',
+        content: [
+          {
+            type: 'text',
+            text: 'the reader approved; `client.theme` was cleared and takes effect live',
+          },
+        ],
+      },
+    );
+    expect(cleared.title).toBe('settings \u{b7} clear client.theme');
+  });
+});
+
 describe('a vault call once its ask resolves', () => {
   it('chips waiting while the ask is pending and running when none is', () => {
     const input = { id: 'cipher-bank' };

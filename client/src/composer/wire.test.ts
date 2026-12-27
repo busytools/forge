@@ -215,17 +215,38 @@ describe('the ask as the composer reads it', () => {
             proposed: 'me@vault.test',
             unset: false,
           },
+          {
+            key: 'accounts.Qwen4-Local',
+            current: {
+              display_name: 'Qwen4-Local',
+              provider: 'anthropic',
+              token: '<masked>',
+              models: ['qwen4-35b-a3b'],
+            },
+            proposed: null,
+            unset: true,
+            removed: true,
+          },
         ],
       },
     });
     if (held?.kind !== 'settings_write') throw new Error('the held write did not narrow');
 
     expect(held.request.id).toBe('0192e1c0-0000-7000-8000-0000000000bb');
-    expect(held.request.edits.map((edit) => edit.key)).toEqual(['vault.url', 'vault.email']);
+    expect(held.request.edits.map((edit) => edit.key)).toEqual([
+      'vault.url',
+      'vault.email',
+      'accounts.Qwen4-Local',
+    ]);
     expect(held.request.edits[0]?.current).toBeNull();
     expect(held.request.edits[0]?.proposed).toBe('https://vault.test');
     expect(held.request.edits[1]?.proposed).toBe('me@vault.test');
     expect(held.request.edits[0]?.unset).toBe(false);
+    expect(held.request.edits[0]?.removed).toBe(false);
+    expect(held.request.edits[1]?.removed).toBe(false);
+    expect(held.request.edits[2]?.removed).toBe(true);
+    expect(held.request.edits[2]?.unset).toBe(true);
+    expect(held.request.edits[2]?.proposed).toBeNull();
   });
 
   it('names a held vault call by the facts its card draws, and nothing else', () => {

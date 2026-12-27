@@ -2300,7 +2300,9 @@
           <div class="desc">currently</div>
           {@render valueBlock('the value this key holds now', edit.current)}
         {/if}
-        {#if edit.unset}
+        {#if edit.removed}
+          <div class="desc">removed from the configuration</div>
+        {:else if edit.unset}
           <div class="desc">cleared to its default</div>
         {:else}
           <div class="desc">would become</div>
