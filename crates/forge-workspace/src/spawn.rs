@@ -2146,9 +2146,12 @@ fn teardown_thread(
     label: &str,
 ) -> Option<crate::threads::ThreadEntry> {
     let entry = workspace.remove_latest_thread(project_key, label)?;
-    // The label is closed, so a superseded tombstone has no rollback left
-    // to come back into.
-    workspace.clear_superseded_tombstones(&entry.slot);
+    // The label is closed, so the superseded tombstone this spawn recorded
+    // has no rollback left to come back into.
+    workspace.clear_superseded_tombstones(
+        &entry.slot,
+        entry.session_id.as_ref().map_or("", forge_primitives::SessionId::as_str),
+    );
     // Both entry points into this routine (the Projects-pane close and
     // the `agents__despawn` MCP tool) delete the persisted thread row so
     // it never re-spawns. Cancel and the orchestrator-close cascade go through
@@ -2275,8 +2278,11 @@ fn dismiss_failed_thread(
     }
     // The label is dismissed, so a superseded tombstone has no rollback
     // left to come back into.
-    workspace.clear_superseded_tombstones(&slot);
     if let Some(entry) = entry {
+        workspace.clear_superseded_tombstones(
+            &entry.slot,
+            entry.session_id.as_ref().map_or("", forge_primitives::SessionId::as_str),
+        );
         let _ = workspace.remove_thread_by_session_key(&entry.slot);
     }
     workspace.announce_release(&slot);

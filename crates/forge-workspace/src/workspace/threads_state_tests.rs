@@ -220,18 +220,22 @@ fn a_superseded_tombstone_is_taken_once_and_cleared_by_terminal_transitions() {
     failed.status = ThreadLiveness::Failed;
     failed.diagnostic = Some("first spawn failed".to_owned());
     ws.insert_live_thread(&project, failed);
-    let fresh = fake_entry("reviewer", "fresh");
+    let mut fresh = fake_entry("reviewer", "fresh");
+    fresh.session_id = Some(forge_primitives::SessionId::new("fresh-session"));
     let slot = fresh.slot.clone();
     ws.insert_live_thread_if_label_absent(&project, fresh, None).expect("admitted");
-    let taken = ws.take_superseded_tombstones(&slot);
+    let taken = ws.take_superseded_tombstones(&slot, "fresh-session");
     assert_eq!(
         taken.len(),
         1,
-        "the superseded Failed tombstone is recorded under the spawn's slot"
+        "the superseded Failed tombstone is recorded under the spawn's slot and session id"
     );
     assert_eq!(taken[0].status, ThreadLiveness::Failed);
     assert_eq!(taken[0].diagnostic.as_deref(), Some("first spawn failed"));
-    assert!(ws.take_superseded_tombstones(&slot).is_empty(), "the record is taken once");
+    assert!(
+        ws.take_superseded_tombstones(&slot, "fresh-session").is_empty(),
+        "the record is taken once"
+    );
 
     for to_running in [true, false] {
         let (ws, _rx) = Workspace::testing_stub();
@@ -239,7 +243,8 @@ fn a_superseded_tombstone_is_taken_once_and_cleared_by_terminal_transitions() {
         let mut failed = fake_entry("reviewer", "dead");
         failed.status = ThreadLiveness::Failed;
         ws.insert_live_thread(&project, failed);
-        let fresh = fake_entry("reviewer", "fresh");
+        let mut fresh = fake_entry("reviewer", "fresh");
+        fresh.session_id = Some(forge_primitives::SessionId::new("fresh-session"));
         let slot = fresh.slot.clone();
         ws.insert_live_thread_if_label_absent(&project, fresh, None).expect("admitted");
         if to_running {
@@ -248,7 +253,7 @@ fn a_superseded_tombstone_is_taken_once_and_cleared_by_terminal_transitions() {
             transition_thread_to_failed(&ws, &project, &slot, Some("second failed".to_owned()));
         }
         assert!(
-            ws.take_superseded_tombstones(&slot).is_empty(),
+            ws.take_superseded_tombstones(&slot, "fresh-session").is_empty(),
             "a terminal transition clears the recorded superseded tombstone",
         );
     }

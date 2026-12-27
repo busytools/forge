@@ -455,8 +455,9 @@ async fn non_notfound_rollback_leftover_row(
         Some("/tmp/proj-x"),
     ));
     let session_key = SessionSlot::thread("TestOrg", "proj-x", "crashed");
-    workspace
-        .insert_live_thread(&project_key, fake_spawning_entry("crashed", &session_key, needs_tag));
+    let mut entry = fake_spawning_entry("crashed", &session_key, needs_tag);
+    entry.session_id = Some(forge_primitives::SessionId::new("not-a-uuid"));
+    workspace.insert_live_thread(&project_key, entry);
     workspace
         .record_thread_row(
             &project_key,
