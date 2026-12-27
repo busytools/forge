@@ -34,9 +34,8 @@
 //! gate's command-analysis seam (its parser, AST classifier and removal
 //! guard host-free and called directly by the connector's Bash gate, its
 //! path-gate answers arriving through a host port) and the Bash tool body
-//! behind its own host port; the port's permission gate, sandbox,
-//! shell-task registry, the Bash child's process spawn and child
-//! environment, and hooks stay connector-side.
+//! behind its own host port; the port's sandbox, shell-task registry, and the
+//! Bash child's process spawn and child environment stay connector-side.
 //!
 //! Four integrations exist today, and there is still deliberately no generic
 //! connector trait: the ports differ because what each integration needs
