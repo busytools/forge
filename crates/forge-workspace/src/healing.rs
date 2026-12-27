@@ -1486,7 +1486,7 @@ mod tests {
         failed.session_id = Some(forge_primitives::SessionId::new("probe-heal-test-id"));
         workspace.insert_live_thread(&project_key, failed);
 
-        let (notify, _notices) = notifier();
+        let (notify, notices) = notifier();
         let restart = Arc::new(WorkspaceRestart { workspace: Arc::downgrade(&workspace) });
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
 
@@ -1495,6 +1495,12 @@ mod tests {
         tokio::time::advance(Duration::from_secs(5)).await;
         tokio::task::yield_now().await;
         tokio::task::yield_now().await;
+
+        let notices = notices.lock().expect("notices");
+        let (from, body) = notices.first().expect("the refused attempt reaches the orchestrator");
+        assert_eq!(from, &slot, "the dying thread is the sender the envelope names");
+        assert!(body.contains("Restart failed, attempt 1 of 3"), "the refused attempt: {body}");
+        assert!(body.contains("thread limit reached"), "refused at the project cap: {body}");
 
         let entries = workspace.list_live_threads(&project_key);
         let entry = entries
