@@ -2009,7 +2009,7 @@ pub fn detect_git_operation(
 }
 
 /// The `owner/repo`, PR number and URL a `gh pr create` printed.
-pub fn pr_url(output: &str) -> Option<(String, u64, String)> {
+fn pr_url(output: &str) -> Option<(String, u64, String)> {
     for token in output.split_whitespace() {
         let url = token.trim_matches(|character: char| {
             !character.is_ascii_alphanumeric()
@@ -2030,7 +2030,7 @@ pub fn pr_url(output: &str) -> Option<(String, u64, String)> {
 }
 
 /// The current git branch of `cwd`, `None` outside a repository.
-pub fn current_branch(cwd: &Path) -> Option<String> {
+fn current_branch(cwd: &Path) -> Option<String> {
     let output = Command::new("git")
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
         .current_dir(cwd)
@@ -2049,7 +2049,7 @@ pub fn current_branch(cwd: &Path) -> Option<String> {
 /// wire. Its task's `task_started` and `task_notification` frames are emitted
 /// by the run itself, so they land while the command runs and survive an
 /// interrupt that closes the turn (measured 2026-11-29 against 2.1.280).
-pub fn push_foreground_frames(
+fn push_foreground_frames(
     session_id: &str,
     tool_use_id: &str,
     elapsed: Duration,

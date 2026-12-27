@@ -20,14 +20,14 @@ use forge_tools::native::bash::{
     KILL_BACKSTOP, KILLED_EXIT_CODE, Node, Parser, PathAsk, PathDecision, PathOperation,
     PathPolicy, PathRules, PolicyContext, PolicyNode, ReadBlockWalk, ShellInvocation,
     SimpleCommand, TRACKED_VAR, assignment_allowed, awk_program_flag, awk_program_refusal,
-    cd_resolved_path, classify, command_verb, current_branch, detect_git_operation,
-    em_path_decision, env_prefix_unsafe, execute, execute_prompt_shell, first_word,
-    gap_has_newline, has_compound_statement, has_directory_change, has_glob, has_subshell,
-    home_dir, is_standalone_assignment, is_write_command, per_command_policy, pr_url,
-    push_foreground_frames, quote_word, read_block_walk, read_paths_for_command, removal_guard,
-    rule_behavior, run_skill_block, screen_cwd_read_back, sed_reads_only, sed_script_is_read_only,
-    select_shell, shape_output, shell_exit_code, shell_invocation, split_commands,
-    split_guard_commands, spot, suggestion_directory, system_event, variable_removal_guard,
+    cd_resolved_path, classify, command_verb, detect_git_operation, em_path_decision,
+    env_prefix_unsafe, execute, execute_prompt_shell, first_word, gap_has_newline,
+    has_compound_statement, has_directory_change, has_glob, has_subshell, home_dir,
+    is_standalone_assignment, is_write_command, per_command_policy, quote_word, read_block_walk,
+    read_paths_for_command, removal_guard, rule_behavior, run_skill_block, screen_cwd_read_back,
+    sed_reads_only, sed_script_is_read_only, select_shell, shape_output, shell_exit_code,
+    shell_invocation, split_commands, split_guard_commands, spot, suggestion_directory,
+    system_event, variable_removal_guard,
 };
 
 /// A host over one session cwd whose path gate admits every path.
@@ -482,7 +482,6 @@ fn the_root_export_keeps_the_tool_body_helpers() {
     assert!(!is_write_command("ls -la"));
     assert!(screen_cwd_read_back("/tmp", Path::new("/tmp"), &host).is_some());
     assert!(screen_cwd_read_back("", Path::new("/tmp"), &host).is_none());
-    push_foreground_frames("session", "toolu", Duration::from_millis(500), &host);
 
     let event = system_event("session", "task_started", &[("task_id", serde_json::json!("t1"))]);
     assert_eq!(event["type"], "system");
@@ -505,11 +504,6 @@ fn the_root_export_keeps_the_git_operation_detection() {
     assert_eq!(operation.frames, vec![("push", None)]);
     assert!(operation.published.is_none());
     assert!(operation.value.is_empty());
-    assert_eq!(
-        pr_url("https://github.com/owner/repo/pull/7"),
-        Some(("owner/repo".to_owned(), 7, "https://github.com/owner/repo/pull/7".to_owned()))
-    );
-    assert_eq!(current_branch(Path::new("/nonexistent")), None);
 }
 
 #[test]

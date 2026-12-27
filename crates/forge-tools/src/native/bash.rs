@@ -48,10 +48,10 @@ pub use permissions::{
     sed_script_is_read_only, suggestion_directory,
 };
 pub use tool::{
-    CommandPart, GitOperation, KILL_BACKSTOP, KILLED_EXIT_CODE, ShellInvocation, current_branch,
+    CommandPart, GitOperation, KILL_BACKSTOP, KILLED_EXIT_CODE, ShellInvocation,
     detect_git_operation, execute, execute_prompt_shell, first_word, has_directory_change,
-    is_write_command, pr_url, push_foreground_frames, run_skill_block, screen_cwd_read_back,
-    select_shell, shape_output, shell_exit_code, shell_invocation, split_commands, system_event,
+    is_write_command, run_skill_block, screen_cwd_read_back, select_shell, shape_output,
+    shell_exit_code, shell_invocation, split_commands, system_event,
 };
 
 /// The file-tool operation the path gate sees (port `GateOperation`).
