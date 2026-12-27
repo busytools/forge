@@ -331,6 +331,45 @@ fn a_spawn_rollback_identifies_its_entry_and_skips_a_closed_label() {
     assert!(ws.list_live_threads(&project).is_empty(), "and no tombstone is restored");
 }
 
+/// A stale rollback names its own session id: when the slot's Failed
+/// tombstone was superseded by a newer spawn of the same label, rolling
+/// back the earlier occupant removes nothing, leaves the newer entry
+/// standing and leaves the newer spawn's record for its own rollback.
+#[test]
+fn a_rollback_for_an_earlier_occupant_leaves_the_newer_entry() {
+    let (ws, _rx) = Workspace::testing_stub();
+    let project = ProjectKey::new("forge");
+    let slot = SessionSlot::from_str_for_test("reviewer");
+    let mut earlier = fake_entry("reviewer", "reviewer");
+    earlier.status = ThreadLiveness::Failed;
+    earlier.session_id = Some(forge_primitives::SessionId::new("old-session"));
+    earlier.diagnostic = Some("earlier spawn failed".to_owned());
+    ws.insert_live_thread(&project, earlier);
+    let mut fresh = fake_entry("reviewer", "reviewer");
+    fresh.session_id = Some(forge_primitives::SessionId::new("fresh-session"));
+    ws.insert_live_thread_if_label_absent(&project, fresh, None).expect("admitted");
+
+    assert!(
+        ws.roll_back_spawn(&project, "reviewer", &slot, "old-session", Vec::new()).is_none(),
+        "the stale rollback for the earlier occupant removes no entry",
+    );
+    let entries = ws.list_live_threads(&project);
+    assert_eq!(entries.len(), 1, "the newer entry stands alone");
+    assert_eq!(
+        entries[0].session_id.as_ref().map(forge_primitives::SessionId::as_str),
+        Some("fresh-session"),
+    );
+    assert_eq!(
+        ws.take_superseded_tombstones(&slot, "fresh-session").len(),
+        1,
+        "the newer spawn's recorded tombstone stays for its own rollback",
+    );
+    assert!(
+        ws.take_superseded_tombstones(&slot, "old-session").is_empty(),
+        "the stale rollback took no record",
+    );
+}
+
 #[test]
 fn drain_for_project_clears_and_returns_all() {
     let (ws, _rx) = Workspace::testing_stub();
