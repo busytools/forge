@@ -1533,8 +1533,8 @@ pub(crate) enum ResumeTarget {
     },
     /// The label has no prior session to resume.
     None,
-    /// The label's row names a session that never wrote a transcript (its
-    /// spawn died before connecting, or it never ran a turn): there is
+    /// The label's row names a session that never wrote a transcript (the
+    /// thread died before connecting, or never ran a turn): there is
     /// nothing to resume, and a resume must not fall through to the tag
     /// scan for some other session. `transcript_path` is the file the
     /// check looked for, when the id names one.

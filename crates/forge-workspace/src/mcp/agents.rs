@@ -768,10 +768,10 @@ impl Tool for Spawn {
          most recent prior session instead of starting fresh. When the \
          label has no prior session a fresh one starts and the response \
          says which session it landed on. A row naming a session with no \
-         transcript on disk (it died before connecting or never ran a turn) \
-         cannot be resumed: the call fails and tells you to spawn without \
-         `resume_session`, which starts a fresh session under the label - \
-         restate `cwd` and `engine` if the failed spawn named them. \
+         transcript on disk (the thread died before connecting or never ran a \
+         turn) cannot be resumed: the call fails and tells you to spawn \
+         without `resume_session`; that starts a fresh session under the \
+         label - restate `cwd` and `engine` if the failed spawn named them. \
          PASS `resume_kick` FOR A LONG-LIVED THREAD whose restart \
          needs specific steps - re-read a file, catch up a queue, check \
          what was mid-run - rather than that generic continue; it \
@@ -2039,10 +2039,10 @@ mod tests {
             (
                 "the tool description",
                 tool.description(),
-                "A row naming a session with no transcript on disk (it died before connecting or \
-                 never ran a turn) cannot be resumed: the call fails and tells you to spawn \
-                 without `resume_session`, which starts a fresh session under the label - \
-                 restate `cwd` and `engine` if the failed spawn named them.",
+                "A row naming a session with no transcript on disk (the thread died before \
+                 connecting or never ran a turn) cannot be resumed: the call fails and tells you \
+                 to spawn without `resume_session`; that starts a fresh session under the \
+                 label - restate `cwd` and `engine` if the failed spawn named them.",
             ),
             (
                 "the resume_session schema",

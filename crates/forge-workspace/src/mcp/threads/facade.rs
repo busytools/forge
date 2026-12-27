@@ -112,8 +112,8 @@ pub enum ThreadSpawnError {
     /// with no transcript on disk is `NothingToResume`.
     ResumeLookupFailed { label: String, message: String },
     /// `resume_session` was set and the label's row names a session with no
-    /// transcript on disk: its spawn died before connecting, or it never ran
-    /// a turn. Nothing was spawned; the caller is told the fresh-spawn
+    /// transcript on disk: the thread died before connecting, or never ran a
+    /// turn. Nothing was spawned; the caller is told the fresh-spawn
     /// route. `transcript_path` is the file the check looked for, when the
     /// session id names one.
     NothingToResume { label: String, session_id: String, transcript_path: Option<String> },
