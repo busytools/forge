@@ -6988,7 +6988,8 @@ export class Chat {
       // forge's own machinery forges prose on - an auto-continue, a thread
       // kick, a board notice - so a follow armed off the folded shape alone
       // carries a parked reader to the foot for words that are nobody's
-      // (#1614, #2198). Only the sender's own frame may arm it.
+      // (#1614, #2198). Within this fold only the sender's own frame arms it;
+      // a prompt answer arms the follow from `followAnswer` when it crosses.
       const ownSend = own && units.some((unit) => unit.kind === 'user');
       const follow = held.following || ownSend;
       const armed = held.send_armed || ownSend;
