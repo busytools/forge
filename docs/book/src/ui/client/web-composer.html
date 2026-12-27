@@ -1055,10 +1055,56 @@ on the folded bar.</p>
       </div></div>
       <p class="note" style="margin:8px 0 0">A held write shows every key it would change and both
       values verbatim, because the reader approves the edit itself rather than a summary of it.
-      An account's token is the one value drawn as <code>&lt;masked&gt;</code>: the credential
-      never rides the card. A section's mutually required pair is one card: one save, one
-      approval, and an account being created rides the same card with the org list that adopts
-      it.</p>
+      An account's flat token is the one value the catalogue marks secret, so it is drawn as
+      <code>&lt;masked&gt;</code>: the credential never rides the card. On a removed account's
+      record its gateway credential env keys (<code>ANTHROPIC_AUTH_TOKEN</code>,
+      <code>CLAUDE_CODE_OAUTH_TOKEN</code>, <code>ANTHROPIC_API_KEY</code>) are drawn as
+      <code>&lt;masked&gt;</code> too, by an extra rule applied when the record is read. A leaf
+      key is one concrete configuration value; an account env key such as
+      <code>accounts.&lt;name&gt;.env.&lt;KEY&gt;</code> is one, and a set or leaf unset of it
+      draws its value verbatim, because no env key is catalogue-secret (only the flat account
+      <code>token</code> is). A section's
+      mutually required pair is one card: one save, one approval, and an account being created
+      rides the same card with the org list that adopts it. A row that removes a whole account
+      entry draws as removed from the configuration, not cleared to its default.</p>
+    </div>
+    <div class="col">
+      <div class="lab">held config write, removing an account</div>
+      <div class="comp"><div class="surf">
+        <div class="live-row">
+          <span class="live-door att"><svg class="ic"><use href="#i-settings"/></svg>config write waiting</span>
+          <span class="live-fig"><span class="ring"></span><span>0:42</span>
+            <span class="sep">&middot;</span><span>thinking 1.2k</span></span>
+          <span class="div"></span>
+          <span class="live-more">+8</span>
+        </div>
+        <div class="slot"><div class="ask-body"><div class="dock">
+          <div class="d-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="q mono">config write</span>
+            <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
+          <div class="d-q mono">accounts.Qwen4-Local</div>
+          <div class="desc">currently</div>
+          <pre class="wv mono" tabindex="0" role="region" aria-label="the value this key holds now">{
+  "display_name": "Qwen4-Local",
+  "provider": "anthropic",
+  "base_url": "http://127.0.0.1:4010",
+  "token": "&lt;masked&gt;",
+  "models": [
+    "qwen4-35b-a3b"
+  ]
+}</pre>
+          <div class="desc">removed from the configuration</div>
+          <div class="d-q mono">orgs.Default.accounts</div>
+          <div class="desc">currently</div>
+          <div class="wv mono">["Stargate", "Qwen4-Local"]</div>
+          <div class="desc">would become</div>
+          <div class="wv mono">["Stargate"]</div>
+          <div class="acts"><span class="btn p">Write it</span><span class="btn d">Don't write</span></div>
+          <div class="keys"><span><span class="k">tab</span> between Write it and Don't write</span>
+            <span><span class="k">&#9166;</span> activates</span>
+            <span><span class="k">esc</span> reject</span></div>
+        </div></div></div>
+      </div></div>
     </div>
     <div class="col">
       <div class="lab">held vault call, locked <span class="h">386px</span></div>

@@ -265,6 +265,22 @@ impl AccountPool {
         }
         *current = next;
     }
+
+    /// Retire every account the declared set no longer names, so no new
+    /// selection can bind it before the watcher's reload runs. A bound
+    /// session keeps resolving provider and env through `by_key`; the
+    /// reload's `replace_accounts` carries the retired entry forward.
+    pub fn retire_missing(&self, declared: &[forge_primitives::account::LoadedAccount]) {
+        let mut state = self.accounts.lock();
+        let named: std::collections::HashSet<&str> =
+            declared.iter().map(|account| account.display_name.as_str()).collect();
+        state.ordered_keys.retain(|key| named.contains(key.0.as_str()));
+        for (key, account) in &mut state.by_key {
+            if !named.contains(key.0.as_str()) {
+                account.retired = true;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -389,6 +405,61 @@ mod tests {
         assert!(
             !pool.declares_selectable(&missing, "test-model"),
             "a missing account is not selectable",
+        );
+    }
+
+    /// `retire_missing` drops the removed account from selection at once,
+    /// keeping its provider and env so a bound session still resolves, and
+    /// the reload's `replace_accounts` carries the retirement forward.
+    #[test]
+    fn retire_missing_drops_the_account_from_selection_and_keeps_its_env() {
+        let pool = AccountPool::new(&[account("Kept"), account("Gone")]);
+        let kept = AccountKey("Kept".to_owned());
+        let gone = AccountKey("Gone".to_owned());
+        pool.set_loading(&kept, crate::LoadingState::Ready);
+        pool.set_loading(&gone, crate::LoadingState::Ready);
+
+        pool.retire_missing(&[account("Kept")]);
+
+        assert_eq!(
+            pool.ordered_account_keys(),
+            vec![kept.clone()],
+            "the removed account leaves the declared order",
+        );
+        assert!(
+            pool.provider_and_env(&gone).is_some(),
+            "a bound session still resolves the removed account's provider and env",
+        );
+        assert!(
+            !pool.declares_selectable(&gone, "test-model"),
+            "the removed account is not selectable in the window before the reload",
+        );
+        let pin = crate::selection::OrgPin {
+            accounts: vec!["Gone".to_owned()],
+            fallback_accounts: Vec::new(),
+        };
+        assert_eq!(
+            crate::selection::select_account(&pool.accounts.lock(), &pin, "Org", "test-model"),
+            Err(crate::selection::SelectionError::NoEligibleAccount {
+                model: "test-model".to_owned(),
+                org: "Org".to_owned(),
+            }),
+            "a model only the removed account declares is not offered",
+        );
+
+        pool.replace_accounts(&[account("Kept")]);
+
+        assert!(
+            !pool.ordered_account_keys().contains(&gone),
+            "the reload keeps the removed account out of the declared order",
+        );
+        assert!(
+            !pool.declares_selectable(&gone, "test-model"),
+            "the reload carries the retirement forward",
+        );
+        assert!(
+            pool.provider_and_env(&gone).is_some(),
+            "the bound session still resolves after the reload",
         );
     }
 

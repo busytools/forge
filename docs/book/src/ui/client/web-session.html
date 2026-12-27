@@ -2886,6 +2886,17 @@ docs: The sprite a row draws, by the class it belongs to.</div>
           <details class="leaf">
             <summary><svg class="ic gl"><use href="#i-settings"/></svg><span class="tn">settings &#183; write gotify.url, client.theme</span><span class="fam-chip warn">waiting for your approval</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
           </details>
+          <!-- An account-entry unset removes the whole account, so its row
+               says remove; a leaf unset says clear. -->
+          <details class="leaf">
+            <summary><svg class="ic gl ok"><use href="#i-settings"/></svg><span class="tn">settings &#183; remove accounts.Qwen4-Local</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+          </details>
+          <!-- A dotted accounts.* path while the call is pending (or a
+               declined dotted path) stays neutral, so the drawing shows the
+               form; a failed unset of a key outside accounts. reads clear. -->
+          <details class="leaf">
+            <summary><svg class="ic gl"><use href="#i-settings"/></svg><span class="tn">settings &#183; unset accounts.Qwen4.Local</span><span class="fam-chip warn">waiting for your approval</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+          </details>
           <!-- A declined write is a normal answer rather than a failure: the
                row keeps the success mark, says `declined`, and its open is
                the tool's own words. -->

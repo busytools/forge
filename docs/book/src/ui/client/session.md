@@ -137,8 +137,15 @@ of its own.
   is the payload the tool answered with,
   unchanged: collapsed it says which way the call went and what it touched -
   `settings · read gotify.url`, `settings · write gotify.url, client.theme`,
-  `settings · write 4 keys` (one or two keys are named, more are counted) -
-  and a write wears `waiting for your approval` while it parks on the dock,
+  `settings · write 4 keys` (one or two keys are named, more are counted),
+  `settings · clear client.theme` for a leaf unset, `settings · remove
+  accounts.Qwen4-Local` for a declared account's whole entry, and a failed
+  account-entry unset (a single-segment `accounts.<name>`) or a dotted
+  `accounts.*` path before an approved result settles reads
+  `settings · unset <key>`, a settled approved result deciding remove against
+  clear, a declined dotted path staying neutral, and a failed unset of any
+  key outside `accounts.` still reading `settings · clear <key>` - and a
+  write wears `waiting for your approval` while it parks on the dock,
   `declined` if the reader turns it down. A slack call whose answer the card
   does not dress - the token's identity, a conversation's history, a thread,
   a user search, a transferred file - says what it read (`read the history

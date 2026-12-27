@@ -311,6 +311,41 @@ the running forge reloads the new account as soon as the write lands.
 The approval card shows every key and both values, except the token,
 which the card draws as `<masked>`.
 
+To remove a declared account, see Removing an account below.
+
+### Removing an account
+
+A declared account is removed through `settings__unset`, not by editing the
+file: unset the account's whole entry path `accounts.<display_name>`, the
+instance name `settings__index` lists. One held write removes the whole
+`[[accounts]]` table - `display_name`, `provider`, `base_url`, `token`,
+`models`, `model_slugs`, `model_aliases` and `env` - and drops the name from
+every org's `accounts` and `fallback_accounts` list that names it. The
+approval card shows the removed record (`token` and the gateway credential
+env keys in its `env` table - `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`,
+`ANTHROPIC_API_KEY` - as `<masked>`; `ANTHROPIC_BASE_URL` is not a credential
+and is drawn as it stands; the record is read from the file's own table, so a
+gateway key the loader drops can still show on the card) and, for each org list
+that names the account, its current and new names; an account no org lists gets
+the removal row alone. Approving applies the whole save at once.
+
+The save is refused before anyone is asked when an org's `accounts` list
+would be left empty (the loader's "has an empty `accounts = []` list"), no
+`[[accounts]]` would remain, a project's model would be served by no account
+in its org, or the account's usage probe is still loading. Every account has
+that boot loading state. An `anthropic` account with a `base_url` is not probed
+at all and settles ready without a request; every other account's probe settles
+ready or bailed, so retry once the state settles. A path that reads as both one
+account's entry and another account's key - `accounts.Qwen4.token` while
+accounts `Qwen4` and `Qwen4.token` are both declared - is refused the same way,
+naming both readings; rename one of the colliding accounts first.
+
+A removed account is retired in the running pool rather than dropped: a
+session already bound to it keeps working on the models it declared, no new
+selection is placed on it, and usage probes follow the new set. Model tables
+(`[models."<name>"]`) are not removed with the account; clear their keys
+with `settings__unset` when no other account serves them.
+
 ## `[env]`
 
 A flat table of string keys to string values, stamped onto every

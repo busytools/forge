@@ -713,8 +713,9 @@ client connected fails by name, so do not retry in a loop.\n\
 forge's configuration is read and edited through the `settings__*` tools \
 and no other way. `settings__index` and `settings__get` read it, \
 `settings__set` changes one key or a batch of them in a single validated \
-save, and `settings__unset` clears one; every write always parks for the \
-reader's approval before anything lands. Opening or editing \
+save, and `settings__unset` clears one key or removes a declared account \
+by its whole entry path `accounts.<display_name>`; every write always parks \
+for the reader's approval before anything lands. Opening or editing \
 the config file directly is the wrong door even when it works: it skips \
 the catalogue's validation and the reader's approval, and a value read off \
 the file can be another project's. A key another project owns is refused \

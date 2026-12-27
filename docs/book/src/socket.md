@@ -179,7 +179,7 @@ for anything:
 ```json
 {
   "kind": "greeting",
-  "version": 65,
+  "version": 66,
   "forge_version": "1.1.25 · abc1234",
   "forge_version_short": "1.1.25+abc1234",
   "settings": {
@@ -195,7 +195,7 @@ for anything:
 }
 ```
 
-`version` is the protocol the server speaks; this revision is v65. v59
+`version` is the protocol the server speaks; this revision is v66. v59
 combined v57 and v58 on one wire. From v57: a `snapshot` carries
 exactly one identity - `ask` answering a `subscribe`, or `push` (`session` or
 `replacement`) for a whole record the server pushed on a live subscription -
@@ -300,7 +300,13 @@ carried them; the two updates `biometric_enrolments_changed` and
 sent the patch when either moves. A v64 server refuses the four commands and
 the `dispatch` and `watch_dispatch` messages as unknown, and a v64 client
 reading the v65 snapshot draws neither field. `baselines/socket/65/` is the
-record a v65 server emits.
+record a v65 server emits. From v66: a settings write's change row carries
+`removed` - false on every set or clear row, true when the change removes a
+whole account entry by `settings__unset accounts.<display_name>`; the dock
+draws that row as removed from the configuration rather than cleared to its
+default, and a v65 client ignores the field. The recorded shape moves with
+the field, so the protocol version moves with it. `baselines/socket/66/` is the
+record a v66 server emits.
 The shape changes move the number. It is fixed rather than
 negotiated, because the server changes far more slowly than a client's
 visuals do. **Nothing is refused over it**: the client records the server's
@@ -311,7 +317,7 @@ raises the notice beside them. Connection is never refused over a version.
 `ping` and its `vault_enrolment_claim` whatever number the greeting names.
 Both messages predate the shipped revision by a wide margin (`ping`/`pong`
 since v20, the claim since v40); the skew forge supports is one release
-around this v65. A server that predates either message would answer it as a
+around this v66. A server that predates either message would answer it as a
 message it does not know, and with no ask echoed the client attributes the
 refusal to its oldest outstanding subscribe, as described below.
 **Nothing is negotiated in either direction**: the server reads no version
@@ -423,11 +429,18 @@ before the rename, so a file that moves in that window is refused too.
 
 **The settings MCP tools are the config's writer.** A `settings__set` call
 carries one or more edits - a section's mutually required keys go in the
-same one - and a `settings__unset` call one clear. Either parks as
+same one - and a `settings__unset` call one clear or, for a declared
+account's entry path, one removal carrying the removed row and each org list
+row that names it. Either parks as
 `settings_write_pending` on that seat, carrying every key with the value it
-holds now and the value the write would leave, except an account's token,
-which that frame carries as `<masked>` rather than its value; the blocked tool call
-waits for `respond_settings_write { key, id, approved }`. The batch is
+holds now and the value the write would leave, except an account's token
+and the gateway credential env keys in the removed account's `env` table
+(`ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`),
+which that frame carries as `<masked>` rather than its value; the record is read
+from the file's own table; a row that removes
+a whole account entry carries `removed: true` with `unset: true` and
+`proposed: null`, which the dock draws as removed from the configuration; the
+blocked tool call waits for `respond_settings_write { key, id, approved }`. The batch is
 validated against the loader before the prompt is minted, so a save the
 file would refuse is refused without asking. Approving applies the whole
 batch through the save path above and the watcher's reload push follows;
