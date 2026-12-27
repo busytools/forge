@@ -6,20 +6,22 @@
 //! execution and result formatting, and reads everything session-shaped
 //! through a host port that the connector implements ([`file::FileHost`],
 //! [`file::FileState`], [`lsp::LspHost`], [`monitor::MonitorHost`],
-//! [`skill::SkillHost`], [`task_stop::TaskStopHost`], [`web::WebHost`]).
+//! [`skill::SkillHost`], [`task_stop::TaskStopHost`], [`web::WebHost`],
+//! [`worktree::WorktreeHost`]).
 //! The family builders ([`file::read::tool`], [`file::write::tool`],
 //! [`file::edit::tool`], [`file::notebook::tool`],
 //! [`file::search::glob_tool`], [`file::search::grep_tool`], [`lsp::tool`],
 //! [`monitor::tool`], [`skill::tool`], [`task_stop::tool`], [`web::tools`],
-//! [`web::web_fetch_tool`], [`web::web_search_tool`]) are what a connector
+//! [`web::web_fetch_tool`], [`web::web_search_tool`],
+//! [`worktree::enter_tool`], [`worktree::exit_tool`]) are what a connector
 //! wiring them would advertise; the connector currently advertises its own
 //! captured copies of the descriptions and schemas from its tool table,
 //! with its own captured-copy rewrites (the month and cache-TTL lines and
 //! the wider non-single-shot Monitor deadlines), and calls this module for
 //! validation, execution and the fork decision, the rule, host and
 //! formatting helpers, and the prompt and notification-queue helpers (the
-//! file, web, monitor, skill and task_stop builders are exercised by this
-//! crate's tests). The connector keeps
+//! file, web, monitor, skill, task_stop and worktree builders are
+//! exercised by this crate's tests). The connector keeps
 //! which tools are advertised and their order, the schema coercions, the
 //! permission gate and its ask frames, the hooks, the `ToolContext` and the
 //! engine dispatch; a permission decision is therefore the host's, and
@@ -35,7 +37,10 @@
 //! not-ported answer have no [`NativeOutcome`] shape.
 //!
 //! The file tools are the family Read, Write, Edit, NotebookEdit, Glob and
-//! Grep; [`mod@file`] carries the seam and all six moved tools.
+//! Grep; [`mod@file`] carries the seam and all six moved tools. The worktree
+//! family (`EnterWorktree` and `ExitWorktree`) shares [`mod@worktree`] with
+//! the git worktree engine the connector's launch and agent-isolation paths
+//! call.
 
 use serde_json::Value;
 
@@ -45,6 +50,7 @@ pub mod monitor;
 pub mod skill;
 pub mod task_stop;
 pub mod web;
+pub mod worktree;
 
 mod js;
 mod paths;

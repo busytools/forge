@@ -187,9 +187,12 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   `native::web` (WebFetch and WebSearch, with their HTML-to-markdown and
   fence helpers, behind `WebHost`), `native::monitor` (the Monitor tool,
   its ws target guard and notification texts, behind `MonitorHost`),
-  `native::task_stop` (TaskStop and its id display, behind `TaskStopHost`)
-  and `native::skill` (the Skill tool, its fork decision and prompt
-  helpers, behind `SkillHost`); they are not MCP tools and are not
+  `native::task_stop` (TaskStop and its id display, behind `TaskStopHost`),
+  `native::skill` (the Skill tool, its fork decision and prompt helpers,
+  behind `SkillHost`) and `native::worktree` (EnterWorktree and
+  ExitWorktree behind `WorktreeHost`, with the moved git worktree engine
+  the connector's launch and agent-isolation paths call directly); they
+  are not MCP tools and are not
   registered through `forge-mcp`'s `ToolProvider`. No generic connector
   trait: the variety is still small, and a trait waits until it is real.
 - **`forge-sdk`** - owns the agent subprocess (the certified
@@ -391,10 +394,11 @@ ahead of the domain items below.
    `VaultEmit`). A family's tools are described
    through `forge-mcp`'s `ToolProvider`, never built against forge-sdk.
    A native tool moved out of the claude-headless port (LSP, WebFetch,
-   WebSearch, Monitor, TaskStop, Skill and the file tools: Read, Write,
-   Edit, NotebookEdit, Glob and Grep today) goes in `forge-tools`'s
-   `native` module behind a host port the connector implements, not
-   through `forge-mcp`'s `ToolProvider`, which is the MCP seam.
+   WebSearch, Monitor, TaskStop, Skill, EnterWorktree, ExitWorktree and
+   the file tools: Read, Write, Edit, NotebookEdit, Glob and Grep today)
+   goes in `forge-tools`'s `native` module behind a host port the
+   connector implements, not through `forge-mcp`'s `ToolProvider`, which
+   is the MCP seam.
    Two of the small families belong here on the same terms - settings and
    documents: the tool text, the facade trait and its mock live in
    `forge-tools`, and the workspace keeps only the host impl in its
