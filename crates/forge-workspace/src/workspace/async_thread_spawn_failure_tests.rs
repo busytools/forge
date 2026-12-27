@@ -277,7 +277,7 @@ async fn worktree_failure_restores_the_superseded_failed_tombstone() {
         panic!("the notice is dispatched as a PromptUnder, got {:?}", prompts[0]);
     };
     assert_eq!(*key, orchestrator_key, "notice targets the orchestrator session");
-    assert!(text.contains("already used by worktree"), "the notice names the failure: {text}",);
+    assert!(text.contains("already used by worktree"), "the notice names the failure: {text}");
 }
 
 /// #146: non-thread session_key (e.g. an orchestrator failure) returns
