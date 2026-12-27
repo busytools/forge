@@ -1,13 +1,14 @@
-//! The native `bash` family: the pure shell command-analysis modules and the
-//! seam the connector's Bash permission gate implements.
+//! The Bash command-analysis seam: the pure shell command-analysis modules
+//! and the host port the connector's Bash permission gate implements.
 //!
 //! `parser` carries the extracted Bash parser (the lexer, the word parser
 //! and the statement parser); `ast` carries the analyzer's AST walk that
 //! classifies a command; `guard` carries the static removal guard's text
 //! and parse half; `permissions` carries the command-target path policy and
-//! the removal policy. The Bash tool body, its permission engine, the sandbox
-//! and the task registry stay connector-side, so what the analysis modules
-//! need from that engine arrives through [`BashPermissionsHost`].
+//! the removal policy. The parser, AST classifier and removal guard are
+//! host-free and called directly by the connector. The Bash tool body, its
+//! permission engine, the sandbox and the task registry stay connector-side,
+//! so only the path-gate answers arrive through [`BashPermissionsHost`].
 
 use std::path::{Path, PathBuf};
 
