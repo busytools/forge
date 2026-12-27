@@ -514,10 +514,18 @@ pub trait BashHost: Send + Sync {
 
     /// Port `session_proxy(context)`'s `proxy.register_command(tool_use_id,
     /// &hosts)`: registers the hosts for the call and reports whether a
-    /// session proxy exists (the port's `Some(proxy)`).
+    /// session proxy exists (the port's `Some(proxy)`). The connector resolves
+    /// its session proxy here as `proxy::session` does: the session's one
+    /// `Arc<Proxy>`.
     fn register_proxy(&self, tool_use_id: &str, hosts: &[String]) -> bool;
 
-    /// Port `proxy.unregister_command(tool_use_id)` (`PV`).
+    /// Port `proxy.unregister_command(tool_use_id)` (`PV`): the connector
+    /// resolves its session proxy the same way [`Self::register_proxy`] does
+    /// (`proxy::session` returns the session's one `Arc<Proxy>`) and calls
+    /// `unregister_command(tool_use_id)` when present, matching
+    /// [`BashConvertedTask::proxy_registered`]. A missing session proxy means
+    /// the registration never happened (`register_proxy` answered false), so
+    /// there is nothing to unregister.
     fn unregister_proxy(&self, tool_use_id: &str);
 
     /// Port `sandbox::proxy::violation_block(tool_use_id)`: the
