@@ -107,6 +107,12 @@ pub(crate) fn spread_input_fields(input: &Value) -> Map<String, Value> {
     }
 }
 
+/// `de_bool`: the reference's environment boolean. Only an explicit true
+/// spelling counts, after a JavaScript trim and case fold.
+pub fn js_boolean_string(value: &str) -> bool {
+    matches!(js_trim(value).to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+}
+
 /// A deep clone whose walk is iterative, so a value at a parser's depth bound
 /// is copied without growing the caller's stack (moved from js_json's
 /// `clone_deep`).

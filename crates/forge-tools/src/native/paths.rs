@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 /// Resolves a tool's `filePath` against the session's working directory: a
 /// leading `~/` expands against `HOME`, a relative path joins the canonical
 /// working directory, and `.`/`..` are folded lexically.
-pub(crate) fn resolve_path(raw: &str, cwd: &Path) -> PathBuf {
+pub fn resolve_path(raw: &str, cwd: &Path) -> PathBuf {
     let expanded = if let Some(rest) = raw.strip_prefix("~/") {
         home_dir().join(rest)
     } else if raw == "~" {
@@ -29,7 +29,7 @@ fn home_dir() -> PathBuf {
 
 /// Folds `.` away and cancels `..` against a preceding ordinary component,
 /// touching no filesystem state.
-pub(crate) fn normalise(path: &Path) -> PathBuf {
+pub fn normalise(path: &Path) -> PathBuf {
     let mut parts: Vec<Component<'_>> = Vec::new();
     for component in path.components() {
         match component {

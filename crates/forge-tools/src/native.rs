@@ -4,13 +4,15 @@
 //!
 //! A native tool family owns its description, input validation, execution
 //! and result formatting, and reads everything session-shaped through a host
-//! port that the connector implements ([`lsp::LspHost`],
-//! [`monitor::MonitorHost`], [`skill::SkillHost`], [`task_stop::TaskStopHost`],
-//! [`web::WebHost`]).
+//! port that the connector implements ([`file::FileHost`],
+//! [`file::FileState`], [`lsp::LspHost`], [`monitor::MonitorHost`],
+//! [`skill::SkillHost`], [`task_stop::TaskStopHost`], [`web::WebHost`]).
 //! The family module supplies each tool's name, description and input
-//! schema ([`lsp::tool`], [`monitor::tool`], [`skill::tool`],
-//! [`task_stop::tool`], [`web::tools`]); the connector keeps which tools are
-//! advertised and their order, the schema coercions, the permission gate and
+//! schema ([`file::write::tool`], [`file::edit::tool`],
+//! [`file::notebook::tool`], [`lsp::tool`], [`monitor::tool`],
+//! [`skill::tool`], [`task_stop::tool`], [`web::tools`]); the connector
+//! keeps which tools are advertised and their order, the schema coercions,
+//! the permission gate and
 //! its ask frames, the hooks, the `ToolContext` and the engine dispatch; a
 //! permission decision is therefore the host's, and nothing here builds a
 //! second permission engine.
@@ -23,9 +25,14 @@
 //! engine renders separately. Skill carries its own [`skill::SkillOutcome`]
 //! because its permission ask, rule denial, user-rejected denial and
 //! not-ported answer have no [`NativeOutcome`] shape.
+//!
+//! The file tools are the family Read, Write, Edit, NotebookEdit, Glob and
+//! Grep; [`mod@file`] carries the seam and the moved Write, Edit and
+//! NotebookEdit.
 
 use serde_json::Value;
 
+pub mod file;
 pub mod lsp;
 pub mod monitor;
 pub mod skill;
