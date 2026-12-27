@@ -580,6 +580,7 @@ impl Workspace {
             session_teardowns: Mutex::new(HashMap::new()),
             shutting_down: std::sync::atomic::AtomicBool::new(false),
             live_threads: Mutex::new(HashMap::new()),
+            superseded_tombstones: Mutex::new(HashMap::new()),
             #[cfg(any(test, feature = "testing"))]
             slack_park_gate: Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]

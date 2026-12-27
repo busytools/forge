@@ -227,6 +227,59 @@ async fn async_failure_after_a_failed_tombstone_marks_the_new_entry() {
     assert_eq!(entries[0].diagnostic.as_deref(), Some("second spawn failed"));
 }
 
+/// A Failed tombstone superseded by the next spawn comes back when that
+/// spawn fails as a worktree-creation failure: the thread never existed,
+/// so the previous Failed row stays visible as at base, with its original
+/// diagnostic, and the orchestrator still gets the notice.
+#[tokio::test]
+async fn worktree_failure_restores_the_superseded_failed_tombstone() {
+    let (workspace, _update_rx) = Workspace::testing_stub();
+    let _dir = install_db(&workspace);
+    workspace.enable_test_dispatch_intercept();
+    workspace.seed_test_project("proj-x", "/tmp/worktree-failure-tombstone-proj");
+    let project_key = workspace.project_key_for_name("proj-x").expect("seeded project");
+    let orchestrator_key = install_orchestrator_in_pool(&workspace, "orchestrator-uuid");
+    let mut tombstone = fake_thread("reviewer", "old-slot", "orchestrator-uuid", true);
+    tombstone.status = forge_primitives::ThreadLiveness::Failed;
+    tombstone.diagnostic = Some("first spawn failed".to_owned());
+    workspace.insert_live_thread(&project_key, tombstone);
+    seed_thread_row(&workspace, &project_key, "reviewer");
+    let fresh = fake_thread("reviewer", "thread-uuid", "orchestrator-uuid", true);
+    workspace
+        .insert_live_thread_if_label_absent(&project_key, fresh, None)
+        .expect("a Failed entry does not hold the label");
+    let session_key = SessionSlot::from_str_for_test("thread-uuid");
+    workspace.record_spawn_failure_for_test(&session_key, "the subprocess exited");
+
+    assert!(workspace.handle_async_thread_spawn_failure(
+        &session_key,
+        "fatal: 'reviewer' is already used by worktree at /a",
+        SpawnFailureKind::Unclassified,
+    ));
+
+    let entries = workspace.list_live_threads(&project_key);
+    assert_eq!(entries.len(), 1, "the previous Failed tombstone is back alone");
+    assert_eq!(entries[0].status, forge_primitives::ThreadLiveness::Failed);
+    assert_eq!(entries[0].diagnostic.as_deref(), Some("first spawn failed"));
+    assert_eq!(
+        entries[0].slot,
+        SessionSlot::from_str_for_test("old-slot"),
+        "the restored entry is the superseded tombstone, not the failed spawn's",
+    );
+    assert!(persisted_labels(&workspace, &project_key).is_empty(), "the row is deleted");
+    let dispatched = workspace.drain_test_dispatch_buffer();
+    let prompts: Vec<&Command> = dispatched
+        .iter()
+        .filter(|c| matches!(c, Command::Prompt { .. } | Command::PromptUnder { .. }))
+        .collect();
+    assert_eq!(prompts.len(), 1, "exactly one ThreadSpawnFailedNotice envelope");
+    let Command::PromptUnder { key, text, .. } = prompts[0] else {
+        panic!("the notice is dispatched as a PromptUnder, got {:?}", prompts[0]);
+    };
+    assert_eq!(*key, orchestrator_key, "notice targets the orchestrator session");
+    assert!(text.contains("already used by worktree"), "the notice names the failure: {text}",);
+}
+
 /// #146: non-thread session_key (e.g. an orchestrator failure) returns
 /// false and changes nothing - the caller's existing
 /// ConnectionFailed flow proceeds unchanged.

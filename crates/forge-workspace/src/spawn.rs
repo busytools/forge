@@ -1812,6 +1812,7 @@ pub(crate) fn handle_spawn_thread(
                     workspace.insert_live_thread(&project_key, prior);
                 }
             }
+            workspace.clear_superseded_tombstones(&slot);
             // The refused entry is gone, so anything parked for its slot is
             // released for re-offer (#3284).
             workspace.expire_parked_for_slot(
@@ -2097,6 +2098,7 @@ pub(crate) fn handle_spawn_thread(
                     workspace.insert_live_thread(&project_key, prior);
                 }
             }
+            workspace.clear_superseded_tombstones(&slot);
             workspace.expire_parked_for_slot(
                 &slot,
                 crate::peers::PeerFailureReason::TargetConnectionFailed,
@@ -2144,6 +2146,9 @@ fn teardown_thread(
     label: &str,
 ) -> Option<crate::threads::ThreadEntry> {
     let entry = workspace.remove_latest_thread(project_key, label)?;
+    // The label is closed, so a superseded tombstone has no rollback left
+    // to come back into.
+    workspace.clear_superseded_tombstones(&entry.slot);
     // Both entry points into this routine (the Projects-pane close and
     // the `agents__despawn` MCP tool) delete the persisted thread row so
     // it never re-spawns. Cancel and the orchestrator-close cascade go through
@@ -2268,6 +2273,9 @@ fn dismiss_failed_thread(
     if entry.is_none() && workspace.spawn_failure(&slot).is_none() {
         return false;
     }
+    // The label is dismissed, so a superseded tombstone has no rollback
+    // left to come back into.
+    workspace.clear_superseded_tombstones(&slot);
     if let Some(entry) = entry {
         let _ = workspace.remove_thread_by_session_key(&entry.slot);
     }

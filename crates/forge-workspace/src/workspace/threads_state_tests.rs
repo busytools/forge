@@ -184,6 +184,51 @@ fn insert_if_label_absent_supersedes_a_restarting_tombstone() {
     assert_eq!(ws.count_live_threads(&project), 1, "and the cap counts the slot once");
 }
 
+/// The Failed tombstone a spawn superseded is recorded under the spawn's
+/// slot: a later rollback takes it once, and a terminal transition drops
+/// it so it cannot be restored under a live thread.
+#[test]
+fn a_superseded_tombstone_is_taken_once_and_cleared_by_terminal_transitions() {
+    let (ws, _rx) = Workspace::testing_stub();
+    let project = ProjectKey::new("forge");
+    let mut failed = fake_entry("reviewer", "dead");
+    failed.status = ThreadLiveness::Failed;
+    failed.diagnostic = Some("first spawn failed".to_owned());
+    ws.insert_live_thread(&project, failed);
+    let fresh = fake_entry("reviewer", "fresh");
+    let slot = fresh.slot.clone();
+    ws.insert_live_thread_if_label_absent(&project, fresh, None).expect("admitted");
+    let taken = ws.take_superseded_tombstones(&slot);
+    assert_eq!(
+        taken.len(),
+        1,
+        "the superseded Failed tombstone is recorded under the spawn's slot"
+    );
+    assert_eq!(taken[0].status, ThreadLiveness::Failed);
+    assert_eq!(taken[0].diagnostic.as_deref(), Some("first spawn failed"));
+    assert!(ws.take_superseded_tombstones(&slot).is_empty(), "the record is taken once");
+
+    for to_running in [true, false] {
+        let (ws, _rx) = Workspace::testing_stub();
+        let project = ProjectKey::new("forge");
+        let mut failed = fake_entry("reviewer", "dead");
+        failed.status = ThreadLiveness::Failed;
+        ws.insert_live_thread(&project, failed);
+        let fresh = fake_entry("reviewer", "fresh");
+        let slot = fresh.slot.clone();
+        ws.insert_live_thread_if_label_absent(&project, fresh, None).expect("admitted");
+        if to_running {
+            transition_thread_to_running(&ws, &project, &slot, TagWriteResult::Succeeded);
+        } else {
+            transition_thread_to_failed(&ws, &project, &slot, Some("second failed".to_owned()));
+        }
+        assert!(
+            ws.take_superseded_tombstones(&slot).is_empty(),
+            "a terminal transition clears the recorded superseded tombstone",
+        );
+    }
+}
+
 #[test]
 fn drain_for_project_clears_and_returns_all() {
     let (ws, _rx) = Workspace::testing_stub();

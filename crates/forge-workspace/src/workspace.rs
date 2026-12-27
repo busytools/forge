@@ -1063,6 +1063,12 @@ pub struct Workspace {
     /// forge UI level; their JSONLs persist on disk). Mutated via
     /// `insert_live_thread` / `remove_latest_thread` / `drain_live_threads`.
     live_threads: Mutex<HashMap<ProjectKey, Vec<crate::threads::ThreadEntry>>>,
+    /// The `Failed` tombstones an admitted spawn superseded, keyed by the
+    /// slot the spawn took. A rollback that runs after the spawn handler
+    /// has returned (an async spawn failure or a failed tag write) restores
+    /// them from here, so the registry reads as it did before the spawn.
+    /// In-memory only, like the rest of the thread registry.
+    superseded_tombstones: Mutex<HashMap<SessionSlot, Vec<crate::threads::ThreadEntry>>>,
     /// Fires between a Slack delivery's thread lookup and its park, so a
     /// test can close the thread in that window and prove a park with no
     /// drainer is refused (#3284, judge L3).
@@ -3000,6 +3006,7 @@ impl Workspace {
             command_senders: Mutex::new(HashMap::new()),
             session_teardowns: Mutex::new(HashMap::new()),
             live_threads: Mutex::new(HashMap::new()),
+            superseded_tombstones: Mutex::new(HashMap::new()),
             #[cfg(any(test, feature = "testing"))]
             slack_park_gate: Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
@@ -11856,8 +11863,40 @@ impl Workspace {
             }
             keep
         });
+        // The `Failed` tombstones among them are recorded under the spawn's
+        // slot, so a rollback that runs after this handler returns can
+        // restore them; a `Restarting` tombstone stays dropped.
+        let failed: Vec<_> = superseded
+            .iter()
+            .filter(|prior| matches!(prior.status, forge_primitives::ThreadLiveness::Failed))
+            .cloned()
+            .collect();
+        {
+            let mut recorded = self.superseded_tombstones.lock();
+            if failed.is_empty() {
+                recorded.remove(&entry.slot);
+            } else {
+                recorded.insert(entry.slot.clone(), failed);
+            }
+        }
         threads.entry(project_key.clone()).or_default().push(entry);
         Ok(superseded)
+    }
+
+    /// The `Failed` tombstones recorded for `slot` by the spawn that
+    /// superseded them, removed so a restore takes them once.
+    pub(crate) fn take_superseded_tombstones(
+        &self,
+        slot: &SessionSlot,
+    ) -> Vec<crate::threads::ThreadEntry> {
+        self.superseded_tombstones.lock().remove(slot).unwrap_or_default()
+    }
+
+    /// Drop the recorded superseded tombstones for `slot`: a spawn that
+    /// reached a terminal state, or a label being closed, has no rollback
+    /// left to restore them.
+    pub(crate) fn clear_superseded_tombstones(&self, slot: &SessionSlot) {
+        self.superseded_tombstones.lock().remove(slot);
     }
 
     /// Mark `label`'s despawn cleanup as in flight in `project_key`, and
@@ -12791,6 +12830,14 @@ impl Workspace {
             // wasn't despawned, so it should re-spawn to recover or
             // re-fail visibly.
             let _ = self.delete_thread_row(&project_key, &entry.label);
+            // The `Failed` tombstone this spawn superseded comes back: the
+            // thread never existed, so the registry reads as it did before
+            // the spawn.
+            for prior in self.take_superseded_tombstones(&entry.slot) {
+                if matches!(prior.status, forge_primitives::ThreadLiveness::Failed) {
+                    self.insert_live_thread(&project_key, prior);
+                }
+            }
             // Notice goes to the orchestrator session that spawned this
             // thread. Use the workspace's update channel + a fresh
             // Command::Prompt so the orchestrator's claude subprocess sees
@@ -13108,6 +13155,14 @@ impl Workspace {
                         "tag_session failed for thread(non-NotFound); rolling back spawn"
                     );
                     let removed = workspace.remove_latest_thread(&project_key, &label);
+                    // The `Failed` tombstone this spawn superseded comes
+                    // back with the rollback, so the registry reads as it
+                    // did before the spawn.
+                    for prior in workspace.take_superseded_tombstones(&session_key) {
+                        if matches!(prior.status, forge_primitives::ThreadLiveness::Failed) {
+                            workspace.insert_live_thread(&project_key, prior);
+                        }
+                    }
                     if let Some(entry) = removed {
                         // **A removed entry is not a drainer.** Whatever was
                         // parked for the slot goes with it, so its claim is
@@ -13646,6 +13701,7 @@ fn transition_thread_to_running(
             status,
         });
     }
+    workspace.clear_superseded_tombstones(session_key);
 }
 
 /// Shared transition: flip a thread's status to `Failed` with a
@@ -13702,6 +13758,7 @@ pub(crate) fn transition_thread_to_failed(
             })
         })
     };
+    workspace.clear_superseded_tombstones(session_key);
     if let Some(status) = updated {
         tracing::warn!(
             target: "forge_workspace::workspace",
