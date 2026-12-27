@@ -155,7 +155,8 @@ pub trait WorktreeHost: Send + Sync {
     /// (the locked `agent_cwd` when present, else the live cwd); the main
     /// session's cwd otherwise. It is the base a model-supplied `path`
     /// resolves against in `enter_for_agent` and the directory
-    /// `subagent_refusal` names in its refusal tail.
+    /// `subagent_refusal` reads to choose its refusal tail (whether it lies
+    /// strictly inside the repository root).
     fn cwd(&self) -> &Path;
 
     /// The session's live working directory, the port's
