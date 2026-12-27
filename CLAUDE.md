@@ -192,10 +192,14 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   behind `SkillHost`) and `native::worktree` (EnterWorktree and
   ExitWorktree behind `WorktreeHost`, with the moved git worktree engine
   the connector's launch and agent-isolation paths call directly).
-  `native::bash` is an analysis seam rather than a moved tool family: the
-  parser, the AST classifier and the removal guard are host-free and
-  called directly by the connector's Bash gate, and only the path-gate
-  answers arrive through `BashPermissionsHost`; the Bash tool body stays
+  `native::bash` carries the Bash gate's command-analysis seam and the
+  Bash tool body: the parser, the AST classifier and the removal guard are
+  host-free and called directly by the connector's Bash gate with only the
+  path-gate answers arriving through `BashPermissionsHost`, and the tool
+  body itself - shell selection and snapshots, the foreground spawn and
+  capture, output shaping and persistence, the git-operation detection and
+  the entrypoints - runs behind `BashHost`. The port's sandbox, shell-task
+  registry, and the Bash child's process spawn and child environment stay
   connector-side. The moved families are not MCP tools and are not
   registered through `forge-mcp`'s `ToolProvider`. No generic connector
   trait: the variety is still small, and a trait waits until it is real.
@@ -402,13 +406,14 @@ ahead of the domain items below.
    the file tools: Read, Write, Edit, NotebookEdit, Glob and Grep today)
    goes in `forge-tools`'s `native` module behind a host port the
    connector implements, not through `forge-mcp`'s `ToolProvider`, which
-   is the MCP seam. The Bash gate's pure command-analysis modules (the
-   parser, the AST classifier, the removal guard and the permission
-   analyzer today) also live in `native`, but as an analysis seam rather
-   than a moved tool family: the parser, AST classifier and removal guard
-   are host-free and called directly by the connector, only the path-gate
-   answers arrive through a host port the connector implements, and the
-   Bash tool body stays connector-side.
+   is the MCP seam. The Bash gate's command-analysis modules (the parser,
+   the AST classifier, the removal guard and the permission analyzer
+   today) and the Bash tool body also live in `native`: the parser, AST
+   classifier and removal guard are host-free and called directly by the
+   connector, the path-gate answers arrive through `BashPermissionsHost`,
+   and the tool body runs behind `BashHost`. The port's permission gate,
+   sandbox, shell-task registry, the Bash child's process spawn and child
+   environment, and hooks stay connector-side.
    Two of the small families belong here on the same terms - settings and
    documents: the tool text, the facade trait and its mock live in
    `forge-tools`, and the workspace keeps only the host impl in its

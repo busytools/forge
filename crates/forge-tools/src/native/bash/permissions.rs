@@ -3226,6 +3226,205 @@ pub(crate) fn removal_policy(
     RemovalDecision::Passthrough(format!("No dangerous removals detected for {command} command"))
 }
 
+/// The character a quoted span, a comment body or a complete substitution is
+/// masked with while shell text is split or scanned.
+pub(crate) const SHELL_MASK: char = '\u{E020}';
+
+/// The character before `index` opens a shell word (where an unquoted `#`
+/// starts a comment): the start of the line or one of the shell's operators
+/// and whitespace. Braces are reserved words, not operators, so `hi}#` is not
+/// a comment.
+pub fn shell_word_boundary(character: char) -> bool {
+    // `\r` is not a boundary: the reference's schema rejects a control
+    // character in a command before analysis reaches it.
+    matches!(character, ' ' | '\t' | '\n' | ';' | '|' | '&' | '(' | ')')
+}
+
+/// Masks the spans that can hold no top-level separator: both quote kinds, a
+/// backtick substitution and a `$(...)` substitution (nested parentheses and
+/// a quoted `)` included). A `#` opens a comment only where the shell's lexer
+/// does, decided from the masked text so a `)` that closed a substitution
+/// does not start one; the comment body is masked and its newline is left
+/// alone so it still separates commands.
+pub fn mask_shell_text(chars: &[char]) -> Vec<char> {
+    let mut masked = chars.to_vec();
+    let mut quote: Option<char> = None;
+    let mut index = 0;
+    while index < chars.len() {
+        let character = chars[index];
+        if let Some(open) = quote {
+            masked[index] = SHELL_MASK;
+            if character == '\\' && open != '\'' && index + 1 < chars.len() {
+                masked[index + 1] = SHELL_MASK;
+                index += 2;
+                continue;
+            }
+            if character == open {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        match character {
+            '\'' | '"' => {
+                quote = Some(character);
+                masked[index] = SHELL_MASK;
+                index += 1;
+            }
+            '\\' => {
+                masked[index] = SHELL_MASK;
+                if index + 1 < chars.len() {
+                    masked[index + 1] = SHELL_MASK;
+                }
+                index += 2;
+            }
+            '#' if index == 0 || shell_word_boundary(masked[index - 1]) => {
+                index += 1;
+                while index < chars.len() && chars[index] != '\n' {
+                    masked[index] = SHELL_MASK;
+                    index += 1;
+                }
+            }
+            '`' => {
+                masked[index] = SHELL_MASK;
+                index += 1;
+                while index < chars.len() {
+                    masked[index] = SHELL_MASK;
+                    if chars[index] == '\\' && index + 1 < chars.len() {
+                        masked[index + 1] = SHELL_MASK;
+                        index += 2;
+                        continue;
+                    }
+                    if chars[index] == '`' {
+                        index += 1;
+                        break;
+                    }
+                    index += 1;
+                }
+            }
+            // A process substitution runs a command: its body is walked by
+            // the guard, and its separators are not top-level ones.
+            '<' | '>' if chars.get(index + 1) == Some(&'(') => {
+                masked[index] = SHELL_MASK;
+                masked[index + 1] = SHELL_MASK;
+                let mut depth = 1usize;
+                let mut inner: Option<char> = None;
+                index += 2;
+                while index < chars.len() {
+                    let character = chars[index];
+                    masked[index] = SHELL_MASK;
+                    if let Some(open) = inner {
+                        if character == '\\' && open != '\'' && index + 1 < chars.len() {
+                            masked[index + 1] = SHELL_MASK;
+                            index += 2;
+                            continue;
+                        }
+                        if character == open {
+                            inner = None;
+                        }
+                        index += 1;
+                        continue;
+                    }
+                    match character {
+                        '\'' | '"' => inner = Some(character),
+                        '\\' if index + 1 < chars.len() => {
+                            masked[index + 1] = SHELL_MASK;
+                            index += 2;
+                            continue;
+                        }
+                        '(' => depth += 1,
+                        ')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                index += 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    index += 1;
+                }
+            }
+            '$' if chars.get(index + 1) == Some(&'(') => {
+                masked[index] = SHELL_MASK;
+                masked[index + 1] = SHELL_MASK;
+                let mut depth = 1usize;
+                let mut inner: Option<char> = None;
+                index += 2;
+                while index < chars.len() {
+                    let character = chars[index];
+                    masked[index] = SHELL_MASK;
+                    if let Some(open) = inner {
+                        if character == '\\' && open != '\'' && index + 1 < chars.len() {
+                            masked[index + 1] = SHELL_MASK;
+                            index += 2;
+                            continue;
+                        }
+                        if character == open {
+                            inner = None;
+                        }
+                        index += 1;
+                        continue;
+                    }
+                    match character {
+                        '\'' | '"' => inner = Some(character),
+                        '\\' if index + 1 < chars.len() => {
+                            masked[index + 1] = SHELL_MASK;
+                            index += 2;
+                            continue;
+                        }
+                        '(' => depth += 1,
+                        ')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                index += 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    index += 1;
+                }
+            }
+            _ => index += 1,
+        }
+    }
+    masked
+}
+
+/// Splits a shell command at top-level separators, ignoring quoted text,
+/// substitution bodies, a `#` comment's rest-of-line (its newline still
+/// separates) and a `&` that belongs to a redirection (`2>&1`, `&>file`).
+pub fn split_shell_parts(command: &str) -> Vec<String> {
+    let chars: Vec<char> = command.chars().collect();
+    let masked = mask_shell_text(&chars);
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    for (index, character) in chars.iter().copied().enumerate() {
+        if masked[index] == character && matches!(character, ';' | '\n' | '&' | '|') {
+            let previous = index.checked_sub(1).map(|at| masked[at]);
+            let redirect = (character == '&'
+                && (matches!(previous, Some('>' | '<')) || chars.get(index + 1) == Some(&'>')))
+                // `>|` is the clobber redirect, not a pipe.
+                || (character == '|' && previous == Some('>'));
+            if !redirect {
+                let text = current.trim();
+                if !text.is_empty() {
+                    parts.push(text.to_owned());
+                }
+                current.clear();
+                continue;
+            }
+        }
+        current.push(character);
+    }
+    let text = current.trim();
+    if !text.is_empty() {
+        parts.push(text.to_owned());
+    }
+    parts
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -3401,6 +3600,34 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&outside_root);
+    }
+
+    #[test]
+    fn the_redirect_operators_do_not_split_a_command() {
+        // `&>` and `>|` are redirect operators, not separators.
+        assert_eq!(split_shell_parts("echo hi &> out"), vec!["echo hi &> out"]);
+        assert_eq!(split_shell_parts("echo hi >| out"), vec!["echo hi >| out"]);
+    }
+
+    #[test]
+    fn the_shell_word_boundary_set_is_exact() {
+        for character in [' ', '\t', '\n', ';', '|', '&', '(', ')'] {
+            assert!(shell_word_boundary(character), "{character:?} opens a shell word");
+        }
+        for character in ['\r', '#', 'a', '{', '}', '-'] {
+            assert!(!shell_word_boundary(character), "{character:?} sits inside a shell word");
+        }
+        // A `#` after a parenthesis opens a comment, and the rest of the line
+        // is masked; removing the parens from the boundary set leaves it
+        // visible.
+        let chars: Vec<char> = "echo hi)#rest".chars().collect();
+        let masked = mask_shell_text(&chars);
+        assert_eq!(masked[8], '#');
+        assert_eq!(masked[9], SHELL_MASK, "the comment after `)` is masked");
+        // `\r` is not a boundary: a `#` after it opens nothing.
+        let carriage: Vec<char> = "echo\r#x".chars().collect();
+        let masked = mask_shell_text(&carriage);
+        assert_ne!(masked[6], SHELL_MASK, "`\\r` does not open a comment");
     }
 
     /// Every module-level pattern literal must compile, and the
