@@ -864,6 +864,7 @@
   .code { overflow: hidden; }
   .bodytext { font-family: var(--mono); font-size: var(--fs-prose); color: var(--muted);
     padding: 6px 10px; margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .bodytext .tsn { color: var(--text); }
   .code .lang { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
     padding: 4px 10px; border-bottom: 1px solid var(--line); }
   /* A long line wraps inside the panel rather than scrolling it, and a token with
@@ -3011,9 +3012,17 @@ docs: The sprite a row draws, by the class it belongs to.</div>
             <div class="body"><div class="pbody"><div class="kv"><span class="k">orchestrator</span><span class="v">forge &#183; this session</span></div><div class="kv"><span class="k">steward</span><span class="v">forge &#183; picking up the render half &#183; running</span></div><div class="kv"><span class="k">orchestrator</span><span class="v">companies &#183; another project</span></div></div></div>
           </details>
 
+          <details class="leaf" open>
+            <summary><svg class="ic gl ok"><use href="#i-toolsearch"/></svg><span class="tn">loaded 2 tools &#183; vault get, search</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body"><div class="panel bodytext"><span class="dim">query</span>  select:mcp__forge__vault__get,mcp__forge__vault__search
+<span class="tsn">vault get</span> &#183; <span class="dim">mcp__forge__vault__get</span>
+<span class="tsn">vault search</span> &#183; <span class="dim">mcp__forge__vault__search</span></div></div>
+          </details>
           <details class="leaf">
-            <summary><svg class="ic gl ok"><use href="#i-toolsearch"/></svg><span class="tn">select:TaskStop</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
-            <div class="body"><div class="panel bodytext">Found KillShell, BashOutput</div></div>
+            <summary><svg class="ic gl ok"><use href="#i-toolsearch"/></svg><span class="tn">tool search &#183; 'busymail' &#183; 8 matched</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+          </details>
+          <details class="leaf">
+            <summary><svg class="ic gl ok"><use href="#i-toolsearch"/></svg><span class="tn">loaded 8 tools &#183; tasks 4, agents 3, cron 1</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
           </details>
 
           <details class="leaf">

@@ -838,3 +838,338 @@ describe('a vault call once its ask resolves', () => {
     expect(running.forge?.chips).toEqual([{ text: 'running', tone: 'info' }]);
   });
 });
+
+describe('a tool-search call on its row', () => {
+  /** A result naming the tools whose definitions loaded. */
+  const refs = (...names: string[]) => ({
+    type: 'tool_result',
+    content: names.map((tool_name) => ({ type: 'tool_reference', tool_name })),
+  });
+
+  it('names a select call by the query and lists the loaded tools in result order', () => {
+    const leaf = leafOf(
+      't1',
+      'ToolSearch',
+      { query: 'select:mcp__forge__vault__get,mcp__forge__vault__search', max_results: 5 },
+      refs('mcp__forge__vault__search', 'mcp__forge__vault__get'),
+    );
+    expect(leaf.status).toBe('completed');
+    expect(leaf.title, 'the row names what the query asked for, in query order').toBe(
+      'loaded 2 tools \u{b7} vault get, search',
+    );
+    expect(leaf.body, 'the open body lists what loaded, in result order').toEqual([
+      {
+        kind: 'tools',
+        query: 'select:mcp__forge__vault__get,mcp__forge__vault__search',
+        loaded: [
+          { short: 'vault search', wire: 'mcp__forge__vault__search' },
+          { short: 'vault get', wire: 'mcp__forge__vault__get' },
+        ],
+        note: null,
+      },
+    ]);
+  });
+
+  it('gives a running keyword search no suffix and nothing to open onto', () => {
+    const pending = leafOf('t2', 'ToolSearch', { query: 'rust regex', max_results: 5 }, undefined);
+    expect(pending.status).toBe('pending');
+    expect(pending.title).toBe("tool search \u{b7} 'rust regex'");
+    expect(pending.body).toEqual([]);
+
+    const running = leafOf(
+      't3',
+      'ToolSearch',
+      { query: 'rust regex', max_results: 5 },
+      undefined,
+      undefined,
+      { status: 'in_progress', backgrounded: true, note: null },
+    );
+    expect(running.status, 'a backgrounded call stays in progress until its result lands').toBe(
+      'in_progress',
+    );
+    expect(running.title, 'an in-progress keyword search carries no suffix either').toBe(
+      "tool search \u{b7} 'rust regex'",
+    );
+    expect(running.body, 'a running call has nothing to open onto yet').toEqual([]);
+  });
+
+  it('counts a completed keyword search by the reference blocks it loaded', () => {
+    const leaf = leafOf(
+      't4',
+      'ToolSearch',
+      { query: 'busymail', max_results: 10 },
+      refs('mcp__busymail__search', 'mcp__busymail__list_feed', 'mcp__busymail__open_older_mail'),
+    );
+    expect(leaf.title).toBe("tool search \u{b7} 'busymail' \u{b7} 3 matched");
+    expect(leaf.body).toEqual([
+      {
+        kind: 'tools',
+        query: 'busymail',
+        loaded: [
+          { short: 'busymail search', wire: 'mcp__busymail__search' },
+          { short: 'busymail list_feed', wire: 'mcp__busymail__list_feed' },
+          { short: 'busymail open_older_mail', wire: 'mcp__busymail__open_older_mail' },
+        ],
+        note: null,
+      },
+    ]);
+  });
+
+  it('draws the no-match sentence under the query line and says so on the row', () => {
+    const leaf = leafOf(
+      't5',
+      'ToolSearch',
+      { query: 'SendMessage' },
+      answered('No matching deferred tools found'),
+    );
+    expect(leaf.title).toBe("tool search \u{b7} 'SendMessage' \u{b7} no match");
+    expect(leaf.body).toEqual([
+      {
+        kind: 'tools',
+        query: 'SendMessage',
+        loaded: [],
+        note: 'No matching deferred tools found',
+      },
+    ]);
+  });
+
+  it('gives a failed keyword search no suffix and keeps the error body', () => {
+    const failed = leafOf(
+      't6',
+      'ToolSearch',
+      { query: 'busymail' },
+      {
+        type: 'tool_result',
+        content: '<tool_use_error>Tool search failed\nno search backend</tool_use_error>',
+        is_error: true,
+      },
+    );
+    expect(failed.status).toBe('failed');
+    expect(failed.title, 'a failed call carries no match suffix').toBe(
+      "tool search \u{b7} 'busymail'",
+    );
+    expect(failed.body, 'the error message and detail draw as every failure does').toEqual([
+      { kind: 'error', message: 'Tool search failed', detail: 'no search backend' },
+    ]);
+  });
+
+  it.each(['tool_search_tool_regex', 'tool_search_tool_bm25'])(
+    'draws %s as a keyword tool-search row with its loaded tool',
+    (name) => {
+      const leaf = leafOf('t-wire', name, { query: 'busymail' }, refs('mcp__busymail__search'));
+      expect(leaf.status).toBe('completed');
+      expect(leaf.title).toBe("tool search \u{b7} 'busymail' \u{b7} 1 matched");
+      expect(leaf.body).toEqual([
+        {
+          kind: 'tools',
+          query: 'busymail',
+          loaded: [{ short: 'busymail search', wire: 'mcp__busymail__search' }],
+          note: null,
+        },
+      ]);
+    },
+  );
+
+  it('keeps a killed call with a clean result free of the match suffix', () => {
+    const killed = leafOf(
+      't-killed',
+      'ToolSearch',
+      { query: 'busymail' },
+      refs('mcp__busymail__search'),
+      undefined,
+      { status: 'killed', backgrounded: false, note: null },
+    );
+    expect(killed.status).toBe('killed');
+    expect(killed.title, 'a killed call carries no match suffix').toBe(
+      "tool search \u{b7} 'busymail'",
+    );
+    expect(killed.body, 'the loaded tools still draw in the open body').toEqual([
+      {
+        kind: 'tools',
+        query: 'busymail',
+        loaded: [{ short: 'busymail search', wire: 'mcp__busymail__search' }],
+        note: null,
+      },
+    ]);
+  });
+
+  it('keeps the asked names on the row while the body lists only what loaded', () => {
+    const leaf = leafOf(
+      't7',
+      'ToolSearch',
+      { query: 'select:mcp__forge__tasks__approve,mcp__forge__tasks__list' },
+      refs('mcp__forge__tasks__list'),
+    );
+    expect(leaf.title, 'the row counts the query names').toBe(
+      'loaded 2 tools \u{b7} tasks approve, list',
+    );
+    expect(leaf.body).toEqual([
+      {
+        kind: 'tools',
+        query: 'select:mcp__forge__tasks__approve,mcp__forge__tasks__list',
+        loaded: [{ short: 'tasks list', wire: 'mcp__forge__tasks__list' }],
+        note: null,
+      },
+    ]);
+  });
+
+  it('reads loaded tools from content first, then the record, content winning when both exist', () => {
+    const contentOnly = leafOf(
+      't8',
+      'ToolSearch',
+      { query: 'tasks' },
+      refs('mcp__forge__tasks__list'),
+    );
+    expect(contentOnly.title).toBe("tool search \u{b7} 'tasks' \u{b7} 1 matched");
+    expect(contentOnly.body).toEqual([
+      {
+        kind: 'tools',
+        query: 'tasks',
+        loaded: [{ short: 'tasks list', wire: 'mcp__forge__tasks__list' }],
+        note: null,
+      },
+    ]);
+
+    const recordOnly = leafOf(
+      't9',
+      'ToolSearch',
+      { query: 'vault' },
+      answered('Deferred tools loaded.'),
+      { matches: ['mcp__forge__vault__get', 'mcp__forge__vault__search'] },
+    );
+    expect(
+      recordOnly.title,
+      'the record names the matches when content carries no references',
+    ).toBe("tool search \u{b7} 'vault' \u{b7} 2 matched");
+    expect(recordOnly.body).toEqual([
+      {
+        kind: 'tools',
+        query: 'vault',
+        loaded: [
+          { short: 'vault get', wire: 'mcp__forge__vault__get' },
+          { short: 'vault search', wire: 'mcp__forge__vault__search' },
+        ],
+        note: 'Deferred tools loaded.',
+      },
+    ]);
+
+    const both = leafOf('t10', 'ToolSearch', { query: 'tasks' }, refs('mcp__forge__tasks__list'), {
+      matches: ['mcp__forge__vault__get', 'mcp__forge__vault__search'],
+    });
+    expect(both.title, 'content wins when both content and record name tools').toBe(
+      "tool search \u{b7} 'tasks' \u{b7} 1 matched",
+    );
+    expect(both.body).toEqual([
+      {
+        kind: 'tools',
+        query: 'tasks',
+        loaded: [{ short: 'tasks list', wire: 'mcp__forge__tasks__list' }],
+        note: null,
+      },
+    ]);
+  });
+
+  it('reads a capped or non-object record as carrying no matches', () => {
+    const capped = leafOf(
+      't11',
+      'ToolSearch',
+      { query: 'SendMessage' },
+      answered('No matching deferred tools found'),
+      { omitted: true, bytes: 5_200_000 },
+    );
+    expect(capped.title).toBe("tool search \u{b7} 'SendMessage' \u{b7} no match");
+    expect(capped.body).toEqual([
+      {
+        kind: 'tools',
+        query: 'SendMessage',
+        loaded: [],
+        note: 'No matching deferred tools found',
+      },
+    ]);
+
+    const nonObject = leafOf(
+      't12',
+      'ToolSearch',
+      { query: 'SendMessage' },
+      answered('No matching deferred tools found'),
+      'capped',
+    );
+    expect(nonObject.title, 'an unreadable record leaves the content to answer').toBe(
+      "tool search \u{b7} 'SendMessage' \u{b7} no match",
+    );
+    expect(nonObject.body).toEqual([
+      {
+        kind: 'tools',
+        query: 'SendMessage',
+        loaded: [],
+        note: 'No matching deferred tools found',
+      },
+    ]);
+  });
+
+  it('keeps an unknown result block in the open body as its JSON', () => {
+    const leaf = leafOf(
+      't13',
+      'ToolSearch',
+      { query: 'tasks' },
+      {
+        type: 'tool_result',
+        content: [
+          { type: 'tool_reference', tool_name: 'mcp__forge__tasks__list' },
+          { type: 'mystery', value: 1 },
+        ],
+      },
+    );
+    expect(leaf.title).toBe("tool search \u{b7} 'tasks' \u{b7} 1 matched");
+    expect(leaf.body).toEqual([
+      {
+        kind: 'tools',
+        query: 'tasks',
+        loaded: [{ short: 'tasks list', wire: 'mcp__forge__tasks__list' }],
+        note: '{"type":"mystery","value":1}',
+      },
+    ]);
+  });
+
+  it('keeps an image block in the open body beside the loaded tools', () => {
+    const leaf = leafOf(
+      't15',
+      'ToolSearch',
+      { query: 'select:mcp__forge__vault__get' },
+      {
+        type: 'tool_result',
+        content: [
+          { type: 'tool_reference', tool_name: 'mcp__forge__vault__get' },
+          {
+            type: 'image',
+            source: { media_type: 'image/png', url: 'https://example.org/a.png' },
+          },
+        ],
+      },
+    );
+    expect(leaf.body, 'an image with no inline data still reaches the open body').toEqual([
+      {
+        kind: 'tools',
+        query: 'select:mcp__forge__vault__get',
+        loaded: [{ short: 'vault get', wire: 'mcp__forge__vault__get' }],
+        note: null,
+      },
+      { kind: 'image', mime: 'image/png', uri: 'https://example.org/a.png' },
+    ]);
+  });
+
+  it('draws an empty tool-search result as the query with no tools, never no result', () => {
+    const leaf = leafOf(
+      't14',
+      'ToolSearch',
+      { query: 'SendMessage' },
+      { type: 'tool_result', content: [] },
+    );
+    expect(leaf.title).toBe("tool search \u{b7} 'SendMessage' \u{b7} no match");
+    expect(leaf.body).toEqual([{ kind: 'tools', query: 'SendMessage', loaded: [], note: null }]);
+    expect(
+      JSON.stringify(leaf.body),
+      'the open body is never the no-result fallback',
+    ).not.toContain('no result');
+  });
+});

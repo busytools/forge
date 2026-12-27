@@ -15,6 +15,8 @@
  * expression over control characters reads as punctuation.
  */
 
+import { isToolSearch, queryHeadline, queryOf } from './toolsearch';
+
 /** What a terminal acts on rather than prints. */
 export const ESCAPE = 27;
 const BELL = 7;
@@ -711,6 +713,7 @@ export function headline(name: string, input: unknown): string {
     const line = typeof fields['line'] === 'number' ? `:${fields['line']}` : '';
     return operation === null ? `${file}${line}` : `${operation} \u{b7} ${file}${line}`;
   }
+  if (isToolSearch(name)) return queryHeadline(queryOf(input));
   return (
     text('file_path') ??
     // Before `path`, because the calls that carry both - a search's pattern
