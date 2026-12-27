@@ -11,9 +11,12 @@
 //! [`web::web_fetch_tool`], [`web::web_search_tool`]) are what a connector
 //! wiring them would advertise; the connector currently advertises its own
 //! captured copies of the descriptions and schemas from its tool table,
-//! with its own month and cache-TTL rewrites, and calls this module only
-//! for validation, execution and the rule, host and formatting helpers (the
-//! builders are exercised by this crate's tests). The connector keeps
+//! with its own captured-copy rewrites (the month and cache-TTL lines and
+//! the wider non-single-shot Monitor deadlines), and calls this module for
+//! validation, execution and the fork decision, the rule, host and
+//! formatting helpers, and the prompt and notification-queue helpers (the
+//! web, monitor, skill and task_stop builders are exercised by this
+//! crate's tests). The connector keeps
 //! which tools are advertised and their order, the schema coercions, the
 //! permission gate and its ask frames, the hooks, the `ToolContext` and the
 //! engine dispatch; a permission decision is therefore the host's, and
