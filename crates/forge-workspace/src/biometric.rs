@@ -1166,12 +1166,24 @@ mod tests {
         workspace
             .dispatch(crate::protocol::Command::VaultEnrolmentMaterial {
                 respond: Some(sender),
-                initiator: None,
+                initiator: Some(8),
             })
             .expect("the command routes");
         assert!(
             receiver.try_recv().expect("answered").is_none(),
             "an unlocked session answers an ungranted connection nothing",
+        );
+
+        let (sender, mut receiver) = tokio::sync::oneshot::channel();
+        workspace
+            .dispatch(crate::protocol::Command::VaultEnrolmentMaterial {
+                respond: Some(sender),
+                initiator: None,
+            })
+            .expect("the command routes");
+        assert!(
+            receiver.try_recv().expect("answered").is_none(),
+            "an unlocked session answers a command with no connection nothing",
         );
 
         workspace.test_grant_vault_enrolment(7);
@@ -1198,47 +1210,6 @@ mod tests {
         assert!(
             receiver.try_recv().expect("answered").is_none(),
             "a locked session means no material, even for a previously granted connection",
-        );
-    }
-
-    /// **The material read and the grant check are one step.** A connection
-    /// with a grant reads the material through the atomic helper; an
-    /// ungranted connection, a command with no connection, and a connection
-    /// whose linked enrolment was revoked all get `None`.
-    #[test]
-    fn the_enrolment_material_is_atomic_with_the_grant() {
-        let (workspace, _dir) = workspace();
-        install_unlocked_vault(&workspace);
-        let id = Uuid::new_v4();
-        workspace.enrol_biometric(id, "phone", "vault", &blob(b"wrapped")).expect("enrol");
-        workspace.test_grant_vault_enrolment(7);
-
-        assert!(
-            workspace.vault_enrolment_material_for(Some(7)).is_some(),
-            "a granted connection gets the live session's material",
-        );
-        assert!(
-            workspace.vault_enrolment_material_for(Some(8)).is_none(),
-            "an ungranted connection gets no material",
-        );
-        assert!(
-            workspace.vault_enrolment_material_for(None).is_none(),
-            "a command with no connection gets no material",
-        );
-
-        let fence = workspace.vault_enrol_clear_seq();
-        workspace.link_vault_enrolment(Some(7), id, fence);
-        workspace.test_grant_vault_enrolment(9);
-        workspace
-            .dispatch(crate::protocol::Command::BiometricRevoke {
-                enrolment: id,
-                purpose: Some("vault".to_owned()),
-                initiator: Some(9),
-            })
-            .expect("the granted revoke lands");
-        assert!(
-            workspace.vault_enrolment_material_for(Some(7)).is_none(),
-            "a linked-revoked connection gets no material",
         );
     }
 
@@ -1610,48 +1581,32 @@ mod tests {
         assert!(workspace.biometric_enrolments().expect("read").is_empty(), "nothing was stored");
     }
 
-    /// **An ungranted connection cannot revoke a device.** The refusal names
-    /// what to do and the row stays.
+    /// **An ungranted connection cannot revoke a device, vault-purpose or
+    /// whole-device.** The refusal names what to do and the row stays.
     #[test]
     fn an_ungranted_revoke_is_refused_and_keeps_the_row() {
         let (workspace, _dir) = workspace();
         install_unlocked_vault(&workspace);
         let id = Uuid::new_v4();
         workspace.enrol_biometric(id, "phone", "vault", &blob(b"wrapped")).expect("enrol");
-        let refused = workspace.dispatch(crate::protocol::Command::BiometricRevoke {
-            enrolment: id,
-            purpose: Some("vault".to_owned()),
-            initiator: Some(7),
-        });
-        match refused {
-            Err(crate::protocol::DispatchError::BiometricRefused { reason }) => {
-                assert!(reason.contains("lock and unlock it here with the master password or an enrolled device's gesture"), "{reason}");
+        for purpose in [Some("vault"), None] {
+            let refused = workspace.dispatch(crate::protocol::Command::BiometricRevoke {
+                enrolment: id,
+                purpose: purpose.map(str::to_owned),
+                initiator: Some(7),
+            });
+            match refused {
+                Err(crate::protocol::DispatchError::BiometricRefused { reason }) => {
+                    assert!(reason.contains("lock and unlock it here with the master password or an enrolled device's gesture"), "{purpose:?}: {reason}");
+                }
+                other => panic!("{purpose:?}: expected a refusal, got {other:?}"),
             }
-            other => panic!("expected a refusal, got {other:?}"),
+            assert_eq!(
+                workspace.biometric_enrolments().expect("read").len(),
+                1,
+                "{purpose:?}: the row stays",
+            );
         }
-        assert_eq!(workspace.biometric_enrolments().expect("read").len(), 1, "the row stays");
-    }
-
-    /// **An ungranted connection cannot whole-device revoke either.** A
-    /// `purpose: None` revoke is gated too, and the row stays.
-    #[test]
-    fn an_ungranted_whole_device_revoke_is_refused_and_keeps_the_row() {
-        let (workspace, _dir) = workspace();
-        install_unlocked_vault(&workspace);
-        let id = Uuid::new_v4();
-        workspace.enrol_biometric(id, "phone", "vault", &blob(b"wrapped")).expect("enrol");
-        let refused = workspace.dispatch(crate::protocol::Command::BiometricRevoke {
-            enrolment: id,
-            purpose: None,
-            initiator: Some(7),
-        });
-        match refused {
-            Err(crate::protocol::DispatchError::BiometricRefused { reason }) => {
-                assert!(reason.contains("lock and unlock it here with the master password or an enrolled device's gesture"), "{reason}");
-            }
-            other => panic!("expected a refusal, got {other:?}"),
-        }
-        assert_eq!(workspace.biometric_enrolments().expect("read").len(), 1, "the row stays");
     }
 
     /// **One unlock enrols one device.** A successful enrol spends the
@@ -1680,7 +1635,16 @@ mod tests {
             respond: None,
             initiator: Some(7),
         });
-        assert!(refused.is_err(), "the grant is spent by the first enrol");
+        match refused {
+            Err(crate::protocol::DispatchError::BiometricRefused { reason }) => {
+                assert_eq!(
+                    reason,
+                    crate::vault_host::VAULT_UNLOCK_FIRST_ENROL,
+                    "the spent grant is refused at the gate",
+                );
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
         assert_eq!(
             workspace.biometric_enrolments().expect("read").len(),
             1,
@@ -2500,7 +2464,16 @@ email = \"vault@example.com\"
             respond: None,
             initiator: Some(7),
         });
-        assert!(refused.is_err(), "a locked session refuses the vault enrol");
+        match refused {
+            Err(crate::protocol::DispatchError::BiometricRefused { reason }) => {
+                assert_eq!(
+                    reason,
+                    crate::vault_host::VAULT_UNLOCK_FIRST_ENROL,
+                    "the locked session's refusal is the gate's",
+                );
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
         assert!(workspace.biometric_enrolments().expect("read").is_empty(), "nothing was stored");
     }
 
