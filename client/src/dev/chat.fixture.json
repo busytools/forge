@@ -611,6 +611,180 @@
           "text": "Goal cleared"
         }
       ]
+    },
+    {
+      "key": "2026-12-27T01:30:00.000Z",
+      "messages": [
+        {
+          "type": "user",
+          "uuid": "u-ts-1",
+          "message": {
+            "role": "user",
+            "content": [
+              { "type": "text", "text": "Load the vault and tasks tools, then check the row." }
+            ]
+          }
+        },
+        {
+          "type": "assistant",
+          "uuid": "a-ts-1",
+          "message": {
+            "id": "msg_ts_1",
+            "role": "assistant",
+            "model": "claude-opus-5",
+            "content": [
+              { "type": "text", "text": "Loading the tools I need." },
+              {
+                "type": "tool_use",
+                "id": "tu-ts-select",
+                "name": "ToolSearch",
+                "input": {
+                  "query": "select:mcp__forge__vault__get,mcp__forge__vault__search",
+                  "max_results": 10
+                }
+              },
+              {
+                "type": "tool_use",
+                "id": "tu-ts-agents",
+                "name": "ToolSearch",
+                "input": {
+                  "query": "select:mcp__forge__agents__send_message,mcp__forge__agents__whoami",
+                  "max_results": 10
+                }
+              },
+              {
+                "type": "tool_use",
+                "id": "tu-ts-keyword",
+                "name": "ToolSearch",
+                "input": {
+                  "query": "busymail",
+                  "max_results": 10
+                }
+              },
+              {
+                "type": "tool_use",
+                "id": "tu-ts-long",
+                "name": "ToolSearch",
+                "input": {
+                  "query": "select:mcp__forge__tasks__list,mcp__forge__tasks__get,mcp__forge__tasks__update,mcp__forge__tasks__approve,mcp__forge__agents__list,mcp__forge__agents__send_message,mcp__forge__agents__despawn,mcp__forge__cron__list",
+                  "max_results": 10
+                }
+              },
+              {
+                "type": "tool_use",
+                "id": "tu-ts-six",
+                "name": "ToolSearch",
+                "input": {
+                  "query": "select:mcp__forge__vault__search,mcp__forge__vault__get,mcp__forge__vault__fill,mcp__forge__browser_navigate,mcp__forge__browser__snapshot,mcp__forge__browser_hand_off",
+                  "max_results": 10
+                }
+              },
+              {
+                "type": "tool_use",
+                "id": "tu-ts-nomatch",
+                "name": "ToolSearch",
+                "input": {
+                  "query": "SendMessage",
+                  "max_results": 5
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "user",
+          "uuid": "r-ts-1",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "tu-ts-select",
+                "content": [
+                  { "type": "tool_reference", "tool_name": "mcp__forge__vault__get" },
+                  { "type": "tool_reference", "tool_name": "mcp__forge__vault__search" }
+                ]
+              },
+              {
+                "type": "tool_result",
+                "tool_use_id": "tu-ts-agents",
+                "content": [
+                  { "type": "tool_reference", "tool_name": "mcp__forge__agents__send_message" },
+                  { "type": "tool_reference", "tool_name": "mcp__forge__agents__whoami" }
+                ]
+              },
+              {
+                "type": "tool_result",
+                "tool_use_id": "tu-ts-keyword",
+                "content": [
+                  { "type": "tool_reference", "tool_name": "mcp__busymail__archive_cluster" },
+                  { "type": "tool_reference", "tool_name": "mcp__busymail__archive_conversation" },
+                  { "type": "tool_reference", "tool_name": "mcp__busymail__list_categories" },
+                  { "type": "tool_reference", "tool_name": "mcp__busymail__list_feed" },
+                  { "type": "tool_reference", "tool_name": "mcp__busymail__list_queued_sends" },
+                  { "type": "tool_reference", "tool_name": "mcp__busymail__open_older_mail" },
+                  { "type": "tool_reference", "tool_name": "mcp__busymail__pin_cluster" },
+                  { "type": "tool_reference", "tool_name": "mcp__busymail__pin_conversation" }
+                ]
+              },
+              {
+                "type": "tool_result",
+                "tool_use_id": "tu-ts-long",
+                "content": [
+                  { "type": "tool_reference", "tool_name": "mcp__forge__tasks__list" },
+                  { "type": "tool_reference", "tool_name": "mcp__forge__tasks__get" },
+                  { "type": "tool_reference", "tool_name": "mcp__forge__tasks__update" },
+                  { "type": "tool_reference", "tool_name": "mcp__forge__tasks__approve" },
+                  { "type": "tool_reference", "tool_name": "mcp__forge__agents__list" },
+                  { "type": "tool_reference", "tool_name": "mcp__forge__agents__send_message" },
+                  { "type": "tool_reference", "tool_name": "mcp__forge__agents__despawn" },
+                  { "type": "tool_reference", "tool_name": "mcp__forge__cron__list" }
+                ]
+              },
+              {
+                "type": "tool_result",
+                "tool_use_id": "tu-ts-six",
+                "content": [
+                  { "type": "tool_reference", "tool_name": "mcp__forge__vault__search" },
+                  { "type": "tool_reference", "tool_name": "mcp__forge__vault__get" },
+                  { "type": "tool_reference", "tool_name": "mcp__forge__vault__fill" },
+                  { "type": "tool_reference", "tool_name": "mcp__forge__browser_navigate" },
+                  { "type": "tool_reference", "tool_name": "mcp__forge__browser__snapshot" },
+                  { "type": "tool_reference", "tool_name": "mcp__forge__browser_hand_off" }
+                ]
+              },
+              {
+                "type": "tool_result",
+                "tool_use_id": "tu-ts-nomatch",
+                "content": "No matching deferred tools found"
+              }
+            ]
+          }
+        },
+        {
+          "type": "assistant",
+          "uuid": "a-ts-2",
+          "message": {
+            "id": "msg_ts_2",
+            "role": "assistant",
+            "model": "claude-opus-5",
+            "content": [{ "type": "text", "text": "Tools loaded." }]
+          }
+        },
+        {
+          "type": "result",
+          "uuid": "result-ts",
+          "duration_ms": 12000,
+          "duration_api_ms": 8000,
+          "total_cost_usd": 0.02,
+          "usage": {
+            "input_tokens": 1200,
+            "output_tokens": 200,
+            "cache_read_input_tokens": 30000,
+            "cache_creation_input_tokens": 800
+          }
+        }
+      ]
     }
   ],
   "cards": [

@@ -2637,6 +2637,9 @@ details.leaf.running > summary { color: var(--text); }
    inset and is deliberately not this. */
 .bodytext { font-family: var(--mono); font-size: var(--fs-prose); color: var(--muted);
   padding: 6px 10px; margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A tool-search body's short tool name: the tool the dim wire name beside it
+   names, in the body's brighter text tone. */
+.bodytext .tsn { color: var(--text); }
 /* The hook output box: the sheet's left inset, unchanged by the call bodies'
    panel. */
 .term { font-family: var(--mono); font-size: var(--fs-prose); color: var(--muted);

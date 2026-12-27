@@ -80,6 +80,13 @@ of its own.
   with the line it asked about when it named one), or the query a symbol
   search looked for (`workspaceSymbol · renderGroup`), because the glyph
   already says lsp.
+  A tool-search call names what it asked for: a select list reads
+  `loaded 2 tools · vault get, search` (short names grouped by
+  family; past six tools the family counts, `loaded 8 tools · tasks 4,
+  agents 3, cron 1`), a keyword search reads
+  `tool search · 'busymail' · 8 matched` (`no match` when none matched),
+  and the open row states the query and each loaded tool as
+  `short name · wire name`.
 - **A forge call** draws a card for its family - tasks, agents, cron,
   documents, gotify, handoff, review, settings, slack, terminal, vault, voice - and
   the
