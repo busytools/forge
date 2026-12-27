@@ -11794,6 +11794,24 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
     #[tokio::test]
     async fn despawn_of_a_restarting_thread_with_a_missing_worktree_succeeds() {
         let (workspace, project, worktree, repo, _config) = git_despawn_fixture("reviewer");
+        let store = tempdir().expect("store tempdir");
+        workspace.install_db_for_test(
+            crate::store::Db::open(&store.path().join("db.redb")).expect("db"),
+        );
+        workspace
+            .record_thread_row(
+                &project,
+                "reviewer",
+                "thread-1",
+                "charter",
+                None,
+                None,
+                false,
+                crate::threads::ThreadTree { is_git_repo: true, cwd: None },
+                None,
+                None,
+            )
+            .expect("the thread's durable row");
         let mut restarting =
             workspace.remove_latest_thread(&project, "reviewer").expect("fixture entry");
         restarting.status = forge_primitives::ThreadLiveness::Restarting;
@@ -11808,6 +11826,16 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
             "a Restarting thread whose tree is gone despawns without force: {result:?}"
         );
         assert!(workspace.list_live_threads(&project).is_empty(), "the entry is gone");
+        assert!(workspace.thread_rows_for_project(&project).is_empty(), "the durable row is gone");
+        let branches = std::process::Command::new("git")
+            .args(["branch", "--list", "worktree-reviewer"])
+            .current_dir(repo.path())
+            .output()
+            .expect("git branch");
+        assert!(
+            String::from_utf8_lossy(&branches.stdout).trim().is_empty(),
+            "the branch is reaped"
+        );
     }
 
     /// D2 control: a Failed thread with its worktree present and clean
