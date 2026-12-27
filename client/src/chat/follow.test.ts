@@ -7609,8 +7609,9 @@ describe('a prompt answered in the dock', () => {
     }
   });
 
-  it('leaves the column where it was when the answer never crossed', async () => {
-    for (const how of ['shut', 'dead'] as const) {
+  it.each(['shut', 'dead'] as const)(
+    'leaves the column where it was when the answer never crossed (%s)',
+    async (how) => {
       const server = stub();
       await draw(server);
       server.appended(asking);
@@ -7636,10 +7637,7 @@ describe('a prompt answered in the dock', () => {
         expect(element.offset, `${how}: and the column stayed where the reader left it`).toBe(50);
       } finally {
         await unmount(dock);
-        if (app !== null) await unmount(app);
-        app = null;
-        document.body.innerHTML = '';
       }
-    }
-  });
+    },
+  );
 });
