@@ -101,11 +101,11 @@ pub fn newest_thread_session(
 /// JSONL that `--resume <session_id>` opens.
 ///
 /// `session_id` must be a single path component: an id carrying '/' or
-/// '\\' (or an absolute id) could leave `<projects dir>/<project key>`
-/// once `{session_id}.jsonl` is joined, so those return `None`. An empty,
-/// "." or ".." id would form a filename that stays inside the directory
-/// (`.jsonl`, `..jsonl`, `...jsonl`), but none is a session id, so those
-/// return `None` too.
+/// '\\', or a NUL byte, or an absolute id, could leave `<projects dir>/
+/// <project key>` or fail metadata on an invalid path, so those return
+/// `None`. An empty, "." or ".." id would form a filename that stays
+/// inside the directory (`.jsonl`, `..jsonl`, `...jsonl`), but none is a
+/// session id, so those return `None` too.
 pub fn session_transcript_path(
     config_dir: &Path,
     run_dir: &Path,
@@ -116,6 +116,7 @@ pub fn session_transcript_path(
         || session_id == ".."
         || session_id.contains('/')
         || session_id.contains('\\')
+        || session_id.contains('\0')
     {
         return None;
     }
@@ -383,6 +384,26 @@ mod tests {
                 "the id {session_id:?} names no transcript",
             );
         }
+    }
+
+    /// A NUL byte is not a valid path component either: metadata on a
+    /// path carrying one fails with InvalidInput, which would read as an
+    /// unreadable transcript rather than the absence the doc promises.
+    #[test]
+    fn a_nul_byte_in_a_session_id_is_rejected() {
+        let root = tempfile::tempdir().expect("config dir");
+        let run_dir = Path::new("/p/.claude/worktrees/w");
+        let session_id = "abc\0def";
+        assert_eq!(
+            session_transcript_path(root.path(), run_dir, session_id),
+            None,
+            "a NUL byte is not a single path component",
+        );
+        assert!(
+            !session_transcript_exists(root.path(), run_dir, session_id)
+                .expect("a rejected id is absence, not a lookup failure"),
+            "the id names no transcript",
+        );
     }
 
     /// The label's transcript directory, created.
