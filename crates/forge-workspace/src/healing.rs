@@ -1455,14 +1455,16 @@ mod tests {
         assert!(session.test_has_seat_approvals(&other), "another seat keeps its cached approvals");
     }
 
-    /// **A refused heal resume keeps the Failed entry it set out to
-    /// replace.** The heal runs through its own `fire` path with the
-    /// workspace's production restart: the resume is refused at the project
-    /// cap before any entry is admitted, and the thread's original entry
-    /// keeps its diagnostic and session id rather than being dropped by a
-    /// pre-clear before the refusal.
+    /// **A refused heal resume keeps the slot's entry.** The heal runs
+    /// through its own `fire` path with the workspace's production restart:
+    /// the resume is refused at the project cap before any entry is
+    /// admitted, and the thread's entry is not cleared - it stays for the
+    /// slot carrying the `Restarting` state the heal marked, its diagnostic
+    /// and its session id. That is the F25 invariant: the heal must not
+    /// pre-clear the entry before its spawn, so a refusal leaves the slot's
+    /// entry in place.
     #[tokio::test(start_paused = true)]
-    async fn a_refused_heal_resume_keeps_the_failed_entry() {
+    async fn a_refused_heal_resume_keeps_the_entry_for_the_slot() {
         let (workspace, slot) = seeded_thread();
         let project_key = {
             workspace
@@ -1498,7 +1500,7 @@ mod tests {
         let entry = entries
             .iter()
             .find(|entry| entry.slot == slot)
-            .expect("the original Failed entry remains after the refused heal");
+            .expect("the entry remains after the refused heal");
         assert_eq!(
             entry.status,
             forge_primitives::ThreadLiveness::Restarting,
