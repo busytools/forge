@@ -7590,6 +7590,29 @@ heal_stable = "30s"
         assert_eq!(entries[0].diagnostic.as_deref(), Some("earlier spawn failed"));
     }
 
+    /// D3: a synchronous spawn refusal - the account walk failing before any
+    /// session task exists - restores the Failed tombstone it superseded, so
+    /// the label keeps the failure a boot or `agents__list` reads.
+    #[tokio::test]
+    async fn a_sync_spawn_failure_over_a_failed_tombstone_keeps_the_tombstone() {
+        let (workspace, key, _derived, _repo, _config) = git_spawn_fixture("reviewer");
+        let mut failed = fake_thread_entry("reviewer", "reviewer-uuid");
+        failed.slot = SessionSlot::thread("Default", "forge", "reviewer");
+        failed.status = forge_primitives::ThreadLiveness::Failed;
+        failed.diagnostic = Some("earlier spawn failed".to_owned());
+        workspace.insert_live_thread(&key, failed);
+
+        let err = spawn_reply(&workspace, &key, "reviewer", false)
+            .await
+            .expect("reply channel")
+            .expect_err("the project declares no model, so the spawn fails synchronously");
+        assert!(err.contains("declares no model"), "the synchronous refusal: {err}");
+        let entries = workspace.list_live_threads(&key);
+        assert_eq!(entries.len(), 1, "the superseded tombstone is restored");
+        assert_eq!(entries[0].status, forge_primitives::ThreadLiveness::Failed);
+        assert_eq!(entries[0].diagnostic.as_deref(), Some("earlier spawn failed"));
+    }
+
     /// A Restarting tombstone superseded by an admitted spawn stays dropped
     /// when the spawn is refused: restoring it could outlive its heal timer
     /// and hold a cap slot with nothing bringing the seat back.
