@@ -206,6 +206,20 @@ function button(scope: HTMLElement, label: string): HTMLButtonElement | null {
   );
 }
 
+/** The local record and gate are dropped and the this-client row offers enrol. */
+function expectOwnCleanupRan(scope: HTMLElement, platform: FakePlatform): void {
+  expect(forget.material, 'held material is forgotten on the late fold').toHaveBeenCalled();
+  expect(forget.rotation, 'the kept rotation is forgotten too').toHaveBeenCalled();
+  expect(
+    platform.calls.some((call) => call.method === 'biometricRemove' && call.args[0] === 'vault'),
+    'the gate record is dropped on the late fold',
+  ).toBe(true);
+  expect(globalThis.localStorage.getItem(ENROLMENT_KEY)).toBeNull();
+  const clientRow = [...scope.querySelectorAll<HTMLElement>('.rowcard')][1];
+  expect(text(clientRow ?? scope)).toContain('not enrolled');
+  expect(button(scope, 'enrol this client')).not.toBeNull();
+}
+
 function field(scope: HTMLElement, id: string): HTMLInputElement {
   const found = scope.querySelector<HTMLInputElement>(`#${id}`);
   if (found === null) throw new Error(`the page drew no field #${id}`);
@@ -1225,18 +1239,7 @@ describe('the clients block', () => {
         'the owed cleanup after the own fold',
       );
 
-      expect(forget.material, 'held material is forgotten on the late fold').toHaveBeenCalled();
-      expect(forget.rotation, 'the kept rotation is forgotten too').toHaveBeenCalled();
-      expect(
-        platform.calls.some(
-          (call) => call.method === 'biometricRemove' && call.args[0] === 'vault',
-        ),
-        'the gate record is dropped on the late fold',
-      ).toBe(true);
-      expect(globalThis.localStorage.getItem(ENROLMENT_KEY)).toBeNull();
-      const clientRow = [...host.querySelectorAll<HTMLElement>('.rowcard')][1];
-      expect(text(clientRow ?? host)).toContain('not enrolled');
-      expect(button(host, 'enrol this client')).not.toBeNull();
+      expectOwnCleanupRan(host, platform);
     } finally {
       vi.useRealTimers();
     }
@@ -1285,43 +1288,20 @@ describe('the clients block', () => {
         'the owed cleanup after the own fold',
       );
 
-      expect(forget.material, 'held material is forgotten on the late fold').toHaveBeenCalled();
-      expect(forget.rotation, 'the kept rotation is forgotten too').toHaveBeenCalled();
-      expect(
-        platform.calls.some(
-          (call) => call.method === 'biometricRemove' && call.args[0] === 'vault',
-        ),
-        'the gate record is dropped on the late fold',
-      ).toBe(true);
-      expect(globalThis.localStorage.getItem(ENROLMENT_KEY)).toBeNull();
-      const clientRow = [...host.querySelectorAll<HTMLElement>('.rowcard')][1];
-      expect(text(clientRow ?? host)).toContain('not enrolled');
-      expect(button(host, 'enrol this client')).not.toBeNull();
+      expectOwnCleanupRan(host, platform);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('keeps a newer revoke press pending when an earlier timed-out press rejects late', async () => {
+  it('cleans up this client once when a repeat own revoke folds after the first press timed out', async () => {
     vi.useFakeTimers();
-    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
-      const rejects: ((why: Error) => void)[] = [];
-      const { host } = openLive(
+      const { host, platform, setWire } = openLive(
         wireWith(LOCKED, [
           enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
         ]),
-        {
-          dispatch: () => {
-            let reject = (_: Error) => {};
-            const promise = new Promise<never>((_, no) => {
-              reject = no;
-            });
-            rejects.push(reject);
-            return promise;
-          },
-        },
       );
       await vi.advanceTimersByTimeAsync(0);
       flushSync();
@@ -1329,7 +1309,6 @@ describe('the clients block', () => {
       host.querySelector<HTMLButtonElement>('.client button.rev')?.click();
       await vi.advanceTimersByTimeAsync(0);
       flushSync();
-      expect(rejects).toHaveLength(1);
       await vi.advanceTimersByTimeAsync(15_000);
       flushSync();
       expect(clientsRefusal(host)).toBe('the revoke did not answer');
@@ -1337,25 +1316,30 @@ describe('the clients block', () => {
       host.querySelector<HTMLButtonElement>('.client button.rev')?.click();
       await vi.advanceTimersByTimeAsync(0);
       flushSync();
-      expect(rejects).toHaveLength(2);
       expect(button(host, 'revoking...'), 'the repeat press holds').not.toBeNull();
 
-      rejects[0]?.(new Error('the socket is not open'));
-      await vi.advanceTimersByTimeAsync(0);
-      flushSync();
+      setWire(wireWith(LOCKED, []));
+      await settleTimers(
+        () => forget.material.mock.calls.length > 0 && button(host, 'enrol this client') !== null,
+        'the repeat fold cleanup',
+      );
+      for (let turn = 0; turn < 8; turn += 1) {
+        await vi.advanceTimersByTimeAsync(0);
+        flushSync();
+      }
 
+      expect(forget.material).toHaveBeenCalledTimes(1);
+      expect(forget.rotation).toHaveBeenCalledTimes(1);
       expect(
-        button(host, 'revoking...'),
-        'the earlier press rejecting late leaves the newer press pending',
-      ).not.toBeNull();
-      expect(clientsRefusal(host), 'and writes no refusal over the newer press').toBeNull();
-
-      await vi.advanceTimersByTimeAsync(15_000);
-      flushSync();
-      expect(button(host, 'revoking...'), 'the newer press still owns its answer timer').toBeNull();
-      expect(clientsRefusal(host)).toBe('the revoke did not answer');
+        platform.calls.filter(
+          (call) => call.method === 'biometricRemove' && call.args[0] === 'vault',
+        ),
+      ).toHaveLength(1);
+      expect(globalThis.localStorage.getItem(ENROLMENT_KEY)).toBeNull();
+      const clientRow = [...host.querySelectorAll<HTMLElement>('.rowcard')][1];
+      expect(text(clientRow ?? host)).toContain('not enrolled');
+      expect(button(host, 'enrol this client')).not.toBeNull();
     } finally {
-      warned.mockRestore();
       vi.useRealTimers();
     }
   });

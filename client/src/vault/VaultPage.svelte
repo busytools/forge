@@ -267,7 +267,8 @@
     const handoff = revokeFocusLeaves;
     revokeFocusLeaves = false;
     clearPendingRevoke();
-    if (owedOwnCleanup === pending) owedOwnCleanup = null;
+    // The own cleanup this fold runs satisfies any cleanup an earlier press left owed.
+    if (pending.mine) owedOwnCleanup = null;
     clearRevokePress(pending);
     if (handoff) focusAfterRowRemoval();
     if (!pending.mine) return;
@@ -645,7 +646,7 @@
       await connection.dispatch({ biometric_revoke: { enrolment, purpose } });
     } catch (why) {
       report('the revoke was not sent', why);
-      if (owedOwnCleanup === pending) owedOwnCleanup = null;
+      if (owedOwnCleanup === pending && pendingRevoke === pending) owedOwnCleanup = null;
       if (pendingRevoke !== pending) {
         clearRevokePress(pending);
         return;
