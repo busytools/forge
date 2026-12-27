@@ -12,9 +12,8 @@ use forge_tools::native::worktree::{
 
 #[test]
 fn the_root_export_keeps_the_engine_signatures() {
-    // The return placeholder lets inference resolve it from the export while
-    // keeping the nested `Result` type out of the signature.
-    let _: fn(&Path, &str) -> _ = create;
+    #[allow(clippy::type_complexity, reason = "spelling the full return type is the assertion")]
+    let _: fn(&Path, &str) -> Result<(PathBuf, bool), String> = create;
     let _: fn(&Path, &str) -> Result<AgentWorktree, String> = create_agent_worktree;
     let _: fn(&Path) -> Option<PathBuf> = repo_root;
 }
