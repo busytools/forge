@@ -1808,7 +1808,9 @@ pub(crate) fn handle_spawn_thread(
         } else {
             let _ = workspace.remove_latest_thread(&project_key, label);
             for prior in superseded {
-                workspace.insert_live_thread(&project_key, prior);
+                if matches!(prior.status, forge_primitives::ThreadLiveness::Failed) {
+                    workspace.insert_live_thread(&project_key, prior);
+                }
             }
             // The refused entry is gone, so anything parked for its slot is
             // released for re-offer (#3284).
@@ -2091,7 +2093,9 @@ pub(crate) fn handle_spawn_thread(
             // rolled-back entry is no drainer (#3284).
             let removed = workspace.remove_latest_thread(&project_key, label);
             for prior in superseded {
-                workspace.insert_live_thread(&project_key, prior);
+                if matches!(prior.status, forge_primitives::ThreadLiveness::Failed) {
+                    workspace.insert_live_thread(&project_key, prior);
+                }
             }
             workspace.expire_parked_for_slot(
                 &slot,
@@ -7576,6 +7580,40 @@ heal_stable = "30s"
         assert_eq!(entries.len(), 1, "the superseded tombstone is restored");
         assert_eq!(entries[0].status, forge_primitives::ThreadLiveness::Failed);
         assert_eq!(entries[0].diagnostic.as_deref(), Some("earlier spawn failed"));
+    }
+
+    /// A Restarting tombstone superseded by an admitted spawn stays dropped
+    /// when the spawn is refused: restoring it could outlive its heal timer
+    /// and hold a cap slot with nothing bringing the seat back.
+    #[tokio::test]
+    async fn a_refused_spawn_over_a_restarting_tombstone_leaves_no_entry() {
+        let (workspace, key, _derived, repo, _config) = git_spawn_fixture("reviewer");
+        let elsewhere = tempdir().expect("elsewhere tempdir");
+        run_git(
+            repo.path(),
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "worktree-reviewer",
+                elsewhere.path().to_str().expect("utf8 path"),
+            ],
+        );
+        let mut tombstone = fake_thread_entry("reviewer", "reviewer-uuid");
+        tombstone.slot = SessionSlot::thread("Default", "forge", "reviewer");
+        tombstone.status = forge_primitives::ThreadLiveness::Restarting;
+        workspace.insert_live_thread(&key, tombstone);
+
+        let err = spawn_reply(&workspace, &key, "reviewer", false)
+            .await
+            .expect("reply channel")
+            .expect_err("the branch is held elsewhere, so the spawn is refused");
+        assert!(err.contains("already checked out"), "the obstacle refusal: {err}");
+        assert!(
+            workspace.list_live_threads(&key).is_empty(),
+            "a Restarting tombstone is dropped at admission and not restored on refusal",
+        );
     }
 
     /// A mock child that exits before the initialize handshake: the engine

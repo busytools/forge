@@ -11785,8 +11785,10 @@ impl Workspace {
     /// that project's live thread count is under it. Admitting the insert
     /// supersedes any non-live entry (`Failed` or `Restarting`) for the
     /// label, so the registry keeps at most one entry per label, and hands
-    /// those superseded entries back so a spawn refused after the insert
-    /// can restore them. Holds `live_threads.lock()` across the
+    /// those superseded entries back. A refused spawn restores the
+    /// `Failed` tombstones from them; a `Restarting` tombstone is dropped
+    /// at admission, as before, because restoring it can outlive its heal
+    /// timer. Holds `live_threads.lock()` across the
     /// label-check, the cap-check AND the insert, so two
     /// genuinely-concurrent SpawnThread dispatches (a reconnect re-spawn
     /// racing a manual `agents__spawn`, say) can't both pass a
@@ -11834,7 +11836,8 @@ impl Workspace {
         // heal's timer would abort on the now-live label holding a cap slot
         // for the rest of the run. Cleared after the refusals above, so a
         // refused spawn never frees the slot. The dropped entries are handed
-        // back so a spawn refused after this insert can restore them.
+        // back; a refused spawn restores only the `Failed` tombstones, since
+        // a restored `Restarting` one can outlive its heal timer.
         let mut superseded = Vec::new();
         threads.entry(project_key.clone()).or_default().retain(|existing| {
             let keep = existing.label != entry.label || existing.is_live();
