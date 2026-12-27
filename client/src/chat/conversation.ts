@@ -375,8 +375,8 @@ export interface Conversation {
    */
   sessionId: string | null;
   /**
-   * Whether the reader's own act - their send, or their answer to a prompt -
-   * is what armed the follow.
+   * Whether the reader's own act - their send, or their answer to a parked
+   * ask - is what armed the follow.
    *
    * **The one arm that may move a reader who is not at the foot**: the
    * reader has just asked for something to arrive, so the foot goes under
@@ -3578,8 +3578,8 @@ export class Chat {
    * move under them. A threshold here would pull them down mid-sentence.
    *
    * `bySend` marks the one arm that may move a reader who is not at the foot:
-   * the reader's own act - their send, or their answer to a prompt - so the
-   * foot goes under their eyes wherever they were.
+   * the reader's own act - their send, or their answer to a parked ask - so
+   * the foot goes under their eyes wherever they were.
    */
   following(follows: boolean, bySend = false): void {
     const armed = follows && bySend;
