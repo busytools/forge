@@ -4,10 +4,13 @@
 //!
 //! A native tool family owns its description, input schema, validation,
 //! execution and result formatting, and reads everything session-shaped
-//! through a host port that the connector implements ([`lsp::LspHost`],
-//! [`monitor::MonitorHost`], [`skill::SkillHost`], [`task_stop::TaskStopHost`],
-//! [`web::WebHost`]). The family builders ([`lsp::tool`], [`monitor::tool`],
-//! [`skill::tool`], [`task_stop::tool`], [`web::tools`],
+//! through a host port that the connector implements ([`file::FileHost`],
+//! [`file::FileState`], [`lsp::LspHost`], [`monitor::MonitorHost`],
+//! [`skill::SkillHost`], [`task_stop::TaskStopHost`], [`web::WebHost`]).
+//! The family builders ([`file::read::tool`], [`file::write::tool`],
+//! [`file::edit::tool`], [`file::notebook::tool`],
+//! [`file::search::glob_tool`], [`file::search::grep_tool`], [`lsp::tool`],
+//! [`monitor::tool`], [`skill::tool`], [`task_stop::tool`], [`web::tools`],
 //! [`web::web_fetch_tool`], [`web::web_search_tool`]) are what a connector
 //! wiring them would advertise; the connector currently advertises its own
 //! captured copies of the descriptions and schemas from its tool table,
@@ -15,7 +18,7 @@
 //! the wider non-single-shot Monitor deadlines), and calls this module for
 //! validation, execution and the fork decision, the rule, host and
 //! formatting helpers, and the prompt and notification-queue helpers (the
-//! web, monitor, skill and task_stop builders are exercised by this
+//! file, web, monitor, skill and task_stop builders are exercised by this
 //! crate's tests). The connector keeps
 //! which tools are advertised and their order, the schema coercions, the
 //! permission gate and its ask frames, the hooks, the `ToolContext` and the
@@ -30,9 +33,13 @@
 //! engine renders separately. Skill carries its own [`skill::SkillOutcome`]
 //! because its permission ask, rule denial, user-rejected denial and
 //! not-ported answer have no [`NativeOutcome`] shape.
+//!
+//! The file tools are the family Read, Write, Edit, NotebookEdit, Glob and
+//! Grep; [`mod@file`] carries the seam and all six moved tools.
 
 use serde_json::Value;
 
+pub mod file;
 pub mod lsp;
 pub mod monitor;
 pub mod skill;
@@ -146,7 +153,8 @@ impl NativeResult {
 ///
 /// `tool_use_result` has two shapes, chosen by the producer:
 ///
-/// - a schema refusal from [`lsp::validate_input`], [`web::validate`],
+/// - a schema refusal from [`file::search::validate_search`],
+///   [`lsp::validate_input`], [`web::validate`],
 ///   [`monitor::validate_input`], [`monitor::plan`]'s `ws` refinement,
 ///   [`skill::validate_input`] or [`task_stop::validate_input`] is
 ///   `InputValidationError: <pretty JSON issue array>`;
@@ -162,10 +170,10 @@ pub struct NativeInvalid {
     /// is bare (`exactly one of command or ws is required`).
     pub content: String,
     /// The `tool_use_result` string: `InputValidationError: <pretty JSON
-    /// issue array>` for a schema refusal ([`lsp::validate_input`],
-    /// [`web::validate`], [`monitor::validate_input`], [`monitor::plan`]'s
-    /// `ws` refinement, [`skill::validate_input`],
-    /// [`task_stop::validate_input`]) and
+    /// issue array>` for a schema refusal ([`file::search::validate_search`],
+    /// [`lsp::validate_input`], [`web::validate`],
+    /// [`monitor::validate_input`], [`monitor::plan`]'s `ws` refinement,
+    /// [`skill::validate_input`], [`task_stop::validate_input`]) and
     /// `Error: <message>` for a value refusal ([`lsp::validate`]'s path
     /// check, [`web::validate`]'s `WebSearch` domain conflict,
     /// [`monitor::plan`]'s exactly-one refusal, [`task_stop::validate_input`]'s

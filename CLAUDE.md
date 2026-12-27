@@ -180,7 +180,10 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   claude-headless port) implements, while the connector keeps the tool
   order and advertisement, the schema coercions, the permission gate and
   its ask frames, the hooks, the tool context and the engine dispatch. The
-  moved families are `native::lsp` (the LSP tool, behind `LspHost`),
+  moved families are `native::file` (Read, Write, Edit, NotebookEdit,
+  Glob and Grep, with their structured-patch line diff and search
+  helpers, behind `FileHost` and `FileState`), `native::lsp` (the LSP
+  tool, behind `LspHost`),
   `native::web` (WebFetch and WebSearch, with their HTML-to-markdown and
   fence helpers, behind `WebHost`), `native::monitor` (the Monitor tool,
   its ws target guard and notification texts, behind `MonitorHost`),
@@ -388,7 +391,8 @@ ahead of the domain items below.
    `VaultEmit`). A family's tools are described
    through `forge-mcp`'s `ToolProvider`, never built against forge-sdk.
    A native tool moved out of the claude-headless port (LSP, WebFetch,
-   WebSearch, Monitor, TaskStop and Skill today) goes in `forge-tools`'s
+   WebSearch, Monitor, TaskStop, Skill and the file tools: Read, Write,
+   Edit, NotebookEdit, Glob and Grep today) goes in `forge-tools`'s
    `native` module behind a host port the connector implements, not
    through `forge-mcp`'s `ToolProvider`, which is the MCP seam.
    Two of the small families belong here on the same terms - settings and
