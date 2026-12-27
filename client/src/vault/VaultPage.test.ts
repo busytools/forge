@@ -1245,6 +1245,68 @@ describe('the clients block', () => {
     }
   });
 
+  it('keeps the owed own-device cleanup standing when another row folds away', async () => {
+    vi.useFakeTimers();
+    try {
+      globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+      const own = enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]);
+      const other = enrolment('other-id', 'macOS app (7d1e4f20)', [{ purpose: 'vault' }]);
+      const { host, platform, setWire } = openLive(wireWith(LOCKED, [own, other]));
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+
+      host.querySelector<HTMLButtonElement>('.client button.rev')?.click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      await vi.advanceTimersByTimeAsync(15_000);
+      flushSync();
+      expect(clientsRefusal(host)).toBe('the revoke did not answer');
+
+      const otherRevoke = [
+        ...host.querySelectorAll<HTMLElement>('.client'),
+      ][1]?.querySelector<HTMLButtonElement>('button.rev');
+      otherRevoke?.click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      expect(button(host, 'revoking...')).not.toBeNull();
+
+      setWire(wireWith(LOCKED, [own]));
+      await settleTimers(() => button(host, 'revoking...') === null, 'the other row to fold away');
+
+      expect(
+        globalThis.localStorage.getItem(ENROLMENT_KEY),
+        'the own record waits for its own fold',
+      ).toBe(LOCAL_ID);
+      expect(
+        host.querySelector('.client .mine'),
+        'the own row stays drawn while the other row folds',
+      ).not.toBeNull();
+      expect(forget.material).not.toHaveBeenCalled();
+      expect(forget.rotation).not.toHaveBeenCalled();
+      expect(
+        platform.calls.some((call) => call.method === 'biometricRemove'),
+        'the other row folding away leaves the own gate record',
+      ).toBe(false);
+
+      setWire(wireWith(LOCKED, []));
+      await settleTimers(
+        () => forget.material.mock.calls.length > 0 && button(host, 'enrol this client') !== null,
+        'the owed cleanup after the own fold',
+      );
+
+      expectOwnCleanupRan(host, platform);
+      expect(forget.material).toHaveBeenCalledTimes(1);
+      expect(forget.rotation).toHaveBeenCalledTimes(1);
+      expect(
+        platform.calls.filter(
+          (call) => call.method === 'biometricRemove' && call.args[0] === 'vault',
+        ),
+      ).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('runs the owed own-device cleanup when a refused repeat press names the same row', async () => {
     vi.useFakeTimers();
     try {
@@ -1323,6 +1385,7 @@ describe('the clients block', () => {
         () => forget.material.mock.calls.length > 0 && button(host, 'enrol this client') !== null,
         'the repeat fold cleanup',
       );
+      // Extra drain turns let a second cleanup from the owed record surface (under the old double-cleanup code) so the times(1) assertions catch it.
       for (let turn = 0; turn < 8; turn += 1) {
         await vi.advanceTimersByTimeAsync(0);
         flushSync();
@@ -1344,22 +1407,14 @@ describe('the clients block', () => {
     }
   });
 
-  it('keeps this client record when an own revoke throws after the answer timer', async () => {
+  it('runs the owed own-device cleanup once when a repeat own revoke times out', async () => {
     vi.useFakeTimers();
-    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
-      let rejectDispatch: (why: Error) => void = () => {};
-      const { host, platform } = openLive(
+      const { host, platform, setWire } = openLive(
         wireWith(LOCKED, [
           enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
         ]),
-        {
-          dispatch: () =>
-            new Promise((_, reject) => {
-              rejectDispatch = reject;
-            }),
-        },
       );
       await vi.advanceTimersByTimeAsync(0);
       flushSync();
@@ -1370,18 +1425,38 @@ describe('the clients block', () => {
       await vi.advanceTimersByTimeAsync(15_000);
       flushSync();
       expect(clientsRefusal(host)).toBe('the revoke did not answer');
+      expect(button(host, 'revoking...'), 'the first timeout clears the pending press').toBeNull();
 
-      rejectDispatch(new Error('the socket is not open'));
+      host.querySelector<HTMLButtonElement>('.client button.rev')?.click();
       await vi.advanceTimersByTimeAsync(0);
       flushSync();
+      expect(button(host, 'revoking...'), 'the repeat press holds').not.toBeNull();
+      await vi.advanceTimersByTimeAsync(15_000);
+      flushSync();
 
-      expect(clientsRefusal(host), 'the timeout sentence stays').toBe('the revoke did not answer');
+      expect(button(host, 'revoking...'), 'the repeat timeout clears its pending press').toBeNull();
+      expect(clientsRefusal(host), 'the repeat timeout redraws the refusal').toBe(
+        'the revoke did not answer',
+      );
+      expect(host.querySelector('.client .mine'), 'the own row is still drawn').not.toBeNull();
       expect(globalThis.localStorage.getItem(ENROLMENT_KEY)).toBe(LOCAL_ID);
       expect(forget.material).not.toHaveBeenCalled();
-      expect(forget.rotation).not.toHaveBeenCalled();
-      expect(platform.calls.some((call) => call.method === 'biometricRemove')).toBe(false);
+
+      setWire(wireWith(LOCKED, []));
+      await settleTimers(
+        () => forget.material.mock.calls.length > 0 && button(host, 'enrol this client') !== null,
+        'the owed cleanup after the repeat timeout fold',
+      );
+
+      expectOwnCleanupRan(host, platform);
+      expect(forget.material).toHaveBeenCalledTimes(1);
+      expect(forget.rotation).toHaveBeenCalledTimes(1);
+      expect(
+        platform.calls.filter(
+          (call) => call.method === 'biometricRemove' && call.args[0] === 'vault',
+        ),
+      ).toHaveLength(1);
     } finally {
-      warned.mockRestore();
       vi.useRealTimers();
     }
   });
