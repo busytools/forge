@@ -365,6 +365,12 @@ pub struct BashConvertedTask {
 
 /// The connector's `bashEditDiff` snapshot handle: the port's
 /// `BashEditDiffStart`.
+///
+/// The connector's guard must clean up on drop: `execute_with` drops the
+/// guard without calling [`BashEditDiffGuard::finish`] when the foreground
+/// spawn fails, when the call times out or is interrupted, and when the
+/// command moves to the background. The port's `BashEditDiffStart` removes
+/// its shadow directory in `Drop` when a shadow is active.
 pub trait BashEditDiffGuard {
     /// Port `BashEditDiffStart::finish`: the `bashEditDiff` object the
     /// result attaches, or `None` when the gate kept the snapshot off.
@@ -587,6 +593,12 @@ pub trait BashHost: Send + Sync {
     /// row is inserted with `next_order()`. Returns the `done` flag the
     /// caller waits on when the child already exited inside the settle
     /// window.
+    ///
+    /// The inserted registry row must carry the returned `done` Arc the
+    /// caller polls, plus the `killed` flag the connector's TaskStop path
+    /// sets; the spawned monitor reads that flag and reports
+    /// [`KILLED_EXIT_CODE`] when it is set. `BashConvertedTask` carries no
+    /// `killed` field because the connector creates it.
     fn register_converted_task(&self, task: BashConvertedTask) -> Arc<AtomicBool>;
 
     /// Port `OUTSTANDING_COMPLETIONS.fetch_add(1, Ordering::SeqCst)`.
