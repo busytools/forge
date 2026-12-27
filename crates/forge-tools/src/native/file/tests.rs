@@ -9,6 +9,10 @@ use std::time::{Duration, SystemTime};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use super::paths::{
+    folded_path_component, is_device_path, is_unc_path, is_wsl_unc, node_et_spelling,
+    normalized_path_components, plain_path_component,
+};
 use super::*;
 
 pub(crate) struct MockHost {
@@ -742,6 +746,105 @@ fn the_env_boolean_helper_matches_the_reference_spellings() {
     for spelling in ["", "0", "false", "no", "off", "y", "true please"] {
         assert!(!js_boolean_string(spelling), "{spelling:?} is not true");
     }
+}
+
+#[test]
+fn the_automount_read_predicates_follow_the_measured_shapes() {
+    for path in [
+        "/net",
+        "/net/probe",
+        "/net/probe/file.txt",
+        "/NET/probe",
+        "/net/./probe/file.txt",
+        "/net//probe/file.txt",
+        "/net/probe/../file.txt",
+        "/Network/Servers/host/share/file.txt",
+        "/net/host/x",
+        "/tmp/../net/host/x",
+        "/net/a/../host",
+    ] {
+        assert!(
+            automount_hosts_path(path) || net_root_path(path),
+            "{path} is an automount hosts path"
+        );
+    }
+    for path in ["/Network", "/Network/probe", "/Network/Servers", "/network/probe", "/Network/x"] {
+        assert!(
+            network_browse_path(path) && !automount_hosts_path(path) && !net_root_path(path),
+            "{path} is the browse surface"
+        );
+    }
+    for path in [
+        "/net5/probe",
+        "/private/net/probe",
+        "/home/probe/file.txt",
+        "/server/share/file.txt",
+        "/tmp",
+    ] {
+        assert!(
+            !automount_hosts_path(path) && !net_root_path(path) && !network_browse_path(path),
+            "{path} is not a network automount path"
+        );
+    }
+    assert!(automount_hosts_path("/net/host/x"));
+    assert!(!automount_hosts_path("net/foo"), "a relative path never matches");
+    assert!(net_root_path("/net"));
+    assert!(!net_root_path("/net/host"));
+    assert!(net_root_path("/net/a/.."), "dot segments normalize before the root check");
+    assert!(network_browse_path("/Network/x"));
+    assert!(!network_browse_path("/net/x"));
+    assert!(network_browse_path("/foo/../Network/x"));
+    assert_eq!(normalized_path_components("/net/a/../host"), vec!["net", "host"]);
+}
+
+#[test]
+fn the_host_fold_strips_invisible_formatting_characters_but_the_plain_fold_does_not() {
+    assert_eq!(folded_path_component("\u{200c}Net"), "net");
+    assert_eq!(plain_path_component("\u{200c}Net"), "\u{200c}net");
+    assert_eq!(folded_path_component("NET"), "net");
+    assert_eq!(plain_path_component("NET"), "net");
+    assert_eq!(folded_path_component("\u{017f}et"), "set");
+    assert_eq!(plain_path_component("\u{017f}et"), "\u{017f}et");
+    assert!(automount_hosts_path("/\u{200c}net/host"));
+    assert!(!net_root_path("/\u{200c}net"));
+}
+
+#[test]
+fn the_unc_device_and_wsl_predicates_cover_the_measured_shapes() {
+    for path in ["//server/share", "\\\\server\\share", "/\\server/share"] {
+        assert!(is_unc_path(path), "{path} is a UNC path");
+        assert!(!is_wsl_unc(path), "{path} is not WSL");
+    }
+    for path in ["//wsl$/host", "\\\\wsl$\\host", "//wsl.localhost/host"] {
+        assert!(is_unc_path(path), "{path} is a UNC path");
+        assert!(is_wsl_unc(path), "{path} is a WSL UNC path");
+    }
+    for path in ["//wsl$/", "//wsl$", "//wsl$/./share"] {
+        assert!(!is_wsl_unc(path), "{path} carries no WSL host");
+    }
+    for path in ["/??/foo", "\\??\\foo", "/foo/../??/bar"] {
+        assert!(is_device_path(path), "{path} is a device path");
+        assert!(is_unc_path(path), "a device path is UNC-shaped");
+    }
+    for path in ["/?/foo", "/foo/??/bar", "??/foo"] {
+        assert!(!is_device_path(path), "{path} is not a device path");
+    }
+    assert!(!is_unc_path("/foo/bar"));
+    assert!(!is_unc_path("relative/path"));
+}
+
+#[test]
+fn the_node_path_spellings_keep_one_trailing_separator() {
+    assert_eq!(node_normalized_display("/net/"), "/net/");
+    assert_eq!(node_normalized_display("/net//probe/./"), "/net/probe/");
+    assert_eq!(node_normalized_display("/net/a/../host"), "/net/host");
+    assert_eq!(node_normalized_display("/"), "/");
+    let root = sandbox("node-et-spelling");
+    assert_eq!(node_et_spelling("/net/", root.path()), "/net/");
+    assert_eq!(node_et_spelling("/net/./probe/", root.path()), "/net/probe/");
+    let relative = resolve_path("sub/file.txt", root.path());
+    assert_eq!(node_et_spelling("sub/file.txt", root.path()), relative.to_string_lossy());
+    assert_eq!(node_et_spelling("sub/file.txt/", root.path()), relative.to_string_lossy());
 }
 
 #[test]
