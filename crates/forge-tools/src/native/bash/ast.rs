@@ -12,13 +12,20 @@ use regex::Regex;
 use super::parser::Node;
 
 /// A compiled constant regex pattern. A literal that fails to compile leaves
-/// the pattern unset, so matching degrades to a safe no-match fallback rather
-/// than panicking.
+/// the pattern unset, so matching degrades to no match (fail-open); the
+/// module's construction test guards every literal.
 struct Pattern(Option<Regex>);
 
 impl Pattern {
     fn new(pattern: &str) -> Self {
-        Self(Regex::new(pattern).ok())
+        let compiled = Regex::new(pattern);
+        debug_assert!(compiled.is_ok(), "bad pattern literal: {pattern}");
+        Self(compiled.ok())
+    }
+
+    #[cfg(test)]
+    fn is_valid(&self) -> bool {
+        self.0.is_some()
     }
 
     fn is_match(&self, text: &str) -> bool {
@@ -4462,6 +4469,53 @@ mod tests {
         for command in ["cat <<'", "cat <<\"", "cat <<-'"] {
             let (_, tree) = classify(command);
             assert!(tree.is_some(), "the parse tree for {command:?}");
+        }
+    }
+
+    /// Every module-level pattern literal must compile: a bad literal would
+    /// silently degrade the analyzer's matching to no match.
+    #[test]
+    fn every_pattern_literal_compiles() {
+        for (name, valid) in [
+            ("CONTROL", CONTROL.is_valid()),
+            ("UNICODE_WS", UNICODE_WS.is_valid()),
+            ("BACKSLASH_SPACE", BACKSLASH_SPACE.is_valid()),
+            ("LINE_CONTINUATION", LINE_CONTINUATION.is_valid()),
+            ("BACKSLASH_WS", BACKSLASH_WS.is_valid()),
+            ("ZSH_DYNAMIC_DIR", ZSH_DYNAMIC_DIR.is_valid()),
+            ("ZSH_EQUALS", ZSH_EQUALS.is_valid()),
+            ("ZSH_RANGE", ZSH_RANGE.is_valid()),
+            ("BRACE_QUOTE", BRACE_QUOTE.is_valid()),
+            ("BRACE_EXPR", BRACE_EXPR.is_valid()),
+            ("BRACE_ESCAPED", BRACE_ESCAPED.is_valid()),
+            ("BRACE_OPEN_ESCAPED", BRACE_OPEN_ESCAPED.is_valid()),
+            ("BACKTICK_DOLLAR", BACKTICK_DOLLAR.is_valid()),
+            ("QUOTE", QUOTE.is_valid()),
+            ("QUOTE_BACKTICK_SLASH", QUOTE_BACKTICK_SLASH.is_valid()),
+            ("PROC_ENVIRON", PROC_ENVIRON.is_valid()),
+            ("AWK_SYSTEM", AWK_SYSTEM.is_valid()),
+            ("AWK_PIPE", AWK_PIPE.is_valid()),
+            ("AWK_GETLINE", AWK_GETLINE.is_valid()),
+            ("AWK_AT", AWK_AT.is_valid()),
+            ("AWK_EXTENSION", AWK_EXTENSION.is_valid()),
+            ("AWK_INET", AWK_INET.is_valid()),
+            ("AWK_PROGRAM_FLAG", AWK_PROGRAM_FLAG.is_valid()),
+            ("OPTION_LEAD", OPTION_LEAD.is_valid()),
+            ("ZSH_MOD", ZSH_MOD.is_valid()),
+            ("ZSH_MOD_SPECIAL", ZSH_MOD_SPECIAL.is_valid()),
+            ("NAME_DOT", NAME_DOT.is_valid()),
+            ("REGEX_EXPANSION", REGEX_EXPANSION.is_valid()),
+            ("COND_CLOSER", COND_CLOSER.is_valid()),
+            ("DE", DE.is_valid()),
+            ("LT", LT.is_valid()),
+            ("OT", OT.is_valid()),
+            ("CT", CT.is_valid()),
+            ("AT", AT.is_valid()),
+            ("XE", XE.is_valid()),
+            ("GE", GE.is_valid()),
+            ("WT", WT.is_valid()),
+        ] {
+            assert!(valid, "pattern {name} compiles");
         }
     }
 }

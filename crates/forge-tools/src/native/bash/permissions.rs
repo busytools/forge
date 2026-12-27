@@ -32,13 +32,20 @@ pub fn rule_behavior(tool: &str) -> &str {
 }
 
 /// A compiled constant regex pattern. A literal that fails to compile leaves
-/// the pattern unset, so matching degrades to a safe fallback rather than
-/// panicking.
+/// the pattern unset, so matching degrades to no match (fail-open); the
+/// module's construction test guards every literal.
 struct Pattern(Option<Regex>);
 
 impl Pattern {
     fn new(pattern: &str) -> Self {
-        Self(Regex::new(pattern).ok())
+        let compiled = Regex::new(pattern);
+        debug_assert!(compiled.is_ok(), "bad pattern literal: {pattern}");
+        Self(compiled.ok())
+    }
+
+    #[cfg(test)]
+    fn is_valid(&self) -> bool {
+        self.0.is_some()
     }
 
     fn is_match(&self, text: &str) -> bool {
@@ -3393,5 +3400,35 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&outside_root);
+    }
+
+    /// Every module-level pattern literal must compile, and the
+    /// function-local ones inside `env_prefix_unsafe` are forced through it: a
+    /// bad literal would silently degrade the policy's matching to no match.
+    #[test]
+    fn every_pattern_literal_compiles() {
+        let _ = env_prefix_unsafe("A=1");
+        let _ = env_prefix_unsafe("GOEXPERIMENT=1");
+        for (name, valid) in [
+            ("SED_PRINT_SCRIPT", SED_PRINT_SCRIPT.is_valid()),
+            ("SED_WRITE_FLAG", SED_WRITE_FLAG.is_valid()),
+            ("SED_RANGE", SED_RANGE.is_valid()),
+            ("SED_WRITE_AFTER_SLASH", SED_WRITE_AFTER_SLASH.is_valid()),
+            ("SED_WRITE_WORD", SED_WRITE_WORD.is_valid()),
+            ("SED_EDIT_FLAG", SED_EDIT_FLAG.is_valid()),
+            ("SLASH_RUN", SLASH_RUN.is_valid()),
+            ("GIT_ENV_UNSAFE", GIT_ENV_UNSAFE.is_valid()),
+            ("GIT_UNSAFE_OPTION", GIT_UNSAFE_OPTION.is_valid()),
+            ("GIT_ENV_SUFFIX", GIT_ENV_SUFFIX.is_valid()),
+            ("REMOVAL_GLOB_TAIL", REMOVAL_GLOB_TAIL.is_valid()),
+            ("REMOVAL_GLOB_END", REMOVAL_GLOB_END.is_valid()),
+            ("REMOVAL_DOTDOT", REMOVAL_DOTDOT.is_valid()),
+            ("REMOVAL_LONG_P", REMOVAL_LONG_P.is_valid()),
+            ("REMOVAL_SHORT_P", REMOVAL_SHORT_P.is_valid()),
+            ("REMOVAL_STAR_SLASH", REMOVAL_STAR_SLASH.is_valid()),
+            ("GLOB_CHAR", GLOB_CHAR.is_valid()),
+        ] {
+            assert!(valid, "pattern {name} compiles");
+        }
     }
 }

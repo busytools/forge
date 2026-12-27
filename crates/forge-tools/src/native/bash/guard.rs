@@ -16,13 +16,20 @@ use super::ast;
 use super::parser::{Node, Parser};
 
 /// A compiled constant regex pattern. A literal that fails to compile leaves
-/// the pattern unset, so matching degrades to a safe fallback rather than
-/// panicking.
+/// the pattern unset, so matching degrades to no match (fail-open); the
+/// module's construction test guards every literal.
 struct Pattern(Option<Regex>);
 
 impl Pattern {
     fn new(pattern: &str) -> Self {
-        Self(Regex::new(pattern).ok())
+        let compiled = Regex::new(pattern);
+        debug_assert!(compiled.is_ok(), "bad pattern literal: {pattern}");
+        Self(compiled.ok())
+    }
+
+    #[cfg(test)]
+    fn is_valid(&self) -> bool {
+        self.0.is_some()
     }
 
     fn is_match(&self, text: &str) -> bool {
@@ -2576,5 +2583,25 @@ mod tests {
         // The command is over the analyzer's 10,000-unit gate, so the guard
         // answers no ask; the point is that the walk itself completes.
         assert!(answer.is_none(), "the over-length nested command asks nothing");
+    }
+
+    /// Every module-level pattern literal must compile: a bad literal would
+    /// silently degrade the guard's matching to no match.
+    #[test]
+    fn every_pattern_literal_compiles() {
+        for (name, valid) in [
+            ("CIN", CIN.is_valid()),
+            ("UIN", UIN.is_valid()),
+            ("DIN", DIN.is_valid()),
+            ("MIN", MIN.is_valid()),
+            ("ABR", ABR.is_valid()),
+            ("HBR", HBR.is_valid()),
+            ("CBR", CBR.is_valid()),
+            ("RBR", RBR.is_valid()),
+            ("IBR", IBR.is_valid()),
+            ("JBR", JBR.is_valid()),
+        ] {
+            assert!(valid, "pattern {name} compiles");
+        }
     }
 }
