@@ -237,6 +237,12 @@ pub fn classify_thread_spawn_failure(
     if message.contains("is still cleaning up; retry once it finishes") {
         return ThreadSpawnError::DispatchFailed { message: message.to_owned() };
     }
+    // The live-label refusal is forge's own sentence and carries the label
+    // and the holder's slot, either of which may spell "worktree", so it is
+    // recognised by the phrase no label can split.
+    if message.contains("is already live (session ") {
+        return ThreadSpawnError::DispatchFailed { message: message.to_owned() };
+    }
     // The known-project refusal is forge's own sentence and carries a
     // project's name - whatever that project is called, "worktree"
     // included - so it is recognised by the phrase no name can split.
@@ -2360,6 +2366,21 @@ mod worktree_creation_failed_tests {
             classify_thread_spawn_failure(message, true, SpawnFailureKind::Unclassified),
             ThreadSpawnError::DispatchFailed { message: message.to_owned() },
             "the cleanup refusal stays DispatchFailed however its label reads",
+        );
+    }
+
+    /// The live-label refusal is recognised by its own phrase too, so a
+    /// label spelling "worktree" cannot route it to a worktree-creation
+    /// failure the spawn never suffered.
+    #[test]
+    fn the_live_label_refusal_stays_a_dispatch_failure_whatever_the_label_spells() {
+        let message = "a thread labeled 'worktree-fix' is already live (session \
+                       TestOrg/forge/worktree-fix); message it with agents__send_message or \
+                       close it first (one live thread per label)";
+        assert_eq!(
+            classify_thread_spawn_failure(message, true, SpawnFailureKind::Unclassified),
+            ThreadSpawnError::DispatchFailed { message: message.to_owned() },
+            "the live-label refusal stays DispatchFailed however its label reads",
         );
     }
 }
