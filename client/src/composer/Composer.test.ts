@@ -18789,4 +18789,40 @@ describe('a prompt answered from a takeover arms the follow', () => {
 
     await vi.waitFor(() => expect(following).toHaveBeenCalledWith(true, true));
   });
+
+  it('leaves the seat chat alone when the takeover bar answer never crossed', async () => {
+    const shared = wire();
+    const following = watching(shared);
+    shared.dead = true;
+    open({ record: record({ pending_asks: [browserHandOffAsk()] }) }, shared);
+
+    action('Open browser').click();
+    await raised();
+    barAction('Done').click();
+    await vi.waitFor(() =>
+      expect(barText(), 'the refusal is drawn').toContain('Not sent - the connection is down.'),
+    );
+
+    expect(following, 'an answer that never crossed asked for nothing').not.toHaveBeenCalled();
+  });
+
+  it('leaves the seat chat alone when the terminal deck answer never crossed', async () => {
+    const shared = wire();
+    const following = watching(shared);
+    shared.down = true;
+    open({ record: record({ pending_asks: [terminalHandOffAsk()] }) }, shared);
+    const current = handOff.current;
+    if (current === null) throw new Error('the composer parked no terminal hand-off');
+    terminalSurface.phase = 'live';
+    current.respond('done');
+
+    await vi.waitFor(() =>
+      expect(handOff.current?.line, 'the refusal line is drawn').toEqual({
+        tone: 'bad',
+        text: 'Not sent - the connection is down.',
+      }),
+    );
+
+    expect(following, 'an answer that never crossed asked for nothing').not.toHaveBeenCalled();
+  });
 });

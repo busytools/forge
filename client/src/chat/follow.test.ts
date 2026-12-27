@@ -7580,6 +7580,35 @@ describe('a prompt answered in the dock', () => {
     }
   });
 
+  it('leaves the column where it was when a vault answer never crossed', async () => {
+    const server = stub();
+    await draw(server);
+    readerAt(50);
+    await settle();
+    expect(following(server), 'precondition: the reader is parked').toBe(false);
+    clear();
+
+    server.crossFails('dead');
+    const dock = mount(Dock, {
+      target: document.body,
+      props: { ask: vault, slot: ORCHESTRATOR, connection: server.connection },
+    });
+    try {
+      const decline = [...document.querySelectorAll<HTMLButtonElement>('.dock button')].find(
+        (button) => button.textContent?.trim().startsWith('Decline') === true,
+      );
+      if (decline === undefined) throw new Error('the vault card drew no Decline');
+      decline.click();
+      await settle();
+
+      expect(server.sent, 'nothing reached the wire').toEqual([]);
+      expect(following(server), 'an answer that never crossed asked for nothing').toBe(false);
+      expect(element.offset, 'and the column stayed where the reader left it').toBe(50);
+    } finally {
+      await unmount(dock);
+    }
+  });
+
   it('leaves the column where it was when the answer never crossed', async () => {
     for (const how of ['shut', 'dead'] as const) {
       const server = stub();
