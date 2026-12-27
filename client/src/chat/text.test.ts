@@ -434,6 +434,29 @@ describe('the text a command produced, as a page draws it', () => {
     expect(headline('advisor', { query: 'how to handle X' })).toBe('how to handle X');
   });
 
+  it('names a tool search call by what it searched for, across all three wire names', () => {
+    expect(
+      headline('ToolSearch', { query: 'select:mcp__forge__vault__get,mcp__forge__vault__search' }),
+      'a select list leads with the count and the short names',
+    ).toBe('loaded 2 tools \u{b7} vault get, search');
+    expect(
+      headline('tool_search_tool_regex', { query: 'busymail' }),
+      'the regex name uses the keyword wording',
+    ).toBe("tool search \u{b7} 'busymail'");
+    expect(
+      headline('tool_search_tool_bm25', { query: '+forge vault fill vault search' }),
+      'the bm25 name keeps a required term as typed',
+    ).toBe("tool search \u{b7} '+forge vault fill vault search'");
+    expect(headline('ToolSearch', {}), 'an empty query falls back to the tool name').toBe(
+      'ToolSearch',
+    );
+    // `advisor` shares the skill family and carries `query`, but is not a tool search: the arm
+    // must not swallow its query fallthrough, even when the query looks like a select list.
+    expect(headline('advisor', { query: 'select:mcp__forge__vault__get' })).toBe(
+      'select:mcp__forge__vault__get',
+    );
+  });
+
   /**
    * **A Read's result is the file behind the CLI's gutter.** Rendered as
    * it arrives, a markdown heading's `#` sits after a number and the page

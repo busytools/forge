@@ -132,6 +132,8 @@ import FilePrompt from '../components/FilePrompt.svelte';
 import Harness from './Harness.svelte';
 import { encodeFrame } from './capture.svelte';
 import Chat from '../chat/Chat.svelte';
+import { conversationsFor } from '../chat/conversations';
+import type { Chat as ChatStore } from '../chat/conversation';
 import Queue from '../chat/Queue.svelte';
 import type { Connection } from '../socket';
 import { Stores } from '../stores';
@@ -9285,6 +9287,37 @@ describe('the dock', () => {
           ['2', 'the value it holds now is shown'],
         ],
         [['null', 'the cleared value is not drawn as `null`']],
+      ],
+      [
+        'draws an account removed from the configuration, not cleared to its default',
+        () =>
+          settingsWriteAsk({
+            edits: [
+              {
+                key: 'accounts.Qwen4-Local',
+                current: {
+                  display_name: 'Qwen4-Local',
+                  provider: 'anthropic',
+                  base_url: 'http://127.0.0.1:4010',
+                  token: '<masked>',
+                  models: ['qwen4-35b-a3b'],
+                },
+                proposed: null,
+                unset: true,
+                removed: true,
+              },
+            ],
+          }),
+        [
+          ['accounts.Qwen4-Local', 'the removed account is named'],
+          ['<masked>', 'the token is drawn masked'],
+          ['removed from the configuration', 'the card says the entry is removed'],
+          ['Write it', 'the approve verb is drawn'],
+        ],
+        [
+          ['cleared to its default', 'a removed entry is not drawn as cleared to its default'],
+          ['null', 'the removed value is not drawn as `null`'],
+        ],
       ],
       [
         'draws a key with no value as currently unset',
@@ -18741,5 +18774,86 @@ describe('dictation in the vault send-back', () => {
     expect(drawn(), 'the vault busy line outlived its prompt').not.toContain(
       'the microphone is in use',
     );
+  });
+});
+
+/**
+ * **A prompt answered from a takeover is the reader asking for the latest.**
+ * The composer's own answer paths - the browser hand-off on the takeover bar
+ * and the terminal hand-off on its deck - dispatch a respond_* command while
+ * the chat column is drawn (under the surface). The seat's chat is armed the
+ * same way the dock arms it, so the answer and the turn's new frames land at
+ * the foot.
+ */
+describe('a prompt answered from a takeover arms the follow', () => {
+  /** A stand-in chat behind the shared connection, watching its follow arm. */
+  function watching(shared: Wire): ReturnType<typeof vi.fn> {
+    const following = vi.fn();
+    conversationsFor(shared.connection as unknown as Connection).live.set(boxKey(SLOT), {
+      connection: shared.connection as unknown as Connection,
+      chat: { following } as unknown as ChatStore,
+      stop: () => {},
+    });
+    return following;
+  }
+
+  it('arms the seat chat follow when the takeover bar answers a browser hand-off', async () => {
+    const shared = wire();
+    const following = watching(shared);
+    open({ record: record({ pending_asks: [browserHandOffAsk()] }) }, shared);
+
+    action('Open browser').click();
+    await raised();
+    barAction('Done').click();
+
+    await vi.waitFor(() => expect(following).toHaveBeenCalledWith(true, true));
+  });
+
+  it('arms the seat chat follow when the terminal deck answers a hand-off', async () => {
+    const shared = wire();
+    const following = watching(shared);
+    open({ record: record({ pending_asks: [terminalHandOffAsk()] }) }, shared);
+    const current = handOff.current;
+    if (current === null) throw new Error('the composer parked no terminal hand-off');
+    terminalSurface.phase = 'live';
+    current.respond('done');
+
+    await vi.waitFor(() => expect(following).toHaveBeenCalledWith(true, true));
+  });
+
+  it('leaves the seat chat alone when the takeover bar answer never crossed', async () => {
+    const shared = wire();
+    const following = watching(shared);
+    shared.dead = true;
+    open({ record: record({ pending_asks: [browserHandOffAsk()] }) }, shared);
+
+    action('Open browser').click();
+    await raised();
+    barAction('Done').click();
+    await vi.waitFor(() =>
+      expect(barText(), 'the refusal is drawn').toContain('Not sent - the connection is down.'),
+    );
+
+    expect(following, 'an answer that never crossed asked for nothing').not.toHaveBeenCalled();
+  });
+
+  it('leaves the seat chat alone when the terminal deck answer never crossed', async () => {
+    const shared = wire();
+    const following = watching(shared);
+    shared.down = true;
+    open({ record: record({ pending_asks: [terminalHandOffAsk()] }) }, shared);
+    const current = handOff.current;
+    if (current === null) throw new Error('the composer parked no terminal hand-off');
+    terminalSurface.phase = 'live';
+    current.respond('done');
+
+    await vi.waitFor(() =>
+      expect(handOff.current?.line, 'the refusal line is drawn').toEqual({
+        tone: 'bad',
+        text: 'Not sent - the connection is down.',
+      }),
+    );
+
+    expect(following, 'an answer that never crossed asked for nothing').not.toHaveBeenCalled();
   });
 });

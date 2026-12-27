@@ -969,7 +969,15 @@
         "current",
         "key",
         "proposed",
+        "removed",
         "unset"
+      ],
+      "/update/settings_write_pending/ask/edits[]/current": [
+        "base_url",
+        "display_name",
+        "models",
+        "provider",
+        "token"
       ],
       "/update/settings_write_pending/key": [
         "label",

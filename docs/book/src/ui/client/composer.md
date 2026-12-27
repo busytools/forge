@@ -198,12 +198,21 @@ for the document viewer; the shell is described on [the browser surface](./brows
 **A held configuration write draws like a held post, with both values.** A `settings__set` or
 `settings__unset` call parks every key it would change, what that key holds now and what the
 write would leave; one card carries a whole batch, because a section's mutually required keys
-cannot be approved apart. The one value it does not draw is an account's token, which reads
-`<masked>`: the credential never rides the card, and the approval still covers the exact write
-the caller asked for. A creation write is the same card - the new account's keys and the org
-list that adopts it ride one batch. The two verbs are `Write it` and `Don't write`, and the dock
-stands down on the answer the way a post's does. Every write is held, whether the key belongs
-to this project or another.
+cannot be approved apart. The one value the catalogue marks secret is an account's flat `token`,
+which reads `<masked>`: the credential never rides the card, and the approval still covers the
+exact write the caller asked for. A creation write is the same card - the new account's keys
+and the org list that adopts it ride one batch. An account removal is the same card: the
+removed record (its `token` masked, and the gateway credential env keys under its `env` table
+- `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY` - masked too by an
+extra rule applied when the record is read from the file's own table) and the org lists that
+named it ride one batch, and the removed row reads removed from the configuration rather than
+cleared to its default. A leaf key names one concrete configuration value; an account env key
+such as `accounts.<name>.env.<KEY>` is one, and a `settings__set` or leaf `settings__unset` on
+it draws that value verbatim, because the catalogue marks no env key secret (only the flat
+account `token` is catalogue-secret).
+The two verbs are `Write it` and `Don't write`, and the dock stands
+down on the answer the way a post's does. Every write is held, whether the key belongs to
+this project or another.
 
 **A held vault call draws the act, never a secret.** The card leads with the tool's own name
 and the core's one-line summary, then names the item and its id on an open-session card (a

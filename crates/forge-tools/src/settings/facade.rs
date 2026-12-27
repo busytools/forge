@@ -89,8 +89,10 @@ pub struct SettingsSetItem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingsWriteOutcome {
     /// The reader approved and the write landed. Each key's effect class is
-    /// carried once, in the order the batch first names one.
-    Applied { effects: Vec<EffectClass> },
+    /// carried once, in the order the batch first names one. `removed` is
+    /// true when the write removed a whole entry (an account) rather than
+    /// setting or clearing keys.
+    Applied { effects: Vec<EffectClass>, removed: bool },
     /// The reader declined; nothing was written.
     Declined,
 }
@@ -118,7 +120,11 @@ pub trait SettingsFacade: Send + Sync {
         items: Vec<SettingsSetItem>,
     ) -> Result<SettingsWriteOutcome, SettingsError>;
 
-    /// Clear one key, held for the reader's approval.
+    /// Clear one key, held for the reader's approval. A key naming a declared
+    /// account's whole entry (`accounts.<display_name>`) removes that account's
+    /// `[[accounts]]` record and drops the name from every org's `accounts`
+    /// and `fallback_accounts` list in the same held write; the outcome reports
+    /// `removed: true`.
     async fn unset(
         &self,
         caller: &SessionSlot,

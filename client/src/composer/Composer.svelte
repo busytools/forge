@@ -2,6 +2,7 @@
   import { tick, untrack } from 'svelte';
 
   import { echoes } from '../chat/echoes.svelte';
+  import { followAnswer } from '../chat/conversations';
   import { copyToClipboard } from '../clipboard';
   import { pinnedRow } from '../chat/pinnedRow.svelte';
   import { runningAt } from '../chat/conversation';
@@ -987,6 +988,11 @@
         },
         slot,
       );
+      // **The reader answered a hand-off in this client, which asks for the
+      // latest.** The turn resumes with the hand-off's result and the frames
+      // after it, so the column goes to the foot for them - the `send_armed`
+      // follow arm their own send sets.
+      followAnswer(connection, slot);
     } catch (error) {
       if (terminalAnsweredFor === id) terminalAnsweredFor = null;
       const held = handOff.current;
@@ -2807,6 +2813,10 @@
       report('the answer was not sent', error);
       return false;
     }
+    // **The reader answered a hand-off in this client, which asks for the
+    // latest**: the answer crossed, so the turn resumes with the hand-off's
+    // result and the frames after it - the column goes to the foot for them.
+    followAnswer(connection, slot);
     // A hand-off answered from another view while the frame crossed is not
     // this send's to remember or lower.
     if (takeoverAsk === null || takeoverAsk.request.id !== id) return true;

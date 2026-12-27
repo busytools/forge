@@ -175,18 +175,28 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   `VaultEmit` (the wire frames its updates map onto), and registers the
   family's `ToolProvider` and `AskSource`. The `native` module is the seam
   for the tools the engine runs in-process, separate from `forge-mcp`'s MCP
-  `ToolProvider` seam: a family owns its description, validation,
+  `ToolProvider` seam: a moved family owns its description, validation,
   execution and result formatting behind a host port the connector (the
   claude-headless port) implements, while the connector keeps the tool
   order and advertisement, the schema coercions, the permission gate and
   its ask frames, the hooks, the tool context and the engine dispatch. The
-  moved families are `native::lsp` (the LSP tool, behind `LspHost`),
+  moved families are `native::file` (Read, Write, Edit, NotebookEdit,
+  Glob and Grep, with their structured-patch line diff and search
+  helpers, behind `FileHost` and `FileState`), `native::lsp` (the LSP
+  tool, behind `LspHost`),
   `native::web` (WebFetch and WebSearch, with their HTML-to-markdown and
   fence helpers, behind `WebHost`), `native::monitor` (the Monitor tool,
   its ws target guard and notification texts, behind `MonitorHost`),
-  `native::task_stop` (TaskStop and its id display, behind `TaskStopHost`)
-  and `native::skill` (the Skill tool, its fork decision and prompt
-  helpers, behind `SkillHost`); they are not MCP tools and are not
+  `native::task_stop` (TaskStop and its id display, behind `TaskStopHost`),
+  `native::skill` (the Skill tool, its fork decision and prompt helpers,
+  behind `SkillHost`) and `native::worktree` (EnterWorktree and
+  ExitWorktree behind `WorktreeHost`, with the moved git worktree engine
+  the connector's launch and agent-isolation paths call directly).
+  `native::bash` is an analysis seam rather than a moved tool family: the
+  parser, the AST classifier and the removal guard are host-free and
+  called directly by the connector's Bash gate, and only the path-gate
+  answers arrive through `BashPermissionsHost`; the Bash tool body stays
+  connector-side. The moved families are not MCP tools and are not
   registered through `forge-mcp`'s `ToolProvider`. No generic connector
   trait: the variety is still small, and a trait waits until it is real.
 - **`forge-sdk`** - owns the agent subprocess (the certified
@@ -390,9 +400,17 @@ ahead of the domain items below.
    `VaultEmit`). A family's tools are described
    through `forge-mcp`'s `ToolProvider`, never built against forge-sdk.
    A native tool moved out of the claude-headless port (LSP, WebFetch,
-   WebSearch, Monitor, TaskStop and Skill today) goes in `forge-tools`'s
-   `native` module behind a host port the connector implements, not
-   through `forge-mcp`'s `ToolProvider`, which is the MCP seam.
+   WebSearch, Monitor, TaskStop, Skill, EnterWorktree, ExitWorktree and
+   the file tools: Read, Write, Edit, NotebookEdit, Glob and Grep today)
+   goes in `forge-tools`'s `native` module behind a host port the
+   connector implements, not through `forge-mcp`'s `ToolProvider`, which
+   is the MCP seam. The Bash gate's pure command-analysis modules (the
+   parser, the AST classifier, the removal guard and the permission
+   analyzer today) also live in `native`, but as an analysis seam rather
+   than a moved tool family: the parser, AST classifier and removal guard
+   are host-free and called directly by the connector, only the path-gate
+   answers arrive through a host port the connector implements, and the
+   Bash tool body stays connector-side.
    Two of the small families belong here on the same terms - settings and
    documents: the tool text, the facade trait and its mock live in
    `forge-tools`, and the workspace keeps only the host impl in its

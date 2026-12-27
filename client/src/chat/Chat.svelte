@@ -956,7 +956,7 @@
    * Whether the reader's own place was the foot when the column last heard
    * from them.
    *
-   * **The pin's one condition, besides the reader's own send.** The follow
+   * **The pin's one condition, besides the reader's own send or answer.** The follow
    * flag says the reader wants the newest end; this says they are standing at
    * it, so an arrival may carry them with it. It goes false on the reader's
    * own move away and comes back only where a pin or a scroll leaves them at
@@ -1926,8 +1926,8 @@
   /**
    * Whether the column may pin the foot right now.
    *
-   * **The reader stands at the end, or their own send is carrying them
-   * there.** The follow flag alone is not enough: it can be on while the
+   * **The reader stands at the end, or their own send or answer is carrying
+   * them there.** The follow flag alone is not enough: it can be on while the
    * column holds a reader's position, and a pin in that state is the drift
    * this rule exists to stop.
    */
@@ -3102,9 +3102,9 @@
     // effect runs for it once.
     if (viewportKey !== untrack(() => listKey)) return 0;
     // **The pin may move the reader only where they stand at the foot, or
-    // where their own send armed the follow.** Every other arm of the follow -
-    // a handoff's successor, a turn landing, a new row - is an arrival, and an
-    // arrival holds the position the reader chose.
+    // where their own send or answer armed the follow.** Every other arm of
+    // the follow - a handoff's successor, a turn landing, a new row - is an
+    // arrival, and an arrival holds the position the reader chose.
     // Read untracked: the pass runs from effects, and its own write to
     // `footHeld` must not make that effect a reason to run again - a second
     // pass would write the same offset and record a pin nobody asked for.
@@ -3251,9 +3251,9 @@
     // there, so the record has to be cleared here - a place left standing is a
     // row a later document return restores for a reader who moved on.
     if (landedAtFoot) {
-      // **A send is the reader asking for the latest**, so it gives up a place
-      // a restore gave up on and kept. A landing nobody asked for - the
-      // give-up's own pin, an append's - leaves it for the next return.
+      // **A send or an answer is the reader asking for the latest**, so it gives
+      // up a place a restore gave up on and kept. A landing nobody asked for -
+      // the give-up's own pin, an append's - leaves it for the next return.
       if (held.send_armed) placeKept = false;
       anchor = null;
       rememberPlace();

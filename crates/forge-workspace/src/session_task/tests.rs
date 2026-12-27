@@ -11506,6 +11506,7 @@ async fn a_second_connected_drops_the_replaced_identitys_tool_asks() {
             current: serde_json::json!(2),
             proposed: serde_json::json!(4),
             unset: false,
+            removed: false,
         }],
     };
     let (settings_id, mut settings) = workspace.register_settings_write(&key, ask);

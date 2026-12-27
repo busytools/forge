@@ -156,6 +156,7 @@ fn release_session_if_current_is_supersession_safe() {
             current: serde_json::json!(2),
             proposed: serde_json::json!(4),
             unset: false,
+            removed: false,
         }],
     };
     ws.register_settings_write(&key, ask);
@@ -3351,6 +3352,125 @@ async fn a_spawn_leaves_the_seat_idle() {
     forge_agent::set_test_sdk_binary(None);
 }
 
+/// **A spawn may not bind to an account the config no longer holds.** A
+/// save that removed the account landed on disk while the watcher's
+/// reload was still pending, so the bind's own re-read is the one place
+/// the spawn sees the account is gone.
+#[tokio::test]
+async fn a_spawn_whose_account_was_removed_before_reload_is_refused() {
+    let dir = tempdir().expect("tempdir");
+    let project = tempdir().expect("project");
+    let path = project.path().display().to_string();
+    write_forge_toml(
+        dir.path(),
+        "Default",
+        &["Stargate", "Qwen4"],
+        "",
+        &[("forge", &path, Some("claude-sonnet-5"))],
+        &[
+            ("Stargate", "t", &["claude-sonnet-5"], "anthropic", None),
+            ("Qwen4", "t2", &["claude-sonnet-5"], "anthropic", None),
+        ],
+    );
+    let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
+    workspace
+        .install_db_for_test(crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"));
+    workspace.seed_test_ready_account("Stargate");
+    workspace.seed_test_ready_account("Qwen4");
+    workspace.seed_test_gateway_ready(true);
+    forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
+
+    // Rewrite the file without reloading: the save landed, the watcher's
+    // debounce has not fired yet.
+    write_forge_toml(
+        dir.path(),
+        "Default",
+        &["Qwen4"],
+        "",
+        &[("forge", &path, Some("claude-sonnet-5"))],
+        &[("Qwen4", "t2", &["claude-sonnet-5"], "anthropic", None)],
+    );
+    spawn_orchestrator(&workspace, false, None);
+    let key = SessionSlot::orchestrator("Default", "forge");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let message = loop {
+        if let Some(message) = workspace.spawn_failure(&key) {
+            break message;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "the refusal lands on the slot");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert!(message.contains("Stargate"), "the removed account is named: {message}");
+    assert!(
+        message.contains("no longer declares"),
+        "the refusal says the config no longer declares it: {message}",
+    );
+    assert!(!workspace.pool.lock().contains_key(&key), "no session is pooled for the slot");
+    forge_agent::set_test_sdk_binary(None);
+}
+
+/// **A spawn may not bind to an account a reload retired after it selected
+/// one.** The file the bind re-reads already matches the held config, so the
+/// refusal comes from the pool's ordered keys no longer naming the selected
+/// account.
+#[tokio::test]
+async fn a_spawn_whose_account_is_retired_before_bind_is_refused() {
+    let dir = tempdir().expect("tempdir");
+    let project = tempdir().expect("project");
+    let path = project.path().display().to_string();
+    write_forge_toml(
+        dir.path(),
+        "Default",
+        &["Stargate", "Qwen4"],
+        "",
+        &[("forge", &path, Some("claude-sonnet-5"))],
+        &[
+            ("Stargate", "t", &["claude-sonnet-5"], "anthropic", None),
+            ("Qwen4", "t2", &["claude-sonnet-5"], "anthropic", None),
+        ],
+    );
+    let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
+    workspace
+        .install_db_for_test(crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"));
+    workspace.seed_test_ready_account("Stargate");
+    workspace.seed_test_ready_account("Qwen4");
+    workspace.seed_test_gateway_ready(true);
+    forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
+
+    let probe_workspace = Arc::clone(&workspace);
+    let probe_dir = dir.path().to_path_buf();
+    let probe_path = path.clone();
+    *workspace.spawn_bind_probe.lock() = Some(Arc::new(move || {
+        write_forge_toml(
+            &probe_dir,
+            "Default",
+            &["Qwen4"],
+            "",
+            &[("forge", &probe_path, Some("claude-sonnet-5"))],
+            &[("Qwen4", "t2", &["claude-sonnet-5"], "anthropic", None)],
+        );
+        probe_workspace.reload_config().expect("the reload retires Stargate");
+    }));
+    spawn_orchestrator(&workspace, false, None);
+    let key = SessionSlot::orchestrator("Default", "forge");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let message = loop {
+        if let Some(message) = workspace.spawn_failure(&key) {
+            break message;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "the refusal lands on the slot");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    *workspace.spawn_bind_probe.lock() = None;
+    assert!(message.contains("Stargate"), "the retired account is named: {message}");
+    assert!(
+        message.contains("no longer declares"),
+        "the refusal says the config no longer declares it: {message}",
+    );
+    assert!(!workspace.pool.lock().contains_key(&key), "no session is pooled for the slot");
+    forge_agent::set_test_sdk_binary(None);
+}
+
 /// **`--new` mints over the stored session**, so the orchestrator starts fresh
 /// even though an id exists, and gets no restart note.
 #[tokio::test]
@@ -5139,6 +5259,16 @@ fn set_edit(workspace: &Workspace, path: &str, value: serde_json::Value) -> Sett
     SettingsEditRequest { area, key_path, pattern, op: SettingsEditOp::Set, value: Some(value) }
 }
 
+fn remove_edit(path: &str) -> SettingsEditRequest {
+    SettingsEditRequest {
+        area: "accounts".to_owned(),
+        key_path: path.to_owned(),
+        pattern: String::new(),
+        op: SettingsEditOp::Remove,
+        value: None,
+    }
+}
+
 /// **A project's path is checked on a set too, and the refusal names the
 /// key.** The loader accepts any string, so a row pointing at nothing is
 /// a project that can never start.
@@ -5385,6 +5515,7 @@ async fn a_settings_set_after_a_renamed_over_file_lands() {
         outcome,
         Ok(SettingsWriteOutcome::Applied {
             effects: vec![forge_primitives::EffectClass::NextSession],
+            removed: false,
         }),
         "the write landed against the file on disk",
     );
@@ -5994,6 +6125,128 @@ async fn an_account_departure_while_loading_is_refused() {
     assert_eq!(fs::read_to_string(&path).expect("read"), before, "the rename did not move it");
 }
 
+/// Removing an account whose usage probe has not settled is refused, and
+/// the refusal names the account; the file is unchanged.
+#[tokio::test]
+async fn an_account_removal_departs_its_account() {
+    let dir = make_workspace_dir();
+    let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
+    let path = workspace.config_path();
+    let before = fs::read_to_string(&path).expect("read");
+    let fingerprint = settings_fingerprint(&workspace);
+
+    let error = workspace
+        .save_settings(&fingerprint, &[remove_edit("accounts.Stargate")])
+        .expect_err("a loading account is refused");
+
+    match error {
+        SettingsSaveError::Refused { message, .. } => {
+            assert!(message.contains("Stargate"), "the refusal named it: {message}");
+            assert!(message.contains("loading"), "the refusal said why: {message}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert_eq!(fs::read_to_string(&path).expect("read"), before, "the file did not move");
+}
+
+/// **The save retires the removed account in the pool at once.** The
+/// watcher's reload is debounced, so a `/model` rebind or an unbound
+/// request landing in that window must not select the account the save
+/// just removed; a bound session still resolves its provider and env, and
+/// the reload keeps the retirement.
+#[tokio::test]
+async fn a_model_rebind_after_an_account_removal_save_does_not_bind_the_removed_account() {
+    let dir = tempdir().expect("tempdir");
+    let project = tempdir().expect("project");
+    let project_path = project.path().display().to_string();
+    write_forge_toml(
+        dir.path(),
+        "Default",
+        &["Stargate", "Qwen4"],
+        "",
+        &[("forge", &project_path, Some("claude-sonnet-5"))],
+        &[
+            ("Stargate", "t", &["claude-sonnet-5"], "anthropic", None),
+            ("Qwen4", "t2", &["claude-sonnet-5", "claude-opus-5"], "anthropic", None),
+        ],
+    );
+    let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
+    workspace.seed_test_ready_account("Stargate");
+    workspace.seed_test_ready_account("Qwen4");
+    workspace.seed_test_gateway_ready(true);
+    assert!(
+        workspace.gateway.bindings.bind(
+            "Default",
+            "forge",
+            "seg",
+            AccountKey("Stargate".to_owned()),
+        ),
+        "the fixture binds the segment to Stargate",
+    );
+    let stargate = AccountKey("Stargate".to_owned());
+    let qwen = AccountKey("Qwen4".to_owned());
+
+    let fingerprint = settings_fingerprint(&workspace);
+    let edits = [
+        remove_edit("accounts.Qwen4"),
+        set_edit(&workspace, "orgs.Default.accounts", serde_json::json!(["Stargate"])),
+    ];
+    workspace.save_settings(&fingerprint, &edits).expect("the removal save lands");
+
+    assert!(
+        !workspace.accounts.ordered_account_keys().contains(&qwen),
+        "the removed account leaves the declared order as soon as the save lands",
+    );
+    assert!(
+        workspace.accounts.provider_and_env(&qwen).is_some(),
+        "a bound session still resolves the removed account's provider and env",
+    );
+    assert!(
+        workspace.accounts.provider_and_env(&stargate).is_some(),
+        "the surviving account still resolves",
+    );
+    assert_eq!(
+        workspace.gateway.rebind_session_for_model("Default", "forge", "seg", "claude-opus-5"),
+        forge_gateway::forward::ModelRebind::NoDeclarer,
+        "without the fix the bound segment would rebound to the removed account",
+    );
+    assert_eq!(
+        workspace.gateway.rebind_session_for_model("Default", "forge", "unbound", "claude-opus-5"),
+        forge_gateway::forward::ModelRebind::NoDeclarer,
+        "an unbound segment is not bound to the removed account either",
+    );
+    assert!(
+        matches!(
+            workspace.gateway.select_for("Default", "claude-opus-5"),
+            Err(forge_gateway::forward::SelectFailure::NoEligibleAccount { .. })
+        ),
+        "a selection in the save-to-reload window does not pick the removed account",
+    );
+
+    workspace.reload_config().expect("the reload carries the retirement");
+
+    assert!(
+        !workspace.accounts.ordered_account_keys().contains(&qwen),
+        "the reload keeps the removed account out of the declared order",
+    );
+    assert!(
+        workspace.accounts.provider_and_env(&qwen).is_some(),
+        "the bound session still resolves the removed account after the reload",
+    );
+    assert!(
+        matches!(
+            workspace.gateway.select_for("Default", "claude-opus-5"),
+            Err(forge_gateway::forward::SelectFailure::NoEligibleAccount { .. })
+        ),
+        "selection after the reload does not pick the removed account",
+    );
+    assert_eq!(
+        workspace.gateway.rebind_session_for_model("Default", "forge", "seg", "claude-opus-5"),
+        forge_gateway::forward::ModelRebind::NoDeclarer,
+        "a rebind after the reload does not bind the removed account",
+    );
+}
+
 /// **A save keeps the file's mode.** `forge.toml` holds every account,
 /// Slack, Gotify and System One token, and the temp file must not land
 /// its own 0644 over the operator's 0600.
@@ -6357,6 +6610,7 @@ async fn a_session_stop_ends_every_tool_ask_it_was_holding() {
             current: serde_json::json!(2),
             proposed: serde_json::json!(4),
             unset: false,
+            removed: false,
         }],
     };
     let (settings_id, mut settings) = workspace.register_settings_write(&slot, ask);

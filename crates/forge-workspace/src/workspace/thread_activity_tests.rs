@@ -332,6 +332,7 @@ async fn park_one(
                         current: serde_json::json!(2),
                         proposed: serde_json::json!(4),
                         unset: false,
+                        removed: false,
                     }],
                 },
             );
@@ -606,6 +607,7 @@ fn every_registry_ask_gets_its_own_number() {
                 current: serde_json::json!(2),
                 proposed: serde_json::json!(4),
                 unset: false,
+                removed: false,
             }],
         },
     );

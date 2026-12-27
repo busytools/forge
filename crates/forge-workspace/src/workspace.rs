@@ -191,10 +191,20 @@ fn creates_account(config: &LoadedConfig, edits: &[SettingsEditRequest]) -> bool
     })
 }
 
+/// Whether a batch removes an account entry: its removal edit carries no
+/// document row, so applying it alone would fail the org cross-reference and
+/// mis-anchor the batch's own loader refusal.
+fn removes_account(edits: &[SettingsEditRequest]) -> bool {
+    edits.iter().any(|edit| edit.op == SettingsEditOp::Remove && edit.area == "accounts")
+}
+
 /// The project pairs and account names a batch leaves behind, read off the
 /// batch and the loaded document rather than a second load: a set on one of
-/// the naming fields renames an entry. The loaded candidate is checked again
-/// after validation, so a shape this misses is still caught.
+/// the naming fields renames an entry, and a `Remove` of an account drops
+/// its name from the set of account names the batch leaves behind, so the
+/// name reads as departed and the loading guard sees it. The loaded
+/// candidate is checked again after validation, so a shape this misses is
+/// still caught.
 fn departures_from_edits(
     before: &LoadedConfig,
     edits: &[SettingsEditRequest],
@@ -240,6 +250,14 @@ fn departures_from_edits(
         } else {
             Some(edit.pattern.clone())
         };
+        if edit.op == SettingsEditOp::Remove {
+            if edit.area == "accounts"
+                && let Some(name) = edit.key_path.strip_prefix("accounts.")
+            {
+                accounts.remove(name);
+            }
+            continue;
+        }
         let Some(pattern) = pattern else { continue };
         let Some(key) = row(&edit.key_path) else { continue };
         let renamed = edit.value.as_ref().and_then(serde_json::Value::as_str);
@@ -1186,6 +1204,11 @@ pub struct Workspace {
     /// the rebuilding spawn races it.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) spawn_rebuild_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// A test probe run inside [`Self::get_agent_handle_at_key`] after the
+    /// spawn resolves its account and before it reaches the bind, so a test
+    /// can land a reload that retires the selected account in that window.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) spawn_bind_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// A test probe run inside [`crate::session_task::SessionTask`]'s Drop
     /// after its pre-connect failure is recorded and its teardown answered,
     /// and before its own release and clear, so a test can register a
@@ -3062,6 +3085,8 @@ impl Workspace {
             #[cfg(any(test, feature = "testing"))]
             spawn_rebuild_probe: Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
+            spawn_bind_probe: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
             session_drop_probe: Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             pre_connect_release_probe: Mutex::new(None),
@@ -3396,7 +3421,7 @@ impl Workspace {
             key_path: None,
         })?;
         let path = self.config_path();
-        let candidate = self.settings_candidate(&path, fingerprint, edits)?;
+        let (candidate, accounts) = self.settings_candidate(&path, fingerprint, edits)?;
         // **The file may have moved between the read and the write.**
         // `write_atomically` re-reads it after the temp exists and before
         // the rename, which is the last moment the check can run.
@@ -3405,7 +3430,13 @@ impl Workspace {
             WriteRefusal::Io(error) => {
                 SettingsSaveError::Io(format!("forge.toml could not be written: {error}"))
             }
-        })
+        })?;
+        // The watcher's reload is debounced, and a `/model` rebind or
+        // unbound request in that window must not select a removed account;
+        // the reload's `replace_accounts` carries the retired entry forward
+        // and bound sessions keep resolving provider and env.
+        self.accounts.retire_missing(&accounts);
+        Ok(())
     }
 
     /// Validate a save's candidate without writing it.
@@ -3420,17 +3451,17 @@ impl Workspace {
         edits: &[SettingsEditRequest],
     ) -> Result<(), SettingsSaveError> {
         let path = self.config_path();
-        self.settings_candidate(&path, fingerprint, edits).map(|_candidate| ())
+        self.settings_candidate(&path, fingerprint, edits).map(|_| ())
     }
 
     /// Build the save's candidate text and run it through every check short
-    /// of the write.
+    /// of the write, returning the candidate's loaded accounts alongside.
     fn settings_candidate(
         &self,
         path: &std::path::Path,
         fingerprint: &str,
         edits: &[SettingsEditRequest],
-    ) -> Result<String, SettingsSaveError> {
+    ) -> Result<(String, Vec<forge_primitives::account::LoadedAccount>), SettingsSaveError> {
         let current = std::fs::read_to_string(path).map_err(|error| {
             SettingsSaveError::Io(format!("forge.toml could not be read: {error}"))
         })?;
@@ -3462,7 +3493,7 @@ impl Workspace {
                 {
                     edit.value.as_ref()
                 }
-                SettingsEditOp::Set => continue,
+                SettingsEditOp::Set | SettingsEditOp::Remove => continue,
             };
             let named = path_value.and_then(serde_json::Value::as_str);
             let holds = named.is_some_and(|path| crate::config::expand_home(path).is_dir());
@@ -3490,7 +3521,7 @@ impl Workspace {
                 // there would report the provider rule for a write that
                 // failed on its base_url or another cross-key rule. The
                 // whole batch's error already names the account and the key.
-                if !creates_account(&config, edits) {
+                if !creates_account(&config, edits) && !removes_account(edits) {
                     for edit in edits {
                         let Ok(one) = crate::settings_write::apply(
                             &current,
@@ -3537,7 +3568,7 @@ impl Workspace {
                 key_path: None,
             });
         }
-        Ok(candidate)
+        Ok((candidate, after.accounts))
     }
 
     /// Refuse a save that drops an entry something live depends on.
@@ -4110,6 +4141,10 @@ impl Workspace {
                 break (project, account_key, config);
             }
         };
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(probe) = self.spawn_bind_probe.lock().clone() {
+            probe();
+        }
         // The engine for this launch: one snapshot from the guard settled on
         // decides the binary, the model and the account together. A thread
         // whose own record names an engine carries it on the role, and that
@@ -4168,13 +4203,6 @@ impl Workspace {
         // set and the seat it starts is open; every other seat-state write,
         // the heal's included, leaves a closed row closed.
         let session_id = self.record_spawn_id(&session_slot, stored.clone(), reopen);
-        tracing::info!(
-            target: "forge_workspace::account",
-            slot = %session_slot.display(),
-            session_id = %session_id,
-            account = %account_key.0,
-            "spawn bound to account",
-        );
 
         // Slow path: spawn a fresh Agent bound to the workspace's
         // shared config_dir. The Agent stores it as a typed field;
@@ -4437,21 +4465,24 @@ impl Workspace {
         // makes the race effectively impossible, so the check is about the
         // stale entry a crashed task left, not about two live spawns.
         //
-        // **A session may not bind to a project the config no longer
-        // holds.** A save's identity diff and this bind are serialized on
-        // the settings write lock: either the save lands first (this
-        // refuses, and the handle drops at end of scope) or the session is
-        // pooled first (the save's guard sees it and refuses). Without
-        // that, a spawn resolving mid-save leaves a session running but
-        // off every roster.
+        // **A session may not bind to a project the config no longer holds,
+        // nor to an account a save removed.** A save's identity diff and this
+        // bind are serialized on the settings write lock: for a project,
+        // either the save lands first (this refuses, and the handle drops at
+        // end of scope) or the session is pooled first (the save's guard sees
+        // it and refuses). An account removal refuses a pooled session only
+        // while its usage probe is loading; otherwise the pooled session stays
+        // bound and keeps working on the retired account. Without the checks
+        // below, a spawn resolving mid-save leaves a session running off every
+        // roster, or bound to an account the config no longer declares.
         let (cmd_rx, teardown_done, replaced_sender) = {
             let _settings = self.settings_write.lock();
             let held = self.config_arc();
             // **A save that has landed but that the watcher has not reloaded
             // yet is not in `held`.** The file's own fingerprint says the
-            // config moved; the file's projects are then the set a bind must
-            // check, or a spawn in the reload window binds to a project the
-            // reload is about to remove.
+            // config moved; the file's projects and accounts are then the
+            // set a bind must check, or a spawn in the reload window binds to
+            // a project or account the reload is about to remove.
             let path = self.config_path();
             let text = std::fs::read_to_string(&path).ok();
             let current = match text
@@ -4461,20 +4492,32 @@ impl Workspace {
                 Some(text) => Some(crate::config::load_from_text(path, text)?),
                 None => None,
             };
-            let present = match current.as_ref() {
-                Some(config) => config.projects.iter().any(|project| {
-                    project.org == session_slot.org() && project.name == session_slot.project()
-                }),
-                None => held.projects.iter().any(|project| {
-                    project.org == session_slot.org() && project.name == session_slot.project()
-                }),
-            };
+            let fresh = current.as_ref().unwrap_or(held.as_ref());
+            let present = fresh.projects.iter().any(|project| {
+                project.org == session_slot.org() && project.name == session_slot.project()
+            });
             if !present {
                 // The guard rolls this spawn's side effects back on the way
                 // out, or the project reads live for ever and a boot resumes
                 // onto a transcript that never existed.
                 return Err(WorkspaceError::SpawnResolvesToNoProject {
                     slot: session_slot.display(),
+                }
+                .into());
+            }
+            // **A session may not bind to an account the config no longer
+            // holds either.** A removal's save and this bind are serialized
+            // on the same settings write lock, and pool retirement waits for
+            // the watcher's reload: the fresh file answers a save that landed
+            // but has not reloaded, and the pool's ordered keys answer a
+            // reload that retired the account after this spawn selected it.
+            let account_gone = current.as_ref().is_some_and(|fresh| {
+                !fresh.accounts.iter().any(|account| account.display_name == account_key.0)
+            }) || !self.accounts.ordered_account_keys().contains(&account_key);
+            if account_gone {
+                return Err(WorkspaceError::SpawnAccountRemoved {
+                    slot: session_slot.display(),
+                    account: account_key.0.clone(),
                 }
                 .into());
             }
@@ -4550,6 +4593,14 @@ impl Workspace {
             if let Some(registration) = registration.as_ref() {
                 self.gateway.bindings.bind_registration(registration);
             }
+            tracing::info!(
+                target: "forge_workspace::account",
+                event_name = "spawn_bound_to_account",
+                slot = %session_slot.display(),
+                session_id = %session_id,
+                account = %account_key.0,
+                "spawn bound to account",
+            );
             if let Err(error) = send_launch(&arc, &session_id, settings) {
                 if let Some(registration) = registration.as_ref() {
                     if was_closed {

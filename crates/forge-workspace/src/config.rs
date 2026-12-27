@@ -1624,12 +1624,9 @@ pub(crate) fn load_from_text(path: PathBuf, raw: &str) -> Result<LoadedConfig, W
         // holds. A base URL left in would send real traffic, with the
         // real credential attached, to an endpoint the config never
         // named as an account.
-        let gateway_keys = [
-            "ANTHROPIC_BASE_URL",
-            "ANTHROPIC_AUTH_TOKEN",
-            "CLAUDE_CODE_OAUTH_TOKEN",
-            "ANTHROPIC_API_KEY",
-        ];
+        let gateway_keys: Vec<&str> = std::iter::once("ANTHROPIC_BASE_URL")
+            .chain(forge_gateway::binding::CREDENTIAL_ENV_VARIABLES)
+            .collect();
         let mut dropped: Vec<&str> = Vec::new();
         for key in gateway_keys {
             for layer in GATEWAY_KEY_ENV_LAYERS {
@@ -3790,6 +3787,8 @@ token = "t3"
 models = ["claude-sonnet-5"]
 provider = "codex"
 base_url = "http://localhost:18765"
+[accounts.env]
+CLAUDE_CODE_OAUTH_TOKEN = "sk-oauth-scratch"
 "#,
         );
         let config = load_from_dir(dir.path()).expect("a gateway env key is not refused");
@@ -3812,6 +3811,15 @@ base_url = "http://localhost:18765"
             scratch.env.get("ANTHROPIC_BASE_URL").map(String::as_str),
             Some("http://localhost:18765"),
             "the flat base_url is mapped after the scrub, so it still lands",
+        );
+        assert!(
+            !scratch.env.contains_key("CLAUDE_CODE_OAUTH_TOKEN"),
+            "a CLAUDE_CODE_OAUTH_TOKEN declared in an env layer is dropped too",
+        );
+        assert_eq!(
+            scratch.env.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str),
+            Some("t3"),
+            "the flat token still maps onto the base-url provider's variable",
         );
     }
 

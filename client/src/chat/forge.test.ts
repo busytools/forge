@@ -141,6 +141,146 @@ describe('the settings row says what the call read or wrote', () => {
       'a clear is a write, and the key is its subject',
     ).toBe('settings \u{b7} clear client.theme');
     expect(
+      forgeRowTitle('mcp__forge__settings__unset', { key: 'accounts.Qwen4-Local' }, 'settled'),
+      'an unset of a whole account entry reads as a removal',
+    ).toBe('settings \u{b7} remove accounts.Qwen4-Local');
+    expect(
+      forgeRowTitle(
+        'mcp__forge__settings__unset',
+        { key: 'accounts.Qwen4-Local.token' },
+        'settled',
+      ),
+      'a dotted account path with no result stays neutral',
+    ).toBe('settings \u{b7} unset accounts.Qwen4-Local.token');
+    expect(
+      forgeRowTitle(
+        'mcp__forge__settings__unset',
+        { key: 'accounts.Qwen4.model_slugs.qwen4' },
+        'settled',
+      ),
+      'a dotted model_slugs path with no result stays neutral',
+    ).toBe('settings \u{b7} unset accounts.Qwen4.model_slugs.qwen4');
+    expect(
+      forgeRowTitle('mcp__forge__settings__unset', { key: 'accounts.Qwen4.env.FOO' }, 'settled'),
+      'a dotted env path with no result stays neutral',
+    ).toBe('settings \u{b7} unset accounts.Qwen4.env.FOO');
+    expect(
+      forgeRowTitle('mcp__forge__settings__unset', { key: 'accounts.Qwen4-Local.env' }, 'settled'),
+      'a dotted bare sub-table path with no result stays neutral',
+    ).toBe('settings \u{b7} unset accounts.Qwen4-Local.env');
+    expect(
+      forgeRowTitle(
+        'mcp__forge__settings__unset',
+        { key: 'accounts.Qwen4-Local.extra' },
+        'settled',
+      ),
+      'a dotted path whose last segment is no leaf word stays neutral without a result',
+    ).toBe('settings \u{b7} unset accounts.Qwen4-Local.extra');
+    expect(
+      forgeRowTitle('mcp__forge__settings__unset', { key: 'accounts.Qwen.token' }, 'settled'),
+      'a dotted leaf-shaped path with no result text stays neutral',
+    ).toBe('settings \u{b7} unset accounts.Qwen.token');
+    expect(
+      forgeRowTitle(
+        'mcp__forge__settings__unset',
+        { key: 'accounts.Qwen.token' },
+        'settled',
+        true,
+        'the reader approved; `accounts.Qwen.token` was removed and takes effect live',
+      ),
+      'a settled answer saying it was removed wins over the key shape',
+    ).toBe('settings \u{b7} remove accounts.Qwen.token');
+    expect(
+      forgeRowTitle(
+        'mcp__forge__settings__unset',
+        { key: 'accounts.Qwen4-Local.token' },
+        'settled',
+        true,
+        'the reader approved; `accounts.Qwen4-Local.token` was cleared and takes effect live',
+      ),
+      'a settled answer saying it was cleared names the clear',
+    ).toBe('settings \u{b7} clear accounts.Qwen4-Local.token');
+    expect(
+      forgeRowTitle(
+        'mcp__forge__settings__unset',
+        { key: 'accounts.Qwen4.env.FOO' },
+        'settled',
+        true,
+        'the reader approved; `accounts.Qwen4.env.FOO` was cleared and takes effect live',
+      ),
+      'a settled env path cleared by the result reads as a clear',
+    ).toBe('settings \u{b7} clear accounts.Qwen4.env.FOO');
+    expect(
+      forgeRowTitle('mcp__forge__settings__unset', { key: 'accounts.Qwen4.env' }, 'pending'),
+      'a pending dotted env unset stays neutral',
+    ).toBe('settings \u{b7} unset accounts.Qwen4.env');
+    expect(
+      forgeRowTitle('mcp__forge__settings__unset', { key: 'accounts.Qwen4.Local' }, 'pending'),
+      'a pending dotted account unset stays neutral',
+    ).toBe('settings \u{b7} unset accounts.Qwen4.Local');
+    expect(
+      forgeRowTitle(
+        'mcp__forge__settings__unset',
+        { key: 'accounts.Qwen4.env' },
+        'settled',
+        true,
+        'the reader declined; `accounts.Qwen4.env` is unchanged and nothing was written',
+      ),
+      'a declined dotted env unset stays neutral',
+    ).toBe('settings \u{b7} unset accounts.Qwen4.env');
+    expect(
+      forgeRowTitle(
+        'mcp__forge__settings__unset',
+        { key: 'accounts.Qwen4.Local' },
+        'settled',
+        true,
+        'the reader declined; `accounts.Qwen4.Local` is unchanged and nothing was written',
+      ),
+      'a declined dotted account unset stays neutral',
+    ).toBe('settings \u{b7} unset accounts.Qwen4.Local');
+    expect(
+      forgeRowTitle('mcp__forge__settings__unset', { key: 'accounts.Qwen4.env' }, 'failed'),
+      'a failed dotted env unset stays neutral',
+    ).toBe('settings \u{b7} unset accounts.Qwen4.env');
+    expect(
+      forgeRowTitle('mcp__forge__settings__unset', { key: 'accounts.Qwen4.Local' }, 'failed'),
+      'a failed dotted account unset stays neutral',
+    ).toBe('settings \u{b7} unset accounts.Qwen4.Local');
+    expect(
+      forgeRowTitle('mcp__forge__settings__unset', { key: 'accounts.Qwen4-Local' }, 'failed'),
+      'a failed unset cannot trust a result, so it stays neutral',
+    ).toBe('settings \u{b7} unset accounts.Qwen4-Local');
+    expect(
+      forgeRowTitle(
+        'mcp__forge__settings__unset',
+        { key: 'accounts.old' },
+        'failed',
+        true,
+        '`accounts.old was removed` is not a key in this config',
+      ),
+      'a failed error sentence echoing a verb is never trusted',
+    ).toBe('settings \u{b7} unset accounts.old');
+    expect(
+      forgeRowTitle(
+        'mcp__forge__settings__unset',
+        { key: 'accounts.Old was removed.token' },
+        'settled',
+        true,
+        'the reader approved; `accounts.Old was removed.token` was cleared and takes effect live',
+      ),
+      'a key embedding a verb reads the result tail, not the key',
+    ).toBe('settings \u{b7} clear accounts.Old was removed.token');
+    expect(
+      forgeRowTitle(
+        'mcp__forge__settings__unset',
+        { key: 'client.theme' },
+        'settled',
+        true,
+        'the reader approved; `client.theme` was cleared and takes effect live',
+      ),
+      'a settled answer saying it was cleared names the clear',
+    ).toBe('settings \u{b7} clear client.theme');
+    expect(
       forgeRowTitle(
         'mcp__forge__settings__set',
         { edits: [{ key: 'client.theme', value: 'dark' }] },

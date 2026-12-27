@@ -187,6 +187,7 @@ export function settingsWriteAsk(over: Record<string, unknown> = {}): unknown {
           current: 2,
           proposed: 4,
           unset: false,
+          removed: false,
         },
       ],
       ...over,

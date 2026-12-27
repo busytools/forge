@@ -236,6 +236,18 @@ pub fn classify_thread_spawn_failure(
     if message.contains("which forge.toml declares") {
         return ThreadSpawnError::DispatchFailed { message: message.to_owned() };
     }
+    // The account-removed refusal is forge's own sentence and carries the
+    // slot and account names, either of which may spell "worktree", so it
+    // is recognised by the phrase no name can split.
+    if message.contains("configuration no longer declares") {
+        return ThreadSpawnError::DispatchFailed { message: message.to_owned() };
+    }
+    // The no-project refusal is forge's own sentence and carries the slot
+    // name, which may spell "worktree", so it is recognised by the phrase
+    // no name can split.
+    if message.contains("resolves to no project") {
+        return ThreadSpawnError::DispatchFailed { message: message.to_owned() };
+    }
     let lower = message.to_lowercase();
     let mentions_worktree = lower.contains("worktree");
     let resembles_branch_resolve = lower.contains("failed to resolve base branch");
@@ -2087,6 +2099,38 @@ mod worktree_creation_failed_tests {
             classify_thread_spawn_failure(&own, true, SpawnFailureKind::Unclassified),
             ThreadSpawnError::DispatchFailed { message: own.clone() },
             "and the same for a project whose own name carries the word",
+        );
+    }
+
+    /// The account-removed refusal is recognised by its own phrase too, so
+    /// a slot or account name spelling "worktree" cannot route it to a
+    /// worktree-creation failure the spawn never suffered.
+    #[test]
+    fn the_account_removed_refusal_stays_a_dispatch_failure_whatever_the_names_spell() {
+        let message = crate::WorkspaceError::SpawnAccountRemoved {
+            slot: "worktree-fix".to_owned(),
+            account: "worktree-account".to_owned(),
+        }
+        .to_string();
+        assert_eq!(
+            classify_thread_spawn_failure(&message, true, SpawnFailureKind::Unclassified),
+            ThreadSpawnError::DispatchFailed { message: message.clone() },
+            "the account-removed refusal stays DispatchFailed however its names read",
+        );
+    }
+
+    /// The no-project refusal is recognised by its own phrase too, so a
+    /// slot spelling "worktree" cannot route it to a worktree-creation
+    /// failure the spawn never suffered.
+    #[test]
+    fn the_no_project_refusal_stays_a_dispatch_failure_whatever_the_slot_spells() {
+        let message =
+            crate::WorkspaceError::SpawnResolvesToNoProject { slot: "worktree-fix".to_owned() }
+                .to_string();
+        assert_eq!(
+            classify_thread_spawn_failure(&message, true, SpawnFailureKind::Unclassified),
+            ThreadSpawnError::DispatchFailed { message: message.clone() },
+            "the no-project refusal stays DispatchFailed however its slot reads",
         );
     }
 

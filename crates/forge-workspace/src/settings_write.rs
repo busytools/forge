@@ -1,10 +1,12 @@
 //! The comment-preserving writer behind the settings MCP tools.
 //!
-//! An edit names a catalogue pattern and the concrete path it fills; the
+//! A `Set` names a catalogue pattern and the concrete path it fills (the
 //! pattern says where the item sits, so a display path with dots in a name
-//! is never re-parsed as TOML. One pass applies every edit to the current
-//! text, and the caller validates the candidate with the boot loader before
-//! it replaces the file.
+//! is never re-parsed). A `Remove` carries an empty pattern and the entry
+//! path `accounts.<display_name>`, and the writer locates the entry by
+//! exact `display_name` equality on the `[[accounts]]` array. One pass
+//! applies every edit to the current text, and the caller validates the
+//! candidate with the boot loader before it replaces the file.
 
 use forge_primitives::settings::{
     EditKind, SettingsDocument, SettingsEdit, SettingsEditOp, SettingsEditRequest, SettingsKey,
@@ -156,6 +158,85 @@ fn append_account(doc: &mut DocumentMut, name: &str) {
     accounts.push(table);
 }
 
+/// Remove one whole `[[accounts]]` entry named by `accounts.<display_name>`.
+/// The entry's sub-tables (`[accounts.env]`, `[accounts.model_slugs]`,
+/// `[accounts.model_aliases]`) belong to the table and go with it.
+fn remove_entry(doc: &mut DocumentMut, edit: &SettingsEditRequest) -> Result<(), WriteError> {
+    let not_found = || {
+        invalid(
+            format!("`{}` is no longer in this config", edit.key_path),
+            Some(edit.key_path.clone()),
+        )
+    };
+    if edit.area != "accounts" || !edit.pattern.is_empty() {
+        return Err(invalid(
+            format!("`{}` is not a removable entry", edit.key_path),
+            Some(edit.key_path.clone()),
+        ));
+    }
+    let name = edit.key_path.strip_prefix("accounts.").ok_or_else(|| {
+        invalid(
+            format!("`{}` is not an account entry path", edit.key_path),
+            Some(edit.key_path.clone()),
+        )
+    })?;
+    let accounts = match doc.as_table_mut().get_mut("accounts") {
+        None => return Err(not_found()),
+        Some(item) => item.as_array_of_tables_mut().ok_or_else(|| {
+            invalid(
+                format!(
+                    "`{}` cannot be removed: `accounts` is not an [[accounts]] array of tables in \
+                     this config",
+                    edit.key_path
+                ),
+                Some(edit.key_path.clone()),
+            )
+        })?,
+    };
+    let index = accounts
+        .iter()
+        .position(|table| table.get("display_name").and_then(Item::as_str) == Some(name))
+        .ok_or_else(not_found)?;
+    let left = remove_entry_at(accounts, index);
+    keep_prefix(doc.as_table_mut(), left);
+    Ok(())
+}
+
+/// Remove one table from an array of tables, moving its comments onto the
+/// entry that follows so a removal does not take the reader's notes with
+/// it. A removed last (or only) entry's comments are returned for
+/// [`keep_prefix`] to place at the end of the table that held the array,
+/// so they never land inside the surviving account's body.
+fn remove_entry_at(array: &mut ArrayOfTables, index: usize) -> Option<String> {
+    let prefix = array
+        .get(index)
+        .and_then(|table| table.decor().prefix().and_then(|raw| raw.as_str()).map(str::to_owned));
+    let Some(prefix) = prefix.filter(|text| !text.trim().is_empty()) else {
+        array.remove(index);
+        return None;
+    };
+    array.remove(index);
+    if let Some(next) = array.get_mut(index) {
+        let existing = next
+            .decor()
+            .prefix()
+            .and_then(|raw| raw.as_str())
+            .map(str::to_owned)
+            .unwrap_or_default();
+        next.decor_mut().set_prefix(format!("{prefix}{existing}"));
+        return None;
+    }
+    Some(prefix)
+}
+
+/// Put a leftover entry's comments at the end of the table that held the
+/// array, so a last or only-entry removal keeps them.
+fn keep_prefix(table: &mut Table, prefix: Option<String>) {
+    if let Some(prefix) = prefix {
+        keep_suffix(table, &prefix);
+    }
+}
+
 fn apply_one(
     doc: &mut DocumentMut,
     edit: &SettingsEditRequest,
@@ -163,6 +244,7 @@ fn apply_one(
 ) -> Result<(), WriteError> {
     match edit.op {
         SettingsEditOp::Set => set_key(doc, edit, document),
+        SettingsEditOp::Remove => remove_entry(doc, edit),
     }
 }
 
@@ -904,6 +986,17 @@ token = "xoxp-example"
         }
     }
 
+    /// A remove edit for one declared account's whole entry.
+    fn remove_edit(path: &str) -> SettingsEditRequest {
+        SettingsEditRequest {
+            area: "accounts".to_owned(),
+            key_path: path.to_owned(),
+            pattern: String::new(),
+            op: SettingsEditOp::Remove,
+            value: None,
+        }
+    }
+
     /// The key's value is replaced, and every comment and every line that
     /// did not change stays exactly where it was.
     #[test]
@@ -1501,5 +1594,263 @@ enabled = true
 
         assert_eq!(out.matches("[[accounts]]").count(), 2, "no table was appended: {out}");
         assert!(out.contains("display_name = \"Renamed\""), "{out}");
+    }
+
+    /// A config with two accounts, the second carrying its sub-tables and a
+    /// note between the tables.
+    const REMOVAL_FIXTURE: &str = r#"[[accounts]]
+display_name = "Stargate"
+provider = "anthropic"
+token = "t"
+models = ["claude-sonnet-5"]
+
+# the note between the tables
+[[accounts]]
+display_name = "Qwen4"
+provider = "anthropic"
+token = "sk-local-qwen4"
+models = ["qwen4-35b-a3b"]
+base_url = "http://127.0.0.1:4010"
+
+[accounts.model_slugs]
+"qwen4-35b-a3b" = "qwen4-slug"
+
+[accounts.model_aliases]
+"qwen4-35b-a3b" = ["qwen4-alias"]
+
+[accounts.env]
+QWEN_ENV = "1"
+
+[[orgs]]
+name = "Default"
+accounts = ["Stargate"]
+
+[[orgs.projects]]
+name = "forge"
+path = "/tmp/forge"
+model = "claude-sonnet-5"
+
+[models."qwen4-35b-a3b"]
+max_context_tokens = 128000
+"#;
+
+    /// **A removal takes the whole entry and its sub-tables.** The second
+    /// account's model_slugs, model_aliases and env tables belong to its
+    /// table and go with it; the first account and the note between the
+    /// tables stay, and the remainder parses.
+    #[test]
+    fn a_removal_takes_the_whole_account_entry_and_its_subtables() {
+        let document = document(REMOVAL_FIXTURE);
+        let out = apply(REMOVAL_FIXTURE, &[remove_edit("accounts.Qwen4")], &document)
+            .expect("the removal applies");
+        assert!(!out.contains("Qwen4"), "the second entry is gone: {out}");
+        assert!(!out.contains("qwen4-slug"), "its slug sub-table went with it: {out}");
+        assert!(!out.contains("qwen4-alias"), "its alias sub-table went with it: {out}");
+        assert!(!out.contains("QWEN_ENV"), "its env sub-table went with it: {out}");
+        assert!(out.contains("display_name = \"Stargate\""), "the first entry stayed: {out}");
+        assert!(out.contains("[models.\"qwen4-35b-a3b\"]"), "the model table stayed: {out}");
+        assert!(out.contains("max_context_tokens = 128000"), "its key stayed: {out}");
+        assert!(out.contains("# the note between the tables"), "the comment stayed: {out}");
+        let survivor_end = out
+            .find("models = [\"claude-sonnet-5\"]")
+            .expect("the survivor's last key line is in the output")
+            + "models = [\"claude-sonnet-5\"]".len();
+        let note_at = out.find("# the note between the tables").expect("the note is in the output");
+        assert!(
+            note_at >= survivor_end,
+            "the note follows the surviving table's body, not its own: {out}",
+        );
+        assert!(
+            !out.contains("[[accounts]]#"),
+            "the note never glues onto the survivor's header: {out}",
+        );
+        let header_at = out.find("[[accounts]]").expect("the surviving header is in the output");
+        let display_at = out
+            .find("display_name = \"Stargate\"")
+            .expect("the surviving display_name is in the output");
+        assert!(
+            note_at < header_at || note_at > display_at,
+            "the note does not sit between the header and display_name: {out}",
+        );
+        let parsed: DocumentMut = out.parse().expect("the remainder parses");
+        assert_eq!(
+            parsed["accounts"].as_array_of_tables().map(ArrayOfTables::len),
+            Some(1),
+            "one account table is left: {out}",
+        );
+        crate::config::load_from_text(std::path::PathBuf::from("/tmp/forge.toml"), &out)
+            .expect("the file loads");
+    }
+
+    /// **Removing the first account leaves its note above the next entry.**
+    /// The note above a removed table travels to the table that follows it,
+    /// and the next account stays whole.
+    #[test]
+    fn a_removal_of_the_first_account_moves_its_note_to_the_next_entry() {
+        let raw = r#"# the note above the first account
+[[accounts]]
+display_name = "Stargate"
+provider = "anthropic"
+token = "t"
+models = ["claude-sonnet-5"]
+
+[[accounts]]
+display_name = "Qwen4"
+provider = "anthropic"
+token = "sk-local-qwen4"
+models = ["qwen4-35b-a3b"]
+base_url = "http://127.0.0.1:4010"
+
+[[orgs]]
+name = "Default"
+accounts = ["Qwen4"]
+
+[[orgs.projects]]
+name = "forge"
+path = "/tmp/forge"
+model = "qwen4-35b-a3b"
+"#;
+        let document = document(raw);
+        let out = apply(raw, &[remove_edit("accounts.Stargate")], &document)
+            .expect("the first entry removes");
+        assert!(!out.contains("display_name = \"Stargate\""), "the first entry is gone: {out}");
+        let note_at =
+            out.find("# the note above the first account").expect("the note is in the output");
+        let header_at = out.find("[[accounts]]").expect("the next entry's header is in the output");
+        assert!(note_at < header_at, "the note moved above the next entry's header: {out}");
+        assert!(out.contains("display_name = \"Qwen4\""), "the next entry stayed: {out}");
+        assert!(out.contains("models = [\"qwen4-35b-a3b\"]"), "its body stayed: {out}");
+        assert!(out.contains("base_url = \"http://127.0.0.1:4010\""), "its last key stayed: {out}");
+        out.parse::<DocumentMut>().expect("the remainder parses");
+        crate::config::load_from_text(std::path::PathBuf::from("/tmp/forge.toml"), &out)
+            .expect("the file loads");
+    }
+
+    /// **A dotted display name is removed by its exact name.** The path
+    /// carries dots of its own, so the writer matches the table's own
+    /// `display_name` rather than splitting the path.
+    #[test]
+    fn a_dotted_account_name_is_removed_by_its_display_name() {
+        let raw = r#"[[accounts]]
+display_name = "Stargate"
+provider = "anthropic"
+token = "t"
+models = ["claude-sonnet-5"]
+
+[[accounts]]
+display_name = "Qwen4.Local"
+provider = "anthropic"
+token = "sk-local-qwen4"
+models = ["claude-sonnet-5"]
+
+[[orgs]]
+name = "Default"
+accounts = ["Stargate"]
+
+[[orgs.projects]]
+name = "forge"
+path = "/tmp/forge"
+model = "claude-sonnet-5"
+"#;
+        let document = document(raw);
+        let out = apply(raw, &[remove_edit("accounts.Qwen4.Local")], &document)
+            .expect("the dotted entry removes by its display name");
+        assert!(!out.contains("Qwen4.Local"), "the dotted entry is gone: {out}");
+        assert!(out.contains("display_name = \"Stargate\""), "the sibling stayed: {out}");
+    }
+
+    /// **A removal names an entry the config no longer carries.** The
+    /// refusal is the writer's own "no longer in this config", anchored at
+    /// the entry path.
+    #[test]
+    fn a_removal_of_an_absent_entry_is_refused() {
+        let document = document(FIXTURE);
+        let error = apply(FIXTURE, &[remove_edit("accounts.Gone")], &document)
+            .expect_err("an absent entry is refused");
+        assert!(error.message.contains("no longer in this config"), "{}", error.message);
+        assert_eq!(error.key_path.as_deref(), Some("accounts.Gone"));
+    }
+
+    /// **An inline `accounts` array is not a removable [[accounts]]
+    /// table.** The writer names the shape rather than claiming the entry
+    /// is gone.
+    #[test]
+    fn an_inline_accounts_array_names_its_shape() {
+        let raw = r#"accounts = [{ display_name = "A", provider = "anthropic", token = "t", models = ["m"] }]
+
+[[orgs]]
+name = "Default"
+accounts = ["A"]
+
+[[orgs.projects]]
+name = "forge"
+path = "/tmp/forge"
+"#;
+        let document = document(raw);
+        let error = apply(raw, &[remove_edit("accounts.A")], &document)
+            .expect_err("an inline array cannot have an entry removed");
+        assert!(error.message.contains("not an [[accounts]] array of tables"), "{}", error.message,);
+        assert!(
+            !error.message.contains("no longer in this config"),
+            "a shape problem is not a vanished entry: {}",
+            error.message,
+        );
+        assert_eq!(error.key_path.as_deref(), Some("accounts.A"));
+    }
+
+    /// **A remove edit only names an accounts entry.** An edit outside the
+    /// accounts area, or one that carries a catalogue pattern, is refused
+    /// as not a removable entry.
+    #[test]
+    fn a_remove_edit_outside_accounts_is_refused() {
+        let document = document(FIXTURE);
+        let outside = SettingsEditRequest {
+            area: "projects".to_owned(),
+            key_path: "orgs.Default".to_owned(),
+            pattern: String::new(),
+            op: SettingsEditOp::Remove,
+            value: None,
+        };
+        let error = apply(FIXTURE, &[outside], &document).expect_err("a project is no entry");
+        assert!(error.message.contains("not a removable entry"), "{}", error.message);
+        let patterned = SettingsEditRequest {
+            area: "accounts".to_owned(),
+            key_path: "accounts.One".to_owned(),
+            pattern: "accounts[].token".to_owned(),
+            op: SettingsEditOp::Remove,
+            value: None,
+        };
+        let error = apply(FIXTURE, &[patterned], &document)
+            .expect_err("a patterned remove is not an entry removal");
+        assert!(error.message.contains("not a removable entry"), "{}", error.message);
+    }
+
+    /// **Removing the only account keeps its leading note.** The note above
+    /// the sole table stays in the document rather than going with the
+    /// table.
+    #[test]
+    fn a_sole_account_removal_keeps_its_leading_note() {
+        let raw = r#"# the only account's note
+[[accounts]]
+display_name = "Solo"
+provider = "anthropic"
+token = "t"
+models = ["claude-sonnet-5"]
+
+[[orgs]]
+name = "Default"
+accounts = ["Solo"]
+
+[[orgs.projects]]
+name = "forge"
+path = "/tmp/forge"
+model = "claude-sonnet-5"
+"#;
+        let document = document(raw);
+        let out =
+            apply(raw, &[remove_edit("accounts.Solo")], &document).expect("the sole entry removes");
+        assert!(!out.contains("[[accounts]]"), "the table is gone: {out}");
+        assert!(out.contains("# the only account's note"), "the note stayed: {out}");
+        out.parse::<DocumentMut>().expect("the remainder parses");
     }
 }

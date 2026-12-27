@@ -169,12 +169,112 @@ fn created_accounts(
     Ok(created)
 }
 
-/// The change as the approval card may carry it. **A credential never
-/// reaches the reader's dock**: both values are replaced with a placeholder
-/// for a key the catalogue marks secret, and the save still writes the raw
-/// value from the edits built earlier. The marker is the catalogue's, not
-/// the path's, so `accounts.X.env.token` and `accounts.X.model_slugs.token`
-/// draw their values while `accounts.X.token` does not.
+/// The declared account a key removes when it names the account's whole
+/// entry: `accounts.<display_name>` against the config's own names, exact
+/// (a display name may contain dots).
+fn declared_account_entry<'a>(
+    config: &'a crate::config::LoadedConfig,
+    key: &str,
+) -> Option<&'a str> {
+    let name = key.strip_prefix("accounts.")?;
+    config
+        .accounts
+        .iter()
+        .find(|held| held.display_name == name)
+        .map(|held| held.display_name.as_str())
+}
+
+/// The file's own `[[accounts]]` record for `name`, as the removal card
+/// draws its current value. `token` and the three gateway credential env
+/// keys (`ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`,
+/// `ANTHROPIC_API_KEY`) are masked, so this removal record's credentials
+/// never ride the ask.
+fn account_entry_summary(config: &crate::config::LoadedConfig, name: &str) -> Value {
+    let table = toml::from_str::<toml::Value>(&config.raw_toml).ok().and_then(|file| {
+        file.get("accounts").and_then(toml::Value::as_array).and_then(|accounts| {
+            accounts
+                .iter()
+                .find(|entry| entry.get("display_name").and_then(toml::Value::as_str) == Some(name))
+                .and_then(toml::Value::as_table)
+                .cloned()
+        })
+    });
+    if let Some(table) = table {
+        let mut record = serde_json::Map::new();
+        for field in [
+            "display_name",
+            "provider",
+            "base_url",
+            "token",
+            "models",
+            "model_slugs",
+            "model_aliases",
+        ] {
+            let Some(value) = table.get(field) else { continue };
+            let drawn = if field == "token" {
+                json!(MASKED_VALUE)
+            } else {
+                serde_json::to_value(value).unwrap_or(Value::Null)
+            };
+            record.insert(field.to_owned(), drawn);
+        }
+        if let Some(env) = table.get("env") {
+            let mut drawn = serde_json::Map::new();
+            if let Some(env) = env.as_table() {
+                for (key, value) in env {
+                    let drawn_value = if forge_gateway::binding::CREDENTIAL_ENV_VARIABLES
+                        .contains(&key.as_str())
+                    {
+                        json!(MASKED_VALUE)
+                    } else {
+                        serde_json::to_value(value).unwrap_or(Value::Null)
+                    };
+                    drawn.insert(key.clone(), drawn_value);
+                }
+            }
+            record.insert("env".to_owned(), Value::Object(drawn));
+        }
+        return Value::Object(record);
+    }
+    // The file table could not be read: draw the fields the loaded account
+    // knows. The load merges the global env and the credential into its env
+    // map, so `env` is omitted rather than showing values the file's own
+    // table did not hold.
+    let Some(account) = config.accounts.iter().find(|held| held.display_name == name) else {
+        return Value::Object(serde_json::Map::new());
+    };
+    let mut record = serde_json::Map::new();
+    record.insert("display_name".to_owned(), json!(account.display_name));
+    record.insert(
+        "provider".to_owned(),
+        serde_json::to_value(account.provider).unwrap_or(Value::Null),
+    );
+    if let Some(base_url) = &account.base_url {
+        record.insert("base_url".to_owned(), json!(base_url));
+    }
+    record.insert("token".to_owned(), json!(MASKED_VALUE));
+    record.insert("models".to_owned(), json!(account.models));
+    record.insert(
+        "model_slugs".to_owned(),
+        serde_json::to_value(&account.model_slugs).unwrap_or(Value::Null),
+    );
+    record.insert(
+        "model_aliases".to_owned(),
+        serde_json::to_value(&account.model_aliases).unwrap_or(Value::Null),
+    );
+    Value::Object(record)
+}
+
+/// The change as the approval card may carry it. **No catalogue-secret
+/// credential reaches the reader's dock**: both values are replaced with a
+/// placeholder for a key the catalogue marks secret (the flat account
+/// `token`), and the save still writes the raw value from the edits built
+/// earlier. The marker is the catalogue's, not the path's, so
+/// `accounts.X.env.token` and `accounts.X.model_slugs.token` draw their
+/// values while `accounts.X.token` does not. The removal record's extra
+/// masking of the three gateway credential env keys is applied in
+/// `account_entry_summary`; a leaf `accounts.<name>.env.<KEY>` set or
+/// unset draws its value verbatim per the catalogue.
 fn masked_change(change: &SettingsWriteChange, secret: bool) -> SettingsWriteChange {
     let hide = |value: &Value| {
         if value.is_null() { Value::Null } else { Value::String(MASKED_VALUE.to_owned()) }
@@ -184,6 +284,7 @@ fn masked_change(change: &SettingsWriteChange, secret: bool) -> SettingsWriteCha
         current: if secret { hide(&change.current) } else { change.current.clone() },
         proposed: if secret { hide(&change.proposed) } else { change.proposed.clone() },
         unset: change.unset,
+        removed: change.removed,
     }
 }
 
@@ -231,69 +332,186 @@ impl ProdSettingsFacade {
         let document = crate::Workspace::settings_document_for(&config);
         let presence = crate::settings::FilePresence::new(&config);
 
-        // **An account is created by the same held write.** A set batch that
-        // declares a new account resolves its paths; an unset never creates,
-        // so it resolves only the accounts the config already declares.
-        let new_accounts = if unset { Vec::new() } else { created_accounts(&config, &items)? };
-
         let mut edits = Vec::with_capacity(items.len());
         let mut changes = Vec::with_capacity(items.len());
         let mut secrets = Vec::with_capacity(items.len());
         let mut effects: Vec<EffectClass> = Vec::new();
-        for item in &items {
-            let target =
-                crate::settings::resolve_target(&config, &document, &item.key, &new_accounts)
-                    .ok_or_else(|| SettingsError::UnknownKey(item.key.clone()))?;
-            let proposed = if unset { Value::Null } else { item.value.clone() };
-            if unset {
-                if target.edit.required {
-                    return Err(SettingsError::Wanted(format!(
-                        "`{}` is required and cannot be unset",
-                        item.key
-                    )));
-                }
-                // **The file's presence, not the document row.** A
-                // resolved-but-unset key (a loader default, an inherited
-                // org value) carries a value here while the file names
-                // nothing, so the row's nullness would mint a no-op card
-                // claiming a clear.
-                if !presence.row_is_set(&target.pattern, &target.path) {
-                    return Err(SettingsError::Wanted(format!(
-                        "`{}` is already unset; nothing was written",
-                        item.key
-                    )));
-                }
-            } else {
-                if proposed.is_null() {
-                    return Err(SettingsError::Wanted(format!(
-                        "`{}` is cleared with settings__unset, not with a null value",
-                        item.key
-                    )));
-                }
-                crate::settings_write::validate(&proposed, &target.edit, &item.key)
-                    .map_err(|error| SettingsError::Wanted(error.message))?;
+
+        // **An account's whole entry is removed by the same held write.** One
+        // unset naming a declared account's entry removes its table and drops
+        // the name from every org list that carries it, so the removal and
+        // the detach ride one card and one save.
+        let mut account_removed = false;
+        // settings__unset passes one key (ProdSettingsFacade::unset builds a
+        // one-item batch), so an entry removal is always a single-item unset.
+        if unset
+            && let [item] = items.as_slice()
+            && let Some(name) = declared_account_entry(&config, &item.key)
+        {
+            // The path must not also be a catalogue key of a declared
+            // account: `accounts.X.token` names X's token leaf while a
+            // declared account named `X.token` makes it an entry path too.
+            if crate::settings::resolve_target(&config, &document, &item.key, &[]).is_some() {
+                let owner = crate::settings::account_names(&item.key)
+                    .into_iter()
+                    .find(|reading| {
+                        config.accounts.iter().any(|held| &held.display_name == reading)
+                    })
+                    .unwrap_or_else(|| item.key.clone());
+                return Err(SettingsError::Wanted(format!(
+                    "`{}` reads as the whole entry of account `{name}` and as a key of account \
+                     `{owner}`; a path that names two accounts cannot remove an entry, so rename \
+                     the colliding account first",
+                    item.key,
+                )));
             }
+            account_removed = true;
+            let key_path = format!("accounts.{name}");
             edits.push(SettingsEditRequest {
-                area: target.area.clone(),
-                key_path: item.key.clone(),
-                pattern: target.pattern.clone(),
-                op: SettingsEditOp::Set,
-                value: (!unset).then(|| item.value.clone()),
+                area: "accounts".to_owned(),
+                key_path: key_path.clone(),
+                pattern: String::new(),
+                op: SettingsEditOp::Remove,
+                value: None,
             });
-            // A rowless key the file names - a gateway key the loader drops
-            // from the env layers - has no document value, so the card and
-            // the no-change gate take the file's own value. Without it an
-            // unset would compare null against null and refuse a clear it
-            // was asked to make.
-            let current = if target.current.is_null() {
-                presence.row_value(&target.pattern, &target.path).unwrap_or(Value::Null)
-            } else {
-                target.current.clone()
-            };
-            changes.push(SettingsWriteChange { key: item.key.clone(), current, proposed, unset });
-            secrets.push(target.secret);
-            if !effects.contains(&target.class) {
-                effects.push(target.class);
+            changes.push(SettingsWriteChange {
+                key: key_path,
+                current: account_entry_summary(&config, name),
+                proposed: Value::Null,
+                unset: true,
+                removed: true,
+            });
+            secrets.push(false);
+            // The removal row carries no catalogue pattern, so its class is
+            // the fallback Live like any uncatalogued row.
+            if !effects.contains(&EffectClass::Live) {
+                effects.push(EffectClass::Live);
+            }
+            // Every org has at least one project (the loader refuses a
+            // project-less org), so walking the flattened project list and
+            // deduping on the org reaches every org's own account lists.
+            let mut seen_orgs: Vec<&str> = Vec::new();
+            for project in &config.projects {
+                if seen_orgs.contains(&project.org.as_str()) {
+                    continue;
+                }
+                seen_orgs.push(project.org.as_str());
+                let lists = [
+                    ("accounts", "orgs[].accounts", &project.accounts),
+                    ("fallback_accounts", "orgs[].fallback_accounts", &project.fallback_accounts),
+                ];
+                for (field, pattern, old_list) in lists {
+                    if !old_list.iter().any(|held| held == name) {
+                        continue;
+                    }
+                    let new_list: Vec<&String> =
+                        old_list.iter().filter(|held| held.as_str() != name).collect();
+                    let key = format!("orgs.{}.{field}", project.org);
+                    let proposed = json!(new_list);
+                    edits.push(SettingsEditRequest {
+                        area: "projects".to_owned(),
+                        key_path: key.clone(),
+                        pattern: pattern.to_owned(),
+                        op: SettingsEditOp::Set,
+                        value: Some(proposed.clone()),
+                    });
+                    changes.push(SettingsWriteChange {
+                        key,
+                        current: json!(old_list),
+                        proposed,
+                        unset: false,
+                        removed: false,
+                    });
+                    secrets.push(false);
+                    let class = crate::settings::catalogue_target(pattern)
+                        .map_or(EffectClass::Live, |target| target.class);
+                    if !effects.contains(&class) {
+                        effects.push(class);
+                    }
+                }
+            }
+        }
+
+        // **An account is created by the same held write.** A set batch that
+        // declares a new account resolves its paths; an unset never creates,
+        // so it resolves only the accounts the config already declares.
+        if !account_removed {
+            let new_accounts = if unset { Vec::new() } else { created_accounts(&config, &items)? };
+            for item in &items {
+                let target = match crate::settings::resolve_target(
+                    &config,
+                    &document,
+                    &item.key,
+                    &new_accounts,
+                ) {
+                    Some(target) => target,
+                    None if !unset && declared_account_entry(&config, &item.key).is_some() => {
+                        return Err(SettingsError::Wanted(format!(
+                            "`{}` is an account's whole entry; settings__set writes its keys \
+                             (accounts.<name>.display_name, .provider, .token, .models) and \
+                             settings__unset removes the account",
+                            item.key
+                        )));
+                    }
+                    None => return Err(SettingsError::UnknownKey(item.key.clone())),
+                };
+                let proposed = if unset { Value::Null } else { item.value.clone() };
+                if unset {
+                    if target.edit.required {
+                        return Err(SettingsError::Wanted(format!(
+                            "`{}` is required and cannot be unset",
+                            item.key
+                        )));
+                    }
+                    // **The file's presence, not the document row.** A
+                    // resolved-but-unset key (a loader default, an inherited
+                    // org value) carries a value here while the file names
+                    // nothing, so the row's nullness would mint a no-op card
+                    // claiming a clear.
+                    if !presence.row_is_set(&target.pattern, &target.path) {
+                        return Err(SettingsError::Wanted(format!(
+                            "`{}` is already unset; nothing was written",
+                            item.key
+                        )));
+                    }
+                } else {
+                    if proposed.is_null() {
+                        return Err(SettingsError::Wanted(format!(
+                            "`{}` is cleared with settings__unset, not with a null value",
+                            item.key
+                        )));
+                    }
+                    crate::settings_write::validate(&proposed, &target.edit, &item.key)
+                        .map_err(|error| SettingsError::Wanted(error.message))?;
+                }
+                edits.push(SettingsEditRequest {
+                    area: target.area.clone(),
+                    key_path: item.key.clone(),
+                    pattern: target.pattern.clone(),
+                    op: SettingsEditOp::Set,
+                    value: (!unset).then(|| item.value.clone()),
+                });
+                // A rowless key the file names - a gateway key the loader drops
+                // from the env layers - has no document value, so the card and
+                // the no-change gate take the file's own value. Without it an
+                // unset would compare null against null and refuse a clear it
+                // was asked to make.
+                let current = if target.current.is_null() {
+                    presence.row_value(&target.pattern, &target.path).unwrap_or(Value::Null)
+                } else {
+                    target.current.clone()
+                };
+                changes.push(SettingsWriteChange {
+                    key: item.key.clone(),
+                    current,
+                    proposed,
+                    unset,
+                    removed: false,
+                });
+                secrets.push(target.secret);
+                if !effects.contains(&target.class) {
+                    effects.push(target.class);
+                }
             }
         }
 
@@ -357,7 +575,7 @@ impl ProdSettingsFacade {
         match ws.save_settings(&fingerprint, &edits) {
             Ok(()) => {
                 ws.settle_settings_write(id, caller, SettingsWriteEnding::Applied);
-                Ok(SettingsWriteOutcome::Applied { effects })
+                Ok(SettingsWriteOutcome::Applied { effects, removed: account_removed })
             }
             Err(error) => {
                 let message = match error {
@@ -497,12 +715,77 @@ models = ["claude-sonnet-5"]
 provider = "anthropic"
 "#;
 
-    fn fixture() -> (Arc<Workspace>, tempfile::TempDir) {
+    /// The removal fixture: two orgs name `Qwen4-Local`, the second account
+    /// carries all three of its sub-tables, and the fallback list names it.
+    const REMOVAL_CONFIG: &str = r#"
+[[orgs]]
+name = "Default"
+accounts = ["Stargate", "Qwen4-Local"]
+fallback_accounts = ["Qwen4-Local"]
+
+[[orgs.projects]]
+name = "forge"
+path = "/tmp/forge"
+
+[[orgs.projects]]
+name = "web"
+path = "/tmp/web"
+
+[[orgs]]
+name = "Other"
+accounts = ["Stargate", "Qwen4-Local"]
+
+[[orgs.projects]]
+name = "elsewhere"
+path = "/tmp/elsewhere"
+
+[[accounts]]
+display_name = "Stargate"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+
+[[accounts]]
+display_name = "Qwen4-Local"
+token = "sk-local-qwen4"
+models = ["qwen4-35b-a3b"]
+provider = "anthropic"
+base_url = "http://127.0.0.1:4010"
+
+[accounts.model_slugs]
+"qwen4-35b-a3b" = "qwen4-slug"
+
+[accounts.model_aliases]
+"qwen4-35b-a3b" = ["qwen4-alias"]
+
+[accounts.env]
+QWEN_ENV = "1"
+ANTHROPIC_AUTH_TOKEN = "sk-env-qwen4"
+ANTHROPIC_API_KEY = "sk-api-qwen4"
+CLAUDE_CODE_OAUTH_TOKEN = "sk-oauth-qwen4"
+"#;
+
+    fn fixture_from(config: &str) -> (Arc<Workspace>, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("tempdir");
         let config_dir = crate::config::ensure_forge_data_dir(dir.path()).expect("forge/");
-        fs::write(config_dir.join("forge.toml"), CONFIG).expect("write forge.toml");
+        fs::write(config_dir.join("forge.toml"), config).expect("write forge.toml");
         let workspace = Arc::new(Workspace::new_for_test(dir.path().to_path_buf()).expect("new"));
         (workspace, dir)
+    }
+
+    fn fixture() -> (Arc<Workspace>, tempfile::TempDir) {
+        fixture_from(CONFIG)
+    }
+
+    fn removal_fixture() -> (Arc<Workspace>, tempfile::TempDir) {
+        fixture_from(REMOVAL_CONFIG)
+    }
+
+    fn settle(ws: &Arc<Workspace>, name: &str) {
+        ws.account_pool().set_loading(
+            &forge_gateway::AccountKey(name.to_owned()),
+            forge_gateway::LoadingState::Ready,
+        );
     }
 
     fn caller() -> SessionSlot {
@@ -756,6 +1039,7 @@ provider = "anthropic"
             outcome,
             SettingsWriteOutcome::Applied {
                 effects: vec![forge_primitives::EffectClass::NextSession],
+                removed: false,
             },
         );
         assert!(read_config(&ws).contains("max_threads = 4"), "the value landed");
@@ -1094,7 +1378,7 @@ provider = "anthropic"
         assert!(
             matches!(
                 outcome,
-                SettingsWriteOutcome::Applied { ref effects }
+                SettingsWriteOutcome::Applied { ref effects, .. }
                     if effects.as_slice() == [forge_primitives::EffectClass::Live]
             ),
             "{outcome:?}",
@@ -1846,5 +2130,661 @@ provider = "anthropic"
         assert!(ws.resolve_settings_write(id, &caller(), false), "the ask was minted");
         let outcome = task.await.expect("no panic").expect("a decline is an outcome");
         assert_eq!(outcome, SettingsWriteOutcome::Declined);
+    }
+
+    /// The unlisted fixture: the org lists only `Stargate`.
+    const UNLISTED_CONFIG: &str = r#"
+[[orgs]]
+name = "Default"
+accounts = ["Stargate"]
+
+[[orgs.projects]]
+name = "forge"
+path = "/tmp/forge"
+
+[[accounts]]
+display_name = "Stargate"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+
+[[accounts]]
+display_name = "Qwen4-Local"
+token = "sk-local-qwen4"
+models = ["qwen4-35b-a3b"]
+provider = "anthropic"
+base_url = "http://127.0.0.1:4010"
+"#;
+
+    /// The fallback-only fixture: the org's `accounts` list names only
+    /// `Stargate`, and `Qwen4-Local` is named only in `fallback_accounts`.
+    const FALLBACK_ONLY_CONFIG: &str = r#"
+[[orgs]]
+name = "Default"
+accounts = ["Stargate"]
+fallback_accounts = ["Qwen4-Local"]
+
+[[orgs.projects]]
+name = "forge"
+path = "/tmp/forge"
+
+[[accounts]]
+display_name = "Stargate"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+
+[[accounts]]
+display_name = "Qwen4-Local"
+token = "sk-local-qwen4"
+models = ["qwen4-35b-a3b"]
+provider = "anthropic"
+base_url = "http://127.0.0.1:4010"
+"#;
+
+    /// **A declared account's whole entry is removed through
+    /// `settings__unset`.** The entry and its sub-tables go, every org list
+    /// naming it drops the name in the same save, the card shows the record
+    /// with the token masked, and the reload retires the account.
+    #[tokio::test]
+    async fn an_account_is_removed_in_one_held_write() {
+        let (ws, _dir) = removal_fixture();
+        let _answerer = ws.subscribe_answerer();
+        let facade = facade(&ws);
+        let key = forge_gateway::AccountKey("Qwen4-Local".to_owned());
+        settle(&ws, "Qwen4-Local");
+
+        let task = tokio::spawn({
+            let facade = Arc::clone(&facade);
+            async move { facade.unset(&caller(), "accounts.Qwen4-Local").await }
+        });
+        let id = wait_for_write(&ws).await;
+
+        assert_eq!(read_config(&ws), REMOVAL_CONFIG, "nothing is written while the write waits");
+        let held = ws.pending_asks(&caller());
+        let ask = held
+            .iter()
+            .find_map(|ask| match ask {
+                crate::protocol::PendingAsk::SettingsWrite(held) if held.id == id => {
+                    Some(held.clone())
+                }
+                _ => None,
+            })
+            .expect("the removal parked one write");
+        let keys: Vec<&str> = ask.edits.iter().map(|edit| edit.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "accounts.Qwen4-Local",
+                "orgs.Default.accounts",
+                "orgs.Default.fallback_accounts",
+                "orgs.Other.accounts",
+            ],
+            "one card carries the removal row and every org list edit",
+        );
+        let removal = &ask.edits[0];
+        assert_eq!(removal.key, "accounts.Qwen4-Local");
+        assert!(removal.unset, "the removal row clears the entry");
+        assert!(removal.removed, "the removal row says it removes the entry");
+        assert_eq!(removal.proposed, json!(null));
+        let current = &removal.current;
+        assert_eq!(current["display_name"], json!("Qwen4-Local"));
+        assert_eq!(current["provider"], json!("anthropic"));
+        assert_eq!(current["base_url"], json!("http://127.0.0.1:4010"));
+        assert_eq!(current["models"], json!(["qwen4-35b-a3b"]));
+        assert_eq!(current["token"], json!("<masked>"));
+        assert_eq!(
+            current["env"]["ANTHROPIC_AUTH_TOKEN"],
+            json!("<masked>"),
+            "a gateway credential env key is masked on the card: {current}",
+        );
+        assert_eq!(
+            current["env"]["ANTHROPIC_API_KEY"],
+            json!("<masked>"),
+            "a gateway credential env key is masked on the card: {current}",
+        );
+        assert_eq!(
+            current["env"]["CLAUDE_CODE_OAUTH_TOKEN"],
+            json!("<masked>"),
+            "a gateway credential env key is masked on the card: {current}",
+        );
+        assert_eq!(current["model_slugs"], json!({"qwen4-35b-a3b": "qwen4-slug"}));
+        assert_eq!(current["model_aliases"], json!({"qwen4-35b-a3b": ["qwen4-alias"]}));
+        assert_eq!(
+            current["env"],
+            json!({
+                "QWEN_ENV": "1",
+                "ANTHROPIC_AUTH_TOKEN": "<masked>",
+                "ANTHROPIC_API_KEY": "<masked>",
+                "CLAUDE_CODE_OAUTH_TOKEN": "<masked>",
+            }),
+        );
+        for raw in ["sk-env-qwen4", "sk-api-qwen4", "sk-oauth-qwen4", "sk-local-qwen4"] {
+            assert!(
+                !format!("{ask:?}").contains(raw),
+                "the raw credential {raw} never rides the ask",
+            );
+        }
+        assert_eq!(ask.edits[1].current, json!(["Stargate", "Qwen4-Local"]));
+        assert_eq!(ask.edits[1].proposed, json!(["Stargate"]));
+        assert!(!ask.edits[1].unset && !ask.edits[1].removed, "an org row is a set row");
+        assert_eq!(ask.edits[2].current, json!(["Qwen4-Local"]));
+        assert_eq!(ask.edits[2].proposed, json!([]));
+        assert_eq!(ask.edits[3].current, json!(["Stargate", "Qwen4-Local"]));
+        assert_eq!(ask.edits[3].proposed, json!(["Stargate"]));
+
+        // **The real watcher, not a hand-called reload.** The save drives
+        // the reload, which retires the removed account from the pool.
+        let (changed, mut edits) = tokio::sync::mpsc::unbounded_channel();
+        let _watch = crate::env::config_watch::watch(ws.config_path(), changed).expect("the watch");
+        let watching = tokio::spawn({
+            let ws = Arc::clone(&ws);
+            let key = key.clone();
+            async move {
+                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+                tokio::select! {
+                    Some(()) = edits.recv() => {}
+                    () = tokio::time::sleep_until(deadline) => return false,
+                }
+                let _ = ws.reload_config();
+                loop {
+                    let removed = !ws
+                        .config_arc()
+                        .accounts
+                        .iter()
+                        .any(|held| held.display_name == "Qwen4-Local");
+                    let still_resolves = ws.account_pool().provider_and_env(&key).is_some();
+                    if removed && still_resolves {
+                        return true;
+                    }
+                    if tokio::time::Instant::now() >= deadline {
+                        return false;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            }
+        });
+
+        assert!(ws.resolve_settings_write(id, &caller(), true));
+        let outcome = task.await.expect("no panic").expect("the removal lands");
+        assert_eq!(
+            outcome,
+            SettingsWriteOutcome::Applied {
+                effects: vec![forge_primitives::EffectClass::Live],
+                removed: true,
+            },
+        );
+        assert!(watching.await.expect("no panic"), "the watcher applied the written config");
+
+        let written = read_config(&ws);
+        assert!(!written.contains("Qwen4-Local"), "the entry left the file: {written}");
+        assert!(!written.contains("qwen4-slug"), "its slug left the file: {written}");
+        assert!(!written.contains("qwen4-alias"), "its alias left the file: {written}");
+        assert!(!written.contains("QWEN_ENV"), "its env left the file: {written}");
+        assert!(written.contains("display_name = \"Stargate\""), "the sibling stayed: {written}");
+        let loaded = ws.config_arc();
+        let accounts: Vec<&str> =
+            loaded.accounts.iter().map(|account| account.display_name.as_str()).collect();
+        assert_eq!(accounts, vec!["Stargate"], "the reloaded config declares Stargate alone");
+        assert!(
+            loaded.projects.iter().all(|project| !project
+                .accounts
+                .iter()
+                .any(|name| name == "Qwen4-Local")
+                && !project.fallback_accounts.iter().any(|name| name == "Qwen4-Local")),
+            "no org list names the removed account",
+        );
+        let (provider, env) = ws
+            .account_pool()
+            .provider_and_env(&key)
+            .expect("the retired account still resolves for bound sessions");
+        assert_eq!(provider, forge_primitives::account::Provider::Anthropic);
+        assert_eq!(env.get("QWEN_ENV").map(String::as_str), Some("1"));
+        assert!(
+            !ws.account_pool().ordered_account_keys().contains(&key),
+            "the retired account is no longer selectable",
+        );
+        let document = crate::settings::document(&loaded);
+        let mut instances: Vec<String> = document
+            .areas
+            .iter()
+            .filter(|area| area.id == "accounts")
+            .flat_map(|area| &area.keys)
+            .filter_map(|key| key.group.first().cloned())
+            .collect();
+        instances.sort_unstable();
+        instances.dedup();
+        assert_eq!(instances, vec!["Stargate".to_owned()], "the document lists Stargate only");
+    }
+
+    /// **An account no org lists is removed with the removal row alone.**
+    /// No org list names it, so the card carries no org rows and the org's
+    /// own list stays untouched.
+    #[tokio::test]
+    async fn an_unlisted_account_is_removed_with_no_org_rows() {
+        let (ws, _dir) = fixture_from(UNLISTED_CONFIG);
+        let _answerer = ws.subscribe_answerer();
+        let facade = facade(&ws);
+        settle(&ws, "Qwen4-Local");
+
+        let task = tokio::spawn({
+            let facade = Arc::clone(&facade);
+            async move { facade.unset(&caller(), "accounts.Qwen4-Local").await }
+        });
+        let id = wait_for_write(&ws).await;
+
+        let held = ws.pending_asks(&caller());
+        let ask = held
+            .iter()
+            .find_map(|ask| match ask {
+                crate::protocol::PendingAsk::SettingsWrite(held) if held.id == id => {
+                    Some(held.clone())
+                }
+                _ => None,
+            })
+            .expect("the removal parked one write");
+        assert_eq!(ask.edits.len(), 1, "the removal row rides alone");
+        assert_eq!(ask.edits[0].key, "accounts.Qwen4-Local");
+        assert!(ask.edits[0].removed);
+        assert_eq!(
+            ask.edits[0].current,
+            json!({
+                "display_name": "Qwen4-Local",
+                "provider": "anthropic",
+                "base_url": "http://127.0.0.1:4010",
+                "token": "<masked>",
+                "models": ["qwen4-35b-a3b"],
+            }),
+            "the current record is exactly the fixture's account fields, no env or sub-tables",
+        );
+
+        assert!(ws.resolve_settings_write(id, &caller(), true));
+        let outcome = task.await.expect("no panic").expect("the removal lands");
+        assert_eq!(
+            outcome,
+            SettingsWriteOutcome::Applied {
+                effects: vec![forge_primitives::EffectClass::Live],
+                removed: true,
+            },
+        );
+        let written = read_config(&ws);
+        assert!(!written.contains("Qwen4-Local"), "the entry left the file: {written}");
+        assert!(written.contains("accounts = [\"Stargate\"]"), "the org list stayed: {written}");
+    }
+
+    /// **An account named only in a fallback list is detached there.** The
+    /// removal row rides with the `fallback_accounts` row alone; the org's
+    /// `accounts` list names nothing to drop and gets no row.
+    #[tokio::test]
+    async fn an_account_named_only_in_a_fallback_list_is_detached_there() {
+        let (ws, _dir) = fixture_from(FALLBACK_ONLY_CONFIG);
+        let _answerer = ws.subscribe_answerer();
+        let facade = facade(&ws);
+        settle(&ws, "Qwen4-Local");
+
+        let task = tokio::spawn({
+            let facade = Arc::clone(&facade);
+            async move { facade.unset(&caller(), "accounts.Qwen4-Local").await }
+        });
+        let id = wait_for_write(&ws).await;
+
+        let held = ws.pending_asks(&caller());
+        let ask = held
+            .iter()
+            .find_map(|ask| match ask {
+                crate::protocol::PendingAsk::SettingsWrite(held) if held.id == id => {
+                    Some(held.clone())
+                }
+                _ => None,
+            })
+            .expect("the removal parked one write");
+        let keys: Vec<&str> = ask.edits.iter().map(|edit| edit.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            vec!["accounts.Qwen4-Local", "orgs.Default.fallback_accounts"],
+            "the removal row rides with the fallback list edit alone",
+        );
+        let fallback = &ask.edits[1];
+        assert_eq!(fallback.current, json!(["Qwen4-Local"]));
+        assert_eq!(fallback.proposed, json!([]));
+        assert!(
+            ask.edits.iter().all(|edit| edit.key != "orgs.Default.accounts"),
+            "the accounts list does not name the removed account and gets no row",
+        );
+
+        assert!(ws.resolve_settings_write(id, &caller(), true));
+        let outcome = task.await.expect("no panic").expect("the removal lands");
+        assert_eq!(
+            outcome,
+            SettingsWriteOutcome::Applied {
+                effects: vec![forge_primitives::EffectClass::Live],
+                removed: true,
+            },
+        );
+        let written = read_config(&ws);
+        assert!(!written.contains("Qwen4-Local"), "the entry left the file: {written}");
+        assert!(
+            written.contains("accounts = [\"Stargate\"]"),
+            "the org's accounts list stayed: {written}",
+        );
+        let loaded =
+            crate::config::load_from_text(std::path::PathBuf::from("/tmp/forge.toml"), &written)
+                .expect("the written config reloads");
+        let project = loaded
+            .projects
+            .iter()
+            .find(|project| project.org == "Default" && project.name == "forge")
+            .expect("Default/forge stays");
+        assert!(
+            project.fallback_accounts.is_empty(),
+            "the fallback list no longer names the removed account: {:?}",
+            project.fallback_accounts,
+        );
+        assert_eq!(
+            project.accounts,
+            vec!["Stargate".to_owned()],
+            "the org's accounts list is unchanged",
+        );
+    }
+
+    /// **A declined account removal writes nothing.** The entry and every
+    /// org list stay as they were.
+    #[tokio::test]
+    async fn a_declined_account_removal_writes_nothing() {
+        let (ws, _dir) = removal_fixture();
+        let _answerer = ws.subscribe_answerer();
+        let facade = facade(&ws);
+        settle(&ws, "Qwen4-Local");
+
+        let task = tokio::spawn({
+            let facade = Arc::clone(&facade);
+            async move { facade.unset(&caller(), "accounts.Qwen4-Local").await }
+        });
+        let id = wait_for_write(&ws).await;
+        assert!(ws.resolve_settings_write(id, &caller(), false));
+
+        let outcome = task.await.expect("no panic").expect("a decline is an outcome");
+        assert_eq!(outcome, SettingsWriteOutcome::Declined);
+        assert_eq!(read_config(&ws), REMOVAL_CONFIG, "a decline writes nothing");
+    }
+
+    /// **Every removal refusal lands before the card.** The loader's own
+    /// rules, the departure guard and the catalogue check refuse before any
+    /// ask is minted, and none of them touches the file.
+    #[tokio::test]
+    async fn an_account_removal_refuses_before_the_card() {
+        const SINGLE_ACCOUNT: &str = r#"
+[[orgs]]
+name = "Default"
+accounts = ["Stargate"]
+
+[[orgs.projects]]
+name = "forge"
+path = "/tmp/forge"
+
+[[accounts]]
+display_name = "Stargate"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+"#;
+        const ONLY_LISTED: &str = r#"
+[[orgs]]
+name = "Default"
+accounts = ["Qwen4-Local"]
+
+[[orgs.projects]]
+name = "forge"
+path = "/tmp/forge"
+
+[[accounts]]
+display_name = "Stargate"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+
+[[accounts]]
+display_name = "Qwen4-Local"
+token = "sk-local-qwen4"
+models = ["qwen4-35b-a3b"]
+provider = "anthropic"
+base_url = "http://127.0.0.1:4010"
+"#;
+        const MODEL_SERVED_ONLY_BY_REMOVED: &str = r#"
+[[orgs]]
+name = "Default"
+accounts = ["Stargate", "Qwen4-Local"]
+
+[[orgs.projects]]
+name = "forge"
+path = "/tmp/forge"
+model = "qwen4-35b-a3b"
+
+[[accounts]]
+display_name = "Stargate"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+
+[[accounts]]
+display_name = "Qwen4-Local"
+token = "sk-local-qwen4"
+models = ["qwen4-35b-a3b"]
+provider = "anthropic"
+base_url = "http://127.0.0.1:4010"
+"#;
+        struct Case {
+            label: &'static str,
+            config: &'static str,
+            ready: Option<&'static str>,
+            key: &'static str,
+            expected: &'static [&'static str],
+        }
+        let cases = [
+            Case {
+                label: "last account",
+                config: SINGLE_ACCOUNT,
+                ready: Some("Stargate"),
+                key: "accounts.Stargate",
+                expected: &["no [[accounts]] entries"],
+            },
+            Case {
+                label: "emptied org list",
+                config: ONLY_LISTED,
+                ready: Some("Qwen4-Local"),
+                key: "accounts.Qwen4-Local",
+                expected: &["empty `accounts = []`", "Default"],
+            },
+            Case {
+                label: "unserved project model",
+                config: MODEL_SERVED_ONLY_BY_REMOVED,
+                ready: Some("Qwen4-Local"),
+                key: "accounts.Qwen4-Local",
+                expected: &["forge", "qwen4-35b-a3b"],
+            },
+            Case {
+                label: "loading probe",
+                config: REMOVAL_CONFIG,
+                ready: None,
+                key: "accounts.Qwen4-Local",
+                expected: &["Qwen4-Local", "loading"],
+            },
+            Case {
+                label: "undeclared entry",
+                config: REMOVAL_CONFIG,
+                ready: Some("Qwen4-Local"),
+                key: "accounts.NoSuch",
+                expected: &["not a key in this config"],
+            },
+            Case {
+                label: "required leaf",
+                config: REMOVAL_CONFIG,
+                ready: Some("Qwen4-Local"),
+                key: "accounts.Qwen4-Local.models",
+                expected: &["required and cannot be unset"],
+            },
+        ];
+        for Case { label, config, ready, key, expected } in cases {
+            let (ws, _dir) = fixture_from(config);
+            let _answerer = ws.subscribe_answerer();
+            if let Some(name) = ready {
+                settle(&ws, name);
+            }
+            let error = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                facade(&ws).unset(&caller(), key),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("{label}: the refusal precedes the ask"))
+            .expect_err(label);
+            let message = error.message();
+            for needle in expected {
+                assert!(message.contains(needle), "{label}: missing {needle:?}: {message}");
+            }
+            assert!(ws.settings_writes.lock().is_empty(), "{label}: no ask was minted");
+            assert_eq!(read_config(&ws), config, "{label}: nothing was written");
+        }
+    }
+
+    /// **`settings__set` on an account's whole entry points at the unset
+    /// form.** The entry path writes no key, so the refusal names what to do
+    /// instead before anything is asked.
+    #[tokio::test]
+    async fn a_set_on_an_account_entry_names_the_unset_form() {
+        let (ws, _dir) = removal_fixture();
+        let _answerer = ws.subscribe_answerer();
+        let facade = facade(&ws);
+        settle(&ws, "Qwen4-Local");
+
+        let error = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            facade.set(&caller(), vec![item("accounts.Qwen4-Local", json!("x"))]),
+        )
+        .await
+        .expect("the refusal precedes the ask, so nothing waits on an approval")
+        .expect_err("an account entry is not a set target");
+
+        let message = error.message();
+        assert!(message.contains("settings__unset"), "{message}");
+        assert!(message.contains("accounts.Qwen4-Local"), "{message}");
+        assert!(ws.settings_writes.lock().is_empty(), "no ask was minted");
+        assert_eq!(read_config(&ws), REMOVAL_CONFIG, "nothing was written");
+    }
+
+    /// **A path that names two accounts cannot remove an entry.** With both
+    /// `Qwen4` and `Qwen4.token` declared, `accounts.Qwen4.token` is both
+    /// the whole entry of the second account and the token leaf of the
+    /// first; the removal refuses before any card is minted and names both
+    /// readings. A colliding name with no `Qwen4` declared still removes.
+    #[tokio::test]
+    async fn an_ambiguous_account_entry_path_is_refused() {
+        const COLLIDING: &str = r#"
+[[orgs]]
+name = "Default"
+accounts = ["Qwen4", "Qwen4.token"]
+
+[[orgs.projects]]
+name = "forge"
+path = "/tmp/forge"
+
+[[accounts]]
+display_name = "Qwen4"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+
+[[accounts]]
+display_name = "Qwen4.token"
+token = "t2"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+"#;
+        const DOTTED_ONLY: &str = r#"
+[[orgs]]
+name = "Default"
+accounts = ["Stargate", "Qwen4.token"]
+
+[[orgs.projects]]
+name = "forge"
+path = "/tmp/forge"
+
+[[accounts]]
+display_name = "Stargate"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+
+[[accounts]]
+display_name = "Qwen4.token"
+token = "t2"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+"#;
+        let (ws, _dir) = fixture_from(COLLIDING);
+        let _answerer = ws.subscribe_answerer();
+        settle(&ws, "Qwen4");
+        settle(&ws, "Qwen4.token");
+
+        let error = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            facade(&ws).unset(&caller(), "accounts.Qwen4.token"),
+        )
+        .await
+        .expect("the refusal precedes the ask, so nothing waits on an approval")
+        .expect_err("a path naming two accounts is refused");
+
+        let message = error.message();
+        assert!(message.contains("accounts.Qwen4.token"), "{message}");
+        assert!(message.contains("Qwen4.token"), "{message}");
+        assert!(message.contains("Qwen4"), "{message}");
+        assert!(message.contains("cannot remove an entry"), "{message}");
+        assert!(message.contains("reads as the whole entry of account `Qwen4.token`"), "{message}");
+        assert!(message.contains("as a key of account `Qwen4`"), "{message}");
+        assert!(ws.settings_writes.lock().is_empty(), "no ask was minted");
+        assert_eq!(read_config(&ws), COLLIDING, "nothing was written");
+
+        let (ws, _dir) = fixture_from(DOTTED_ONLY);
+        let _answerer = ws.subscribe_answerer();
+        settle(&ws, "Qwen4.token");
+        let facade = facade(&ws);
+        let task = tokio::spawn({
+            let facade = Arc::clone(&facade);
+            async move { facade.unset(&caller(), "accounts.Qwen4.token").await }
+        });
+        let id = wait_for_write(&ws).await;
+        assert!(ws.resolve_settings_write(id, &caller(), true));
+        let outcome = task.await.expect("no panic").expect("the removal lands");
+        assert_eq!(
+            outcome,
+            SettingsWriteOutcome::Applied {
+                effects: vec![forge_primitives::EffectClass::Live],
+                removed: true,
+            },
+        );
+        let written = read_config(&ws);
+        assert!(!written.contains("Qwen4.token"), "the entry left the file: {written}");
+        assert!(written.contains("display_name = \"Stargate\""), "the sibling stayed: {written}");
+    }
+
+    /// **An unreadable file table falls back to the loaded account.** The
+    /// summary draws what the loaded account knows and omits `env`, which
+    /// the load merges into its own stamps.
+    #[test]
+    fn an_unreadable_file_table_falls_back_to_the_loaded_account() {
+        let mut config = crate::config::load_from_text(
+            std::path::PathBuf::from("/tmp/forge.toml"),
+            REMOVAL_CONFIG,
+        )
+        .expect("loads");
+        config.raw_toml.clear();
+        let summary = account_entry_summary(&config, "Qwen4-Local");
+        assert_eq!(summary["display_name"], json!("Qwen4-Local"));
+        assert_eq!(summary["provider"], json!("anthropic"));
+        assert_eq!(summary["token"], json!("<masked>"));
+        assert_eq!(summary["models"], json!(["qwen4-35b-a3b"]));
+        assert_eq!(summary["model_slugs"], json!({"qwen4-35b-a3b": "qwen4-slug"}));
+        assert_eq!(summary["model_aliases"], json!({"qwen4-35b-a3b": ["qwen4-alias"]}));
+        assert_eq!(summary["base_url"], json!("http://127.0.0.1:4010"));
+        assert!(summary.get("env").is_none(), "env is omitted: {summary}");
     }
 }
