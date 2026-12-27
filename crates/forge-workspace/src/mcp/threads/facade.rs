@@ -184,6 +184,14 @@ pub enum ThreadDespawnError {
 ///   in a git repo (so `--worktree=<label>` was on the argv) →
 ///   [`ThreadSpawnError::WorktreeCreationFailed`]. The original message
 ///   is forwarded verbatim as `reason`.
+/// - Forge's own refusal sentences are checked first and stay
+///   [`ThreadSpawnError::DispatchFailed`] whatever they interpolate: a
+///   *named* spawn failure kind, the cap, cleanup, live-label,
+///   known-project, removed-account and no-project refusals, and the
+///   transient discard-claim refusal (a refused spawn's worktree rollback
+///   still running). Their fixed phrases are the part no interpolated
+///   path, label or project name can split, so a name spelling
+///   "worktree" cannot turn them into a worktree-creation failure.
 /// - Everything else → [`ThreadSpawnError::DispatchFailed`].
 ///
 /// The `is_git_repo_at_spawn` guard exists because a thread spawned in
@@ -235,6 +243,13 @@ pub fn classify_thread_spawn_failure(
     // sentence can split - and whatever that label happens to spell cannot
     // turn it into a worktree-creation failure.
     if message.contains("is still cleaning up; retry once it finishes") {
+        return ThreadSpawnError::DispatchFailed { message: message.to_owned() };
+    }
+    // The transient discard-claim refusal is forge's own sentence and
+    // embeds the worktree path and the holder's label and project, any of
+    // which may spell "worktree", so it is recognised by the fixed tail no
+    // interpolation can split.
+    if message.contains("retry once the rollback finishes") {
         return ThreadSpawnError::DispatchFailed { message: message.to_owned() };
     }
     // The live-label refusal is forge's own sentence and carries the label
@@ -2383,6 +2398,22 @@ mod worktree_creation_failed_tests {
             classify_thread_spawn_failure(message, true, SpawnFailureKind::Unclassified),
             ThreadSpawnError::DispatchFailed { message: message.to_owned() },
             "the cleanup refusal stays DispatchFailed however its label reads",
+        );
+    }
+
+    /// The transient discard-claim refusal is forge's own sentence too,
+    /// and it embeds the worktree path, the holder's label and its
+    /// project name, any of which may spell "worktree" - so it stays a
+    /// dispatch failure rather than a worktree-creation failure.
+    #[test]
+    fn the_transient_discard_claim_refusal_stays_a_dispatch_failure() {
+        let message = "the worktree '/tmp/main/.claude/worktrees/worktree-fix' is being \
+                       removed after a refused spawn of the thread 'worktree-fix' of project \
+                       'worktree-lab'; retry once the rollback finishes";
+        assert_eq!(
+            classify_thread_spawn_failure(message, true, SpawnFailureKind::Unclassified),
+            ThreadSpawnError::DispatchFailed { message: message.to_owned() },
+            "the transient discard-claim refusal stays DispatchFailed even for a git thread",
         );
     }
 
