@@ -292,8 +292,8 @@ pub struct BashForegroundSpawn<'a> {
     pub prompt_shell: bool,
     /// Whether this spawn creates the shell snapshot: its environment is the
     /// reference's snapshot-creation map (`{SHELL, GIT_EDITOR, CLAUDECODE}`
-    /// plus the Zs-filtered session environment, or only the three markers
-    /// under `CLAUDE_CODE_DONT_INHERIT_ENV`).
+    /// plus the Zs-filtered process environment (`child_env::apply_shell_snapshot`
+    /// builds it), or only the three markers under `CLAUDE_CODE_DONT_INHERIT_ENV`).
     pub shell_snapshot: bool,
     /// The call carries a foreground task spec (`ForegroundRun::task` is
     /// `Some`), which takes the Bash child environment like a prompt shell.
