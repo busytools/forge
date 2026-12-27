@@ -1,7 +1,7 @@
 //! The native `file` tool family: Read, Write, Edit, NotebookEdit, Glob and
 //! Grep. This module owns the seam's types and host ports, the shared file
-//! helpers, and the moved Read, Write, Edit and NotebookEdit tools with
-//! their line diff; the Glob and Grep tools arrive in the last slice.
+//! helpers, the moved Read, Write, Edit and NotebookEdit tools with their
+//! line diff, and the moved Glob and Grep search tools.
 //!
 //! What the host supplies comes through [`FileHost`] and [`FileState`]: the
 //! session's working directory and id, the read state the read-before-write
@@ -11,11 +11,14 @@
 //! memories, read notices), the env and settings reads, the port-side image
 //! pipeline and process helpers, and the port JSON helpers. The module
 //! supplies each tool's name, description and input schema
-//! ([`read::tool`], [`write::tool`], [`edit::tool`], [`notebook::tool`]),
+//! ([`read::tool`], [`write::tool`], [`edit::tool`], [`notebook::tool`],
+//! [`search::glob_tool`], [`search::grep_tool`]),
 //! the input validation ([`write::validate_write`], [`edit::validate_edit`],
-//! [`edit::edit_no_change_validation`], [`notebook::validate_notebook_edit`]),
+//! [`edit::edit_no_change_validation`], [`notebook::validate_notebook_edit`],
+//! [`search::validate_search`]),
 //! the execution ([`read::execute`], [`write::exec`], [`edit::execute`],
-//! [`notebook::execute`]) and the result formatting through [`FileOutcome`].
+//! [`notebook::execute`], [`search::glob_execute`], [`search::grep_execute`])
+//! and the result formatting through [`FileOutcome`].
 //! A connector gate that stops a call is returned as
 //! [`FileOutcome::Gate`] with the connector's [`FileStop`] untouched.
 
@@ -24,6 +27,7 @@ pub mod edit;
 pub mod notebook;
 mod paths;
 pub mod read;
+pub mod search;
 pub mod write;
 
 #[cfg(test)]
@@ -37,7 +41,7 @@ use serde_json::{Value, json};
 use crate::native::NativeInvalid;
 use crate::native::wrap_tool_error;
 
-pub use crate::native::js::js_boolean_string;
+pub use crate::native::js::{js_boolean_string, js_numeric_string};
 pub use crate::native::paths::{normalise, resolve_path};
 pub use diff::{Hunk, structured_patch};
 pub use edit::{edit_no_change_validation, repair_double_escaped_unicode};
@@ -51,6 +55,7 @@ pub use read::{
     NotebookRender, READ_WHOLE_FILE_MAX_BYTES, base64_decode, base64_encode, image_dimensions,
     image_mime, new_hex_id, notebook_render, number_lines, select_lines, text_block,
 };
+pub use search::{glob_execute, glob_tool, grep_execute, grep_tool, validate_search};
 
 /// The outcome one file tool call returns.
 #[derive(Debug, Clone, PartialEq)]

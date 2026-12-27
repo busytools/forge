@@ -11,7 +11,7 @@ use tempfile::TempDir;
 
 use super::*;
 
-struct MockHost {
+pub(crate) struct MockHost {
     cwd: PathBuf,
     reads: HashMap<PathBuf, ReadEntryView>,
     seeded: HashSet<PathBuf>,
@@ -20,6 +20,9 @@ struct MockHost {
     early_refusal_gate: Option<FileGate>,
     write_gate: Option<FileGate>,
     read_gate: Option<FileGate>,
+    search_gate_answer: Option<FileGate>,
+    denied_reads: HashSet<PathBuf>,
+    search_gate_calls: std::sync::Mutex<Vec<(String, String, PathBuf)>>,
     record_writes: Vec<(PathBuf, Option<String>)>,
     env: HashMap<String, String>,
     token_cap: f64,
@@ -43,6 +46,9 @@ impl MockHost {
             early_refusal_gate: None,
             write_gate: None,
             read_gate: None,
+            search_gate_answer: None,
+            denied_reads: HashSet::new(),
+            search_gate_calls: std::sync::Mutex::new(Vec::new()),
             record_writes: Vec::new(),
             env: HashMap::new(),
             token_cap: 25_000.0,
@@ -58,6 +64,31 @@ impl MockHost {
             },
             max_base64_size: 5_000_000,
         }
+    }
+
+    /// Sets the answer the search gate returns; the default is `Allow`.
+    pub(crate) fn set_search_gate(&mut self, gate: FileGate) {
+        self.search_gate_answer = Some(gate);
+    }
+
+    /// Sets one environment value the host reports.
+    pub(crate) fn set_env(&mut self, name: &str, value: &str) {
+        self.env.insert(name.to_owned(), value.to_owned());
+    }
+
+    /// Clears one environment value the host reports.
+    pub(crate) fn clear_env(&mut self, name: &str) {
+        self.env.remove(name);
+    }
+
+    /// Marks a path a Read deny rule covers, for the Grep walk filter.
+    pub(crate) fn deny_read(&mut self, path: &Path) {
+        self.denied_reads.insert(path.to_path_buf());
+    }
+
+    /// The `(tool, pattern, root)` arguments the search gate received.
+    pub(crate) fn search_gate_calls(&self) -> Vec<(String, String, PathBuf)> {
+        self.search_gate_calls.lock().map(|calls| calls.clone()).unwrap_or_default()
     }
 }
 
@@ -86,8 +117,8 @@ impl FileHost for MockHost {
         self.read_guard
     }
 
-    fn read_deny_matches(&self, _path: &Path) -> bool {
-        false
+    fn read_deny_matches(&self, path: &Path) -> bool {
+        self.denied_reads.contains(path)
     }
 
     fn gate_read(
@@ -124,12 +155,15 @@ impl FileHost for MockHost {
 
     fn search_gate(
         &self,
-        _tool: &'static str,
+        tool: &'static str,
         _input: &Value,
-        _pattern: &str,
-        _root: &Path,
+        pattern: &str,
+        root: &Path,
     ) -> FileGate {
-        FileGate::Allow
+        if let Ok(mut calls) = self.search_gate_calls.lock() {
+            calls.push((tool.to_owned(), pattern.to_owned(), root.to_path_buf()));
+        }
+        self.search_gate_answer.clone().unwrap_or(FileGate::Allow)
     }
 
     fn queue_conditional_rules(&self, file: &Path) {
@@ -261,11 +295,11 @@ impl FileState for MockHost {
     }
 }
 
-fn sandbox(name: &str) -> TempDir {
+pub(crate) fn sandbox(name: &str) -> TempDir {
     tempfile::Builder::new().prefix(&format!("forge-file-{name}-")).tempdir().expect("sandbox")
 }
 
-fn mock_host(cwd: &Path) -> MockHost {
+pub(crate) fn mock_host(cwd: &Path) -> MockHost {
     MockHost::new(cwd)
 }
 
@@ -292,7 +326,7 @@ fn seed_read(host: &mut MockHost, root: &Path, file: &str) {
     );
 }
 
-fn set_modified(path: &Path, modified: SystemTime) {
+pub(crate) fn set_modified(path: &Path, modified: SystemTime) {
     let file = std::fs::OpenOptions::new().write(true).truncate(false).open(path).expect("open");
     file.set_modified(modified).expect("mtime");
 }
@@ -311,13 +345,13 @@ fn make_fifo(path: &Path) {
 
 /// Restores a mode on drop, so an assertion failure cannot leave a
 /// sandbox read-only for the rest of the run.
-struct ModeRestore {
+pub(crate) struct ModeRestore {
     path: PathBuf,
     mode: u32,
 }
 
 impl ModeRestore {
-    fn new(path: impl Into<PathBuf>, mode: u32) -> Self {
+    pub(crate) fn new(path: impl Into<PathBuf>, mode: u32) -> Self {
         Self { path: path.into(), mode }
     }
 }

@@ -8,8 +8,9 @@
 //! [`file::FileState`], [`lsp::LspHost`], [`monitor::MonitorHost`],
 //! [`skill::SkillHost`], [`task_stop::TaskStopHost`], [`web::WebHost`]).
 //! The family module supplies each tool's name, description and input
-//! schema ([`file::write::tool`], [`file::edit::tool`],
-//! [`file::notebook::tool`], [`lsp::tool`], [`monitor::tool`],
+//! schema ([`file::read::tool`], [`file::write::tool`], [`file::edit::tool`],
+//! [`file::notebook::tool`], [`file::search::glob_tool`],
+//! [`file::search::grep_tool`], [`lsp::tool`], [`monitor::tool`],
 //! [`skill::tool`], [`task_stop::tool`], [`web::tools`]); the connector
 //! keeps which tools are advertised and their order, the schema coercions,
 //! the permission gate and
@@ -27,8 +28,7 @@
 //! not-ported answer have no [`NativeOutcome`] shape.
 //!
 //! The file tools are the family Read, Write, Edit, NotebookEdit, Glob and
-//! Grep; [`mod@file`] carries the seam and the moved Write, Edit and
-//! NotebookEdit.
+//! Grep; [`mod@file`] carries the seam and all six moved tools.
 
 use serde_json::Value;
 
@@ -146,7 +146,8 @@ impl NativeResult {
 ///
 /// `tool_use_result` has two shapes, chosen by the producer:
 ///
-/// - a schema refusal from [`lsp::validate_input`], [`web::validate`],
+/// - a schema refusal from [`file::search::validate_search`],
+///   [`lsp::validate_input`], [`web::validate`],
 ///   [`monitor::validate_input`], [`monitor::plan`]'s `ws` refinement,
 ///   [`skill::validate_input`] or [`task_stop::validate_input`] is
 ///   `InputValidationError: <pretty JSON issue array>`;
