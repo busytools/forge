@@ -658,10 +658,11 @@ pub(crate) fn format_bytes(bytes: usize) -> String {
 
 /// The reference's `Dt`: bytes, KB, MB or GB, with a `.0` fraction stripped.
 /// The notebook and PDF sizes call this half-even rule (`format!("{value:.1}")`,
-/// 1280 bytes renders `1.2KB`), while the Read byte and token caps and the
-/// image refusals call `crate::native::web::byte_size`, which keeps the tied
-/// toFixed-away rule (`1.3KB`); both rules existed separately in the port, so
-/// neither is changed here.
+/// 1280 bytes renders `1.2KB`), while the Read byte caps and the image
+/// refusals call `crate::native::web::byte_size`, which keeps the tied
+/// toFixed-away rule (`1.3KB`); the token-cap and notice messages render their
+/// counts through `js_float_string` instead. Both rules existed separately in
+/// the port, so neither is changed here.
 #[allow(
     clippy::cast_precision_loss,
     reason = "the reference's byte-size rendering is a JavaScript number computation"
