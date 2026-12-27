@@ -11981,6 +11981,24 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
     #[tokio::test]
     async fn despawn_of_a_failed_thread_with_a_dirty_worktree_still_blocks() {
         let (workspace, project, worktree, _repo, _config) = git_despawn_fixture("reviewer");
+        let store = tempdir().expect("store tempdir");
+        workspace.install_db_for_test(
+            crate::store::Db::open(&store.path().join("db.redb")).expect("db"),
+        );
+        workspace
+            .record_thread_row(
+                &project,
+                "reviewer",
+                "thread-1",
+                "charter",
+                None,
+                None,
+                false,
+                crate::threads::ThreadTree { is_git_repo: true, cwd: None },
+                None,
+                None,
+            )
+            .expect("the thread's durable row");
         let mut failed =
             workspace.remove_latest_thread(&project, "reviewer").expect("fixture entry");
         failed.status = forge_primitives::ThreadLiveness::Failed;
@@ -11999,6 +12017,8 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
             "the worktree's own verdict: {reason}"
         );
         assert_eq!(workspace.list_live_threads(&project).len(), 1, "the entry stays");
+        assert_eq!(workspace.thread_rows_for_project(&project).len(), 1, "the durable row stays",);
+        assert!(worktree.exists(), "the dirty worktree stays on disk");
 
         let (tx, rx) = tokio::sync::oneshot::channel();
         handle_despawn_thread(&workspace, &project, "reviewer", true, tx);
