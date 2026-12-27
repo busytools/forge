@@ -24,6 +24,15 @@ import {
 import { forgeCardOf, forgeRowTitle, type ForgeCard } from './forge';
 import { firstText } from './result-json';
 import { firstLine, headline, stripEscapes, toolName } from './text';
+import {
+  bodyPayload,
+  isToolSearch,
+  keywordSuffix,
+  loadedNames,
+  queryOf,
+  selectNames,
+  type LoadedTool,
+} from './toolsearch';
 
 /** What a call's row opens on. */
 export type CallBody =
@@ -34,7 +43,12 @@ export type CallBody =
   | { kind: 'hunk'; header: string; lines: HunkLine[] }
   | { kind: 'image'; mime: string | null; uri: string | null }
   /** The bytes a served page left out of a record the row would have read (#2374). */
-  | { kind: 'omitted'; bytes: number };
+  | { kind: 'omitted'; bytes: number }
+  /**
+   * A tool-search result: the raw query and the tools it loaded (short and
+   * wire names), with any other text the result carried under them.
+   */
+  | { kind: 'tools'; query: string; loaded: LoadedTool[]; note: string | null };
 
 /** One line of a hunk: context, removed, or added, with the number it holds on each side. */
 export interface HunkLine {
@@ -698,7 +712,12 @@ function questionTitle(input: unknown): string | null {
  * about which file it is. The view this client replaced put the whole of it on
  * the row (`Edit /Users/.../home.css`), which is the reference this follows.
  */
-function titleOf(name: string, input: unknown, record: unknown): string {
+function titleOf(
+  name: string,
+  input: unknown,
+  record: unknown,
+  searchLoaded: number | null = null,
+): string {
   // A decision's row IS the question it asked: the tool word reads as plumbing
   // a reader scans past, and the question is the one thing they scan for
   // (the maintainer, 2026-10-12). A call that named nothing keeps the word, which is the
@@ -721,6 +740,13 @@ function titleOf(name: string, input: unknown, record: unknown): string {
   }
   const said = headline(name, input);
   const named = said === name ? toolName(name) : said;
+
+  if (isToolSearch(name)) {
+    const query = queryOf(input);
+    return query !== '' && selectNames(query) === null && searchLoaded !== null
+      ? `${named}${keywordSuffix(searchLoaded)}`
+      : named;
+  }
   // **A browser call says `browser`, not the driver's server name.** These
   // come over the wire under `playwright`, which is plumbing: the browser is
   // the server's. The URL a navigate carries is its own headline; a call
@@ -775,6 +801,7 @@ export function leafOf(
   vaultAskPending = true,
 ): ToolLeaf {
   const body = mutationBody(name, input, record);
+  const search = isToolSearch(name);
   // A backgrounded call is held open by its TASK fact and nothing else: the
   // view this client replaced cleared its background roster before a resume's
   // sweep, so a task with no live frames behind it fails like every other open
@@ -786,6 +813,12 @@ export function leafOf(
       : task !== undefined && (task.backgrounded || task.status !== 'in_progress')
         ? task.status
         : settledBy(result, abandoned);
+  // The match suffix belongs to a call that completed: running, failed and
+  // killed rows carry no suffix even when a result frame named tools.
+  const searchLoaded =
+    search && settled === 'completed' && result !== undefined && result.is_error !== true
+      ? loadedNames(result.content, record).length
+      : null;
   // **A settled call with no result draws no card**: its input describes work
   // that never answered, so a pending card would put "waiting for your
   // approval" on a dead row and hide the failure tail. A result that IS there
@@ -801,7 +834,9 @@ export function leafOf(
   const answered =
     result === undefined
       ? []
-      : bodyOf(result.content, settled === 'failed' || settled === 'killed');
+      : search && result.is_error !== true
+        ? toolSearchAnswered(queryOf(input), result.content, record)
+        : bodyOf(result.content, settled === 'failed' || settled === 'killed');
   const drawn = drawnBody(name, body, result, answered);
   // A settled call with nothing to open onto says so in words, whichever way
   // it settled: the summary carries no text mark of its own, so the tone alone
@@ -841,7 +876,7 @@ export function leafOf(
         vaultAskPending,
         result === undefined ? null : firstText(result.content),
       ) ??
-      titleOf(name, input, record),
+      titleOf(name, input, record, searchLoaded),
     command: field(input, 'command')?.trim() || null,
     status: settled,
     backgrounded: task?.backgrounded === true,
@@ -899,6 +934,18 @@ function drawnBody(
     return body;
   }
   return [...body, ...answered];
+}
+
+/**
+ * A tool-search call's open body: the query, the loaded tools and any other
+ * text the result carried, with any image blocks the generic body draws.
+ */
+function toolSearchAnswered(query: string, content: unknown, record: unknown): CallBody[] {
+  const pieces: CallBody[] = [{ kind: 'tools', ...bodyPayload(query, content, record) }];
+  for (const piece of bodyOf(content, false)) {
+    if (piece.kind === 'image') pieces.push(piece);
+  }
+  return pieces;
 }
 
 /** What settles a call with no task frame of its own: its result, or the turn that never sent one. */

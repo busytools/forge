@@ -1167,3 +1167,276 @@ describe('the output a backgrounded row reads back', () => {
     expect(open, 'the tail draws with no other body').toContain('late line');
   });
 });
+
+describe('a tool-search row', () => {
+  /** A tool-search call, as the fold hands it to the row. */
+  const searchLeaf = (
+    body: ToolLeaf['body'],
+    title = 'loaded 2 tools \u{b7} vault get, search',
+  ): ToolLeaf => ({
+    id: 'toolu_ts_search',
+    row: { kind: 'family', family: 'toolsearch' },
+    name: 'ToolSearch',
+    title,
+    command: null,
+    status: 'completed',
+    backgrounded: false,
+    note: null,
+    stop: null,
+    body,
+    mutation: null,
+    decision: null,
+    forge: null,
+    skill: null,
+    image: null,
+    imageNote: null,
+  });
+
+  /**
+   * **The open row states the query and each loaded tool as short name and
+   * wire name.** The mock's picked-open drawing, drawn from the `tools`
+   * piece the fold builds.
+   */
+  it('draws the raw query and each loaded tool as its short and wire name', () => {
+    const drawn = boxes(
+      render(Call, {
+        props: {
+          k: 'ts1',
+          open: true,
+          call: searchLeaf([
+            {
+              kind: 'tools',
+              query: 'select:mcp__forge__vault__get,mcp__forge__vault__search',
+              loaded: [
+                { short: 'vault get', wire: 'mcp__forge__vault__get' },
+                { short: 'vault search', wire: 'mcp__forge__vault__search' },
+              ],
+              note: null,
+            },
+          ]),
+        },
+      }).body,
+    );
+
+    expect(drawn, 'one box holds the whole body').toHaveLength(1);
+    const box = (drawn[0] ?? '').replace(/<!--[\s\S]*?-->/g, '');
+    const lines = box.split(/<br\s*\/?>/);
+    expect(lines, 'the query line and one line per loaded tool').toHaveLength(3);
+    expect(lines[0], 'the query label, two spaces, then the raw query').toBe(
+      '<span class="dim">query</span>  select:mcp__forge__vault__get,mcp__forge__vault__search',
+    );
+    expect(lines[1], 'a loaded tool as its short name beside its wire name').toBe(
+      '<span class="tsn">vault get</span> \u{b7} <span class="dim">mcp__forge__vault__get</span>',
+    );
+    expect(lines[2], 'the next loaded tool in result order').toBe(
+      '<span class="tsn">vault search</span> \u{b7} <span class="dim">mcp__forge__vault__search</span>',
+    );
+    expect(box, 'never the no-result fallback').not.toContain('no result');
+  });
+
+  /**
+   * **A no-match result prints the CLI's own sentence under the query line.**
+   * The sentence is the result's note, and an empty tool list draws no line.
+   */
+  it('draws the no-match sentence after the query line when nothing loaded', () => {
+    const drawn = boxes(
+      render(Call, {
+        props: {
+          k: 'ts2',
+          open: true,
+          call: searchLeaf(
+            [
+              {
+                kind: 'tools',
+                query: 'SendMessage',
+                loaded: [],
+                note: 'No matching deferred tools found',
+              },
+            ],
+            "tool search \u{b7} 'SendMessage' \u{b7} no match",
+          ),
+        },
+      }).body,
+    );
+
+    expect(drawn, 'one box holds the whole body').toHaveLength(1);
+    const box = (drawn[0] ?? '').replace(/<!--[\s\S]*?-->/g, '');
+    const lines = box.split(/<br\s*\/?>/);
+    expect(lines, 'the query line and the sentence after a break').toEqual([
+      '<span class="dim">query</span>  SendMessage',
+      'No matching deferred tools found',
+    ]);
+    expect(box, 'no tool line is drawn for an empty list').not.toContain('class="tsn"');
+  });
+
+  /**
+   * **An empty query draws no `query` label with nothing after it.** The label
+   * and its two-space gap belong to the query line, so a piece with no query
+   * and no loaded tools draws only the note the result carried.
+   */
+  it('draws only the note line for an empty-query no-match piece', () => {
+    const drawn = boxes(
+      render(Call, {
+        props: {
+          k: 'ts4',
+          open: true,
+          call: searchLeaf(
+            [{ kind: 'tools', query: '', loaded: [], note: 'No matching deferred tools found' }],
+            'ToolSearch',
+          ),
+        },
+      }).body,
+    );
+
+    expect(drawn, 'one box holds the whole body').toHaveLength(1);
+    const box = (drawn[0] ?? '').replace(/<!--[\s\S]*?-->/g, '');
+    expect(box, 'the note alone, with no query label and no leading break').toBe(
+      'No matching deferred tools found',
+    );
+  });
+
+  it('draws the ToolSearch word when an empty-query piece carries nothing else', () => {
+    // Rule 22: an opened row is never blank.
+    const drawn = boxes(
+      render(Call, {
+        props: {
+          k: 'ts5',
+          open: true,
+          call: searchLeaf([{ kind: 'tools', query: '', loaded: [], note: null }], 'ToolSearch'),
+        },
+      }).body,
+    );
+
+    expect(drawn, 'one box holds the whole body').toHaveLength(1);
+    const box = (drawn[0] ?? '').replace(/<!--[\s\S]*?-->/g, '');
+    expect(box, 'the body never draws blank').toBe('ToolSearch');
+  });
+
+  it('draws the ToolSearch word when an empty-query piece carries a blank note', () => {
+    // A blank note is no note: it must not defeat the fallback or draw an
+    // empty box.
+    const drawn = boxes(
+      render(Call, {
+        props: {
+          k: 'ts7',
+          open: true,
+          call: searchLeaf([{ kind: 'tools', query: '', loaded: [], note: '' }], 'ToolSearch'),
+        },
+      }).body,
+    );
+
+    expect(drawn, 'one box holds the whole body').toHaveLength(1);
+    const box = (drawn[0] ?? '').replace(/<!--[\s\S]*?-->/g, '');
+    expect(box, 'the body never draws blank').toBe('ToolSearch');
+  });
+
+  it('draws no trailing blank line for a whitespace-only note', () => {
+    const drawn = boxes(
+      render(Call, {
+        props: {
+          k: 'ts8',
+          open: true,
+          call: searchLeaf(
+            [
+              {
+                kind: 'tools',
+                query: 'select:mcp__forge__vault__get',
+                loaded: [{ short: 'vault get', wire: 'mcp__forge__vault__get' }],
+                note: '  ',
+              },
+            ],
+            'loaded 1 tool \u{b7} vault get',
+          ),
+        },
+      }).body,
+    );
+
+    expect(drawn, 'one box holds the whole body').toHaveLength(1);
+    const box = (drawn[0] ?? '').replace(/<!--[\s\S]*?-->/g, '');
+    const lines = box.split(/<br\s*\/?>/);
+    expect(lines, 'the query line and the tool line only').toEqual([
+      '<span class="dim">query</span>  select:mcp__forge__vault__get',
+      '<span class="tsn">vault get</span> \u{b7} <span class="dim">mcp__forge__vault__get</span>',
+    ]);
+  });
+
+  it('draws the ToolSearch word when an empty-query piece carries an escape-only note', () => {
+    const drawn = boxes(
+      render(Call, {
+        props: {
+          k: 'ts9',
+          open: true,
+          call: searchLeaf(
+            [{ kind: 'tools', query: '', loaded: [], note: '\u001b[31m\u001b[0m' }],
+            'ToolSearch',
+          ),
+        },
+      }).body,
+    );
+
+    expect(drawn, 'one box holds the whole body').toHaveLength(1);
+    const box = (drawn[0] ?? '').replace(/<!--[\s\S]*?-->/g, '');
+    expect(box, 'the escape-only note is treated as absent').toBe('ToolSearch');
+  });
+
+  it('strips escapes from a tool-search body note', () => {
+    const drawn = boxes(
+      render(Call, {
+        props: {
+          k: 'ts10',
+          open: true,
+          call: searchLeaf(
+            [
+              {
+                kind: 'tools',
+                query: 'SendMessage',
+                loaded: [],
+                note: '\u001b[31mRed\u001b[0m',
+              },
+            ],
+            "tool search \u{b7} 'SendMessage' \u{b7} no match",
+          ),
+        },
+      }).body,
+    );
+
+    expect(drawn, 'one box holds the whole body').toHaveLength(1);
+    const box = (drawn[0] ?? '').replace(/<!--[\s\S]*?-->/g, '');
+    const lines = box.split(/<br\s*\/?>/);
+    expect(lines, 'the query line then the note with its escapes stripped').toEqual([
+      '<span class="dim">query</span>  SendMessage',
+      'Red',
+    ]);
+    expect(box, 'no escape bytes in the box').not.toContain('\u001b');
+  });
+
+  it('starts an empty-query tool list with the tool line, not the query label', () => {
+    const drawn = boxes(
+      render(Call, {
+        props: {
+          k: 'ts6',
+          open: true,
+          call: searchLeaf(
+            [
+              {
+                kind: 'tools',
+                query: '',
+                loaded: [{ short: 'vault get', wire: 'mcp__forge__vault__get' }],
+                note: null,
+              },
+            ],
+            'ToolSearch',
+          ),
+        },
+      }).body,
+    );
+
+    expect(drawn, 'one box holds the whole body').toHaveLength(1);
+    const box = (drawn[0] ?? '').replace(/<!--[\s\S]*?-->/g, '');
+    const lines = box.split(/<br\s*\/?>/);
+    expect(lines, 'the tool line leads the body, with no empty line above it').toEqual([
+      '<span class="tsn">vault get</span> \u{b7} <span class="dim">mcp__forge__vault__get</span>',
+    ]);
+    expect(box, 'no bare query label').not.toContain('>query<');
+  });
+});
