@@ -257,13 +257,20 @@ own update (a row that stays because the device has other purposes loses
 its `this client` chip because the stored id is gone). A 15-second fallback
 leaves that cleanup owed for an own-device revoke, and it runs when a later
 readable list drops the row - never while the row is present, and never on
-a throw or refusal. While the press is pending or its own-device cleanup is
-owed, if the keyboard sat on the pressed revoke button as its row left -
-the readable list dropping that enrolment purpose (including an owed
-cleanup's post-timeout fold), or the list turning unreadable and unmounting
-the clients card - focus moves to the `clients` heading (made focusable with
-`tabindex="-1"`), or to the home link when the heading is gone. After a
-refusal or throw the press is settled and no handoff runs. Revoking
+a throw or refusal. The pressed revoke control stays tracked in the press
+record until a refusal or throw clears that press's tracking - an own-device
+press keeps the record past the 15-second fallback through its owed cleanup,
+while a non-own press that timed out keeps it until its row leaves, because
+the fallback clears the pending wait and not the press record (a seatless
+refusal frame arriving after a non-own timeout is ignored when no pending
+wait or owed cleanup stands). While the record still tracks the press, if
+the keyboard sat on the pressed revoke button as its row left - the readable
+list dropping that enrolment purpose (including an owed cleanup's
+post-timeout fold or a timed-out non-own press's later row removal), or the
+list turning unreadable and unmounting the clients card - focus moves to the
+`clients` heading (made focusable with `tabindex="-1"`), or to the home link
+when the heading is gone. Once a refusal or throw clears the press's
+tracking, no handoff runs. Revoking
 another device, or another purpose on this client, leaves the local record
 alone. The revoke refusal clears when the home wire's enrolment list
 changes.
