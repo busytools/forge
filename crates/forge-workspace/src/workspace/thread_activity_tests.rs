@@ -829,27 +829,53 @@ fn a_parked_slack_draft_reads_back_as_the_third_kind() {
     );
 }
 
-/// Background work is a fact about the session rather than about who
-/// is looking, so the read is slot-shaped and answers from the slot's
-/// own domain: an orchestrator has background work too.
+/// Working is a fact about the session rather than about who is looking,
+/// so the read is slot-shaped and answers from the slot's own domain: an
+/// orchestrator has background work too.
 #[test]
-fn background_work_is_read_from_the_slots_own_domain() {
+fn working_is_read_from_the_slots_own_domain() {
     let (ws, _rx) = Workspace::testing_stub();
     let absent = SessionSlot::from_str_for_test("bg-absent");
-    assert!(
-        !ws.has_background_work(&absent),
-        "a slot with no domain session has no live background work",
-    );
+    assert!(!ws.seat_working(&absent), "a slot with no domain session is not working");
 
     let live = SessionSlot::from_str_for_test("bg-live");
     let domain = ws.register_domain_session(live.clone(), None);
-    assert!(!ws.has_background_work(&live), "a fresh domain has none");
+    assert!(!ws.seat_working(&live), "a fresh domain is not working");
 
     domain.lock().background_work = true;
-    assert!(ws.has_background_work(&live), "the read answers the slot's own registry");
-    assert!(
-        !ws.has_background_work(&absent),
-        "one slot's background work must not answer for another",
+    assert!(ws.seat_working(&live), "the read answers the slot's own domain");
+    assert!(!ws.seat_working(&absent), "one slot's background work must not answer for another");
+}
+
+/// **A background-working seat reads Running on the rail, and a pending
+/// ask still outranks it as Attention.** With the work gone, the ask alone
+/// is not working: the seat reads Idle here and needs-you from `pending`.
+#[test]
+fn background_work_reads_running_and_a_pending_ask_still_reads_attention() {
+    let (ws, _rx) = Workspace::testing_stub();
+    let key = SessionSlot::from_str_for_test("bg-rail");
+    let domain = ws.register_domain_session(key.clone(), None);
+
+    domain.lock().background_work = true;
+    assert_eq!(
+        ws.session_activity(&key),
+        L::Running,
+        "background work alone reads Running from the lifecycle",
+    );
+
+    let (tx, _rx) = tokio::sync::oneshot::channel();
+    domain.lock().pending_interactions.insert("a-call".to_owned(), testing::test_question(tx));
+    assert_eq!(
+        ws.session_activity(&key),
+        L::Attention,
+        "a pending ask over background work reads Attention",
+    );
+
+    domain.lock().background_work = false;
+    assert_eq!(
+        ws.session_activity(&key),
+        L::Idle,
+        "a pending ask alone is not working; the row draws needs-you from pending",
     );
 }
 

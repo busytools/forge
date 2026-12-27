@@ -694,10 +694,22 @@ pub mod wire;
 /// fields again, so a home subscriber is sent the patch when either moves.
 /// `baselines/socket/65/` is the record a v65 server emits.
 ///
+/// **v66 removes `has_background_work` from the agent row.** The home
+/// snapshot's `agents[]` rows no longer carry the field: the lifecycle now
+/// reports `Running` for a working seat that is not blocked on a person (a
+/// chat turn in flight, a prompt queued for the CLI, or background work the
+/// CLI last reported), with `Attention` still outranking it while a pending
+/// ask is held, and the client no longer promotes background work over the
+/// lifecycle. A v65 client reading a v66 row sees no field (its promotion
+/// reads it as false) and draws the server's `Running`; a v66 client against
+/// a v65 server draws the lifecycle the v65 server states, and the protocol
+/// skew notice names the mismatch.
+/// `baselines/socket/66/` is the record a v66 server emits.
+///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 65;
+pub const PROTOCOL_VERSION: u32 = 66;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long
@@ -1438,6 +1450,10 @@ mod tests {
         assert!(
             book.contains(&format!("this revision is v{PROTOCOL_VERSION}.")),
             "the revision sentence states the shipped protocol version {PROTOCOL_VERSION}",
+        );
+        assert!(
+            book.contains(&format!("around this v{PROTOCOL_VERSION}")),
+            "the skew paragraph states the shipped protocol revision {PROTOCOL_VERSION}",
         );
     }
 

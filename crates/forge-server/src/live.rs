@@ -727,11 +727,13 @@ mod tests {
         assert!(fleet_news(&fallback).any(), "the core's own fallback is news too");
     }
 
-    /// The registry that moves `has_background_work`, which is the promotion
-    /// that draws an idle-but-busy seat as running. The CLI announces it as a
-    /// conversation frame, and that frame is what the home re-reads for; the
+    /// The CLI's background announcement is fleet news: the re-read it asks
+    /// for now reads the row's lifecycle. `session_activity` returns `Running`
+    /// for a working seat (a turn in flight, a prompt queued, or background
+    /// work), so the registry moving at this instant moves the row to `Running`
+    /// through the `Message::BackgroundTasksChanged` arm of `fleet_news`; the
     /// `BackgroundTasksChanged` mirror of the same instant carries the
-    /// inspector's set and is not the fleet's.
+    /// inspector's set.
     #[test]
     fn the_clis_background_announcement_redraws_the_page() {
         let slot = SessionSlot::orchestrator("Org", "forge");

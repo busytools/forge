@@ -475,7 +475,6 @@ export interface AgentRow {
   heal_attempt: number | null;
   /** How many restarts a heal may make, for the row's "1 of 3". */
   heal_attempts: number | null;
-  has_background_work: boolean;
   pending: PendingKind | null;
   pending_depth: number;
   /**
@@ -1538,24 +1537,6 @@ export function promptLifecycleFrame(
   };
 }
 
-/** The CLI's background registry, as the fact a row draws, when the frame is one. */
-export function backgroundWorkFrame(
-  update: SessionUpdate,
-): { slot: SessionSlot; has: boolean } | null {
-  if (typeof update === 'string') return null;
-  const payload = (update as { chat_appended?: { msg?: unknown } }).chat_appended;
-  if (payload === undefined) return null;
-  const msg = payload.msg;
-  if (msg === null || typeof msg !== 'object') return null;
-  const frame = msg as Record<string, unknown>;
-  if (frame['type'] !== 'system' || frame['subtype'] !== 'background_tasks_changed') return null;
-  const tasks = frame['tasks'];
-  if (!Array.isArray(tasks)) return null;
-  const slot = slotOf(update);
-  if (slot === null) return null;
-  return { slot, has: tasks.length > 0 };
-}
-
 /** Apply the core's held service report to the drawn home, without a read. */
 export function applyServiceStatus(wire: HomeWire | null, report: ServiceReport): HomeWire | null {
   if (wire === null) return null;
@@ -1624,21 +1605,5 @@ export function applyLifecycle(
     held.lifecycle === lifecycle && touched === null
       ? held
       : { ...held, lifecycle, ...(touched === null ? {} : { last_activity: touched }) },
-  );
-}
-
-/**
- * Apply the CLI's background registry to one seat's row, without a read.
- *
- * Returns the same `wire` when the row already reads this way, like
- * [`applyLifecycle`].
- */
-export function applyBackgroundWork(
-  wire: HomeWire | null,
-  slot: SessionSlot,
-  has: boolean,
-): HomeWire | null {
-  return updateAgent(wire, slot, (held) =>
-    held.has_background_work === has ? held : { ...held, has_background_work: has },
   );
 }

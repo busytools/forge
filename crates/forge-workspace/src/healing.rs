@@ -13,7 +13,7 @@ use crate::Workspace;
 use crate::crons::IST_OFFSET_MINUTES;
 use crate::peers::{MessageId, WrappedKind, WrappedPrompt, seat_name};
 use crate::protocol::Command;
-use crate::workspace::DYNAMIC_THREAD_RESTART_NOTE;
+use crate::workspace::{orchestrator_resume_kick, thread_resume_kick};
 use policy::{HealPolicy, SeatFacts};
 
 /// How the supervisor brings a seat back. Production dispatches through
@@ -418,12 +418,17 @@ fn seat_facts(
 
 /// The production restart: the workspace's own spawn paths, which are the
 /// ones the boot re-spawn and the cron wake already use.
-struct WorkspaceRestart {
-    workspace: Weak<Workspace>,
+pub(crate) struct WorkspaceRestart {
+    pub(crate) workspace: Weak<Workspace>,
 }
 
 #[async_trait::async_trait]
 impl SeatRestart for WorkspaceRestart {
+    /// Bring a seat back through the workspace's own spawn paths: an
+    /// orchestrator answers `Ok(None)` whether it spawned or the row was
+    /// closed, a thread answers `Ok(Some(session id))`, a row that was
+    /// working carries the restart note or its stored `resume_kick`, and a
+    /// parked row resumes with neither.
     async fn restart(&self, slot: &SessionSlot) -> Result<Option<String>, String> {
         let Some(workspace) = self.workspace.upgrade() else {
             return Err("the workspace is gone".to_owned());
@@ -435,15 +440,10 @@ impl SeatRestart for WorkspaceRestart {
             if matches!(state, Some(crate::store::sessions::SeatState::Closed)) {
                 return Ok(None);
             }
-            // **A death leaves the seat's state as it was.** The row's own
-            // `in_turn` earns the restart note, the same rule the boot wave
+            // **A death leaves the row's state as it was.** A row that read
+            // `working` earns the restart note, the same rule the boot wave
             // reads, and the spawn is told it may not open a closed seat.
-            let resume_kick = match state {
-                Some(crate::store::sessions::SeatState::InTurn) => {
-                    Some(crate::workspace::ORCHESTRATOR_RESTART_NOTE.to_owned())
-                }
-                _ => None,
-            };
+            let resume_kick = orchestrator_resume_kick(state);
             // The same handler `Command::SpawnProject` runs (the cron wake's
             // own), called directly because the command bus drops the
             // refusal and a failed attempt must count. It resumes the orchestrator
@@ -478,7 +478,7 @@ async fn restart_thread(
     };
     let orchestrator = SessionSlot::orchestrator(slot.org(), slot.project());
     let facade = crate::mcp::threads::facade::ProdThreadFacade::from_arc(workspace);
-    let kick = heal_resume_kick(&row);
+    let kick = thread_resume_kick(&row);
     facade
         .spawn_thread(
             &orchestrator,
@@ -499,19 +499,6 @@ async fn restart_thread(
         .await
         .map(|reply| Some(reply.session_id))
         .map_err(|error| error.message())
-}
-
-/// The kick a heal's thread resume carries.
-///
-/// **Only a thread whose turn was cut off gets one.** A thread that was
-/// idle when its subprocess died is resumed parked, the same as at a boot
-/// re-spawn; a crash must not put a seat back to work that was not working.
-fn heal_resume_kick(row: &crate::store::sessions::SessionRecord) -> Option<String> {
-    if matches!(row.seat_state, Some(crate::store::sessions::SeatState::InTurn)) {
-        row.resume_kick.clone().or_else(|| Some(DYNAMIC_THREAD_RESTART_NOTE.to_owned()))
-    } else {
-        None
-    }
 }
 
 /// The notice one thread death earns: the instant, the diagnostic, the
@@ -590,16 +577,18 @@ mod tests {
 
     use forge_primitives::SessionSlot;
 
+    use crate::workspace::DYNAMIC_THREAD_RESTART_NOTE;
+
     use super::*;
 
     type Calls = Arc<Mutex<Vec<SessionSlot>>>;
     type Notices = Arc<Mutex<Vec<(SessionSlot, String)>>>;
 
-    /// **A heal kicks only the thread whose turn it interrupted.** A
+    /// **A heal kicks only the thread whose row was working.** A
     /// thread that was parked when it died comes back parked; its own
-    /// `resume_kick` rides the kick only for a cut-off turn.
+    /// `resume_kick` rides the kick only when the row says it was working.
     #[test]
-    fn a_heal_kicks_only_a_thread_left_mid_turn() {
+    fn a_heal_kicks_only_a_seat_that_was_working() {
         use crate::store::sessions::{SeatState, SessionRecord};
 
         let row = |state: Option<SeatState>| SessionRecord {
@@ -619,27 +608,49 @@ mod tests {
         };
 
         assert_eq!(
-            heal_resume_kick(&row(Some(SeatState::InTurn))).as_deref(),
+            thread_resume_kick(&row(Some(SeatState::Working))).as_deref(),
             Some("re-read the notes"),
-            "an interrupted thread resumes with its own kick",
+            "a thread that was working resumes with its own kick",
         );
-        let mut bare = row(Some(SeatState::InTurn));
+        let mut bare = row(Some(SeatState::Working));
         bare.resume_kick = None;
         assert_eq!(
-            heal_resume_kick(&bare).as_deref(),
+            thread_resume_kick(&bare).as_deref(),
             Some(DYNAMIC_THREAD_RESTART_NOTE),
             "and falls back to the generic note",
         );
         assert_eq!(
-            heal_resume_kick(&row(Some(SeatState::Idle))),
+            thread_resume_kick(&row(Some(SeatState::Idle))),
             None,
             "a thread that was parked is resumed with nothing",
         );
         assert_eq!(
-            heal_resume_kick(&row(None)),
+            thread_resume_kick(&row(None)),
             None,
-            "a row written before the field reads as parked, never as interrupted",
+            "a row written before the field reads as parked, never as working",
         );
+    }
+
+    /// The orchestrator heal reads the same stored state the boot wave
+    /// does: only a row that was working earns the restart note.
+    #[test]
+    fn an_orchestrator_heal_kicks_only_a_seat_that_was_working() {
+        use crate::store::sessions::SeatState;
+
+        for (state, expected) in [
+            (
+                Some(SeatState::Working),
+                Some(crate::workspace::ORCHESTRATOR_RESTART_NOTE.to_owned()),
+            ),
+            (Some(SeatState::Idle), None),
+            (None, None),
+        ] {
+            assert_eq!(
+                orchestrator_resume_kick(state),
+                expected,
+                "orchestrator resume kick for {state:?}",
+            );
+        }
     }
 
     /// Records each restart, so a test watches the decision without
@@ -1439,12 +1450,26 @@ mod tests {
         );
         workspace.record_seat_state(&orchestrator, crate::store::sessions::SeatState::Closed);
         let restart = WorkspaceRestart { workspace: Arc::downgrade(&workspace) };
+        let mut updates = workspace.subscribe_mirror();
 
         let outcome = restart.restart(&orchestrator).await;
 
         assert!(
             matches!(outcome, Ok(None)),
             "the close ends the attempt without a failure: {outcome:?}",
+        );
+        let mut spawning = Vec::new();
+        while let Ok(frame) = updates.try_recv() {
+            if let crate::protocol::SessionUpdate::Spawning { key } =
+                std::sync::Arc::unwrap_or_clone(frame.update)
+            {
+                spawning.push(key);
+            }
+        }
+        assert!(spawning.is_empty(), "a closed seat's heal spawns nothing: {spawning:?}");
+        assert!(
+            workspace.domain_session_for(&orchestrator).is_none(),
+            "and registers no domain for the closed seat",
         );
     }
 

@@ -382,7 +382,6 @@ pub struct AgentWire {
     pub heal_attempt: Option<u32>,
     /// How many restarts a heal may make, so the row can say "1 of 3".
     pub heal_attempts: Option<u32>,
-    pub has_background_work: bool,
     pub pending: Option<forge_workspace::PendingInteractionKind>,
     pub pending_depth: usize,
     /// The ask's identity: how many asks have ever arrived for the seat.
@@ -425,7 +424,6 @@ impl From<&AgentRow> for AgentWire {
             lifecycle: row.lifecycle,
             heal_attempt: row.heal_attempt,
             heal_attempts: row.heal_attempts,
-            has_background_work: row.has_background_work,
             pending: row.pending,
             pending_depth: row.pending_depth,
             pending_seq: row.pending_seq,

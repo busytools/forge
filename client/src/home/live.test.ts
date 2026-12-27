@@ -94,8 +94,8 @@ const POOL_HOME_OLD = { ...POOL_HOME, accounts: POOL_OLD };
 
 /**
  * The fixture's seat, idle with no ask, so the lifecycle fold owns its mark.
- * `stateOf` promotes a pending ask and a background task over the lifecycle,
- * so the cases that move the lifecycle clear both.
+ * `stateOf` promotes a pending ask over the lifecycle, so the cases that move
+ * the lifecycle clear it.
  */
 const IDLE_AGENT: AgentRow = {
   slot: ORCHESTRATOR,
@@ -103,7 +103,6 @@ const IDLE_AGENT: AgentRow = {
   lifecycle: 'Idle' as const,
   heal_attempt: null,
   heal_attempts: null,
-  has_background_work: false,
   pending: null,
   pending_depth: 0,
   pending_seq: 0,
@@ -206,11 +205,6 @@ const DRAWN_FIELDS: {
   {
     field: 'agents[].pending',
     next: (record) => withAgent(record, (agent) => ({ ...agent, pending: 'permission' })),
-    drawn: (wire) => seatState(wire, ORCHESTRATOR).mark,
-  },
-  {
-    field: 'agents[].has_background_work',
-    next: (record) => withAgent(record, (agent) => ({ ...agent, has_background_work: true })),
     drawn: (wire) => seatState(wire, ORCHESTRATOR).mark,
   },
   {
@@ -482,19 +476,6 @@ function life(state: string, uuid = 'p1'): ServerMessage {
     kind: 'update',
     update: { prompt_lifecycle: { key: ORCHESTRATOR, uuid, state: wire, source: 'cli' } },
   };
-}
-
-/** One CLI background-registry frame for the fixture's seat. */
-function background(tasks: unknown[]): ServerMessage {
-  return {
-    kind: 'update',
-    update: {
-      chat_appended: {
-        key: ORCHESTRATOR,
-        msg: { type: 'system', subtype: 'background_tasks_changed', tasks },
-      },
-    },
-  } as unknown as ServerMessage;
 }
 
 /**
@@ -1061,12 +1042,12 @@ describe('the home over a connection', () => {
     // on screen.
     const running = {
       ...idleHome(),
-      agents: [{ ...IDLE_AGENT, lifecycle: 'Running', has_background_work: true }],
+      agents: [{ ...IDLE_AGENT, lifecycle: 'Running', reason: 'still working' }],
     };
     answer(forge, running, 2);
     await settle();
     const redrawn = seen.at(-1)?.wire?.agents[0];
-    expect(redrawn?.has_background_work, 'the snapshot answer did not draw').toBe(true);
+    expect(redrawn?.reason, 'the snapshot answer did not draw').toBe('still working');
     expect(redrawn?.lifecycle, 'the snapshot did not draw the running seat').toBe('Running');
     expect(redrawn?.last_activity, 'precondition: no terminal has stamped the row').toBeNull();
 
@@ -1160,19 +1141,6 @@ describe('the home over a connection', () => {
       seen.at(-1)?.wire?.agents[0]?.last_activity,
       'a reconnect kept the queued prompts, so the terminal folded against them',
     ).toBeNull();
-    stop();
-  });
-
-  /** The CLI's background registry folds into the drawn row. */
-  it('folds the CLI background registry into the drawn row without a read', async () => {
-    const forge = fakeConnection();
-    const seen: HomeRead[] = [];
-    const stop = watchHome(forge.connection).subscribe((read) => seen.push(read));
-    answer(forge, idleHome());
-    forge.arrive(background([{ id: 'b1', command: 'sleep 30' }]));
-    await settle();
-    expect(seen.at(-1)?.wire?.agents[0]?.has_background_work).toBe(true);
-    expect(forge.refreshed).toEqual([]);
     stop();
   });
 

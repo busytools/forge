@@ -94,17 +94,17 @@ than as one that could not be asked.
 ## The state a row carries
 
 The state is decided by the server and arrives decided. The client promotes
-five cases of its own before drawing it - background work, a turn nobody
-watched, an unanswered ask, a failure the seat has not been shown since, and
-a session that ended and has not been shown since - and draws it as a shape
-as well as a colour, so the row reads without colour:
+four cases of its own before drawing it - a turn nobody watched, an
+unanswered ask, a failure the seat has not been shown since, and a session
+that ended and has not been shown since - and draws it as a shape as well as
+a colour, so the row reads without colour:
 
 | State | Class | Means |
 |---|---|---|
-| Running | `running` | a turn is in flight, or background work is running |
+| Running | `running` | a turn is in flight, a prompt queued for the CLI, or background work is running |
 | Spawning | `spawning` | the subprocess is coming up |
 | Restarting | `restarting` | the subprocess died while it was up, and forge is between restarts |
-| Idle | `idle` | alive, nothing in flight |
+| Idle | `idle` | alive, nothing working |
 | Finished | `unseen` | a turn completed on a seat no client was showing |
 | Needs you | `needs` | a question, a permission prompt, a Slack draft, a browser, terminal or document hand-off, a held configuration write or a held vault call is waiting |
 | Sign-in needed | `auth` | the session is waiting on `/login` |

@@ -63,6 +63,28 @@ pub(crate) struct SessionTask {
     pub(crate) teardown_done: Option<tokio::sync::watch::Sender<bool>>,
 }
 
+/// The handoff an abort is armed for, and whether it owns a turn.
+///
+/// **One fact, not a caller's bool.** A deadline is armed for one judgment
+/// prompt and has nothing to do once the CLI started it or the handoff was
+/// settled, which the guard re-evaluates under the handles and domain locks.
+/// `Deadline` and `Unstarted` end the committed turn their judgment prompt's
+/// dispatch opened; `AlreadyServed` ends none, because the cancelled
+/// `Result`'s fold already served it, and any commit the guard finds then
+/// belongs to a newer prompt. `Unstarted` is a prompt the reader cancelled or
+/// the CLI rejected before it started; `AlreadyServed` is the cancelled-Result
+/// path.
+#[derive(Clone, Copy)]
+enum HandoffSettlement<'a> {
+    /// The deadline for `judgment_uuid`: settle only while the handoff still
+    /// awaits it and the CLI has not started it.
+    Deadline { judgment_uuid: &'a str },
+    /// `judgment_uuid` was cancelled or settled before it ran.
+    Unstarted { judgment_uuid: &'a str },
+    /// The cancelled Result's fold already served `judgment_uuid`'s turn.
+    AlreadyServed { judgment_uuid: &'a str },
+}
+
 impl SessionTask {
     /// Release the seat on a pre-connect exit. The failed attempt is recorded
     /// while this task still owns the seat - the ownership re-check and the
@@ -251,6 +273,11 @@ impl SessionTask {
         if let AgentEvent::SdkMessage { msg, .. } = &mut event {
             self.attribute_dispatch(msg);
         }
+        let connection_failed = matches!(&event, AgentEvent::ConnectionFailed { .. });
+        let fatal_error = matches!(
+            &event,
+            AgentEvent::SdkMessage { msg: forge_primitives::Message::Error { .. }, .. }
+        );
         // First, update DomainSession in-place.
         let nudge_armed;
         // Whether this event closed a turn normally, which is the one
@@ -258,7 +285,6 @@ impl SessionTask {
         // lock is released before the handoff runs.
         let turn_completed;
         let turn_cancelled;
-        let turn_ended;
         let repo_nudge;
         let mut lost_prompts;
         let lost_claims;
@@ -270,7 +296,6 @@ impl SessionTask {
             repo_nudge = moved.repo_nudge;
             turn_completed = matches!(moved.turn_ended, Some(MovedTurnEnd::Complete { .. }));
             turn_cancelled = matches!(moved.turn_ended, Some(MovedTurnEnd::Cancelled));
-            turn_ended = moved.turn_ended.is_some();
             lost_prompts = moved.lost_prompts;
             lost_claims = moved.lost_claims;
             judgment_prompt = moved.judgment_prompt;
@@ -359,15 +384,6 @@ impl SessionTask {
             for (uuid, claim) in lost_claims {
                 guard.record_slack_claim(&uuid, claim);
             }
-        }
-        // The turn settled at the fold - completed, failed or cancelled - so
-        // the seat is open with nothing in flight. **Written before the
-        // boundary hooks**: `after_turn_ended` can start the next turn
-        // synchronously (a parked handoff's judgment prompt goes through
-        // `route` and commits `InTurn`), and an Idle write after it would
-        // erase the turn now running.
-        if turn_ended && let Some(workspace) = self.workspace.upgrade() {
-            workspace.record_seat_state(&self.key, crate::store::sessions::SeatState::Idle);
         }
         // The CLI reported a repository mutation: re-read the seat's tree on
         // the frame, and for a published change look the PR up again.
@@ -720,12 +736,17 @@ impl SessionTask {
                     // first announced a dead thread live and dispatched
                     // crons, Gotify, Slack and peer prompts into a session
                     // the failure then released (#1593).
-                    if self
-                        .workspace
-                        .upgrade()
-                        .is_some_and(|workspace| workspace.fail_thread_without_worktree(&self.key))
-                    {
-                        return false;
+                    if let Some(workspace) = self.workspace.upgrade() {
+                        // **The connect reset the domain, so the row follows
+                        // it while this task still owns the slot.** The
+                        // missing-worktree failure below releases the
+                        // session, and a released slot takes no row write
+                        // from its old task; parked here, the row reads
+                        // Idle rather than the last occupant's Working.
+                        self.sync_seat_working(&workspace);
+                        if workspace.fail_thread_without_worktree(&self.key) {
+                            return false;
+                        }
                     }
                     self.connected_once = true;
                     // When the connecting session is a project's orchestrator and
@@ -1194,7 +1215,10 @@ impl SessionTask {
                     domain.handoff.judgment_uuid.as_deref() == Some(uuid.as_str())
                 };
                 if cancelled && is_judgment {
-                    self.abort_handoff("the handoff's brief was cancelled; this session continues");
+                    self.abort_handoff(
+                        "the handoff's brief was cancelled; this session continues",
+                        HandoffSettlement::Unstarted { judgment_uuid: uuid.as_str() },
+                    );
                 }
             }
             AgentEvent::SetModeFailed { mode, message, .. } => {
@@ -1263,20 +1287,13 @@ impl SessionTask {
                         );
                     }
                 }
-                // Settle ONE turn at the boundary, so the in-flight guards
-                // stop refusing once the turn ends. `Message::Result` is the
-                // SDK's signal that the assistant turn has fully completed -
-                // including a cancelled one, which lands as
-                // `error_during_execution` - and `after_turn_ended` already
-                // served it; `Message::Error` is the CLI's last-gasp
-                // transport failure, after which no Result follows, so it
-                // serves its own turn here. A prompt committed before this
-                // frame landed stays outstanding: clearing the flag outright
-                // would make a running seat read idle.
-                if matches!(msg, forge_primitives::Message::Error { .. }) {
-                    let mut guard = self.domain.lock();
-                    guard.serve_turn();
-                }
+                // **The turn's boundary was served in the fold.** Both
+                // `Message::Result` - including a cancelled one, which lands
+                // as `error_during_execution` - and `Message::Error` close
+                // the oldest outstanding turn through `DomainSession::end_turn`;
+                // a prompt committed before the frame landed stays
+                // outstanding. What remains here is the review drain the
+                // boundary triggers.
                 if matches!(
                     msg,
                     forge_primitives::Message::Result { .. }
@@ -1449,9 +1466,10 @@ impl SessionTask {
                     // ends the handoff**, for the same reason a reader's
                     // cancel does: no turn will ever finish it.
                     if judgment_settled_short {
-                        self.abort_handoff(&format!(
-                            "the handoff's brief was {state}; this session continues"
-                        ));
+                        self.abort_handoff(
+                            &format!("the handoff's brief was {state}; this session continues"),
+                            HandoffSettlement::Unstarted { judgment_uuid: command_uuid.as_str() },
+                        );
                     }
                     // Only the states that IMPLY a row: a prompt's `completed`
                     // or `cancelled` follows the row's own removal at
@@ -1475,21 +1493,6 @@ impl SessionTask {
                             &prompt.attachments,
                             &prompt.uuid,
                             prompt.source,
-                        );
-                    }
-                    // **A queued prompt the CLI starts is a turn start like
-                    // any other.** `route` writes `in_turn` only when its
-                    // prompt commits a turn; one queued behind a running turn
-                    // does not, so this frame is the first moment the row can
-                    // learn that turn is running. Without it a crash in a
-                    // queued turn leaves `idle`, and the next boot sends no
-                    // note.
-                    if state == "started"
-                        && let Some(workspace) = self.workspace.upgrade()
-                    {
-                        workspace.record_seat_state(
-                            &self.key,
-                            crate::store::sessions::SeatState::InTurn,
                         );
                     }
                     // One vocabulary: a CLI word this build knows maps into
@@ -1575,6 +1578,20 @@ impl SessionTask {
                 });
             }
         }
+        // **The row's stored state follows the one live predicate.** One
+        // sync here covers every path through this event - a turn opening
+        // or settling, a queued prompt starting or ending, the CLI's
+        // background set changing, a new occupant connecting - and
+        // `set_seat_state` skips a state the row already holds. **A death
+        // writes nothing here**: neither `ConnectionFailed` nor the CLI's
+        // last-gasp `Message::Error` frame may overwrite the last-known
+        // working state the heal decides from.
+        if !connection_failed
+            && !fatal_error
+            && let Some(workspace) = self.workspace.upgrade()
+        {
+            self.sync_seat_working(&workspace);
+        }
         // Last, so the failure's own frames are emitted before the words
         // that answer them draw below them: the continuation goes out here
         // rather than from a sweep, the seat's next turn starting while
@@ -1583,6 +1600,26 @@ impl SessionTask {
             workspace.fire_auto_continue(&self.key);
         }
         true
+    }
+
+    /// Put the row's stored seat state in step with the domain's working
+    /// predicate. The handles guard is held across the ownership check and
+    /// the domain guard across the read and the write: a released or
+    /// superseded task still drains buffered events, and its predicate must
+    /// not write a successor's or a released slot's row. The store skips a
+    /// state the row already holds (lock order: domain_handles -> domain ->
+    /// db).
+    fn sync_seat_working(&self, workspace: &Arc<crate::Workspace>) {
+        let handles = workspace.domain_handles.lock();
+        if !handles.get(&self.key).is_some_and(|held| Arc::ptr_eq(held, &self.domain)) {
+            return;
+        }
+        let guard = self.domain.lock();
+        if guard.replacement_pending {
+            return;
+        }
+        let working = guard.working();
+        workspace.record_seat_working(&self.key, working);
     }
 
     /// Record a prompt as waiting and announce it: the row's words and sender
@@ -2230,8 +2267,15 @@ impl SessionTask {
                 let handoff_build =
                     matches!(&other, Command::NewSession { handoff_build: true, .. });
                 let mut minted: Option<String> = None;
-                // **An occupant swap leaves the seat open with no turn in
-                // flight.** The successor starts parked; whichever prompt
+                // Whether this dispatch marked the domain `replacement_pending`
+                // and parked the row: the Err branch below clears it again
+                // when the respawn never reached the CLI.
+                let mut replacement_admitted = false;
+                // **An occupant swap leaves the seat open with no work.**
+                // The successor starts parked; the old occupant's work is
+                // abandoned with its process, so the row is written Idle
+                // directly rather than from the predicate, and the new
+                // occupant's own first event syncs it again. Whichever prompt
                 // it is sent next is the turn that flips the row.
                 if replacement && let Some(workspace) = self.workspace.upgrade() {
                     // **A respawn opens the swap window too.** `/new` and
@@ -2319,7 +2363,9 @@ impl SessionTask {
                         // M4).
                         minted = self.fresh_session_id();
                     }
+                    self.domain.lock().replacement_pending = true;
                     workspace.record_seat_state(&self.key, crate::store::sessions::SeatState::Idle);
+                    replacement_admitted = true;
                 }
                 // The id the respawned child runs under: the one a handoff
                 // supplied or `/new` minted above, the transcript's own for
@@ -2409,6 +2455,20 @@ impl SessionTask {
                     fresh,
                     other,
                 ) {
+                    // **A replacement that never reached the CLI started
+                    // nothing.** The old occupant keeps running, so the
+                    // marker clears and the row follows the domain's own
+                    // predicate again rather than staying Idle for a
+                    // successor that never came (and `sync_seat_working`
+                    // skipping for the rest of the seat's life). The write
+                    // is under the same domain guard as every other
+                    // predicate writer.
+                    if replacement_admitted && let Some(workspace) = self.workspace.upgrade() {
+                        let mut guard = self.domain.lock();
+                        guard.replacement_pending = false;
+                        let working = guard.working();
+                        workspace.record_seat_working(&self.key, working);
+                    }
                     // A `SetModel` that never reached the CLI rolls back the
                     // binding its rebind moved (or unbinds the segment it
                     // bound), on the same segment it moved. With no session
@@ -2972,21 +3032,17 @@ impl SessionTask {
         let key = self.key.clone();
         tokio::spawn(async move {
             tokio::time::sleep(handoff::JUDGMENT_DEADLINE).await;
-            let wedged = {
-                let domain = domain.lock();
-                domain.handoff.awaiting
-                    && !domain.handoff.judgment_started
-                    && domain.handoff.judgment_uuid.as_deref() == Some(deadline_uuid.as_str())
-            };
-            if wedged {
-                Self::abort_handoff_state(
-                    &workspace,
-                    &domain,
-                    &update_tx,
-                    &key,
-                    "the handoff's brief never started; this session continues",
-                );
-            }
+            // **The timer takes no liveness read of its own: the guard
+            // checks that the handoff still awaits its brief and the CLI has
+            // not started it, and settles only then.**
+            Self::abort_handoff_state(
+                &workspace,
+                &domain,
+                &update_tx,
+                &key,
+                "the handoff's brief never started; this session continues",
+                HandoffSettlement::Deadline { judgment_uuid: deadline_uuid.as_str() },
+            );
         });
     }
 
@@ -3127,32 +3183,9 @@ impl SessionTask {
     /// Act on a turn that ended normally: finish a running handoff, or start
     /// one that arrived while the turn was running.
     fn after_turn_ended(&mut self) {
-        // **The boundary's own turn is over, and its markers clear later in
-        // the same event.** The idle gate must not read the turn that just
-        // ended as still running, or every trigger parks and waits for a
-        // turn that is never coming - which is exactly what the scratch
-        // stack found. The `Result` is the freshest word on liveness, so
-        // this is also where a stale Running mirror goes.
-        {
-            let mut domain = self.domain.lock();
-            domain.serve_turn();
-            // **Only the ended turn's stamps go.** A prompt committed before
-            // this Result landed is the NEXT turn; its liveness must stand,
-            // or a running seat reads idle here and the trigger fires into
-            // it.
-            if !domain.turns_outstanding() {
-                domain.turn_open = false;
-                if matches!(
-                    domain.runtime_state,
-                    Some(
-                        forge_primitives::RuntimeSessionState::Running
-                            | forge_primitives::RuntimeSessionState::RequiresAction
-                    )
-                ) {
-                    domain.runtime_state = None;
-                }
-            }
-        }
+        // The Result's fold already served the boundary's turn and cleared
+        // its mirrors (`DomainSession::end_turn`), so the idle gate below
+        // reads the ended turn as settled.
         self.measure_successor_at_boundary();
         let (awaiting, started, lifecycle_correlates, parked, reason) = {
             let mut domain = self.domain.lock();
@@ -3253,18 +3286,25 @@ impl SessionTask {
     /// the reader stopped the prompt the brief was coming from, so the seat
     /// keeps its session and what waited during the swap goes back to it.
     fn abort_cancelled_handoff(&mut self) {
-        let (awaiting, started, correlates) = {
+        let (awaiting, started, correlates, judgment_uuid) = {
             let domain = self.domain.lock();
             (
                 domain.handoff.awaiting,
                 domain.handoff.judgment_started,
                 domain.lifecycle_frames == Some(true),
+                domain.handoff.judgment_uuid.clone(),
             )
         };
         if !awaiting || (correlates && !started) {
             return;
         }
-        self.abort_handoff("the handoff's brief was cancelled; this session continues");
+        // Awaiting a brief always names its judgment prompt; without the id
+        // the guard has nothing to match and the abort settles nothing.
+        let Some(judgment_uuid) = judgment_uuid else { return };
+        self.abort_handoff(
+            "the handoff's brief was cancelled; this session continues",
+            HandoffSettlement::AlreadyServed { judgment_uuid: judgment_uuid.as_str() },
+        );
     }
 
     /// End a handoff that will not finish: clear its state, close its gate,
@@ -3275,9 +3315,9 @@ impl SessionTask {
     /// never produces the turn whose Result would finish the handoff - and
     /// left alone it would hold the gate open and drop every later handoff
     /// for the life of the seat.
-    fn abort_handoff(&mut self, why: &str) {
+    fn abort_handoff(&mut self, why: &str, abort: HandoffSettlement<'_>) {
         let Some(workspace) = self.workspace.upgrade() else { return };
-        Self::abort_handoff_state(&workspace, &self.domain, &self.update_tx, &self.key, why);
+        Self::abort_handoff_state(&workspace, &self.domain, &self.update_tx, &self.key, why, abort);
     }
 
     /// End a running handoff from wherever can reach the seat's state: the
@@ -3289,9 +3329,55 @@ impl SessionTask {
         update_tx: &crate::update_fanout::UpdateFanout,
         key: &SessionSlot,
         why: &str,
+        abort: HandoffSettlement<'_>,
     ) {
+        // **Only the slot's live domain owns its row and its handoff
+        // frames.** A task or a detached deadline holds the domain it was
+        // spawned with; once another domain owns the slot (a heal, a close
+        // and reopen) or the slot was released, the abort still settles that
+        // old domain and closes its own window, writes no row, routes no
+        // hold, and sends no handoff frames (`PromptQueued`, `MachineTurn`,
+        // `Notice`) - only each held prompt's `NotSent` ending leaves on this
+        // slot (a prompt with a sender still gets its undelivered notice on
+        // the sender's seat), so the press is not left waiting. The handles
+        // guard is held across the settle and the row write so the ownership
+        // check cannot race a replacement (lock order: domain_handles ->
+        // domain -> db).
+        let handles_guard = workspace.domain_handles.lock();
+        let owns = handles_guard.get(key).is_some_and(|held| Arc::ptr_eq(held, domain));
         let (queued_judgment, swap_token) = {
             let mut guard = domain.lock();
+            // **The handoff must still be the one this abort is armed for.**
+            // The lock is taken under the handles guard, so the check and
+            // the settle are one critical section: a deadline that finds
+            // its brief started, or any abort whose handoff was settled (or
+            // replaced) in the gap, returns having changed nothing - no
+            // reset, no ended turn, no row write and no frame. The same
+            // state says whether the judgment prompt's committed turn is
+            // the abort's: the `Deadline` and `Unstarted` paths end a
+            // prompt whose dispatch commit is still open, while the
+            // cancelled-Result fold already served its turn.
+            let (still_awaiting, owns_turn) = match abort {
+                HandoffSettlement::Deadline { judgment_uuid } => (
+                    guard.handoff.awaiting
+                        && !guard.handoff.judgment_started
+                        && guard.handoff.judgment_uuid.as_deref() == Some(judgment_uuid),
+                    true,
+                ),
+                HandoffSettlement::Unstarted { judgment_uuid } => (
+                    guard.handoff.awaiting
+                        && guard.handoff.judgment_uuid.as_deref() == Some(judgment_uuid),
+                    true,
+                ),
+                HandoffSettlement::AlreadyServed { judgment_uuid } => (
+                    guard.handoff.awaiting
+                        && guard.handoff.judgment_uuid.as_deref() == Some(judgment_uuid),
+                    false,
+                ),
+            };
+            if !still_awaiting {
+                return;
+            }
             // **The judgment prompt is the handoff's own.** A brief that
             // never started is still in the queue, and the reset below erases
             // the id that let the prompt path recognise it - so it would
@@ -3310,48 +3396,86 @@ impl SessionTask {
             // ConnectionFailed or Drop in the gap between a clear here and
             // the close would find no marker and settle nothing, while the
             // abort went on to re-deliver into a dying seat (#3225, W4).
-            // **The judgment prompt's committed turn settles here.** The
-            // prompt was routed at `begin_handoff`, so its commit is open;
-            // these paths end the handoff without the Result that would
-            // serve it, and a seat left with an outstanding turn bails out
-            // of every later trigger at the idle gate.
-            guard.serve_turn();
+            // **The judgment prompt's committed turn settles here** when this
+            // abort owns it: the prompt was routed at `begin_handoff`, so its
+            // commit is open, and these paths end the handoff without the
+            // Result that would serve it; a seat left with an outstanding
+            // turn bails out of every later trigger at the idle gate. The
+            // cancelled-Result path already served its turn in the fold,
+            // and serving again could take a newer prompt that committed in
+            // the gap; only a turn this abort owns is settled.
+            if owns_turn {
+                guard.end_turn();
+            }
+            // **The settle the domain just did is the row's too, when this
+            // domain still owns the slot.** The `Deadline` and `Unstarted`
+            // abort paths produce no Result, so no turn end writes the row;
+            // the cancelled-Result path runs inside the Result event and its
+            // event-end sync also writes the row. The write happens under
+            // the same guard, and only while the slot still maps to this
+            // domain, so a concurrent route cannot slip between the
+            // predicate read and the write and a successor's row is never
+            // overwritten; it lands before the held prompts are re-delivered
+            // (their `route` commits new turns and must have the last word).
+            let working = guard.working();
+            if owns {
+                workspace.record_seat_working(key, working);
+            }
             (queued, swap_token)
         };
-        // **The settle the domain just did is the row's too.** These paths
-        // produce no Result, so no turn end reaches the row; left `in_turn`,
-        // a restart would hand the seat a note for a turn nothing
-        // interrupted. Written before the held prompts are re-delivered:
-        // their `route` commits new turns and must have the last word.
-        workspace.record_seat_state(key, crate::store::sessions::SeatState::Idle);
-        // The handoff's own prompt ends with it: its card settles here, and
-        // the successor is never handed it as an ordinary turn.
-        if let Some(prompt) = queued_judgment {
-            let reason = "the handoff ended before its brief prompt ran";
-            let (state, source) = forge_not_sent(reason, "the handoff's own prompt");
-            domain.lock().record_queue_ending(
-                prompt.text.clone(),
-                reason.to_owned(),
-                prompt.source,
-            );
-            let _ = update_tx.send(SessionUpdate::PromptQueued {
-                key: key.clone(),
-                uuid: prompt.uuid.clone(),
-                source: prompt.source,
-                text: prompt.text,
-            });
-            let _ = update_tx.send(SessionUpdate::PromptLifecycle {
-                key: key.clone(),
-                uuid: prompt.uuid,
-                state,
-                source,
-            });
+        drop(handles_guard);
+        // **The ownership re-check before any seat-level frame leaves.**
+        // Releasing the handles guard lets a heal, an open-spawn or a close
+        // change the slot before these sends; this abort's seat-level frames
+        // name the handoff the old occupant owned. The map lock is taken
+        // again and dropped at once - never held across `workspace.route`,
+        // which would invert the spawn path's `pool -> domain_handles`
+        // order. An absent or a different entry both mean the slot is no
+        // longer this abort's: a released or replaced seat takes no
+        // `PromptQueued`, `MachineTurn` or `Notice`, and no re-delivery;
+        // only each held prompt's `NotSent` ending leaves on this slot; a
+        // held peer prompt still gets its undelivered notice on the sender's
+        // seat. The window close below is keyed on this handoff's own
+        // attempt, so it still closes only that window, and each hold is
+        // settled locally so no claim is left in flight.
+        let (seat_moved, replaced) = {
+            let handles = workspace.domain_handles.lock();
+            match handles.get(key) {
+                Some(held) if Arc::ptr_eq(held, domain) => (false, false),
+                Some(_) => (true, true),
+                None => (true, false),
+            }
+        };
+        if !seat_moved {
+            // The handoff's own prompt ends with it: its card settles here,
+            // and the successor is never handed it as an ordinary turn.
+            if let Some(prompt) = queued_judgment {
+                let reason = "the handoff ended before its brief prompt ran";
+                let (state, source) = forge_not_sent(reason, "the handoff's own prompt");
+                domain.lock().record_queue_ending(
+                    prompt.text.clone(),
+                    reason.to_owned(),
+                    prompt.source,
+                );
+                let _ = update_tx.send(SessionUpdate::PromptQueued {
+                    key: key.clone(),
+                    uuid: prompt.uuid.clone(),
+                    source: prompt.source,
+                    text: prompt.text,
+                });
+                let _ = update_tx.send(SessionUpdate::PromptLifecycle {
+                    key: key.clone(),
+                    uuid: prompt.uuid,
+                    state,
+                    source,
+                });
+            }
+            // **The seat takes input again.** Every abort lands here - a
+            // cancelled judgment prompt, one the CLI refused or discarded, and
+            // the deadline - and a composer left standing down for a handoff
+            // that ended is a seat nobody can type into.
+            let _ = update_tx.send(SessionUpdate::MachineTurn { key: key.clone(), machine: None });
         }
-        // **The seat takes input again.** Every abort lands here - a
-        // cancelled judgment prompt, one the CLI refused or discarded, and the
-        // deadline - and a composer left standing down for a handoff that
-        // ended is a seat nobody can type into.
-        let _ = update_tx.send(SessionUpdate::MachineTurn { key: key.clone(), machine: None });
         // **Only the window this handoff opened is closed here.** A later
         // spawn may own the seat's window by now, and its holds are not this
         // abort's to settle: the close names the attempt, so another window
@@ -3377,13 +3501,15 @@ impl SessionTask {
         // a released seat's domain leaves the map, so `is_some()` is false
         // once the session is gone - the contract this branch relies on
         // (#3225, D).
-        let seat_live = domain.lock().session_id.is_some();
-        if !update_tx.send(SessionUpdate::Notice {
-            key: key.clone(),
-            id: crate::protocol::new_notice_id(),
-            severity: NoticeSeverity::Info,
-            text: why.to_owned(),
-        }) {
+        let seat_live = !seat_moved && domain.lock().session_id.is_some();
+        if !seat_moved
+            && !update_tx.send(SessionUpdate::Notice {
+                key: key.clone(),
+                id: crate::protocol::new_notice_id(),
+                severity: NoticeSeverity::Info,
+                text: why.to_owned(),
+            })
+        {
             tracing::warn!(
                 target: "forge_workspace::session_task",
                 slot = %key.display(),
@@ -3402,6 +3528,47 @@ impl SessionTask {
             // same id; a minted one left the queue entry and the ending the
             // press sees keyed to different ids (#3225).
             let uuid = prompt.uuid.clone();
+            if seat_moved {
+                // **A moved seat takes no re-delivery.** Another domain owns
+                // the slot now or the slot was released, so routing by slot
+                // would hand these words to an occupant this handoff never
+                // held them for; the hold still settles so no claim or clock
+                // is left behind, and the press sees one NotSent for its own
+                // id.
+                let (reason, note) = if replaced {
+                    (
+                        "the handoff ended after its seat was replaced",
+                        "another domain owns the slot",
+                    )
+                } else {
+                    ("the handoff ended after its seat was released", "the slot has no occupant")
+                };
+                let (state, source) = forge_not_sent(reason, note);
+                workspace.settle_held_prompt(key, &uuid, claim.as_ref());
+                domain.lock().record_queue_ending(prompt_text, reason.to_owned(), prompt_source);
+                let _ = update_tx.send(SessionUpdate::PromptLifecycle {
+                    key: key.clone(),
+                    uuid: uuid.clone(),
+                    state,
+                    source,
+                });
+                tracing::debug!(
+                    target: "forge_workspace::handoff",
+                    event_name = "handoff_abort_dropped_held_prompt",
+                    slot = %key.display(),
+                    uuid = %uuid,
+                    source = ?prompt_source,
+                    "a prompt held by an aborted handoff belonged to a seat that moved or was released; it is dropped",
+                );
+                if let Some(sender) = &sender {
+                    workspace.notice_undelivered_message(
+                        sender,
+                        key,
+                        crate::peers::PeerFailureReason::TargetConnectionFailed,
+                    );
+                }
+                continue;
+            }
             if !seat_live {
                 // Nothing live can take the hand-back: settle the hold here
                 // rather than routing it into a seat that is already dying
@@ -4372,7 +4539,7 @@ fn maybe_kick_thread_on_connected(workspace: &Arc<crate::Workspace>, slot: &crat
 
 /// An orchestrator's first turn after a boot spawn handed it a stored session id
 /// to resume: the restart note the spawn stamped on the domain when the
-/// boot read the seat as mid-turn. The hook takes the note, so a reconnect
+/// boot read the seat as working. The hook takes the note, so a reconnect
 /// repeats nothing, and a parked seat, a first boot or `--new` never
 /// stamped one.
 fn maybe_kick_orchestrator_on_connected(
@@ -4785,6 +4952,7 @@ pub(crate) fn apply_event_to_domain(domain: &mut DomainSession, event: &AgentEve
         // with them: the row reads its failure from the lifecycle.
         domain.runtime_state = None;
         domain.reset_turns();
+        domain.replacement_pending = false;
         domain.turn_open = false;
         domain.pending_cancel = false;
         domain.failed_turn_at = None;
@@ -4807,6 +4975,14 @@ pub(crate) fn apply_event_to_domain(domain: &mut DomainSession, event: &AgentEve
         // The stamp is spent on every outcome: a cancel that raced a turn
         // the CLI had already finished must not exempt the next failure.
         let cancelled = std::mem::take(&mut domain.pending_cancel);
+        // **Every Result serves its turn, cancelled included.** The
+        // reader's cancel lands as a failed Result; before this fold served
+        // every Result, a cancelled Result advanced nothing here, so
+        // outside an awaiting handoff's own abort (which served the
+        // judgment turn) the committed turn stayed outstanding and
+        // `turn_in_flight`/`working` read true until a later Complete
+        // Result served it.
+        domain.end_turn();
         // The turn's end is announced (#1486): the frames carry the
         // Result, but a page's live row reads its liveness from the record
         // and only this frame asks it to re-read. **Every Result announces**,
@@ -4852,8 +5028,10 @@ pub(crate) fn apply_event_to_domain(domain: &mut DomainSession, event: &AgentEve
     }
     if let AgentEvent::SdkMessage { msg: forge_primitives::Message::Error { .. }, .. } = event {
         // A transport death ends the turn too; nothing marks for it, but
-        // the stamp must not outlive the turn it was armed for.
+        // the stamp must not outlive the turn it was armed for, and the
+        // turn's own accounting settles with it.
         domain.pending_cancel = false;
+        domain.end_turn();
     }
     // The snapshot carries the whole set, so mirroring it is an
     // assignment and an empty one clears.
@@ -4977,6 +5155,7 @@ pub(crate) fn apply_event_to_domain(domain: &mut DomainSession, event: &AgentEve
         domain.session_id = Some(SessionId::new(session_id.clone()));
         domain.runtime_state = None;
         domain.reset_turns();
+        domain.replacement_pending = false;
         domain.turn_open = false;
         // The failure mark named the last occupant's turn, and so did any
         // interrupt it was holding.

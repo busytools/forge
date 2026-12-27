@@ -1833,9 +1833,10 @@ pub(crate) fn handle_spawn_thread(
     // cap, bringing back a thread the caller was told does not exist.
     // The row's `kick` is the thread's first turn, which only a first
     // spawn states. A resume's live kick is the restart note (or the row's
-    // `resume_kick`) when the seat's turn was cut off - decided upstream
-    // from the pre-spawn row - and writing that here would make it the
-    // thread's opening turn on every later `--new` re-spawn.
+    // `resume_kick`) when the seat was working - a turn in flight, a prompt
+    // queued, or background work - decided upstream from the pre-spawn row
+    // - and writing that here would make it the thread's opening turn on
+    // every later `--new` re-spawn.
     let kick_field = if is_resume { None } else { entry.kick.as_deref() };
     // The stored-selection contract, mirrored exactly by `families`
     // below so the reply, the running surface and the row cannot
@@ -4861,7 +4862,7 @@ provider = "anthropic"
 
     /// A resume may deliver the restart note (or the row's `resume_kick`)
     /// as this connection's kick - the re-spawn decider above hands one
-    /// only to a seat whose turn was cut off, and this test states one
+    /// only to a seat that was working, and this test states one
     /// directly to prove it - and that text must not land in the row's
     /// `kick`: that field is the thread's original first turn, and it is
     /// what a later `--new` re-spawn opens the thread with. Written, the
@@ -6144,9 +6145,11 @@ heal_stable = "30s"
             |update| matches!(update, SessionUpdate::Connected { key, .. } if *key == slot),
         )
         .await;
-        // Mid-work when the tree goes, so the heal's resume carries the
-        // restart note this test waits on.
-        ws.record_seat_state(&slot, crate::store::sessions::SeatState::InTurn);
+        // Working when the tree goes, so the heal's resume carries the
+        // restart note this test waits on. The domain's own predicate holds
+        // the state, so no later event sync can park the row first.
+        ws.domain_session_for(&slot).expect("domain").lock().background_work = true;
+        ws.record_seat_state(&slot, crate::store::sessions::SeatState::Working);
 
         // The tree the thread needs disappears while it is up; the resume
         // is what must put it back. The registration goes with it, so the
@@ -6289,11 +6292,23 @@ heal_stable = "30s"
         let mut updates = ws.subscribe_mirror();
         let orchestrator = start_orchestrator(&ws, &mut updates).await;
         let slot = SessionSlot::thread("Default", "forge", "probe-heal");
+        let mut first_connect = ws.subscribe_mirror();
         spawn_mock_thread(&ws, &orchestrator, "probe-heal").await;
-        // The thread is mid-work when its child dies, which is the state
+        // **After the connect**: the new occupant's own event syncs the row
+        // Idle, so the Working this test states must land after it - the
+        // same order the work itself takes when the seat was working.
+        await_update(
+            &mut first_connect,
+            "the thread's first connect",
+            |update| matches!(update, SessionUpdate::Connected { key, .. } if *key == slot),
+        )
+        .await;
+        // The thread is working when its child dies, which is the state
         // that earns the heal's restart note; a thread found parked comes
-        // back silent.
-        ws.record_seat_state(&slot, crate::store::sessions::SeatState::InTurn);
+        // back silent. The domain's own predicate holds the state, so no
+        // later event sync can park the row first.
+        ws.domain_session_for(&slot).expect("domain").lock().background_work = true;
+        ws.record_seat_state(&slot, crate::store::sessions::SeatState::Working);
 
         // The first connect, then the child dies of its own accord 0.6 s in;
         // the supervisor's 150 ms wait brings the same seat back with the

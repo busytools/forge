@@ -22,7 +22,6 @@ pub struct AgentRow {
     /// How many restarts a heal may make, so the row can say "1 of 3"
     /// without the client holding a policy of its own.
     pub heal_attempts: Option<u32>,
-    pub has_background_work: bool,
     pub pending: Option<PendingKind>,
     /// How many prompts the session is holding. Zero when it holds none,
     /// and more than one when a prompt waits behind another.
@@ -152,7 +151,6 @@ fn row_for(
     AgentRow {
         heal_attempt: heal.map(|progress| progress.attempt),
         heal_attempts: heal.and_then(|_| workspace.heal_attempts()),
-        has_background_work: workspace.has_background_work(&slot),
         last_activity: workspace.session_last_activity(&slot),
         failed_turn: workspace.session_failed_turn(&slot),
         died: workspace.death_stands(&slot),
@@ -410,6 +408,36 @@ mod tests {
             lifecycle_of(&failed),
             SessionLifecycleState::Failed,
             "a dead spawn is failed, and is kept only so the reason can be read",
+        );
+    }
+
+    /// **A background-working seat's row reads Running from the lifecycle.**
+    /// The rail promotion the client used to make is the server's now.
+    #[test]
+    fn a_background_working_row_reads_running() {
+        let (workspace, _dir) = crate::surface::testing::workspace();
+        let surface = ViewSurface::new(Arc::clone(&workspace));
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        let domain = workspace.register_domain_session(orchestrator.clone(), None);
+        let lifecycle = |surface: &ViewSurface| {
+            let agents = surface.agents();
+            let rows = rows_for(&agents, "forge");
+            rows.iter()
+                .find(|row| row.slot == orchestrator)
+                .unwrap_or_else(|| panic!("the registered seat draws a row"))
+                .lifecycle
+        };
+
+        assert_eq!(
+            lifecycle(&surface),
+            SessionLifecycleState::Idle,
+            "precondition: a quiet seat is idle",
+        );
+        domain.lock().background_work = true;
+        assert_eq!(
+            lifecycle(&surface),
+            SessionLifecycleState::Running,
+            "background work alone draws Running from the server lifecycle",
         );
     }
 

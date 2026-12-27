@@ -485,19 +485,17 @@ describe('the rail', () => {
     };
 
     // **Whatever else the row is doing.** The rank the rail groups by files a
-    // pending seat under needs-you from an idle, a running or a backgrounded
-    // row, and the mark has to agree with it - a mark read from the lifecycle
-    // alone drew running or idle on a seat whose ask was up (#1885). The view
-    // this client replaced pinned the same property: its triangle drew over
+    // pending seat under needs-you from an idle or a running row, and the
+    // mark has to agree with it - a mark read from the lifecycle alone drew
+    // running or idle on a seat whose ask was up (#1885). The view this
+    // client replaced pinned the same property: its triangle drew over
     // background work, "regardless of lifecycle".
     for (const lifecycle of ['Idle', 'Running'] as const) {
       for (const pending of ['question', 'permission'] as const) {
-        for (const has_background_work of [false, true]) {
-          expect(
-            mark({ ...orchestratorRow(), lifecycle, pending, has_background_work }),
-            `holding a ${pending} on a ${lifecycle} seat (background ${String(has_background_work)}) drew no glyph`,
-          ).toBe('needs');
-        }
+        expect(
+          mark({ ...orchestratorRow(), lifecycle, pending }),
+          `holding a ${pending} on a ${lifecycle} seat drew no glyph`,
+        ).toBe('needs');
       }
     }
 
@@ -1291,7 +1289,6 @@ describe('the projects chip', () => {
     lifecycle: 'Idle',
     heal_attempt: null,
     heal_attempts: null,
-    has_background_work: false,
     pending: null,
     pending_depth: 0,
     pending_seq: 0,
@@ -1364,7 +1361,6 @@ describe("the palette's rows", () => {
     lifecycle: 'Idle',
     heal_attempt: null,
     heal_attempts: null,
-    has_background_work: false,
     pending: null,
     pending_depth: 0,
     pending_seq: 0,

@@ -187,7 +187,8 @@ impl PendingInteractions {
 /// [`DomainSession::note_liveness`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TurnLiveness {
-    /// The model produced output, so a turn is running.
+    /// The model produced output, or the CLI's `CommandLifecycle` `started`
+    /// frame says it started a queued prompt: a turn is running.
     Working,
     /// The turn's own `Result`, or the transport's `Error`: it is over.
     Ended,
@@ -199,6 +200,15 @@ pub fn liveness_of(msg: &forge_primitives::Message) -> Option<TurnLiveness> {
     match msg {
         forge_primitives::Message::Assistant { .. }
         | forge_primitives::Message::ThinkingTokens { .. } => Some(TurnLiveness::Working),
+        // The CLI starting a queued prompt opens the next turn before its
+        // first token exists: without this a prompt queued behind another
+        // reads idle from its `started` frame (where the queue entry leaves
+        // the pile) until its own output arrives (busytools/forge#671); the
+        // queued entry keeps the seat working from the previous `Result` to
+        // that frame.
+        forge_primitives::Message::CommandLifecycle { state, .. } if state == "started" => {
+            Some(TurnLiveness::Working)
+        }
         forge_primitives::Message::Result { .. } | forge_primitives::Message::Error { .. } => {
             Some(TurnLiveness::Ended)
         }
@@ -260,8 +270,9 @@ pub struct DomainSession {
     pub turn_commits: u64,
     /// Results (or transport errors) that closed one of them.
     pub turns_served: u64,
-    /// Frame-derived liveness: the model's own output proves a turn is
-    /// running, and a `Result`/`Error` ends it.
+    /// Frame-derived liveness: the model's own output and the CLI's
+    /// `CommandLifecycle` `started` frame - a queued prompt the CLI starts -
+    /// prove a turn is running, and a `Result`/`Error` ends it.
     ///
     /// The two mirrors above miss a turn's opening. `turn_pending` covers
     /// only a routed `Command::Prompt`, and one `Result` clears it; and
@@ -305,6 +316,11 @@ pub struct DomainSession {
     /// connection failure clears it because the CLI sends no terminal
     /// snapshot for a session that died.
     pub background_work: bool,
+    /// Whether a live `/new` or `/resume` replacement has been admitted and
+    /// its successor has not connected. The row was written parked at
+    /// admission; the end-of-event sync leaves it alone until the successor
+    /// connects, so an old-occupant frame cannot flip it back to working.
+    pub replacement_pending: bool,
     /// The CLI's background-task registry as it last reported it, each entry
     /// carrying the command its own card named where both have been seen.
     ///
@@ -951,6 +967,7 @@ impl DomainSession {
             auto_continue_queued: None,
             auto_continue_spent: false,
             background_work: false,
+            replacement_pending: false,
             background_tasks: Vec::new(),
             live_tasks: Vec::new(),
             background_commands: HashMap::new(),
@@ -998,6 +1015,16 @@ impl DomainSession {
             )
     }
 
+    /// Whether the seat is working: the one live predicate behind the
+    /// stored row, the rail's lifecycle and every automatic resume decision
+    /// (boot, heal, respawn); an explicit `/resume` or `/new` delivers the
+    /// stored kick regardless. A chat turn in flight, a prompt recorded in
+    /// `prompt_queue` and not yet started, or background work the CLI
+    /// reported. A pending ask is not part of it.
+    pub fn working(&self) -> bool {
+        self.turn_in_flight() || !self.prompt_queue.is_empty() || self.background_work
+    }
+
     /// A prompt was committed as a turn.
     ///
     /// **A prompt queued into a turn already running joins that turn.** The
@@ -1028,10 +1055,35 @@ impl DomainSession {
     ///
     /// **One, not all of them.** A prompt committed before this Result
     /// landed belongs to the next turn, so the flag is derived from what is
-    /// still outstanding rather than cleared outright.
+    /// still outstanding rather than cleared outright. It moves nothing when
+    /// no committed turn is outstanding, so a Result for a queued prompt
+    /// that never committed a turn leaves the counters level.
     pub fn serve_turn(&mut self) {
-        self.turns_served = self.turns_served.saturating_add(1);
+        if self.turns_outstanding() {
+            self.turns_served = self.turns_served.saturating_add(1);
+        }
         self.turn_pending = self.turn_commits > self.turns_served;
+    }
+
+    /// One Result (or transport error) settled the oldest outstanding
+    /// committed turn, and with nothing outstanding left the turn's mirrors
+    /// clear: `turn_open` and a CLI `Running` / `RequiresAction` stamp.
+    ///
+    /// **The `!turns_outstanding()` branch is defensive.** `commit_turn`
+    /// refuses while a turn is in flight, so production keeps at most one
+    /// turn outstanding; a unit test builds two outstanding commits directly
+    /// to pin the branch that keeps the mirrors standing.
+    pub fn end_turn(&mut self) {
+        self.serve_turn();
+        if !self.turns_outstanding() {
+            self.turn_open = false;
+            if matches!(
+                self.runtime_state,
+                Some(RuntimeSessionState::Running | RuntimeSessionState::RequiresAction)
+            ) {
+                self.runtime_state = None;
+            }
+        }
     }
 
     /// Whether a committed turn is still waiting for its Result.
@@ -1061,10 +1113,11 @@ impl DomainSession {
 
     /// Fold one frame's own claim about the turn into the liveness mirror.
     ///
-    /// The model's output is the proof a turn is running and its Result is the
-    /// proof it ended - which is what a view derives from the same
-    /// frames. Nothing else is read: a `system` report, a task fact or a hook
-    /// line says nothing about whether a turn is open, so it leaves the mirror
+    /// The model's output and the CLI's `CommandLifecycle` `started` frame -
+    /// a queued prompt the CLI starts - are the proofs a turn is running, and
+    /// the turn's Result is the proof it ended, which is what a view derives
+    /// from the same frames. A `system` report, a task fact or a hook line
+    /// says nothing about whether a turn is open, so it leaves the mirror
     /// where it stands.
     pub fn note_liveness(&mut self, said: TurnLiveness) {
         self.turn_open = said == TurnLiveness::Working;
@@ -1255,5 +1308,95 @@ mod tests {
         domain.serve_turn();
         assert!(!domain.turns_outstanding(), "the one Result serves both prompts");
         assert!(!domain.turn_pending, "and the seat reads idle at the boundary");
+    }
+
+    /// The one live predicate: a chat turn in flight, a prompt queued for
+    /// the CLI, or background work the CLI reported; a fresh seat is none.
+    #[test]
+    fn working_is_turn_queued_prompt_or_background_work() {
+        let fresh = || DomainSession::new(SessionSlot::orchestrator("Org", "proj"), None);
+        assert!(!fresh().working(), "a fresh seat is not working");
+
+        let mut committed = fresh();
+        committed.commit_turn();
+        assert!(committed.working(), "a committed turn is working");
+
+        let mut opened = fresh();
+        opened.turn_open = true;
+        assert!(opened.working(), "a turn opened by a frame is working");
+
+        let mut running = fresh();
+        running.runtime_state = Some(RuntimeSessionState::Running);
+        assert!(running.working(), "the CLI's Running state is working");
+
+        let mut blocked = fresh();
+        blocked.runtime_state = Some(RuntimeSessionState::RequiresAction);
+        assert!(blocked.working(), "a RequiresAction turn is still a turn in flight");
+
+        let mut queued = fresh();
+        queued.record_queued_prompt("p1", crate::protocol::PromptSource::You, "next", Vec::new());
+        assert!(queued.working(), "a queued prompt is working before its start");
+
+        let mut background = fresh();
+        background.background_work = true;
+        assert!(background.working(), "background work alone is working");
+    }
+
+    /// One Result serves the oldest outstanding turn; when none is left
+    /// outstanding the turn's mirrors clear, a second outstanding commit
+    /// keeps them standing, and a Result with nothing committed moves no
+    /// counter.
+    #[test]
+    fn end_turn_settles_the_mirrors_only_when_nothing_is_outstanding() {
+        let mut domain = DomainSession::new(SessionSlot::orchestrator("Org", "proj"), None);
+        domain.commit_turn();
+        domain.turn_open = true;
+        domain.runtime_state = Some(RuntimeSessionState::Running);
+        domain.end_turn();
+        assert!(!domain.turns_outstanding(), "the one turn is served");
+        assert!(!domain.turn_open, "and the frame-opened mirror clears");
+        assert_eq!(domain.runtime_state, None, "and the CLI's Running stamp");
+
+        // A Result covering no committed turn - a local command's, or a
+        // queued prompt's whose `commit_turn` refused - closes nothing:
+        // the served counter stays level with the commits.
+        let mut stray = DomainSession::new(SessionSlot::orchestrator("Org", "proj"), None);
+        stray.turn_open = true;
+        stray.runtime_state = Some(RuntimeSessionState::Running);
+        stray.end_turn();
+        assert_eq!(stray.turns_served, 0, "a Result with nothing committed serves no turn");
+        assert!(!stray.turns_outstanding(), "nothing is outstanding");
+        assert!(!stray.turn_open, "and its mirror clears");
+
+        // Two committed turns outstanding is unreachable through
+        // `commit_turn` (it refuses while one is in flight), so the unit
+        // test builds the state directly to pin the branch that keeps the
+        // mirrors of the turn still running.
+        let mut two = DomainSession::new(SessionSlot::orchestrator("Org", "proj"), None);
+        two.turn_commits = 2;
+        two.turn_pending = true;
+        two.turn_open = true;
+        two.runtime_state = Some(RuntimeSessionState::Running);
+        two.end_turn();
+        assert!(two.turns_outstanding(), "a second committed prompt is still pending");
+        assert!(two.turn_open, "so its mirror stands");
+        assert_eq!(two.runtime_state, Some(RuntimeSessionState::Running), "and its stamp");
+    }
+
+    /// The CLI's `started` lifecycle frame opens the next turn before its
+    /// first token; every other lifecycle state says nothing about liveness.
+    #[test]
+    fn a_started_lifecycle_frame_reads_as_working() {
+        let frame = |state: &str| forge_primitives::Message::CommandLifecycle {
+            command_uuid: "p1".to_owned(),
+            state: state.to_owned(),
+            uuid: format!("lc-{state}"),
+            session_id: "s".to_owned(),
+            extras: forge_primitives::messages::Extras::new(),
+        };
+        assert_eq!(liveness_of(&frame("started")), Some(TurnLiveness::Working));
+        for state in ["queued", "completed", "cancelled", "discarded", "refused"] {
+            assert_eq!(liveness_of(&frame(state)), None, "{state} says nothing about liveness");
+        }
     }
 }

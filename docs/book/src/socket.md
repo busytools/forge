@@ -179,7 +179,7 @@ for anything:
 ```json
 {
   "kind": "greeting",
-  "version": 65,
+  "version": 66,
   "forge_version": "1.1.25 · abc1234",
   "forge_version_short": "1.1.25+abc1234",
   "settings": {
@@ -195,7 +195,7 @@ for anything:
 }
 ```
 
-`version` is the protocol the server speaks; this revision is v65. v59
+`version` is the protocol the server speaks; this revision is v66. v59
 combined v57 and v58 on one wire. From v57: a `snapshot` carries
 exactly one identity - `ask` answering a `subscribe`, or `push` (`session` or
 `replacement`) for a whole record the server pushed on a live subscription -
@@ -301,6 +301,17 @@ sent the patch when either moves. A v64 server refuses the four commands and
 the `dispatch` and `watch_dispatch` messages as unknown, and a v64 client
 reading the v65 snapshot draws neither field. `baselines/socket/65/` is the
 record a v65 server emits.
+**v66 removes `has_background_work` from the agent row.** The home
+snapshot's `agents[]` rows no longer carry the field: the lifecycle now
+reports `Running` for a working seat that is not blocked on a person (a
+chat turn in flight, a prompt queued for the CLI, or background work the
+CLI last reported), with `Attention` still outranking it while a pending
+ask is held, and the client no longer promotes background work over the
+lifecycle. A v65 client reading a v66 row sees no field (its promotion
+reads it as false) and draws the server's `Running`; a v66 client against
+a v65 server draws the lifecycle the v65 server states, and the protocol
+skew notice names the mismatch.
+`baselines/socket/66/` is the record a v66 server emits.
 The shape changes move the number. It is fixed rather than
 negotiated, because the server changes far more slowly than a client's
 visuals do. **Nothing is refused over it**: the client records the server's
@@ -311,7 +322,7 @@ raises the notice beside them. Connection is never refused over a version.
 `ping` and its `vault_enrolment_claim` whatever number the greeting names.
 Both messages predate the shipped revision by a wide margin (`ping`/`pong`
 since v20, the claim since v40); the skew forge supports is one release
-around this v65. A server that predates either message would answer it as a
+around this v66. A server that predates either message would answer it as a
 message it does not know, and with no ask echoed the client attributes the
 refusal to its oldest outstanding subscribe, as described below.
 **Nothing is negotiated in either direction**: the server reads no version
@@ -2360,7 +2371,7 @@ facts a row is drawn from.
 | `projects`                             | One row per project: `project` (name, org, key, path, display_path, accounts, fallback_accounts, `has_model`, `last_activity` - the newest catalog session's last activity, or null), `work` (branch, changed, gate) read at the project's own path, `would_bind`, and `chip` - the account the row binds and its state. The board's own detail - rows, schedules and connector sets - is the `board` subject's (#2517). |
 | `fleet`                                | One glance per project, for the home's own fleet row: how many seats are live against the project's cap, the queue (ready and unowned), the rows waiting on the user, the project's total row count, and the project's own misses by name.                                                                                                                                                                   |
 | `fleet_refused`                        | Why the fleet's task-derived values could not be read, in the server's own words: the durable task table failed to load at boot, so the fleet's counts, waits and misses would read as none over a live board. **Absent, not null, when they were read**, which keeps a healthy snapshot the shape it always had. The rows still ride `fleet` with their seat facts and doors, and their task-derived misses are not derived at all in this state; only what comes from tasks is unknown.                                                                                                                                                          |
-| `agents`                               | Every seat's row: slot, label, lifecycle, whether it has background work, what it is waiting on (the ask's kind, how many wait behind it, and the ask's own sequence), when it was last active, why it failed if it did, `tree` (the seat's own directory, home-shortened, only when the thread runs somewhere other than its project's), and `work` (branch, changed, gate) read at that seat's OWN directory, which for a thread is its worktree and not its project.                                                                                                                             |
+| `agents`                               | Every seat's row: slot, label, lifecycle, what it is waiting on (the ask's kind, how many wait behind it, and the ask's own sequence), when it was last active, why it failed if it did, `tree` (the seat's own directory, home-shortened, only when the thread runs somewhere other than its project's), and `work` (branch, changed, gate) read at that seat's OWN directory, which for a thread is its worktree and not its project.                                                                                                                             |
 | `unseen`                               | The seats whose last turn finished while nobody was showing them. A mark is drawn from this, and nothing else can reconstruct it.                                                                                                                                                                                                                                                                            |
 | `accounts`                             | Loading state per account, whether all of them settled, the gateway listener's ready state and port, and each account's cached usage snapshot.                                                                                                                                                                                                                                                              |
 | `connectors`                           | The connector liveness: Gotify's connection, Slack's workspaces and whether the stored subscription set failed to load. **What a project is subscribed to is not here** - those sets are per project and ride the `board` subject's project row.                                                                                                                                                            |
