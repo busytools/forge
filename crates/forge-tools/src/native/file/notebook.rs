@@ -69,20 +69,20 @@ pub fn tool() -> NativeTool {
 const NOTEBOOK_EDIT_DESCRIPTION: &str = "Replaces, inserts, or deletes a single cell in a Jupyter notebook (.ipynb file).\n\nUsage:\n- You must use the Read tool on the notebook in this conversation before editing \u{2014} this tool will fail otherwise.\n- `notebook_path` must be an absolute path.\n- `cell_id` is the `id` attribute shown in the Read tool's `<cell id=\"...\">` output. It is required for `replace` and `delete`.\n- `edit_mode` defaults to `replace`. Use `insert` to add a new cell after the cell with the given `cell_id` (or at the beginning of the notebook if `cell_id` is omitted) \u{2014} `cell_type` is required when inserting. Use `delete` to remove the cell.";
 
 /// The invalid-notebook shape sentence.
-pub const NOTEBOOK_INVALID: &str = "Notebook file is not a valid Jupyter notebook (top-level \"cells\" must be an array of cell objects, each with a string or string-array \"source\").";
+pub(super) const NOTEBOOK_INVALID: &str = "Notebook file is not a valid Jupyter notebook (top-level \"cells\" must be an array of cell objects, each with a string or string-array \"source\").";
 /// The notebook size cap in bytes.
-pub const NOTEBOOK_MAX: u64 = 104_857_600;
+pub(super) const NOTEBOOK_MAX: u64 = 104_857_600;
 /// The reference's `defaultFileReadingLimits.maxSizeBytes`: the rendered cells
 /// JSON's byte cap.
-pub const NOTEBOOK_CONTENT_MAX: u64 = 262_144;
+pub(super) const NOTEBOOK_CONTENT_MAX: u64 = 262_144;
 
 /// The reference's `D_e`: the shell hint on the notebook size errors. The
 /// non-Windows branch is the only one the port's platforms take.
-pub const NOTEBOOK_JQ_HINT: &str = "Use Bash with jq to read specific portions:\n  cat <notebook_path> | jq '.cells[:20]' # First 20 cells\n  cat <notebook_path> | jq '.cells[100:120]' # Cells 100-120\n  cat <notebook_path> | jq '.cells | length' # Count total cells\n  cat <notebook_path> | jq '.cells[] | select(.cell_type==\"code\") | .source' # All code sources";
+pub(super) const NOTEBOOK_JQ_HINT: &str = "Use Bash with jq to read specific portions:\n  cat <notebook_path> | jq '.cells[:20]' # First 20 cells\n  cat <notebook_path> | jq '.cells[100:120]' # Cells 100-120\n  cat <notebook_path> | jq '.cells | length' # Count total cells\n  cat <notebook_path> | jq '.cells[] | select(.cell_type==\"code\") | .source' # All code sources";
 
 /// The reference's `pW`: the notebook reader's size refusal. The shell hint is
 /// the non-Windows branch, the only one the port's platforms take.
-pub fn notebook_size_refusal() -> String {
+pub(super) fn notebook_size_refusal() -> String {
     format!(
         "Notebook file exceeds the maximum size this tool can read ({}). {NOTEBOOK_JQ_HINT}",
         js_byte_size(NOTEBOOK_MAX)
@@ -549,7 +549,7 @@ pub fn execute(input: &Value, host: &mut dyn FileState) -> FileOutcome {
 /// A `cell-N` id may address the cell at index N.
 /// The reference's `Wke`: a `cell-N` id addresses index N, parsed as a
 /// JavaScript number, so an overflowing id keeps its scientific value.
-pub fn cell_index_fallback(id: &str) -> Option<f64> {
+pub(super) fn cell_index_fallback(id: &str) -> Option<f64> {
     let digits = id.strip_prefix("cell-")?;
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;

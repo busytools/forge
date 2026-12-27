@@ -1045,7 +1045,7 @@ pub fn glob_search_dir(pattern: &str) -> Option<String> {
 }
 
 /// `Glob`: file paths matching a pattern, oldest first, under the cwd or a
-/// given directory. The list is capped at [`GLOB_RESULT_LIMIT`] and the total
+/// given directory. The list is capped at `GLOB_RESULT_LIMIT` and the total
 /// behind the cut is reported.
 pub fn glob_execute(input: &Value, host: &dyn FileHost) -> FileOutcome {
     let started = Instant::now();

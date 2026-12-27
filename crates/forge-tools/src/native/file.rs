@@ -42,22 +42,18 @@ use crate::native::wrap_tool_error;
 
 pub use crate::native::js::{js_boolean_string, js_numeric_string};
 pub use crate::native::paths::{normalise, resolve_path};
-pub use diff::{Hunk, structured_patch};
-pub use edit::{edit_no_change_validation, repair_double_escaped_unicode};
+pub(crate) use diff::{Hunk, structured_patch};
 pub use paths::{
-    automount_hosts_path, automount_prefix, candidate_automount, folded_path_component,
-    is_device_path, is_unc_path, is_wsl_unc, net_root_path, network_browse_path, node_et_spelling,
-    node_normalized_display, normalized_path_components, plain_path_component,
-    search_root_defense_skip,
+    automount_hosts_path, candidate_automount, net_root_path, network_browse_path,
+    node_normalized_display,
 };
+pub(crate) use paths::{node_et_spelling, search_root_defense_skip};
 pub use read::{
     IMAGE_EXTENSIONS, NotebookRender, READ_WHOLE_FILE_MAX_BYTES, base64_decode, base64_encode,
     image_dimensions, image_mime, new_hex_id, notebook_render, notebook_render_with, number_lines,
     select_lines, text_block,
 };
-pub use search::{
-    glob_execute, glob_search_dir, glob_tool, grep_execute, grep_tool, validate_search,
-};
+pub use search::glob_search_dir;
 
 /// The outcome one file tool call returns.
 #[derive(Debug, Clone, PartialEq)]
@@ -417,7 +413,7 @@ pub trait FileState: FileHost {
 }
 
 /// The reference's `TD`: leading tabs become two spaces before the diff.
-pub fn convert_tabs(text: &str) -> String {
+pub(crate) fn convert_tabs(text: &str) -> String {
     text.split('\n')
         .map(|line| {
             let tabs = line.chars().take_while(|character| *character == '\t').count();
@@ -428,7 +424,7 @@ pub fn convert_tabs(text: &str) -> String {
 }
 
 /// The structured patch JSON the file tools record.
-pub fn patch_json(hunks: &[Hunk]) -> Value {
+pub(crate) fn patch_json(hunks: &[Hunk]) -> Value {
     Value::Array(
         hunks
             .iter()
@@ -446,7 +442,7 @@ pub fn patch_json(hunks: &[Hunk]) -> Value {
 }
 
 /// The added and removed line counts a patch reports.
-pub fn patch_counts(patch: &Value) -> (u64, u64) {
+pub(crate) fn patch_counts(patch: &Value) -> (u64, u64) {
     let mut added = 0;
     let mut removed = 0;
     for hunk in patch.as_array().into_iter().flatten() {
@@ -490,12 +486,12 @@ pub fn decode_file_bytes(bytes: &[u8]) -> (String, bool) {
 
 /// UTF-16LE bytes for the exact text; a leading U+FEFF stays as the BOM and
 /// nothing is added.
-pub fn encode_utf16le(text: &str) -> Vec<u8> {
+pub(crate) fn encode_utf16le(text: &str) -> Vec<u8> {
     text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()
 }
 
 /// The errno vocabulary Node reports.
-pub fn node_error_code(error: &std::io::Error) -> Option<(&'static str, &'static str)> {
+pub(crate) fn node_error_code(error: &std::io::Error) -> Option<(&'static str, &'static str)> {
     match error.raw_os_error() {
         Some(libc::EPERM) => Some(("EPERM", "operation not permitted")),
         Some(libc::ENOENT) => Some(("ENOENT", "no such file or directory")),
@@ -521,7 +517,7 @@ pub fn node_error_code(error: &std::io::Error) -> Option<(&'static str, &'static
 /// names the first component it tried (`/net` for `/net/probe`), where a
 /// `create_dir_all` failure would be reported against the target's immediate
 /// parent (measured 2026-11-26, row 095abf61).
-pub fn create_parents(path: &Path) -> Result<(), (std::io::Error, PathBuf)> {
+pub(crate) fn create_parents(path: &Path) -> Result<(), (std::io::Error, PathBuf)> {
     let mut missing: Vec<&Path> = Vec::new();
     let mut current = path;
     loop {
@@ -568,7 +564,7 @@ pub fn node_error_no_path(error: &std::io::Error, syscall: &str) -> String {
     clippy::case_sensitive_file_extension_comparisons,
     reason = "the path is lowercased before the reference's extension comparison"
 )]
-pub fn is_markdown(path: &str) -> bool {
+pub(crate) fn is_markdown(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     lower.ends_with(".md") || lower.ends_with(".mdx")
 }
@@ -580,7 +576,7 @@ fn js_space(character: char) -> bool {
 
 /// `TR`: strip trailing whitespace from every line, keeping each line's own
 /// ending.
-pub fn strip_trailing_whitespace(text: &str) -> String {
+pub(crate) fn strip_trailing_whitespace(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut start = 0;
     let bytes = text.as_bytes();
@@ -608,7 +604,7 @@ pub fn strip_trailing_whitespace(text: &str) -> String {
 }
 
 /// A text's length in UTF-16 units, the unit the reference's size caps use.
-pub fn utf16_len(text: &str) -> usize {
+pub(crate) fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
@@ -616,7 +612,7 @@ pub fn utf16_len(text: &str) -> usize {
 /// unit the reference's string `.length` and `slice(0, units)` count. Its
 /// `slice` may end mid-pair, and it drops the dangling high surrogate, which
 /// leaves exactly this prefix.
-pub fn utf16_prefix(text: &str, units: usize) -> &str {
+pub(crate) fn utf16_prefix(text: &str, units: usize) -> &str {
     let mut used = 0;
     for (index, character) in text.char_indices() {
         used += character.len_utf16();
@@ -629,7 +625,7 @@ pub fn utf16_prefix(text: &str, units: usize) -> &str {
 
 /// The reference's extension divisor `T` for the token estimate: JSON's
 /// extensions halve the UTF-16 length, everything else quarters it.
-pub fn token_estimate_divisor(path: &str) -> f64 {
+pub(crate) fn token_estimate_divisor(path: &str) -> f64 {
     let extension = std::path::Path::new(path)
         .extension()
         .map(|extension| extension.to_string_lossy().to_ascii_lowercase())
@@ -647,7 +643,7 @@ pub fn token_estimate_divisor(path: &str) -> f64 {
     clippy::cast_sign_loss,
     reason = "the reference renders the byte cap through JavaScript number formatting"
 )]
-pub fn format_bytes(bytes: usize) -> String {
+pub(crate) fn format_bytes(bytes: usize) -> String {
     let bytes = bytes as f64;
     if bytes < 1024.0 {
         format!("{}B", bytes as u64)
@@ -709,7 +705,7 @@ pub fn js_parse_int(text: &str) -> Option<i64> {
 
 /// A guarded open's answer: the handle, a missing path, or a node class the
 /// read paths refuse.
-pub enum GuardedOpen {
+pub(crate) enum GuardedOpen {
     /// A regular file or directory handle opened non-blocking.
     File(std::fs::File),
     /// The path did not exist.
@@ -722,7 +718,7 @@ pub enum GuardedOpen {
 /// a regular file swapped for a FIFO after any stat cannot block the read. A
 /// regular file that itself blocks on read (a procfs entry, a wedged remote
 /// mount) is outside this guard.
-pub fn open_guarded(path: &Path) -> std::io::Result<GuardedOpen> {
+pub(crate) fn open_guarded(path: &Path) -> std::io::Result<GuardedOpen> {
     use std::os::unix::fs::OpenOptionsExt;
     let file =
         match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path) {
@@ -740,23 +736,23 @@ pub fn open_guarded(path: &Path) -> std::io::Result<GuardedOpen> {
 }
 
 /// The refusal a read path reports for a device, FIFO or socket.
-pub fn special_file_refusal(raw: &str, behaviour: &str) -> String {
+pub(crate) fn special_file_refusal(raw: &str, behaviour: &str) -> String {
     format!("{raw} exists but is not a regular file (a device, FIFO or socket). {behaviour}")
 }
 
 /// An atomic write's failure with the path its node error names: the temp
 /// file for a temp-file failure, the target otherwise.
 #[derive(Debug)]
-pub struct AtomicWriteError {
+pub(crate) struct AtomicWriteError {
     /// The underlying error.
-    pub error: std::io::Error,
+    pub(crate) error: std::io::Error,
     /// The path the node error names.
-    pub path: PathBuf,
+    pub(crate) path: PathBuf,
 }
 
 /// The reference's atomic write: a temp file beside the target, fsync, rename
 /// over it, then an on-disk size check. The existing file's mode is kept.
-pub fn atomic_write(path: &Path, content: &[u8]) -> Result<(), AtomicWriteError> {
+pub(crate) fn atomic_write(path: &Path, content: &[u8]) -> Result<(), AtomicWriteError> {
     atomic_write_inner(path, content, None)
 }
 
@@ -939,18 +935,18 @@ pub fn write_config_file_mode(
 
 /// The errno values a rename falls back for: cross-device, a permission
 /// refusal, a busy or existing target.
-pub fn rename_fallback(code: Option<i32>) -> bool {
+pub(crate) fn rename_fallback(code: Option<i32>) -> bool {
     matches!(code, Some(1 | 16 | 17 | 18))
 }
 
 /// A temp-file failure falls back to the in-place write only for EACCES on an
 /// existing target; the rename fallback set does not apply here.
-pub fn temp_fallback(code: Option<i32>, target_existed: bool) -> bool {
+pub(crate) fn temp_fallback(code: Option<i32>, target_existed: bool) -> bool {
     code == Some(13) && target_existed
 }
 
 /// Verifies the target's on-disk size after a write.
-pub fn verify_write_size(path: &Path, expected: usize) -> std::io::Result<()> {
+pub(crate) fn verify_write_size(path: &Path, expected: usize) -> std::io::Result<()> {
     let size = std::fs::metadata(path)?.len();
     #[allow(
         clippy::cast_possible_truncation,
@@ -974,7 +970,7 @@ fn fs_operation_ignored(error: &std::io::Error) -> bool {
 
 /// How a tool treats a partial-view entry in the read-before-write guard.
 #[derive(Clone, Copy, PartialEq)]
-pub enum PartialPolicy {
+pub(crate) enum PartialPolicy {
     /// A partial view refuses regardless of the guard (Write's `ETn`).
     Always,
     /// A partial view is ignored; only a missing entry refuses
@@ -984,7 +980,7 @@ pub enum PartialPolicy {
 
 /// How a tool decides a read entry is stale once the mtime has moved.
 #[derive(Clone, Copy, PartialEq)]
-pub enum StaleMode {
+pub(crate) enum StaleMode {
     /// NotebookEdit's plain mtime comparison: no content escape.
     MtimeOnly,
     /// Write's whole-file escape: reopen the path non-blocking and compare the
@@ -995,7 +991,7 @@ pub enum StaleMode {
 /// The read-before-write guard. The missing-entry and partial-view refusals
 /// are gated by `guard` per the tool's policy; the staleness branch runs
 /// whenever a read entry is usable.
-pub fn require_read(
+pub(crate) fn require_read(
     resolved: &Path,
     host: &mut dyn FileState,
     guard: bool,
@@ -1008,7 +1004,7 @@ pub fn require_read(
 
 /// The same guard for the pre-hook validation, which holds a shared host;
 /// the read-state lookup does not touch the recency order.
-pub fn require_read_peek(
+pub(crate) fn require_read_peek(
     resolved: &Path,
     host: &dyn FileHost,
     guard: bool,
@@ -1054,7 +1050,7 @@ fn require_read_entry(
 
 /// Whether the file's mtime moved past the recorded read time. A missing stat
 /// counts as fresh.
-pub fn entry_mtime_moved(entry: &ReadEntryView, resolved: &Path) -> bool {
+pub(crate) fn entry_mtime_moved(entry: &ReadEntryView, resolved: &Path) -> bool {
     std::fs::metadata(resolved)
         .and_then(|metadata| metadata.modified())
         .is_ok_and(|mtime| mtime > entry.mtime)
@@ -1063,7 +1059,7 @@ pub fn entry_mtime_moved(entry: &ReadEntryView, resolved: &Path) -> bool {
 /// Write's staleness: a whole-file read reopens the path and compares the
 /// bytes; a partial view or a range is stale on any mtime move. The reopen is
 /// non-blocking, so a node swapped for a FIFO cannot block the check.
-pub fn reopened_is_stale(entry: &ReadEntryView, resolved: &Path) -> bool {
+pub(crate) fn reopened_is_stale(entry: &ReadEntryView, resolved: &Path) -> bool {
     if !entry_mtime_moved(entry, resolved) {
         return false;
     }
@@ -1090,7 +1086,7 @@ pub fn reopened_is_stale(entry: &ReadEntryView, resolved: &Path) -> bool {
 
 /// The content escape for a whole-file read: the recorded content still matches
 /// the bytes the caller holds.
-pub fn entry_content_matches(entry: &ReadEntryView, current: &str) -> bool {
+pub(crate) fn entry_content_matches(entry: &ReadEntryView, current: &str) -> bool {
     let current = normalize_read_content(current);
     match (entry.content_hash, entry.content.as_deref()) {
         (Some(recorded), _) => content_hash(&current) == recorded,
@@ -1101,7 +1097,7 @@ pub fn entry_content_matches(entry: &ReadEntryView, current: &str) -> bool {
 
 /// `LW`: the read covered the whole file, so its content can be compared
 /// against the file on disk.
-pub fn covers_whole_file(entry: &ReadEntryView) -> bool {
+pub(crate) fn covers_whole_file(entry: &ReadEntryView) -> bool {
     if entry.offset.unwrap_or(1) > 1 || entry.is_partial {
         return false;
     }

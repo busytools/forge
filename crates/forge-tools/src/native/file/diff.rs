@@ -6,17 +6,17 @@ use std::collections::HashMap;
 
 /// One hunk of a structured patch.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Hunk {
+pub(crate) struct Hunk {
     /// The first old line the hunk covers.
-    pub old_start: u64,
+    pub(crate) old_start: u64,
     /// The old line count.
-    pub old_lines: u64,
+    pub(crate) old_lines: u64,
     /// The first new line the hunk covers.
-    pub new_start: u64,
+    pub(crate) new_start: u64,
     /// The new line count.
-    pub new_lines: u64,
+    pub(crate) new_lines: u64,
     /// The hunk's prefixed lines.
-    pub lines: Vec<String>,
+    pub(crate) lines: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -281,7 +281,7 @@ fn components(old: &str, new: &str) -> Option<Vec<(bool, bool, String)>> {
     clippy::cast_sign_loss,
     reason = "jsdiff's hunk builder mixes the signed line positions with unsigned line counts"
 )]
-pub fn structured_patch(old: &str, new: &str, context: usize) -> Vec<Hunk> {
+pub(crate) fn structured_patch(old: &str, new: &str, context: usize) -> Vec<Hunk> {
     let Some(components) = components(old, new) else {
         return Vec::new();
     };

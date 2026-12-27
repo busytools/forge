@@ -9,7 +9,7 @@ use crate::native::paths::resolve_path;
 /// `JD`: the component case fold the `/net` host check uses (invisible
 /// formatting characters removed, then `toUpperCase().toLowerCase()`, which
 /// is the reference's long-s and U+200C handling).
-pub fn folded_path_component(component: &str) -> String {
+pub(crate) fn folded_path_component(component: &str) -> String {
     let stripped: String = component
         .chars()
         .filter(|character| {
@@ -28,13 +28,13 @@ pub fn folded_path_component(component: &str) -> String {
 /// `Q_`/`ur`'s plain case fold: the bare-root and browse predicates use
 /// `toLowerCase()` with no invisible-character strip (measured contrast with
 /// the host check's `JD`).
-pub fn plain_path_component(component: &str) -> String {
+pub(crate) fn plain_path_component(component: &str) -> String {
     component.to_lowercase()
 }
 
 /// The normalized path components the reference's `sr`/`ur` walk: empty and
 /// `.` segments dropped, `..` popping the previous component.
-pub fn normalized_path_components(path: &str) -> Vec<&str> {
+pub(crate) fn normalized_path_components(path: &str) -> Vec<&str> {
     let mut components = Vec::new();
     for component in path.split('/') {
         match component {
@@ -51,7 +51,7 @@ pub fn normalized_path_components(path: &str) -> Vec<&str> {
 /// `C`: an automount root's component prefix, `/net/<host>` or
 /// `/Network/Servers/<host>` (the latter is the browse surface's own
 /// automount, which the reference reports as the `/net` map).
-pub fn automount_prefix(components: &[&str]) -> bool {
+pub(crate) fn automount_prefix(components: &[&str]) -> bool {
     (components.len() == 2 && folded_path_component(components[0]) == "net")
         || (components.len() == 3
             && folded_path_component(components[0]) == "network"
@@ -118,7 +118,7 @@ pub fn network_browse_path(path: &str) -> bool {
 /// existence check is skipped for a UNC form, an automount path or the
 /// `/Network` browse surface, so a missing `/net` root answers "No files
 /// found" rather than the directory error.
-pub fn search_root_defense_skip(path: &str) -> bool {
+pub(crate) fn search_root_defense_skip(path: &str) -> bool {
     is_unc_path(path) || automount_hosts_path(path) || network_browse_path(path)
 }
 
@@ -137,7 +137,7 @@ pub fn node_normalized_display(path: &str) -> String {
 /// `et`, the reference's `getPath` normalizer: an absolute input is
 /// normalized (a trailing separator survives), a relative one is resolved
 /// against the working directory.
-pub fn node_et_spelling(raw: &str, cwd: &Path) -> String {
+pub(crate) fn node_et_spelling(raw: &str, cwd: &Path) -> String {
     if Path::new(raw).is_absolute() {
         node_normalized_display(raw)
     } else {
@@ -149,7 +149,7 @@ pub fn node_et_spelling(raw: &str, cwd: &Path) -> String {
 /// Mount.test(path.win32.normalize(value)))`. Resolving `..` can expose a
 /// leading `??` directory (`/foo/../??/bar`), while a `??` deeper in the path
 /// stays a normal name.
-pub fn is_device_path(value: &str) -> bool {
+pub(crate) fn is_device_path(value: &str) -> bool {
     device_prefix(value) || (value.contains("??") && device_prefix(&win32_normalize_device(value)))
 }
 
@@ -184,7 +184,7 @@ fn win32_normalize_device(value: &str) -> String {
 
 /// `On`: a UNC form (two leading separators, either kind counts at each
 /// position, so a mixed pair does too) or a device path (`R2`).
-pub fn is_unc_path(value: &str) -> bool {
+pub(crate) fn is_unc_path(value: &str) -> bool {
     let mut chars = value.chars();
     let double =
         matches!(chars.next(), Some('/' | '\\')) && matches!(chars.next(), Some('/' | '\\'));
@@ -194,7 +194,8 @@ pub fn is_unc_path(value: &str) -> bool {
 /// `wl`: a WSL UNC path (`//wsl$/...`, `\\wsl$\...`, or the `.localhost`
 /// form) with a host. The reference's regex takes either separator at each
 /// position.
-pub fn is_wsl_unc(value: &str) -> bool {
+#[cfg(test)]
+pub(super) fn is_wsl_unc(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
     let mut chars = lower.chars();
     if !(matches!(chars.next(), Some('/' | '\\')) && matches!(chars.next(), Some('/' | '\\'))) {
