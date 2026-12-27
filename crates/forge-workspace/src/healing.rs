@@ -359,9 +359,6 @@ impl Healing {
                 workspace.clear_heal_progress(slot);
                 return;
             }
-            // The failed tombstone goes before the resume appends its own
-            // entry, or the by-slot reads would move the tombstone instead.
-            workspace.clear_failed_thread(&project_key, slot.label());
         }
         let outcome = self.restart.restart(slot).await;
         if !slot.is_orchestrator() {

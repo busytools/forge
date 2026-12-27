@@ -7898,11 +7898,6 @@ impl Workspace {
         if let Some(session_id) = session_id.as_deref() {
             self.set_successor(key, attempt, session_id);
         }
-        // **The failure this spawn replaces goes first.** A failed spawn
-        // leaves its entry for a thread with no worktree; it is not live, so
-        // the insert below would append a second entry for the slot and the
-        // by-slot reads would move the tombstone instead of the new entry.
-        self.clear_failed_thread(&view.key, key.label());
         // A fresh start that names its successor's id explicitly (a
         // task-less handoff's `NewSession`) still has to reach the handler
         // as a fresh occupant, not a resume of the stored conversation.
@@ -12022,22 +12017,6 @@ impl Workspace {
             .lock()
             .get(project_key)
             .map_or(0, |entries| crate::threads::live_thread_count(entries))
-    }
-
-    /// Drop any failed tombstone for `label` before a restore appends its
-    /// own entry.
-    ///
-    /// A failed spawn keeps its entry for a thread that has no worktree, so
-    /// the failure stays on screen. That entry is not live, so the insert
-    /// would append a second entry for the same slot, and the by-slot reads
-    /// take the first match: the tombstone would move as the new session
-    /// connects while the new entry stayed behind as a phantom. A restore
-    /// supersedes the failure it replaces.
-    pub(crate) fn clear_failed_thread(&self, project_key: &ProjectKey, label: &str) {
-        let mut threads = self.live_threads.lock();
-        if let Some(entries) = threads.get_mut(project_key) {
-            entries.retain(|entry| entry.label != label || entry.is_live());
-        }
     }
 
     /// Remove the latest-spawned thread matching `label` from
