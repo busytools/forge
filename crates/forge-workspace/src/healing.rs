@@ -1460,7 +1460,7 @@ mod tests {
     /// the resume is refused at the project cap before any entry is
     /// admitted, and the thread's entry is not cleared - it stays for the
     /// slot carrying the `Restarting` state the heal marked, its diagnostic
-    /// and its session id. That is the F25 invariant: the heal must not
+    /// and its session id. That is the no-pre-clear invariant: the heal must not
     /// pre-clear the entry before its spawn, so a refusal leaves the slot's
     /// entry in place.
     #[tokio::test(start_paused = true)]
