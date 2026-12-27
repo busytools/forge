@@ -104,8 +104,9 @@ accounts = [] list`.
 declaring the project's model outranks a saturated or bailed primary only
 when the fallback itself is ready or saturated - selection ranks ready
 accounts before saturated (the account's usage reading marks it
-rate-limited) before bailed (a bailed account's usage probe was rejected
-on authentication; the last resort), keeping the first in walk order
+rate-limited) before bailed (a bailed account's probe failed - any error
+at boot, or an authentication rejection or expired credential on a later
+poll; the last resort), keeping the first in walk order
 within a tier, so a loading fallback is skipped and a bailed fallback does
 not outrank a bailed primary - and the primary is taken again once it
 heals. The names also carry as
@@ -472,17 +473,21 @@ request's model is refused with 503 before any forward, and a `/model`
 change naming a model the bound account does not declare rebinds the
 session to an account in the org that declares it, before the CLI's
 first request for the new model reaches the gateway. A session's routing
-segment is the `(org, project, session)` triple its gateway binding is
-keyed by; it is open until `/new`, `/resume` or release closes it, and it
-can be left unbound - no bound account - when rotation or a rate-limit
-report drops its binding, with an open unbound segment selecting and
-binding an account on its next request. A `/model` switch on an open
-unbound segment binds a declarer at switch time. The rebind picks in three
-tiers: first what selection can
+segment is the `(org, project, session id)` triple its gateway binding is
+keyed by, where `session` is the occupant's session id; a seat release or
+a respawn under a different session id (`/new`, a `/resume` naming another
+id, or a handoff) closes it - a closed segment's requests are refused -
+while a same-id `/resume` keeps it open. An open segment with no bound
+account is unbound: rotation or a rate-limit report (the CLI's
+`rate_limit_event` report or a capped usage probe) can drop its binding,
+and its next request selects and binds an account. A `/model` switch on an
+open unbound segment binds a declarer at switch time. The rebind picks in
+three tiers: first what selection can
 use - ready accounts before saturated
 (the account's usage reading marks it rate-limited) before bailed (a
-bailed account's usage probe was rejected on authentication; the last
-resort), in the org's walk order (primary pins then
+bailed account's probe failed - any error at boot, or an authentication
+rejection or expired credential on a later poll; the last resort), in the
+org's walk order (primary pins then
 fallbacks), skipping retired, still-loading and cooling (a rate-limit cooldown
 it is skipped during) accounts; failing that, the cooling declarer whose
 cooldown ends soonest (ties keep walk order; a later-pinned account can thaw
@@ -504,11 +509,12 @@ newer record takes over the previous binding or unbound state and restores
 or unbinds from it if it fails in turn; a chain whose switches all fail
 ends on the binding before its earliest switch, or unbound when that
 earliest switch bound from unbound. A newer switch naming a model the
-bound account already declares leaves the binding where it is (`Kept`) and
-drops pending rollback records for other models, so those switches no
-longer roll back and a chain with a kept switch after a failed-but-pending
-one ends on the rebound account rather than the binding before the earliest
-switch.
+bound account already declares leaves the binding where it is (`Kept`):
+pending rollback records for other models are dropped, so those switches
+no longer roll back, while a record for the same model is kept and still
+restores on its failure; a chain whose pending record is dropped this way
+ends on the live binding after the in-flight switch rather than the
+binding before its earliest switch.
 
 | Key                  | Type            | Notes                                                                    |
 | -------------------- | --------------- | ------------------------------------------------------------------------ |
@@ -595,7 +601,7 @@ quietly applying nothing.
 | `env_file`        | string  | none    | Path to a `KEY=value` file whose entries join this project's env.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `max_threads`     | integer | `2`     | Cap on this project's concurrently live dynamic threads. The count is per project: threads live in other projects neither consume this project's budget nor raise its cap. A thread between heal attempts still holds its slot until its heal gives up. A spawn over the cap errors instead of queuing; despawning a thread frees its slot. Threads restored by the boot or orchestrator-reconnect respawn of persisted rows are exempt, but still count toward the cap once live. `0` disables dynamic spawns for the project. |
 | `permission_mode` | string  | `auto`  | Stamps the CLI's permission mode onto every session this project spawns, overriding the session default. Absent means `auto`, not the session default, so a project's sessions run one mode however its org's accounts rotate.                                                                                                                                                                                                                                                                                                                                                 |
-| `model` | string | | The project's model. Forge passes it to the engine as the session model and fills `CLAUDE_CODE_SUBAGENT_MODEL` at spawn over any env layer; it is the session default a `/model` change overrides. Must be declared by at least one account in the org, or the load fails - a model no account serves would otherwise stamp every session's model and 503 its first request. Required: the walk that picks a session's account matches on the model an account serves, so a project without one is refused at spawn. A `/model` change naming a model the bound account does not declare rebinds the session's gateway binding to an account in the org that declares it (a session's routing segment is the `(org, project, session)` triple its binding is keyed by, open until `/new`, `/resume` or release closes it; a session with no bound account is an open unbound segment that selects and binds one on its next request, and the switch binds a declarer at switch time): what selection can use first (ready accounts before saturated, where the account's usage reading marks it rate-limited, before bailed, where its usage probe was rejected on authentication and it is the last resort, in the org's walk order of primary pins then fallbacks, skipping retired, still-loading and cooling accounts, cooling being a rate-limit cooldown it is skipped during), else the cooling declarer whose cooldown ends soonest (ties keep walk order; a later-pinned account can thaw first when its cooldown ends sooner), else the first account in the org's walk order that declares the model whatever its loading state; a model no account in the org declares leaves the binding where it was and falls through to the gateway's 503. If the switch is refused or the CLI rejects the model, the binding rolls back by a compare-and-swap on the live binding: a switch from a bound account restores that account, and a switch that bound an open unbound segment unbinds it again, leaving the segment open and unbound; the rollback runs only while the live binding still names the account the switch moved to, so a rotation or other writer that moved or unbound the segment while the switch was pending leaves the binding as that writer set it and the rollback is a no-op. Overlapping switches (a second `/model` before the first settles) are kept in order, and a failed switch restores its previous binding (or unbinds, when it bound from unbound) unless a newer switch is still in flight, in which case that newer record takes over the previous binding or unbound state and restores or unbinds from it if it fails in turn, so a chain whose switches all fail ends on the binding before its earliest switch, or unbound when that earliest switch bound from unbound. A newer switch naming a model the bound account already declares leaves the binding where it is (`Kept`) and drops pending rollback records for other models, so those switches no longer roll back and a chain with a kept switch after a failed-but-pending one ends on the rebound account rather than the binding before the earliest switch. |
+| `model` | string | | The project's model. Forge passes it to the engine as the session model and fills `CLAUDE_CODE_SUBAGENT_MODEL` at spawn over any env layer; it is the session default a `/model` change overrides. Must be declared by at least one account in the org, or the load fails - a model no account serves would otherwise stamp every session's model and 503 its first request. Required: the walk that picks a session's account matches on the model an account serves, so a project without one is refused at spawn. A `/model` change naming a model the bound account does not declare rebinds the session's gateway binding to an account in the org that declares it (a session's routing segment is the `(org, project, session id)` triple its binding is keyed by, where `session` is the occupant's session id; a seat release or a respawn under a different session id (`/new`, a `/resume` naming another id, or a handoff) closes it - a closed segment's requests are refused - while a same-id `/resume` keeps it open; an open segment with no bound account is unbound, selecting and binding one on its next request, and the switch binds a declarer at switch time): what selection can use first (ready accounts before saturated, where the account's usage reading marks it rate-limited, before bailed, where its probe failed (any error at boot, or an authentication rejection or expired credential on a later poll) and it is the last resort, in the org's walk order of primary pins then fallbacks, skipping retired, still-loading and cooling accounts, cooling being a rate-limit cooldown it is skipped during), else the cooling declarer whose cooldown ends soonest (ties keep walk order; a later-pinned account can thaw first when its cooldown ends sooner), else the first account in the org's walk order that declares the model whatever its loading state; a model no account in the org declares leaves the binding where it was and falls through to the gateway's 503. If the switch is refused or the CLI rejects the model, the binding rolls back by a compare-and-swap on the live binding: a switch from a bound account restores that account, and a switch that bound an open unbound segment unbinds it again, leaving the segment open and unbound; the rollback runs only while the live binding still names the account the switch moved to, so a rotation or other writer that moved or unbound the segment while the switch was pending leaves the binding as that writer set it and the rollback is a no-op. Overlapping switches (a second `/model` before the first settles) are kept in order, and a failed switch restores its previous binding (or unbinds, when it bound from unbound) unless a newer switch is still in flight, in which case that newer record takes over the previous binding or unbound state and restores or unbinds from it if it fails in turn, so a chain whose switches all fail ends on the binding before its earliest switch, or unbound when that earliest switch bound from unbound. A newer switch naming a model the bound account already declares leaves the binding where it is (`Kept`): pending rollback records for other models are dropped, so those switches no longer roll back, while a record for the same model is kept and still restores on its failure; a chain whose pending record is dropped this way ends on the live binding after the in-flight switch rather than the binding before its earliest switch. |
 | `document_roots`  | array   | `[]`    | Extra roots the document read accepts beyond the session's own tree and the seat's documents root (the root remembered from its launch stamp, the directory its session prompt named, else the project's live derived documents directory `<config_dir>/projects/<project key>/documents` when the config directory is absolute; a relative `$CLAUDE_CONFIG_DIR` yields no derived documents directory), so a project's documents can live outside its repo (a vault, a shared spec directory). Each entry is an absolute path, `~` or a `~/` path; a relative one fails the load. |
 | `handoff`         | table   | none    | Written as `[orgs.projects.handoff]` under its own entry. Sets this project's handoff trigger; every key is optional and falls back to the top-level `[handoff]` section above. |
 | `browser_profile` | string  | the org's | The browser profile's name inside this project's org: a project setting `work` under `Busytools` drives `Busytools/work`. Absent keeps the org's, and a bad name fails the load naming the key and the value. |
