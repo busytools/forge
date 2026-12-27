@@ -2257,11 +2257,13 @@ pub(crate) fn handle_close_thread(
         if dismiss_failed_thread(workspace, project_key, label, None) {
             return;
         }
-        tracing::warn!(
+        tracing::debug!(
             target: "forge_workspace::spawn",
+            event_name = "thread_close_entry_vanished",
             project = %project_key.as_str(),
             label = %label,
-            "handle_close_thread: no matching live thread"
+            slot = %expected.slot.display(),
+            "handle_close_thread: the peeked entry vanished before teardown"
         );
         return;
     };
