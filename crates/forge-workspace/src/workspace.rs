@@ -5588,10 +5588,11 @@ impl Workspace {
     /// model then faces the gateway's bound-model gate: a bound declarer
     /// serves, a bound non-declaring account answers 503, and an unbound
     /// segment selects and binds a declarer, answering 503 when no
-    /// eligible declarer exists (none declared, or all cooling) or its
-    /// credential is missing. A rebind or fresh bind is recorded by the
-    /// gateway; the seat rolls it back (or unbinds it again) when the CLI
-    /// refuses the model.
+    /// eligible declarer exists (none declared, all cooling, or all still
+    /// loading or retired; an unknown org answers 404); whichever account
+    /// the request settles on, a missing or unusable credential answers 503.
+    /// A rebind or fresh bind is recorded by the gateway; the seat rolls
+    /// it back (or unbinds it again) when the CLI refuses the model.
     pub(crate) fn rebind_gateway_for_model(&self, key: &SessionSlot, session: &str, model: &str) {
         let org = key.org();
         let project = key.project();
