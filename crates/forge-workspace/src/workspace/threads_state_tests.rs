@@ -152,6 +152,37 @@ fn a_discard_claim_refuses_a_reentrant_spawn_until_it_drops() {
         .expect("free once the discard guard drops");
 }
 
+/// A discard claim's refusal reads as the transient state it is: the
+/// worktree is being removed until the rollback finishes, so callers get
+/// a retry message rather than a permanent in-use conflict.
+#[test]
+fn a_discard_claim_refusal_reads_as_transient() {
+    let (ws, _rx) = Workspace::testing_stub();
+    let path = std::path::Path::new("/tmp/transient-discard-worktree");
+    let proj = ProjectKey::new("proj-a");
+    let guard =
+        ws.claim_worktree(path, &proj, "shared", WorktreeOp::Spawn).expect("the spawn claim");
+    assert!(ws.begin_worktree_discard(Some(&guard), &proj, "shared"));
+
+    let refused = ws
+        .claim_worktree(path, &proj, "shared", WorktreeOp::Spawn)
+        .expect_err("a re-entrant spawn cannot enter the discard");
+    assert!(refused.is_transient(), "the discard refusal is the transient state: {refused}");
+    assert!(
+        refused.contains("is being removed after a refused spawn"),
+        "the message says what is happening: {refused}",
+    );
+    assert!(
+        refused.contains("retry once the rollback finishes"),
+        "and that the state clears on its own: {refused}",
+    );
+    let collision = ws
+        .worktree_collision(path, &proj, "shared", WorktreeOp::Spawn)
+        .expect("the discard claim is a collision for the spawn");
+    assert!(collision.is_transient(), "the collision carries the same transient state");
+    drop(guard);
+}
+
 #[test]
 fn insert_then_list_returns_entry() {
     let (ws, _rx) = Workspace::testing_stub();

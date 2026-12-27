@@ -767,6 +767,47 @@ struct WorktreeClaim {
     count: usize,
 }
 
+/// A refused claim or collision on a composed worktree path. Carries
+/// whether the refusal is the transient state a refused spawn's discard
+/// claim holds - it clears when the rollback finishes - so callers add
+/// permanent-conflict advice only for a conflict that does not clear on
+/// its own.
+#[derive(Debug, Clone)]
+pub(crate) struct WorktreeRefusal {
+    message: String,
+    transient: bool,
+}
+
+impl WorktreeRefusal {
+    fn permanent(message: String) -> Self {
+        Self { message, transient: false }
+    }
+
+    fn transient(message: String) -> Self {
+        Self { message, transient: true }
+    }
+
+    /// Whether the holder is a refused spawn's discard claim, which
+    /// clears when the rollback finishes.
+    pub(crate) fn is_transient(&self) -> bool {
+        self.transient
+    }
+}
+
+impl std::fmt::Display for WorktreeRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::ops::Deref for WorktreeRefusal {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.message
+    }
+}
+
 /// A held claim on a composed thread-worktree path. Released on drop, so
 /// every early return lets the next spawn or despawn through.
 #[derive(Debug)]
@@ -12272,7 +12313,7 @@ impl Workspace {
         own: &ProjectKey,
         own_label: &str,
         own_op: WorktreeOp,
-    ) -> Option<String> {
+    ) -> Option<WorktreeRefusal> {
         let composed = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         if let Some(reason) = self.claim_conflict(&composed, own, own_label, own_op) {
             return Some(reason);
@@ -12280,12 +12321,12 @@ impl Workspace {
         for view in self.list_projects() {
             let declared = std::fs::canonicalize(&view.path).unwrap_or_else(|_| view.path.clone());
             if declared == composed {
-                return Some(format!(
+                return Some(WorktreeRefusal::permanent(format!(
                     "'{}' is the checkout of project '{}'; a thread cannot run in, or be \
                      removed from, a project's own tree",
                     path.display(),
                     view.name
-                ));
+                )));
             }
         }
         // Snapshot the other projects' threads before composing: the tag
@@ -12320,10 +12361,10 @@ impl Workspace {
                 let project = self
                     .project_identity_for_key(&key)
                     .map_or_else(|| key.as_str().to_owned(), |(_, name)| name);
-                return Some(format!(
+                return Some(WorktreeRefusal::permanent(format!(
                     "the thread '{label}' of project '{project}' already holds '{}'",
                     path.display()
-                ));
+                )));
             }
         }
         // A thread with a durable row but no in-memory entry - after a
@@ -12348,12 +12389,12 @@ impl Workspace {
                         "the project's thread rows could not be read, so the worktree path is \
                          refused rather than reused",
                     );
-                    return Some(format!(
+                    return Some(WorktreeRefusal::permanent(format!(
                         "could not read the thread rows of project '{}' ({error}), so '{}' \
                          cannot be known to be free",
                         view.name,
                         path.display()
-                    ));
+                    )));
                 }
             };
             for row in rows {
@@ -12370,12 +12411,12 @@ impl Workspace {
                 let other = crate::threads::thread_tag_dir(&root, &row.label, true);
                 let other = std::fs::canonicalize(&other).unwrap_or(other);
                 if other == composed {
-                    return Some(format!(
+                    return Some(WorktreeRefusal::permanent(format!(
                         "the thread '{}' of project '{}' already holds '{}'",
                         row.label,
                         view.name,
                         path.display()
-                    ));
+                    )));
                 }
             }
         }
@@ -12398,7 +12439,7 @@ impl Workspace {
         project_key: &ProjectKey,
         label: &str,
         op: WorktreeOp,
-    ) -> Result<WorktreeClaimGuard, String> {
+    ) -> Result<WorktreeClaimGuard, WorktreeRefusal> {
         let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         {
             let mut claims = self.worktree_claims.lock();
@@ -12466,7 +12507,7 @@ impl Workspace {
         own: &ProjectKey,
         own_label: &str,
         own_op: WorktreeOp,
-    ) -> Option<String> {
+    ) -> Option<WorktreeRefusal> {
         let claims = self.worktree_claims.lock();
         let claim = claims.get(composed)?;
         if claim.project_key == *own && claim.label == own_label && claim.op == own_op {
@@ -12475,27 +12516,27 @@ impl Workspace {
         Some(self.claim_message(claim, composed))
     }
 
-    fn claim_message(&self, claim: &WorktreeClaim, path: &std::path::Path) -> String {
+    fn claim_message(&self, claim: &WorktreeClaim, path: &std::path::Path) -> WorktreeRefusal {
         let project = self
             .project_identity_for_key(&claim.project_key)
             .map_or_else(|| claim.project_key.as_str().to_owned(), |(_, name)| name);
         match claim.op {
-            WorktreeOp::Spawn => format!(
+            WorktreeOp::Spawn => WorktreeRefusal::permanent(format!(
                 "the worktree '{}' is in use by the thread '{}' of project '{project}'",
                 path.display(),
                 claim.label
-            ),
-            WorktreeOp::Despawn => format!(
+            )),
+            WorktreeOp::Despawn => WorktreeRefusal::permanent(format!(
                 "the thread '{}' of project '{project}' is still cleaning up the worktree '{}'",
                 claim.label,
                 path.display()
-            ),
-            WorktreeOp::Discard => format!(
-                "the worktree '{}' is in use by the thread '{}' of project '{project}' while a \
-                 refused spawn removes it",
+            )),
+            WorktreeOp::Discard => WorktreeRefusal::transient(format!(
+                "the worktree '{}' is being removed after a refused spawn of the thread '{}' of \
+                 project '{project}'; retry once the rollback finishes",
                 path.display(),
                 claim.label
-            ),
+            )),
         }
     }
 
@@ -12530,7 +12571,7 @@ impl Workspace {
                     }
                     // The caller's own single spawn claim.
                 } else {
-                    return Some(self.claim_message(claim, path));
+                    return Some(self.claim_message(claim, path).to_string());
                 }
             }
         }

@@ -870,8 +870,16 @@ impl ProdThreadFacade {
                         &label,
                         crate::workspace::WorktreeOp::Spawn,
                     )
-                    .map_err(|reason| ThreadSpawnError::WorktreeCreationFailed {
-                        reason: format!("this thread's worktree cannot be shared: {reason}"),
+                    .map_err(|refusal| {
+                        if refusal.is_transient() {
+                            ThreadSpawnError::DispatchFailed { message: refusal.to_string() }
+                        } else {
+                            ThreadSpawnError::WorktreeCreationFailed {
+                                reason: format!(
+                                    "this thread's worktree cannot be shared: {refusal}"
+                                ),
+                            }
+                        }
                     })?;
                 // Refuse before the ensure or the transcript lookup can
                 // touch a tree that belongs to another project (#2460):
@@ -886,8 +894,12 @@ impl ProdThreadFacade {
                     &label,
                     crate::workspace::WorktreeOp::Spawn,
                 ) {
-                    return Err(ThreadSpawnError::WorktreeCreationFailed {
-                        reason: format!("this thread's worktree cannot be shared: {collision}"),
+                    return Err(if collision.is_transient() {
+                        ThreadSpawnError::DispatchFailed { message: collision.to_string() }
+                    } else {
+                        ThreadSpawnError::WorktreeCreationFailed {
+                            reason: format!("this thread's worktree cannot be shared: {collision}"),
+                        }
                     });
                 }
                 // Released when this function returns, after the core has

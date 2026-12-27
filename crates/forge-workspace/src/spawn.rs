@@ -1603,20 +1603,25 @@ pub(crate) fn handle_spawn_thread(
             crate::workspace::WorktreeOp::Spawn,
         ) {
             Ok(claim) => Some(claim),
-            Err(reason) => {
+            Err(refusal) => {
                 tracing::warn!(
                     target: "forge_workspace::spawn",
                     event_name = "thread_spawn_refused_worktree_claimed",
                     project = %project_key.as_str(),
                     label = %label,
                     tree = %root.display(),
-                    reason = %reason,
+                    reason = %refusal,
                     "the thread's worktree is in use, so the spawn is refused",
                 );
-                let _ = return_to.send(Err(format!(
-                    "this thread's worktree cannot be shared: {reason}; spawn under a different \
-                     label"
-                )));
+                let message = if refusal.is_transient() {
+                    refusal.to_string()
+                } else {
+                    format!(
+                        "this thread's worktree cannot be shared: {refusal}; spawn under a \
+                         different label"
+                    )
+                };
+                let _ = return_to.send(Err(message));
                 return;
             }
         },
@@ -1640,9 +1645,15 @@ pub(crate) fn handle_spawn_thread(
             reason = %collision,
             "the thread's worktree is shared with another project, so the spawn is refused",
         );
-        let _ = return_to.send(Err(format!(
-            "this thread's worktree cannot be shared: {collision}; spawn under a different label"
-        )));
+        let message = if collision.is_transient() {
+            collision.to_string()
+        } else {
+            format!(
+                "this thread's worktree cannot be shared: {collision}; spawn under a different \
+                 label"
+            )
+        };
+        let _ = return_to.send(Err(message));
         return;
     }
 
@@ -2470,12 +2481,15 @@ pub(crate) fn handle_despawn_thread_within(
             reason = %collision,
             "the thread's worktree is shared with another project, so the despawn is refused",
         );
-        let _ = respond.send(DespawnResult::Failed {
-            reason: format!(
+        let reason = if collision.is_transient() {
+            format!("refusing to despawn '{label}': {collision}")
+        } else {
+            format!(
                 "refusing to despawn '{label}': {collision}; if it is not that project's tree, \
                  remove it by hand"
-            ),
-        });
+            )
+        };
+        let _ = respond.send(DespawnResult::Failed { reason });
         return;
     }
 
