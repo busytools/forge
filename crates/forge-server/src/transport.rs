@@ -697,7 +697,17 @@ pub mod wire;
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 65;
+///
+/// **v66 marks a removed account entry on the settings write ask.** `SettingsWriteChange`
+/// gains `removed: bool` (false on every set or clear row): a `settings__unset` of a declared
+/// account's whole `accounts.<display_name>` entry sends `removed: true` with `unset: true` and
+/// `proposed: null`, so the dock draws that row removed from the configuration rather than
+/// cleared to its default. A v65 client ignores the field and draws the entry row as cleared;
+/// a v66 client reading a v65 server never sees a removed row. This additive field bumps the
+/// number because `SettingsWritePending` is a sampled shape in the recorded contract, so the
+/// record moves with it, and a v65 client would draw a removal as a cleared leaf, which
+/// misnames the action. `baselines/socket/66/` is the record a v66 server emits.
+pub const PROTOCOL_VERSION: u32 = 66;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long

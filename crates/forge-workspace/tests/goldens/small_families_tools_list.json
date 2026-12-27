@@ -1032,7 +1032,7 @@
       "properties": {
         "key": {
           "type": "string",
-          "description": "The concrete catalogue path, with its instance."
+          "description": "The concrete catalogue path, with its instance, or an account's whole entry path `accounts.<display_name>` to remove that account."
         }
       },
       "required": [

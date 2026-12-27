@@ -54,30 +54,34 @@ pub enum EditKind {
     List,
 }
 
-/// One change in a batched save. The MCP tools are the only writer, and they
-/// write every change as `Set`; `settings__unset` writes a `Set` with a null
-/// value. Entry creation and removal went with the settings page (2026-12-04).
+/// One change in a batched save. `Set` writes a value or clears a leaf (a
+/// null value clears it); `Remove` removes one whole repeated-table entry - a
+/// declared `accounts.<display_name>` account entry today - named by
+/// `key_path` with an empty `pattern`, and the `area` names the table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SettingsEditOp {
     Set,
+    Remove,
 }
 
 /// One edit the settings MCP tools ask the server to apply to `forge.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SettingsEditRequest {
-    /// The catalogue area the key belongs to. **Nothing routes on it since
-    /// the entry edits went** (2026-12-09): every edit is a `Set`; it is
-    /// carried for the entry editor a future surface would bring.
+    /// The catalogue area the key belongs to. A `Remove` routes on it: the
+    /// entry's table (`accounts`).
     pub area: String,
-    /// The key's concrete path.
+    /// The key's concrete path for a `Set`, and the entry's path
+    /// (`accounts.<display_name>`) for a `Remove`.
     pub key_path: String,
     /// The catalogue pattern the key fills. Empty when the row itself names
-    /// the pattern.
+    /// the pattern, and for a `Remove` edit (an entry path carries no
+    /// catalogue pattern).
     #[serde(default)]
     pub pattern: String,
     pub op: SettingsEditOp,
-    /// The new value; absent when the change clears the key.
+    /// The new value; absent when the change clears the key or removes the
+    /// entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<serde_json::Value>,
 }
@@ -103,22 +107,36 @@ pub struct SettingsEdit {
 /// One key's change in a held write.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SettingsWriteChange {
-    /// The concrete catalogue path the change names.
+    /// The concrete catalogue path the change names, or the entry path
+    /// (`accounts.<display_name>`) for a removal.
     pub key: String,
     /// The value the key stands at now; `null` when it is unset. A key the
-    /// catalogue marks secret reports [`MASKED_VALUE`] instead.
+    /// catalogue marks secret reports [`MASKED_VALUE`] instead. On a
+    /// `removed` row it is the removed account's record: a JSON object of
+    /// the entry's fields with `token` and its gateway credential env keys
+    /// masked individually, never a scalar.
     pub current: serde_json::Value,
-    /// The value the change would leave; `null` when it clears the key. A
-    /// key the catalogue marks secret reports [`MASKED_VALUE`]; the save
-    /// itself carries the value the caller sent, never the placeholder.
+    /// The value the change would leave; `null` when it clears the key or
+    /// removes the entry. A key the catalogue marks secret reports
+    /// [`MASKED_VALUE`]; the save itself carries the value the caller sent,
+    /// never the placeholder.
     pub proposed: serde_json::Value,
-    /// Whether the change clears the key rather than setting it.
+    /// Whether the change clears the key; with `removed`, the whole entry is
+    /// removed.
     pub unset: bool,
+    /// Whether the change removes a whole entry rather than setting or
+    /// clearing one key. The card draws a removed entry as removed, not as
+    /// cleared to a default.
+    #[serde(default)]
+    pub removed: bool,
 }
 
 /// What an ask reports in place of a secret value. The catalogue says which
-/// keys are secret (the flat account `token`); everything else reports its
-/// value.
+/// keys are secret (the flat account `token`) and everything else reports its
+/// value, except a removal row (`SettingsWriteChange.removed`), whose
+/// `current` record also masks the account's gateway credential env keys
+/// (`ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`)
+/// beyond the catalogue's secret flags.
 pub const MASKED_VALUE: &str = "<masked>";
 
 /// One configuration write held for the reader's approval.
@@ -130,8 +148,12 @@ pub const MASKED_VALUE: &str = "<masked>";
 /// leave. A batch is one ask and one approval because a section's keys can
 /// be mutually required: neither half can land alone, and a batch that
 /// creates an account is one save with the org list that adopts it. A key
-/// the catalogue marks secret reports [`MASKED_VALUE`], so an ask never
-/// carries a credential.
+/// the catalogue marks secret reports [`MASKED_VALUE`], and a removal row's
+/// record masks the account's token and gateway credential env keys, so an
+/// ask never carries those credentials on a removal row; every other account
+/// env value - including a leaf `settings__set`/`settings__unset` of an
+/// `accounts.<name>.env.<KEY>` - is drawn as the catalogue states it (only
+/// `accounts[].token` is catalogue-secret).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SettingsWriteAsk {
     /// The write's own id, which is what an answer is addressed by.
@@ -250,5 +272,17 @@ mod tests {
         let shown = format!("{key:?}");
         assert!(!shown.contains("sk-a-real-token"), "the value printed: {shown}");
         assert!(shown.contains("accounts.Primary.token"), "the path stayed legible: {shown}");
+    }
+
+    #[test]
+    fn a_write_change_without_removed_decodes_removed_false() {
+        let change: SettingsWriteChange = serde_json::from_value(serde_json::json!({
+            "key": "client.theme",
+            "current": null,
+            "proposed": "dark",
+            "unset": false,
+        }))
+        .expect("the older shape decodes");
+        assert!(!change.removed);
     }
 }

@@ -191,10 +191,20 @@ fn creates_account(config: &LoadedConfig, edits: &[SettingsEditRequest]) -> bool
     })
 }
 
+/// Whether a batch removes an account entry: its removal edit carries no
+/// document row, so applying it alone would fail the org cross-reference and
+/// mis-anchor the batch's own loader refusal.
+fn removes_account(edits: &[SettingsEditRequest]) -> bool {
+    edits.iter().any(|edit| edit.op == SettingsEditOp::Remove && edit.area == "accounts")
+}
+
 /// The project pairs and account names a batch leaves behind, read off the
 /// batch and the loaded document rather than a second load: a set on one of
-/// the naming fields renames an entry. The loaded candidate is checked again
-/// after validation, so a shape this misses is still caught.
+/// the naming fields renames an entry, and a `Remove` of an account drops
+/// its name from the set of account names the batch leaves behind, so the
+/// name reads as departed and the loading guard sees it. The loaded
+/// candidate is checked again after validation, so a shape this misses is
+/// still caught.
 fn departures_from_edits(
     before: &LoadedConfig,
     edits: &[SettingsEditRequest],
@@ -240,6 +250,14 @@ fn departures_from_edits(
         } else {
             Some(edit.pattern.clone())
         };
+        if edit.op == SettingsEditOp::Remove {
+            if edit.area == "accounts"
+                && let Some(name) = edit.key_path.strip_prefix("accounts.")
+            {
+                accounts.remove(name);
+            }
+            continue;
+        }
         let Some(pattern) = pattern else { continue };
         let Some(key) = row(&edit.key_path) else { continue };
         let renamed = edit.value.as_ref().and_then(serde_json::Value::as_str);
@@ -871,6 +889,15 @@ pub struct Workspace {
     /// Shared (`Arc`) with the family's ask registry, which stamps every
     /// parked card from the live session on each read.
     pub(crate) vault: Arc<parking_lot::RwLock<Option<Arc<forge_tools::vault::VaultSession>>>>,
+    /// Connections that proved a person-present unlock of the shared vault,
+    /// with the session lock generation and workspace epoch each grant rests
+    /// on. A grant lets its connection read the enrolment material and enrol
+    /// one device; it stops being honoured when the session generation moves
+    /// (an internal idle or failure lock included) or when a clear bumps the
+    /// workspace epoch (a lock, a rebuilt session, a linked revoke), not only
+    /// when a lock reaches the workspace. A connection's end drops its grant
+    /// and links.
+    pub(crate) vault_enrol: parking_lot::Mutex<crate::vault_host::VaultEnrolState>,
     /// Vault calls held for the reader's approval. The family owns the
     /// registry; the workspace holds it because the dispatch arms and the
     /// teardown sweep route through it, and registers it as one of the ask
@@ -1143,6 +1170,11 @@ pub struct Workspace {
     /// the rebuilding spawn races it.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) spawn_rebuild_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// A test probe run inside [`Self::get_agent_handle_at_key`] after the
+    /// spawn resolves its account and before it reaches the bind, so a test
+    /// can land a reload that retires the selected account in that window.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) spawn_bind_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// A test probe run inside [`crate::session_task::SessionTask`]'s Drop
     /// after its pre-connect failure is recorded and its teardown answered,
     /// and before its own release and clear, so a test can register a
@@ -2991,6 +3023,8 @@ impl Workspace {
             #[cfg(any(test, feature = "testing"))]
             spawn_rebuild_probe: Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
+            spawn_bind_probe: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
             session_drop_probe: Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             pre_connect_release_probe: Mutex::new(None),
@@ -3031,6 +3065,7 @@ impl Workspace {
             next_terminal_id: std::sync::atomic::AtomicU16::new(1),
             settings_writes,
             vault,
+            vault_enrol: Mutex::new(crate::vault_host::VaultEnrolState::default()),
             vault_asks,
             vault_ports,
             ask_sources,
@@ -3164,35 +3199,39 @@ impl Workspace {
         // The vault session is rebuilt only when its own section changed: a
         // config save that does not touch `[vault]` must not lock a live
         // vault and make the next tool call ask for the master password.
-        let vault = match next.vault.as_ref() {
-            Some(vault_config) if self.config.read().vault.as_ref() == Some(vault_config) => {
-                self.vault.read().clone()
-            }
-            Some(vault_config) => {
-                let emit: Arc<dyn forge_tools::vault::VaultEmit> = self.vault_ports.clone();
-                Some(Arc::new(
-                    forge_tools::vault::VaultSession::with_client(
-                        vault_config,
-                        self.app_support.as_deref(),
-                        &forge_sdk::config_dir_store_key(&self.config_dir),
-                        crate::vault_host::production_client(&vault_config.url).map_err(
-                            |error| WorkspaceError::ConfigInvalid {
+        let previous = self.config.read().clone();
+        let vault_rebuilt = next.vault.as_ref() != previous.vault.as_ref();
+        let vault = if vault_rebuilt {
+            match next.vault.as_ref() {
+                Some(vault_config) => {
+                    let emit: Arc<dyn forge_tools::vault::VaultEmit> = self.vault_ports.clone();
+                    Some(Arc::new(
+                        forge_tools::vault::VaultSession::with_client(
+                            vault_config,
+                            self.app_support.as_deref(),
+                            &forge_sdk::config_dir_store_key(&self.config_dir),
+                            crate::vault_host::production_client(&vault_config.url).map_err(
+                                |error| WorkspaceError::ConfigInvalid {
+                                    path: forge_toml.clone(),
+                                    message: format!("[vault] {error}"),
+                                },
+                            )?,
+                            emit,
+                        )
+                        .map_err(|error| {
+                            WorkspaceError::ConfigInvalid {
                                 path: forge_toml.clone(),
                                 message: format!("[vault] {error}"),
-                            },
-                        )?,
-                        emit,
-                    )
-                    .map_err(|error| WorkspaceError::ConfigInvalid {
-                        path: forge_toml.clone(),
-                        message: format!("[vault] {error}"),
-                    })?,
-                ))
+                            }
+                        })?,
+                    ))
+                }
+                None => None,
             }
-            None => None,
+        } else {
+            self.vault.read().clone()
         };
 
-        let previous = self.config.read().clone();
         let reload = previous.diff(&next);
         let added_accounts: Vec<forge_gateway::AccountKey> = next
             .accounts
@@ -3225,6 +3264,12 @@ impl Workspace {
             }
             *self.systemone.write() = systemone;
             *self.vault.write() = vault;
+            // A rebuilt `[vault]` session is a new lock state: every
+            // connection must prove a fresh person-present unlock. An
+            // unchanged section keeps the same session, so its grants stand.
+            if vault_rebuilt {
+                self.clear_all_vault_grants("rebuild");
+            }
             // The subsystem keeps its own copy of `[[slack]]` because its
             // idle window and stale age read it, so a reload has to move
             // both. Two locks cannot be one write; the window between them
@@ -3313,7 +3358,7 @@ impl Workspace {
             key_path: None,
         })?;
         let path = self.config_path();
-        let candidate = self.settings_candidate(&path, fingerprint, edits)?;
+        let (candidate, accounts) = self.settings_candidate(&path, fingerprint, edits)?;
         // **The file may have moved between the read and the write.**
         // `write_atomically` re-reads it after the temp exists and before
         // the rename, which is the last moment the check can run.
@@ -3322,7 +3367,13 @@ impl Workspace {
             WriteRefusal::Io(error) => {
                 SettingsSaveError::Io(format!("forge.toml could not be written: {error}"))
             }
-        })
+        })?;
+        // The watcher's reload is debounced, and a `/model` rebind or
+        // unbound request in that window must not select a removed account;
+        // the reload's `replace_accounts` carries the retired entry forward
+        // and bound sessions keep resolving provider and env.
+        self.accounts.retire_missing(&accounts);
+        Ok(())
     }
 
     /// Validate a save's candidate without writing it.
@@ -3337,17 +3388,17 @@ impl Workspace {
         edits: &[SettingsEditRequest],
     ) -> Result<(), SettingsSaveError> {
         let path = self.config_path();
-        self.settings_candidate(&path, fingerprint, edits).map(|_candidate| ())
+        self.settings_candidate(&path, fingerprint, edits).map(|_| ())
     }
 
     /// Build the save's candidate text and run it through every check short
-    /// of the write.
+    /// of the write, returning the candidate's loaded accounts alongside.
     fn settings_candidate(
         &self,
         path: &std::path::Path,
         fingerprint: &str,
         edits: &[SettingsEditRequest],
-    ) -> Result<String, SettingsSaveError> {
+    ) -> Result<(String, Vec<forge_primitives::account::LoadedAccount>), SettingsSaveError> {
         let current = std::fs::read_to_string(path).map_err(|error| {
             SettingsSaveError::Io(format!("forge.toml could not be read: {error}"))
         })?;
@@ -3379,7 +3430,7 @@ impl Workspace {
                 {
                     edit.value.as_ref()
                 }
-                SettingsEditOp::Set => continue,
+                SettingsEditOp::Set | SettingsEditOp::Remove => continue,
             };
             let named = path_value.and_then(serde_json::Value::as_str);
             let holds = named.is_some_and(|path| crate::config::expand_home(path).is_dir());
@@ -3407,7 +3458,7 @@ impl Workspace {
                 // there would report the provider rule for a write that
                 // failed on its base_url or another cross-key rule. The
                 // whole batch's error already names the account and the key.
-                if !creates_account(&config, edits) {
+                if !creates_account(&config, edits) && !removes_account(edits) {
                     for edit in edits {
                         let Ok(one) = crate::settings_write::apply(
                             &current,
@@ -3454,7 +3505,7 @@ impl Workspace {
                 key_path: None,
             });
         }
-        Ok(candidate)
+        Ok((candidate, after.accounts))
     }
 
     /// Refuse a save that drops an entry something live depends on.
@@ -4031,6 +4082,10 @@ impl Workspace {
                 break (project, account_key, config);
             }
         };
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(probe) = self.spawn_bind_probe.lock().clone() {
+            probe();
+        }
         // The engine for this launch: one snapshot from the guard settled on
         // decides the binary, the model and the account together. A thread
         // whose own record names an engine carries it on the role, and that
@@ -4089,13 +4144,6 @@ impl Workspace {
         // set and the seat it starts is open; every other seat-state write,
         // the heal's included, leaves a closed row closed.
         let session_id = self.record_spawn_id(&session_slot, stored.clone(), reopen);
-        tracing::info!(
-            target: "forge_workspace::account",
-            slot = %session_slot.display(),
-            session_id = %session_id,
-            account = %account_key.0,
-            "spawn bound to account",
-        );
 
         // Slow path: spawn a fresh Agent bound to the workspace's
         // shared config_dir. The Agent stores it as a typed field;
@@ -4358,21 +4406,24 @@ impl Workspace {
         // makes the race effectively impossible, so the check is about the
         // stale entry a crashed task left, not about two live spawns.
         //
-        // **A session may not bind to a project the config no longer
-        // holds.** A save's identity diff and this bind are serialized on
-        // the settings write lock: either the save lands first (this
-        // refuses, and the handle drops at end of scope) or the session is
-        // pooled first (the save's guard sees it and refuses). Without
-        // that, a spawn resolving mid-save leaves a session running but
-        // off every roster.
+        // **A session may not bind to a project the config no longer holds,
+        // nor to an account a save removed.** A save's identity diff and this
+        // bind are serialized on the settings write lock: for a project,
+        // either the save lands first (this refuses, and the handle drops at
+        // end of scope) or the session is pooled first (the save's guard sees
+        // it and refuses). An account removal refuses a pooled session only
+        // while its usage probe is loading; otherwise the pooled session stays
+        // bound and keeps working on the retired account. Without the checks
+        // below, a spawn resolving mid-save leaves a session running off every
+        // roster, or bound to an account the config no longer declares.
         let (cmd_rx, teardown_done, replaced_sender) = {
             let _settings = self.settings_write.lock();
             let held = self.config_arc();
             // **A save that has landed but that the watcher has not reloaded
             // yet is not in `held`.** The file's own fingerprint says the
-            // config moved; the file's projects are then the set a bind must
-            // check, or a spawn in the reload window binds to a project the
-            // reload is about to remove.
+            // config moved; the file's projects and accounts are then the
+            // set a bind must check, or a spawn in the reload window binds to
+            // a project or account the reload is about to remove.
             let path = self.config_path();
             let text = std::fs::read_to_string(&path).ok();
             let current = match text
@@ -4382,20 +4433,32 @@ impl Workspace {
                 Some(text) => Some(crate::config::load_from_text(path, text)?),
                 None => None,
             };
-            let present = match current.as_ref() {
-                Some(config) => config.projects.iter().any(|project| {
-                    project.org == session_slot.org() && project.name == session_slot.project()
-                }),
-                None => held.projects.iter().any(|project| {
-                    project.org == session_slot.org() && project.name == session_slot.project()
-                }),
-            };
+            let fresh = current.as_ref().unwrap_or(held.as_ref());
+            let present = fresh.projects.iter().any(|project| {
+                project.org == session_slot.org() && project.name == session_slot.project()
+            });
             if !present {
                 // The guard rolls this spawn's side effects back on the way
                 // out, or the project reads live for ever and a boot resumes
                 // onto a transcript that never existed.
                 return Err(WorkspaceError::SpawnResolvesToNoProject {
                     slot: session_slot.display(),
+                }
+                .into());
+            }
+            // **A session may not bind to an account the config no longer
+            // holds either.** A removal's save and this bind are serialized
+            // on the same settings write lock, and pool retirement waits for
+            // the watcher's reload: the fresh file answers a save that landed
+            // but has not reloaded, and the pool's ordered keys answer a
+            // reload that retired the account after this spawn selected it.
+            let account_gone = current.as_ref().is_some_and(|fresh| {
+                !fresh.accounts.iter().any(|account| account.display_name == account_key.0)
+            }) || !self.accounts.ordered_account_keys().contains(&account_key);
+            if account_gone {
+                return Err(WorkspaceError::SpawnAccountRemoved {
+                    slot: session_slot.display(),
+                    account: account_key.0.clone(),
                 }
                 .into());
             }
@@ -4471,6 +4534,14 @@ impl Workspace {
             if let Some(registration) = registration.as_ref() {
                 self.gateway.bindings.bind_registration(registration);
             }
+            tracing::info!(
+                target: "forge_workspace::account",
+                event_name = "spawn_bound_to_account",
+                slot = %session_slot.display(),
+                session_id = %session_id,
+                account = %account_key.0,
+                "spawn bound to account",
+            );
             if let Err(error) = send_launch(&arc, &session_id, settings) {
                 if let Some(registration) = registration.as_ref() {
                     if was_closed {
@@ -4486,6 +4557,11 @@ impl Workspace {
                             &registration.session,
                         );
                     }
+                    self.gateway.clear_pending_model_rebind(
+                        &registration.org,
+                        &registration.project,
+                        &registration.session,
+                    );
                 }
                 let _ = teardown_done.send_replace(true);
                 return Err(error.into());
@@ -5547,6 +5623,111 @@ impl Workspace {
             (registration.org.clone(), registration.project.clone(), registration.session.clone())
         };
         self.gateway.bindings.binding_for(&org, &project, &session)
+    }
+
+    /// Move the seat's gateway binding onto an account that declares
+    /// `model` when the bound account does not: a `/model` switch must
+    /// move the binding, since the forward gate refuses a bound account
+    /// that does not declare the request's model. An open segment with no
+    /// binding gets bound to a declarer at switch time. `session` is the
+    /// id the task's occupant runs under at execution time, which after a
+    /// queued `/new` or `/resume` is the successor's segment rather than
+    /// the registration's route-time value. A model no org account
+    /// declares leaves the binding as it was, and a switch whose every
+    /// attempt loses the binding to concurrent writers leaves it to
+    /// whatever the concurrent writer set; the CLI's first request for the
+    /// model then faces the gateway's bound-model gate: a bound declarer
+    /// serves, a bound non-declaring account answers 503, and an unbound
+    /// segment selects and binds a declarer, answering 503 when no
+    /// eligible declarer exists (none declared, all cooling, or all still
+    /// loading or retired; an unknown org answers 404); whichever account
+    /// the request settles on, a missing or unusable credential answers 503.
+    /// A rebind or fresh bind is recorded by the gateway; the seat rolls
+    /// it back (or unbinds it again) when the CLI refuses the model.
+    pub(crate) fn rebind_gateway_for_model(&self, key: &SessionSlot, session: &str, model: &str) {
+        let org = key.org();
+        let project = key.project();
+        match self.gateway.rebind_session_for_model(org, project, session, model) {
+            forge_gateway::forward::ModelRebind::Rebound { from, to } => tracing::info!(
+                target: "forge_workspace::account",
+                event_name = "set_model_rebound_account",
+                slot = %key.display(),
+                org = %org,
+                project = %project,
+                model = %model,
+                from_account = %from.0,
+                to_account = %to.0,
+                "the model switch rebound the seat to an account declaring the model",
+            ),
+            forge_gateway::forward::ModelRebind::Bound { to } => tracing::info!(
+                target: "forge_workspace::account",
+                event_name = "set_model_bound_account",
+                slot = %key.display(),
+                org = %org,
+                project = %project,
+                model = %model,
+                to_account = %to.0,
+                "the model switch bound the unbound seat to an account declaring the model",
+            ),
+            forge_gateway::forward::ModelRebind::NoDeclarer => tracing::debug!(
+                target: "forge_workspace::account",
+                event_name = "set_model_no_declaring_account",
+                slot = %key.display(),
+                org = %org,
+                model = %model,
+                "no account in the org declares the model; the gateway refuses the request as before",
+            ),
+            forge_gateway::forward::ModelRebind::Contended => tracing::debug!(
+                target: "forge_workspace::account",
+                event_name = "set_model_rebind_contended",
+                slot = %key.display(),
+                org = %org,
+                project = %project,
+                model = %model,
+                "concurrent binding changes kept moving the seat; the switch did not rebind",
+            ),
+            forge_gateway::forward::ModelRebind::Kept
+            | forge_gateway::forward::ModelRebind::Closed => {}
+        }
+    }
+
+    /// Roll back a pending `/model` rebind on the segment `session` names
+    /// when the CLI refuses `model`: the slot carries the org and project
+    /// the binding is keyed by. A rebind is restored to its previous
+    /// account; a switch that bound an unbound segment is unbound again.
+    /// A late failure for a previous occupant rolls back only its own
+    /// segment (which cleanup may have cleared), never the current
+    /// occupant's.
+    pub(crate) fn rollback_model_rebind(&self, key: &SessionSlot, session: &str, model: &str) {
+        let org = key.org();
+        let project = key.project();
+        let Some(rollback) = self.gateway.rollback_model_rebind(org, project, session, model)
+        else {
+            return;
+        };
+        match rollback {
+            forge_gateway::forward::ModelRollback::Restored { from, to } => tracing::info!(
+                target: "forge_workspace::account",
+                event_name = "set_model_rebind_rolled_back",
+                slot = %key.display(),
+                org = %org,
+                project = %project,
+                model = %model,
+                from = %from.0,
+                to = %to.0,
+                "the model switch failed; the seat is bound to its previous account again",
+            ),
+            forge_gateway::forward::ModelRollback::Unbound { from } => tracing::info!(
+                target: "forge_workspace::account",
+                event_name = "set_model_rebind_unbound",
+                slot = %key.display(),
+                org = %org,
+                project = %project,
+                model = %model,
+                from = %from.0,
+                "the model switch failed; the seat is unbound again",
+            ),
+        }
     }
 
     /// Stamp the engine the seat's launch runs on onto a launch.
@@ -9312,13 +9493,59 @@ impl Workspace {
                     };
                     self.push_task(task);
                 }
-                Command::BiometricEnrol { enrolment, device, purpose, blob, respond } => {
+                Command::BiometricEnrol {
+                    enrolment,
+                    device,
+                    purpose,
+                    blob,
+                    respond,
+                    initiator,
+                } => {
+                    // **The gate is the vault's purpose only**: another
+                    // purpose keeps its ungated contract, since the vault
+                    // material is what the grant protects. Trim once so the
+                    // gate and the store agree on a padded purpose.
+                    let purpose = purpose.trim();
+                    let gated = purpose == crate::vault_host::VAULT_PURPOSE;
+                    // The clear fence is read before the grant take and the
+                    // store write: a clear that lands while either is out
+                    // makes the link below insert nothing.
+                    let fence = self.vault_enrol_clear_seq();
+                    let taken = if gated {
+                        let Some(taken) = self.take_vault_enrolment_grant(initiator) else {
+                            tracing::info!(
+                                event_name = "vault_enrol_gate_refused",
+                                connection = ?initiator,
+                                command = "biometric_enrol",
+                                "a vault enrolment command was refused: the connection holds no grant"
+                            );
+                            return Err(DispatchError::BiometricRefused {
+                                reason: crate::vault_host::VAULT_UNLOCK_FIRST_ENROL.to_owned(),
+                            });
+                        };
+                        Some(taken)
+                    } else {
+                        None
+                    };
                     // The write's own answer rides the reply: `false` is what
                     // a rotation rewrite turns into a lock (decision 15), and
                     // a refusal is a dispatch error so the two cannot be
-                    // mistaken for each other.
-                    self.enrol_biometric(enrolment, &device, &purpose, &blob)
-                        .map_err(|reason| DispatchError::BiometricRefused { reason })?;
+                    // mistaken for each other. A failed write puts back the
+                    // grant the take spent, so a store refusal leaves the
+                    // unlock's authority intact.
+                    if let Err(reason) = self.enrol_biometric(enrolment, &device, purpose, &blob) {
+                        if let Some(taken) = &taken {
+                            self.restore_vault_enrolment_grant(taken);
+                        }
+                        return Err(DispatchError::BiometricRefused { reason });
+                    }
+                    if gated {
+                        // The grant was spent by the take; the link lets a
+                        // later revoke of that enrolment clear this
+                        // connection's grant. A non-vault enrol neither spends
+                        // nor links.
+                        self.link_vault_enrolment(initiator, enrolment, fence);
+                    }
                     if let Some(respond) = respond {
                         let _ = respond.send(true);
                     }
@@ -9334,7 +9561,11 @@ impl Workspace {
                         let _ = respond.send(replaced);
                     }
                 }
-                Command::BiometricRelease { enrolment, purpose, respond } => {
+                Command::BiometricRelease { enrolment, purpose, respond, initiator } => {
+                    // The clear fence is read before the release's row check:
+                    // a clear that lands while the read is out makes the link
+                    // below insert nothing.
+                    let fence = self.vault_enrol_clear_seq();
                     // The wait the transport answered: a store failure is a
                     // dispatch refusal, so it surfaces as a refusal rather
                     // than as `null` - the answer that means "not enrolled"
@@ -9342,13 +9573,48 @@ impl Workspace {
                     let answer = self
                         .release_biometric(enrolment, &purpose)
                         .map_err(|reason| DispatchError::BiometricRefused { reason })?;
+                    // **Only a matched row links**: a client-named enrolment
+                    // the store does not hold teaches nothing and must not
+                    // grow the link set or strip a grant. No gate: the blob
+                    // is wrapped and the base row was already exposed.
+                    if answer.is_some() {
+                        self.link_vault_enrolment(initiator, enrolment, fence);
+                    }
                     if let Some(respond) = respond {
                         let _ = respond.send(answer);
                     }
                 }
-                Command::BiometricRevoke { enrolment, purpose } => {
-                    self.revoke_biometric(enrolment, purpose.as_deref())
-                        .map_err(|reason| DispatchError::BiometricRefused { reason })?;
+                Command::BiometricRevoke { enrolment, purpose, initiator } => {
+                    // The gate requires the grant for a whole-device or
+                    // vault-purpose revoke; another purpose is ungated. Trim
+                    // once so the gate and the store agree on a padded
+                    // purpose.
+                    let purpose = purpose.as_deref().map(str::trim);
+                    let gated =
+                        purpose.is_none_or(|purpose| purpose == crate::vault_host::VAULT_PURPOSE);
+                    if gated && !self.vault_enrolment_granted(initiator) {
+                        tracing::info!(
+                            event_name = "vault_enrol_gate_refused",
+                            connection = ?initiator,
+                            command = "biometric_revoke",
+                            "a vault enrolment command was refused: the connection holds no grant"
+                        );
+                        return Err(DispatchError::BiometricRefused {
+                            reason: crate::vault_host::VAULT_UNLOCK_FIRST_REVOKE.to_owned(),
+                        });
+                    }
+                    // After a successful revoke the linked connections' grants
+                    // are cleared only when the vault purpose was actually
+                    // removed: a whole-device revoke of an existing row reports
+                    // whether the row carried one, and a named non-vault or
+                    // no-op revoke clears nothing. An unrelated connection
+                    // keeps its own grant.
+                    if self
+                        .revoke_biometric(enrolment, purpose)
+                        .map_err(|reason| DispatchError::BiometricRefused { reason })?
+                    {
+                        self.clear_vault_grants_for_enrolment(enrolment);
+                    }
                 }
                 // The shared vault's lock is workspace state, never agent
                 // traffic; the dispatch is answered by the re-stamped cards,
@@ -9356,19 +9622,20 @@ impl Workspace {
                 Command::VaultLock => {
                     self.lock_vault();
                 }
-                Command::VaultEnrolmentMaterial { respond } => {
-                    // The material rides the reply alone: a locked session
-                    // answers `null`, which is the state a device cannot
-                    // enrol from.
-                    let material = self.vault_enrolment_material();
+                Command::VaultEnrolmentMaterial { respond, initiator } => {
+                    // The material rides the reply alone: a locked session or
+                    // an ungranted connection answers `null`, which is the
+                    // state a device cannot enrol from. The grant check and
+                    // the read are one step under the vault enrolment lock.
+                    let material = self.vault_enrolment_material_for(initiator);
                     if let Some(respond) = respond {
                         let _ = respond.send(material);
                     }
                 }
                 // The client's own direct unlock: the session's network work
                 // runs in its spawned task and the outcome rides the reply.
-                Command::VaultUnlock { password, two_factor, released, respond } => {
-                    self.start_vault_unlock(password, two_factor, released, respond);
+                Command::VaultUnlock { password, two_factor, released, respond, initiator } => {
+                    self.start_vault_unlock(password, two_factor, released, respond, initiator);
                 }
                 // **The socket's own.** A file upload's registry, its
                 // partials and its inbox write live on the transport,
@@ -10019,6 +10286,11 @@ impl Workspace {
                 &registration.project,
                 &registration.session,
             );
+            self.gateway.clear_pending_model_rebind(
+                &registration.org,
+                &registration.project,
+                &registration.session,
+            );
         }
         // **The remembered documents root leaves under the pool lock**, the
         // order the spawn commit path takes when it remembers one (pool ->
@@ -10148,6 +10420,11 @@ impl Workspace {
         let removed = pool.remove(session_key);
         if let Some(registration) = removed.as_ref().and_then(|entry| entry.registration.as_ref()) {
             self.gateway.bindings.close(
+                &registration.org,
+                &registration.project,
+                &registration.session,
+            );
+            self.gateway.clear_pending_model_rebind(
                 &registration.org,
                 &registration.project,
                 &registration.session,

@@ -97,6 +97,23 @@ pub fn declared_description(text: &str) -> Option<String> {
     }
 }
 
+/// A command or skill frontmatter `model` override. Only a non-empty string
+/// other than `inherit` switches the turn's model; the value trims with
+/// JavaScript's `String.prototype.trim` (NEL kept, BOM and NBSP stripped;
+/// measured 2026-12-21), and every other YAML shape (a boolean, number,
+/// array, object or null) keeps the session model.
+pub fn frontmatter_model(text: &str) -> Option<String> {
+    let document = yaml::parse_frontmatter(text)?;
+    let value = yaml::map_get(&document, "model")?;
+    match value {
+        Value::String(model) => {
+            let model = js_trim(model);
+            (!model.is_empty() && model != "inherit").then(|| model.to_owned())
+        }
+        _ => None,
+    }
+}
+
 /// The frontmatter `context` a skill or command declares: the reference's
 /// loader maps `context === "fork"` to `executionContext: "fork"`, forking the
 /// launch into a general-purpose subagent. The comparison is strict, so
@@ -602,6 +619,20 @@ mod tests {
             vec!["target"],
             "a BOM does not hide the block list"
         );
+    }
+
+    #[test]
+    fn the_model_reader_accepts_only_a_non_empty_string() {
+        assert_eq!(frontmatter_model("---\nmodel: haiku\n---\nBody\n").as_deref(), Some("haiku"));
+        assert_eq!(
+            frontmatter_model("---\nmodel: \" haiku \"\n---\nBody\n").as_deref(),
+            Some("haiku")
+        );
+        assert_eq!(frontmatter_model("---\nmodel: inherit\n---\nBody\n"), None);
+        assert_eq!(frontmatter_model("---\nmodel: \"\"\n---\nBody\n"), None);
+        assert_eq!(frontmatter_model("---\nmodel: true\n---\nBody\n"), None);
+        assert_eq!(frontmatter_model("---\nmodel: 3\n---\nBody\n"), None);
+        assert_eq!(frontmatter_model("---\nname: x\n---\nBody\n"), None);
     }
 
     #[test]

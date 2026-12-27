@@ -145,6 +145,18 @@ impl LoggingRuntime {
 /// the brief's size and its two part counts, which is how the brief's shape
 /// is observed rather than asserted.
 ///
+/// `forge_workspace::vault_host` carries the vault host's `debug` records -
+/// the fill and origin read failures and refusals, the enrolment authority's
+/// grant clears and spends, and the grant restores
+/// (`vault_enrol_grant_restored` / `vault_enrol_grant_restore_refused`) - and
+/// `forge_workspace::account` carries its `debug` records, such as
+/// `set_model_no_declaring_account`, `set_model_rebind_contended`, the
+/// usage-poll snapshot mapping and the rate-limit lines. Both are forge's own
+/// bookkeeping about one connection or seat rather than its health, and
+/// without the directives those `debug` records land nowhere; the account
+/// spawn, heal and model-switch info records and warns already clear the info
+/// baseline.
+///
 /// `forge_workspace::slack` carries the Slack delivery records: the class
 /// each delivered block carried - the line that answers why a block stamped
 /// no thread high-water, and so why a reply duplicates after a restart
@@ -199,6 +211,8 @@ pub const DEFAULT_LOG_DIRECTIVES: &str = "info,\
     forge_workspace::mcp=debug,\
     forge_workspace::skills=debug,\
     forge_workspace::gotify=debug,\
+    forge_workspace::vault_host=debug,\
+    forge_workspace::account=debug,\
     forge_workspace::terminal=debug,\
     forge_terminal=debug,\
     forge_agent::mcp=debug,\
@@ -540,7 +554,7 @@ mod tests {
         // the sites emit under so renaming that constant cannot leave the
         // directive pointing at a name no record carries.
         let scan_directive = format!("{}=debug", forge_workspace::logging::targets::CATALOG_SCAN);
-        let cases: [(&str, &str); 27] = [
+        let cases: [(&str, &str); 29] = [
             ("app.input=debug", "input submission records stay readable"),
             ("bridge.lifecycle=debug", "connect and spawn records stay readable"),
             (
@@ -588,6 +602,14 @@ mod tests {
             (
                 "forge_workspace::documents=debug",
                 "the document hand-off record keeps its directive",
+            ),
+            (
+                "forge_workspace::vault_host=debug",
+                "the vault host's fill refusals and grant clear and spend records stay readable",
+            ),
+            (
+                "forge_workspace::account=debug",
+                "the spawn, heal and model-switch account binding records stay readable",
             ),
         ];
         let directives: Vec<&str> = DEFAULT_LOG_DIRECTIVES.split(',').map(str::trim).collect();

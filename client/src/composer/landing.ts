@@ -102,6 +102,30 @@ function currentBoot(): string {
 }
 
 /**
+ * The run the boot key named when this module loaded, or null when it named
+ * none.
+ *
+ * **The bare-value migration below is safe only for the run the value was
+ * written under.** The build that wrote bare generations wiped them on every
+ * run change, so a bare value still present at load belongs to the run the
+ * boot key named then; a boot key naming another run by the time this page
+ * hears one means the server restarted while the page was closed, and the
+ * value is that other run's. **Once the home answer writes the new run into
+ * the boot key, a later load would see the value and the key agree**, so a
+ * refusal must remove the value rather than leave it for that load to adopt.
+ */
+const RUN_AT_LOAD: string | null = bootAtLoad();
+
+function bootAtLoad(): string | null {
+  try {
+    const stored = globalThis.localStorage?.getItem(BOOT_KEY);
+    return stored === null || stored === undefined || stored === '' ? null : stored;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The generation under `key`, or null when nothing this run wrote is stored.
  *
  * A take is stored as `<boot id>:<generation>`; a value written under another
@@ -111,10 +135,32 @@ function currentBoot(): string {
  */
 function storedTake(key: string): number | null {
   try {
-    const raw = globalThis.localStorage?.getItem(key);
+    const storage = globalThis.localStorage;
+    const raw = storage?.getItem(key);
     if (raw === null || raw === undefined) return null;
     const at = raw.lastIndexOf(':');
-    if (at < 0) return null;
+    if (at < 0) {
+      // **A value an older build wrote**, adopted for one release. That
+      // build stored a bare generation and wiped the seat's takes whenever
+      // the run changed, so a bare value still present when this page loaded
+      // belongs to the run the boot key named then - and a boot key naming
+      // another run, or none at all, leaves no run to attribute it to.
+      // **Only the run named at load can adopt it**, and every refusal
+      // removes the value so a later load under the new run cannot adopt it
+      // as its own.
+      if (RUN_AT_LOAD === null || currentBoot() !== RUN_AT_LOAD) {
+        storage?.removeItem(key);
+        return null;
+      }
+      const previous = Number(raw);
+      if (!Number.isFinite(previous)) {
+        storage?.removeItem(key);
+        return null;
+      }
+      // Adopt the value under its own run tag, so it is no longer bare.
+      storage?.setItem(key, `${RUN_AT_LOAD}:${previous}`);
+      return previous;
+    }
     if (raw.slice(0, at) !== currentBoot()) return null;
     const value = Number(raw.slice(at + 1));
     return Number.isFinite(value) ? value : null;

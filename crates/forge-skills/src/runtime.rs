@@ -25,7 +25,7 @@ pub use commands::{SkillCommandRow, skill_command_rows, skill_command_rows_for};
 pub use frontmatter::{
     Typed, body_after_frontmatter, declared_description, declared_fork_agent,
     declared_fork_context, declared_fork_effort, declared_when_to_use, derived_description,
-    typed_frontmatter, typed_string_list, typed_when_to_use,
+    frontmatter_model, typed_frontmatter, typed_string_list, typed_when_to_use,
 };
 pub use listing::{
     DEFAULT_LISTING_BUDGET_FRACTION, DEFAULT_LISTING_DESCRIPTION_CAP, ListingOptions,

@@ -505,7 +505,7 @@ export function forgeCardOf(
   if (family === 'settings' && (verbOf(name) === 'set' || verbOf(name) === 'unset')) {
     const said = firstText(result.content);
     if (said !== null && said.startsWith('the reader declined')) {
-      const title = settingsTitle(verbOf(name), obj(input));
+      const title = settingsTitle(verbOf(name), obj(input), 'settled', said);
       if (title === null) return null;
       return {
         title,
@@ -587,6 +587,41 @@ function leafName(path: string): string {
 }
 
 /**
+ * The title for a `settings__unset` call. A settled approved result sentence
+ * decides the verb from its own tail after the key's backtick (" was removed
+ * and takes effect " / " was cleared and takes effect "); a declined
+ * sentence's tail matches neither and falls to the shape rule. Without a
+ * settled approved result, every dotted `accounts.*` path - a display name
+ * may contain dots, so the path alone cannot tell an entry from a leaf - and
+ * a blank name stay the neutral unset title for the key. Only a
+ * single-segment `accounts.<name>` can prove a removal: pending, settled or
+ * declined reads `remove`, while a failed call reads the neutral `unset`
+ * because a failed call never proved the entry verb. A key outside `accounts.`
+ * is a clear.
+ */
+function unsetTitle(
+  key: string,
+  outcome: 'pending' | 'settled' | 'failed',
+  said: string | null,
+): string {
+  if (outcome === 'settled' && said !== null) {
+    const tail = said.slice(said.lastIndexOf('`') + 1);
+    if (tail.startsWith(' was removed and takes effect ')) {
+      return `settings \u{b7} remove ${key}`;
+    }
+    if (tail.startsWith(' was cleared and takes effect ')) {
+      return `settings \u{b7} clear ${key}`;
+    }
+  }
+  if (!key.startsWith('accounts.')) return `settings \u{b7} clear ${key}`;
+  const rest = key.slice('accounts.'.length);
+  if (rest.trim() === '' || rest.includes('.') || outcome === 'failed') {
+    return `settings \u{b7} unset ${key}`;
+  }
+  return `settings \u{b7} remove ${key}`;
+}
+
+/**
  * The settings family's title: which way the call went and what it touched.
  *
  * The family's own noun is the whole of what the glyph says, so a row titled
@@ -596,12 +631,19 @@ function leafName(path: string): string {
  * `null` for an input naming no subject, so the row keeps the family's noun
  * rather than claiming a key nobody named.
  */
-function settingsTitle(verb: string, held: Record<string, unknown>): string | null {
+function settingsTitle(
+  verb: string,
+  held: Record<string, unknown>,
+  outcome: 'pending' | 'settled' | 'failed' = 'settled',
+  said: string | null = null,
+): string | null {
   if (verb === 'index') return 'settings \u{b7} read the catalogue';
   const key = str(held, 'key');
   const subject = key === null || key.trim() === '' ? null : key;
   if (verb === 'get') return subject === null ? null : `settings \u{b7} read ${subject}`;
-  if (verb === 'unset') return subject === null ? null : `settings \u{b7} clear ${subject}`;
+  if (verb === 'unset') {
+    return subject === null ? null : unsetTitle(subject, outcome, said);
+  }
   if (verb !== 'set') return null;
   const edits = held['edits'];
   if (!Array.isArray(edits)) return null;
@@ -675,6 +717,7 @@ export function forgeRowTitle(
   input: unknown,
   outcome: 'pending' | 'settled' | 'failed',
   vaultAskPending = true,
+  said: string | null = null,
 ): string | null {
   const family = forgeFamilyOf(name);
   if (family === null) return null;
@@ -702,7 +745,7 @@ export function forgeRowTitle(
     if (title !== null) return title;
   }
   if (family === 'settings') {
-    const title = settingsTitle(verb, held);
+    const title = settingsTitle(verb, held, outcome, said);
     if (title !== null) return title;
   }
   if (family === 'slack') {
@@ -713,8 +756,8 @@ export function forgeRowTitle(
     const spoken = str(held, 'text');
     if (spoken !== null && spoken.trim() !== '') return `speaking \u{b7} ${spoken}`;
   }
-  const said = str(held, 'subject') ?? str(held, 'label');
-  if (said !== null && said.trim() !== '') return said;
+  const named = str(held, 'subject') ?? str(held, 'label');
+  if (named !== null && named.trim() !== '') return named;
   const query = str(held, 'query');
   if (query !== null && query.trim() !== '') return `search \u{b7} ${query}`;
   return FAMILY_NOUN[family];

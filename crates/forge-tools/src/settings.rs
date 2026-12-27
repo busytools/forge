@@ -12,7 +12,9 @@
 //!   the global keys read freely, another project's key is refused by name.
 //! - `settings__set` - one catalogue-validated save of one key or a batch
 //!   of them, always held for the reader's approval before anything is
-//!   written; `settings__unset` clears one key on the same terms.
+//!   written.
+//! - `settings__unset` - clears one key, or removes a declared account by
+//!   its whole entry path `accounts.<display_name>`, on the same terms.
 //!
 //! - [`facade`] - the `SettingsFacade` seam: the family's view of its host,
 //!   with a mock for the tool tests. The production impl lives in the
@@ -117,9 +119,10 @@ impl Tool for Index {
          No values cross, so this is the shape of the file without its \
          contents. A key with instances lists the ones this config declares; the \
          `accounts[]` instances are the declared accounts, and a new account is created \
-         through settings__set by writing its required keys in one batch. \
-         settings__get takes one of those concrete paths (for example \
-         `accounts.<display_name>.token`). forge's configuration is read and edited through \
+         through settings__set by writing its required keys in one batch. settings__get takes \
+         one of those concrete paths (for example `accounts.<display_name>.token`). A declared \
+         account is removed by settings__unset on its whole entry path \
+         `accounts.<display_name>`. forge's configuration is read and edited through \
          these settings tools, not by opening or editing a file: a direct filesystem read or \
          edit of the config is the wrong door even when it works, because it skips the \
          catalogue's validation and the reader's approval. Any session may call this. It \
@@ -256,7 +259,8 @@ impl Tool for Set {
          usable; the list is replaced whole, so resend the org's current names with the new \
          one appended. Creation and its org attach are one save and one approval. The \
          approval card shows the account token masked, and approving still writes the value \
-         you sent. The whole batch is validated by the catalogue and the loader \
+         you sent. A declared account is removed by settings__unset on `accounts.<name>`, not \
+         by settings__set. The whole batch is validated by the catalogue and the loader \
          first - an unknown key, a wrong type, a save that changes nothing, or a result the \
          loader would refuse is refused naming what failed before anything is asked - and \
          then ALWAYS held for the reader's approval: the write parks in the dock with every \
@@ -320,7 +324,7 @@ impl Tool for Set {
         let keys: Vec<String> = args.edits.iter().map(|item| item.key.clone()).collect();
         let named = keys.iter().map(|key| format!("`{key}`")).collect::<Vec<_>>().join(", ");
         match self.facade.set(&self.slot, args.edits).await {
-            Ok(SettingsWriteOutcome::Applied { effects }) => {
+            Ok(SettingsWriteOutcome::Applied { effects, .. }) => {
                 if let [key] = keys.as_slice() {
                     ToolOutput::text(format!(
                         "the reader approved; `{key}` was written and takes effect {}",
@@ -364,15 +368,40 @@ impl Tool for Unset {
     }
 
     fn description(&self) -> &'static str {
-        "Clear one optional configuration key, returning it to its default. `key` is a \
-         concrete catalogue path as settings__index lists it. A required key is refused by \
-         name before anything is asked. Like settings__set the edit is ALWAYS held for the \
-         reader's approval: it parks in the dock with the key, its current value and the \
-         cleared state, applies through the same validated config writer only when they \
-         approve, and this call returns which happened. The card - that dock - is the approval for \
-         this call, so never pre-ask the same decision in chat first. forge's configuration is \
-         read and edited through these settings tools, not by opening or editing a file: a \
-         direct filesystem read or edit of the config is the wrong door even when it works."
+        "Clear one optional configuration key, returning it to its default, or remove a \
+         declared account by unsetting its whole entry path `accounts.<display_name>`. `key` \
+         is a concrete catalogue path as settings__index lists it, or an account's entry path \
+         `accounts.<display_name>`. A required key is refused by name before anything is \
+         asked. Unsetting a declared account's whole entry - `key` = \
+         `accounts.<display_name>`, the instance name settings__index lists - removes that \
+         account: its whole [[accounts]] record including the model_slugs, model_aliases and \
+         env subkeys, and the name is dropped from every org's accounts and fallback_accounts \
+         list that names it in the same save. The card shows the removed record (its token \
+         and the gateway credential env keys ANTHROPIC_AUTH_TOKEN, CLAUDE_CODE_OAUTH_TOKEN \
+         and ANTHROPIC_API_KEY masked; the record is read from the file's own table) and \
+         each org list's current and new names for the orgs that name it; an account no org \
+         lists gets the removal row alone. \
+         A row that removes an entry reads as removed from the configuration. The save is \
+         refused before anything is asked when an org's accounts list would be left empty, \
+         no account would remain, a project's model would be served by no account of its \
+         org, or the account's usage probe (the boot-time usage read: for an `anthropic` \
+         account a minimal `/v1/messages` call whose response headers carry the rate-limit \
+         windows; other providers read their usage endpoint) is \
+         still loading; the boot probe settles - an `anthropic` account with a `base_url` \
+         is not probed at all and settles ready, every other account settles ready or \
+         bailed - so retry once it settles. A path that reads as both an account's entry \
+         and another \
+         account's key is refused naming both readings; rename the colliding account first. \
+         Sessions already bound to the removed account keep working on the \
+         models it declared; no new selection is placed on it. Like settings__set the edit \
+         is ALWAYS held for the reader's approval: it parks in the dock with the key, the \
+         value it holds now and the state the write would leave - cleared to its default for \
+         a key, or removed from the configuration for a whole account entry - applies through \
+         the same validated config writer only when they approve, and this call returns which \
+         happened. The card - that dock - is the approval for this call, so never pre-ask \
+         the same decision in chat first. forge's configuration is read and edited through \
+         these settings tools, not by opening or editing a file: a direct filesystem read or \
+         edit of the config is the wrong door even when it works."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -381,7 +410,9 @@ impl Tool for Unset {
             "properties": {
                 "key": {
                     "type": "string",
-                    "description": "The concrete catalogue path, with its instance.",
+                    "description": "The concrete catalogue path, with its instance, or an \
+                                    account's whole entry path `accounts.<display_name>` to \
+                                    remove that account.",
                 },
             },
             "required": ["key"],
@@ -395,11 +426,14 @@ impl Tool for Unset {
             Err(err) => return ToolOutput::error(format!("invalid arguments: {err}")),
         };
         match self.facade.unset(&self.slot, &args.key).await {
-            Ok(SettingsWriteOutcome::Applied { effects }) => ToolOutput::text(format!(
-                "the reader approved; `{}` was cleared and takes effect {}",
-                args.key,
-                effect_names(&effects),
-            )),
+            Ok(SettingsWriteOutcome::Applied { effects, removed }) => {
+                let what = if removed { "was removed" } else { "was cleared" };
+                ToolOutput::text(format!(
+                    "the reader approved; `{}` {what} and takes effect {}",
+                    args.key,
+                    effect_names(&effects),
+                ))
+            }
             Ok(SettingsWriteOutcome::Declined) => ToolOutput::text(format!(
                 "the reader declined; `{}` is unchanged and nothing was written",
                 args.key,
@@ -533,6 +567,7 @@ mod tests {
         let mock = Arc::new(MockSettingsFacade::new());
         *mock.write_result.lock() = Some(Ok(SettingsWriteOutcome::Applied {
             effects: vec![forge_primitives::EffectClass::Live, forge_primitives::EffectClass::Live],
+            removed: false,
         }));
         let facade: Arc<dyn SettingsFacade> = mock.clone();
         let tools = tools(facade);
@@ -694,6 +729,68 @@ mod tests {
             ),
             "the index names the creation route: {index_desc}",
         );
+        for needed in [
+            "accounts.<display_name>",
+            "removes that account",
+            "model_slugs, model_aliases and env subkeys",
+            "dropped from every org's accounts and fallback_accounts list",
+            "its token and the gateway credential env keys ANTHROPIC_AUTH_TOKEN, \
+             CLAUDE_CODE_OAUTH_TOKEN and ANTHROPIC_API_KEY masked",
+            "the record is read from the file's own table",
+            "reads as both an account's entry and another account's key is refused naming \
+             both readings",
+            "reads as removed from the configuration",
+            "an account no org lists gets the removal row alone",
+            "would be left empty",
+            "no account would remain",
+            "a project's model would be served by no account of its org",
+            "still loading",
+            "the boot probe settles",
+            "not probed at all and settles ready",
+            "keep working on the models it declared",
+            "no new selection is placed on it",
+        ] {
+            assert!(unset_desc.contains(needed), "settings__unset states {needed}: {unset_desc}");
+        }
+        assert!(
+            index_desc.contains(
+                "A declared account is removed by settings__unset on its whole entry path \
+                 `accounts.<display_name>`"
+            ),
+            "the index names the removal route: {index_desc}",
+        );
+        assert!(
+            set_desc.contains(
+                "A declared account is removed by settings__unset on `accounts.<name>`, not by \
+                 settings__set"
+            ),
+            "settings__set names the removal route: {set_desc}",
+        );
+    }
+
+    /// **The unset result says what happened.** An account removal reports
+    /// `was removed`; a cleared leaf keeps `was cleared`.
+    #[tokio::test]
+    async fn unset_result_says_removed_or_cleared() {
+        for (removed, key, expected) in
+            [(true, "accounts.Qwen4", "was removed"), (false, "client.theme", "was cleared")]
+        {
+            let mock = Arc::new(MockSettingsFacade::new());
+            *mock.write_result.lock() = Some(Ok(SettingsWriteOutcome::Applied {
+                effects: vec![forge_primitives::EffectClass::Live],
+                removed,
+            }));
+            let facade: Arc<dyn SettingsFacade> = mock;
+            let tools = tools(facade);
+
+            let (text, is_error) =
+                call(&tools, "settings__unset", serde_json::json!({ "key": key })).await;
+
+            let other = if removed { "was cleared" } else { "was removed" };
+            assert!(!is_error, "{text}");
+            assert!(text.contains(expected), "{text}");
+            assert!(!text.contains(other), "{text}");
+        }
     }
 
     /// #3024: the `value` property names the types it accepts, a number
@@ -731,6 +828,7 @@ mod tests {
         let mock = Arc::new(MockSettingsFacade::new());
         *mock.write_result.lock() = Some(Ok(SettingsWriteOutcome::Applied {
             effects: vec![forge_primitives::EffectClass::Live],
+            removed: false,
         }));
         let facade: Arc<dyn SettingsFacade> = mock.clone();
         let tools = tools(facade);

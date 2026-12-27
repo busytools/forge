@@ -12,7 +12,7 @@ import { fold, pageFactsOf } from './units';
 import { echoes } from './echoes.svelte';
 import { git } from './git.svelte';
 import { freeze } from './testing/frozen';
-import { MORE_TURNS, subjectKey } from '../protocol';
+import { MORE_TURNS, PROTOCOL_VERSION, subjectKey } from '../protocol';
 import type { ClientMessage, ServerMessage, SessionUpdate, Subject } from '../protocol';
 import type { Connection } from '../socket';
 import { Stores, type Store } from '../stores';
@@ -180,6 +180,7 @@ function stub() {
     store: (what: Parameters<Connection['store']>[0]) =>
       seeded.get(subjectKey(what)) ?? stores.get(what),
     settings: () => null,
+    serverProtocol: () => PROTOCOL_VERSION,
     status: () => (open ? 'open' : 'closed'),
     close: () => undefined,
   } as unknown as Connection;

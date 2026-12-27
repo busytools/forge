@@ -3081,6 +3081,32 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
+   * **A swap restarts the empty-page beat.** The retry backoff belonged to the
+   * walk over the occupant that left; the successor's first empty page arms
+   * the first beat rather than a doubled one carried across the swap.
+   */
+  it('restarts the empty-page beat after an occupant swap', () => {
+    vi.useFakeTimers();
+    try {
+      const { server, chat, stop } = startedChat();
+      // Old occupant: an empty newest page arms its first beat.
+      server.send(page([], null));
+      expect(get(chat.value).reaskAt, 'precondition: the old occupant armed a beat').not.toBeNull();
+      server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
+      // The pushed record faults, so the chat asks its newest page.
+      server.refuse('snapshot_push', 'the pushed record could not be built in time', ORCHESTRATOR);
+      const before = Date.now();
+      server.send(page([], null));
+      expect(get(chat.value).reaskAt, 'the new occupant arms the first beat again').toBe(
+        before + 2_000,
+      );
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /**
    * **A held seat subscription owns the recovery read.** The seat watcher's
    * fresh read answers the fault, and its snapshot carries the conversation
    * page the chat takes - so the chat issues no newest-page read of its own.
@@ -6141,6 +6167,31 @@ describe('the conversation the chat draws', () => {
 
     expect(get(chat.value).dropped, 'the swap forgot the owed token').toBe(1);
     expect(get(chat.value).settledAsks, 'and settled the column ask once').toBe(1);
+    stop();
+  });
+
+  it('does not bump dropped on an occupant swap with no ask outstanding', () => {
+    const server = fakeConnection();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const { chat, stop } = startedChat(server);
+    server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    expect(chat.readOwed(), 'precondition: no ask is in flight').toBe(false);
+    expect(pendingAsksFor(server.connection, key), 'precondition: no ask is owed').toBe(0);
+    expect(get(chat.value).dropped, 'precondition: no ask has been forgotten').toBe(0);
+    expect(get(chat.value).settledAsks, 'precondition: no ask has been settled').toBe(0);
+
+    chat.leaving();
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
+
+    expect(get(chat.value).dropped, 'the swap forgot no ask').toBe(0);
+    expect(get(chat.value).settledAsks, 'and settled none').toBe(0);
+
+    // A swap with an ask still in flight does forget it.
+    server.send(record([turn('n1', 'new'), turn('n2', 'new two')], 'n2'));
+    expect(chat.older(), 'precondition: an older ask goes out').toBe(true);
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'third' } });
+
+    expect(get(chat.value).dropped, 'the swap forgot the ask in flight').toBe(1);
     stop();
   });
 

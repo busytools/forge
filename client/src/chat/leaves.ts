@@ -22,6 +22,7 @@ import {
   rowOf,
 } from './families';
 import { forgeCardOf, forgeRowTitle, type ForgeCard } from './forge';
+import { firstText } from './result-json';
 import { firstLine, headline, stripEscapes, toolName } from './text';
 import {
   bodyPayload,
@@ -873,6 +874,7 @@ export function leafOf(
             ? 'pending'
             : 'settled',
         vaultAskPending,
+        result === undefined ? null : firstText(result.content),
       ) ??
       titleOf(name, input, record, searchLoaded),
     command: field(input, 'command')?.trim() || null,

@@ -1425,11 +1425,20 @@ export function connect(
             }
           }
           if (entry === undefined || id === null) {
-            report('the server refused a subscribe this client cannot account for', {
-              what: message.what,
-              why: message.why,
-              ask: message.ask,
-            });
+            // A `client_message` error answers a frame rather than a subscribe
+            // ask, so with no awaiting subscribe it is a refused frame, not a
+            // refused subscribe.
+            report(
+              message.what === 'subscribe'
+                ? 'the server refused a subscribe this client cannot account for'
+                : 'the server refused a frame this client cannot account for',
+              {
+                what: message.what,
+                why: message.why,
+                ask: message.ask,
+                seat: message.seat,
+              },
+            );
             return;
           }
           const seat = seatOfSubject(entry.what);
