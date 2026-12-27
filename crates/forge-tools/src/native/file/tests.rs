@@ -647,6 +647,41 @@ fn the_atomic_write_preserves_an_existing_mode() {
 }
 
 #[test]
+fn the_config_writer_replaces_an_existing_store() {
+    let root = sandbox("config-writer");
+    let path = root.path().join("config.json");
+    std::fs::write(&path, "old\n").expect("old");
+    write_config_file(&path, b"new\n").expect("config write");
+    assert_eq!(std::fs::read_to_string(&path).expect("content"), "new\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_config_writer_mode_applies_to_a_new_store() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = sandbox("config-writer-mode");
+    let path = root.path().join("config.json");
+    write_config_file_mode(&path, b"{}\n", Some(0o600)).expect("config write");
+    let mode = std::fs::metadata(&path).expect("meta").permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    assert_eq!(std::fs::read_to_string(&path).expect("content"), "{}\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_config_writer_follows_a_symlinked_store() {
+    use std::os::unix::fs::symlink;
+    let root = sandbox("config-writer-symlink");
+    let target = root.path().join("real.json");
+    std::fs::write(&target, "old\n").expect("target");
+    let link = root.path().join("config.json");
+    symlink(&target, &link).expect("symlink");
+    write_config_file(&link, b"new\n").expect("config write");
+    assert_eq!(std::fs::read_to_string(&target).expect("target content"), "new\n");
+    assert!(std::fs::symlink_metadata(&link).expect("link meta").file_type().is_symlink());
+}
+
+#[test]
 fn an_eacces_rename_falls_back_to_an_in_place_write() {
     use std::os::unix::fs::PermissionsExt;
     let root = sandbox("eacces-fallback");

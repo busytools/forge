@@ -756,6 +756,10 @@ pub(crate) fn atomic_write(path: &Path, content: &[u8]) -> Result<(), AtomicWrit
     atomic_write_inner(path, content, None)
 }
 
+/// The shared atomic write. `new_file_mode` is the reference's mode for a new
+/// target (`0o600` from the config writer), passed to the temp file's open
+/// only when the target does not exist yet; an existing target keeps its own
+/// mode.
 fn atomic_write_inner(
     path: &Path,
     content: &[u8],
@@ -910,15 +914,19 @@ fn atomic_write_inner(
     verify_write_size(path, content.len()).map_err(|error| failure(error, path))
 }
 
-/// The global config's write: the reference's config writer follows a
-/// symlinked store (`allowSymlink`), so the link's target is written. The
-/// atomic write then keeps the target's mode.
+/// The connector's config-store writer: the reference's config write
+/// (`allowSymlink`) follows a symlinked store, so the link's target is
+/// written, where `atomic_write` refuses a symlink. The atomic write keeps
+/// an existing target's mode.
 pub fn write_config_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
     write_config_file_mode(path, content, None)
 }
 
-/// The global config's write with the mode the reference passes for a new
-/// store (`0o600`).
+/// The connector's config-store writer with the reference's new-store mode
+/// (`0o600`). The mode applies on the temp file's open only when the target
+/// does not exist yet; an existing target keeps its own mode, where
+/// `atomic_write` always preserves the existing mode and refuses a symlink.
+/// Like `write_config_file`, a symlinked store writes the link's target.
 pub fn write_config_file_mode(
     path: &Path,
     content: &[u8],
