@@ -257,26 +257,38 @@ own update (a row that stays because the device has other purposes loses
 its `this client` chip because the stored id is gone). A 15-second fallback
 leaves that cleanup owed for an own-device revoke, and it runs when a later
 readable list drops the row - never while the row is present, and never on
-a throw or refusal. Each revoke press creates a press record, and
+a throw or refusal. Each accepted revoke press creates a press record (a
+press ignored while a revoke waits or a form action is in flight creates
+none), and
 `revokePress` tracks that record and the pressed control for the focus
-handoff. A refusal or throw clears that press's tracking; a successful wire
-fold clears the record too, and for an own-device press that runs the
-cleanup it also clears any owed own-device record so the cleanup runs once
-(the owed record's own fold clears it). A new press replaces `revokePress` -
-only one press is pending at a time, and a timed-out press may be followed
-by a new press. The 15-second fallback clears the pending wait and not the
-press record: an own-device press keeps the record past the fallback
-through its owed cleanup, while a non-own press that timed out keeps it
-until its row leaves or the focus handoff consumes it (a seatless refusal
-frame arriving after a non-own timeout matches no pending wait or owed
-cleanup and leaves that tracking standing). While the press record still
-tracks the press, if the keyboard sat on the pressed revoke button as its
-row left - the readable list dropping that enrolment purpose (including an
-owed cleanup's post-timeout fold or a timed-out non-own press's later row
-removal), or the list turning unreadable and unmounting the clients card -
-focus moves to the `clients` heading (made focusable with `tabindex="-1"`),
-or to the home link when the heading is gone. Once a refusal or throw clears
-the press's tracking, no handoff runs. Revoking
+handoff. A refusal that matches the pending wait or an owed cleanup, or a
+throw for the current pending press, clears that press's tracking. A
+successful wire fold of the waiting press, or of its owed cleanup, clears
+the record too; for an own-device press that runs the cleanup, the fold
+also clears any standing owed own-device record so the cleanup runs once
+(rather than the owed record's own fold running it a second time), while a
+row-dropping fold after a non-own timeout clears the record only through
+the focus handoff. A new press replaces `revokePress` - only one press is
+pending at a time, and a timed-out press may be followed by a new press.
+The 15-second fallback clears the pending wait and not the press record:
+an own-device press keeps the record past the fallback through its owed
+cleanup - a refusal arriving then clears the owed record so a later fold
+runs no cleanup, while a caught throw after the fallback leaves the owed
+cleanup standing for the later fold. A seatless refusal frame arriving
+after a non-own timeout matches no pending wait and leaves the non-own
+tracking standing; when an owed own-device cleanup stands, it clears that
+owed record instead. A non-own press that timed out keeps its record until
+the focus handoff consumes it or a new press replaces it; its row leaving
+with the keyboard elsewhere leaves the record standing. While the press
+record still tracks the press, if the keyboard sat on the pressed revoke
+button as its row left - the readable list dropping that enrolment purpose
+(including an owed cleanup's post-timeout fold or a timed-out non-own
+press's later row removal), or the list turning unreadable and unmounting
+the clients card - focus moves to the `clients` heading (made focusable
+with `tabindex="-1"` in the page; in the drawing tnote: the
+<code>clients</code> heading), or to the home link when the heading is
+gone. Once a refusal or throw clears the press's tracking, no handoff
+runs. Revoking
 another device, or another purpose on this client, leaves the local record
 alone. The revoke refusal clears when the home wire's enrolment list
 changes.
