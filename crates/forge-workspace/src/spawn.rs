@@ -11480,6 +11480,38 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
         );
     }
 
+    /// Closing a Failed entry retires the spawn's superseded tombstone
+    /// record in the same critical section that removes the entry.
+    #[tokio::test]
+    async fn closing_a_failed_entry_retires_its_tombstone_record() {
+        let (workspace, _rx) = Workspace::testing_stub();
+        workspace.seed_test_project("forge", "/tmp/close-failed-retires-record");
+        let project = workspace.project_key_for_name("forge").expect("seeded project");
+        let slot = SessionSlot::thread("TestOrg", "forge", "reviewer");
+        let mut failed = fake_thread_entry("reviewer", "reviewer");
+        failed.slot = slot.clone();
+        failed.status = forge_primitives::ThreadLiveness::Failed;
+        failed.diagnostic = Some("earlier spawn failed".to_owned());
+        workspace.insert_live_thread(&project, failed);
+        let mut current = fake_thread_entry("reviewer", "reviewer");
+        current.slot = slot.clone();
+        current.status = forge_primitives::ThreadLiveness::Failed;
+        current.diagnostic = Some("current spawn failed".to_owned());
+        let spawn_nonce = current.spawn_nonce;
+        let superseded = workspace
+            .insert_live_thread_if_label_absent(&project, current, None)
+            .expect("admitted over the Failed tombstone");
+        assert_eq!(superseded.len(), 1, "precondition: the spawn superseded a Failed tombstone");
+
+        handle_close_thread(&workspace, &project, "reviewer");
+
+        assert!(workspace.list_live_threads(&project).is_empty(), "the Failed entry is dismissed");
+        assert!(
+            workspace.take_superseded_tombstones(&slot, spawn_nonce).is_empty(),
+            "the dismiss retired the spawn's tombstone record",
+        );
+    }
+
     /// A despawn whose removal FAILED leaves something on disk, and the
     /// result carries the warning that says so. The leftovers the fallback
     /// may delete are removed (see the deregistered-leftover test above),

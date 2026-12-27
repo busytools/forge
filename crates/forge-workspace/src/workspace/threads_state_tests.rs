@@ -572,6 +572,10 @@ fn a_spawn_rollback_identifies_its_entry_and_skips_a_closed_label() {
         ws.roll_back_spawn(&project, "reviewer", &slot, spawn_nonce, Vec::new()).is_none(),
         "an entry that is already gone is not rolled back"
     );
+    assert!(
+        ws.take_superseded_tombstones(&slot, spawn_nonce).is_empty(),
+        "the skipped rollback still took the spawn's record, so nothing is left to restore",
+    );
     assert!(ws.list_live_threads(&project).is_empty(), "and no tombstone is restored");
 }
 
@@ -683,6 +687,34 @@ fn a_take_by_identity_removes_only_the_named_occupant() {
         ws.take_live_thread_by_identity(&project, "reviewer", &older.slot, older.spawn_nonce)
             .is_none(),
         "the same identity is gone once",
+    );
+}
+
+/// A cascade drain retires the swallowed spawns' tombstone records in the
+/// same critical section that drains the entries.
+#[test]
+fn a_drain_retires_the_drained_spawns_tombstone_record() {
+    let (ws, _rx) = Workspace::testing_stub();
+    let project = ProjectKey::new("forge");
+    ws.insert_live_thread(&project, fake_entry("first", "first"));
+    let mut dead = fake_entry("second", "second");
+    dead.status = ThreadLiveness::Failed;
+    ws.insert_live_thread(&project, dead);
+    let mut fresh = fake_entry("second", "second");
+    fresh.status = ThreadLiveness::Spawning;
+    let slot = fresh.slot.clone();
+    let spawn_nonce = fresh.spawn_nonce;
+    let superseded = ws
+        .insert_live_thread_if_label_absent(&project, fresh, None)
+        .expect("admitted over the Failed tombstone");
+    assert_eq!(superseded.len(), 1, "precondition: the spawn superseded a Failed tombstone");
+
+    let drained = ws.drain_live_threads(&project);
+
+    assert_eq!(drained.len(), 2, "both entries are drained");
+    assert!(
+        ws.take_superseded_tombstones(&slot, spawn_nonce).is_empty(),
+        "the drain retired the spawn's tombstone record",
     );
 }
 
