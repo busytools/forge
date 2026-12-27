@@ -7647,6 +7647,17 @@ heal_stable = "30s"
         );
     }
 
+    /// Clear the process-wide mock SDK binary when the test leaves, however
+    /// it leaves: a failing assertion must not leave the override set for
+    /// the next test.
+    struct ResetTestSdkBinary;
+
+    impl Drop for ResetTestSdkBinary {
+        fn drop(&mut self) {
+            forge_agent::set_test_sdk_binary(None);
+        }
+    }
+
     /// A mock child that exits before the initialize handshake: the engine
     /// died before connecting, as the 27 Dec spawn failure did. The bridge
     /// error for that is "transport closed stdout before initialize
@@ -7693,6 +7704,7 @@ heal_stable = "30s"
         ws.seed_test_gateway_ready(true);
         let key = ws.list_projects().into_iter().next().expect("one project").key;
         forge_agent::set_test_sdk_binary(Some(exits_before_init_mock(dir.path())));
+        let _reset = ResetTestSdkBinary;
         let caller = SessionSlot::orchestrator("Default", "forge");
         let facade = crate::mcp::threads::facade::ProdThreadFacade::from_arc(&ws);
 
@@ -7857,7 +7869,6 @@ heal_stable = "30s"
         assert!(ws.list_live_threads(&key).is_empty(), "no live entry for the label");
         assert!(ws.thread_rows_for_project(&key).is_empty(), "the durable row is gone");
         assert!(facade.list_threads(&caller).iter().all(|r| r.label != "repro"));
-        forge_agent::set_test_sdk_binary(None);
     }
 
     /// A boot re-spawn's reply is dropped, so rolling the entry back would
