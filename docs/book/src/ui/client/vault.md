@@ -272,18 +272,20 @@ the focus handoff. A new press replaces `revokePress` - only one press is
 pending at a time, and a timed-out press may be followed by a new press.
 The 15-second fallback clears the pending wait and not the press record:
 an own-device press keeps the record past the fallback through its owed
-cleanup - a refusal arriving then clears the owed record so a later fold
-runs no cleanup, while a throw for that press clears only its tracking
-and leaves the owed cleanup standing for the later fold. A rejection
-after the fallback is defensive-only: the shipped socket resolves or
+cleanup only until a refusal, a new press, or a throw for that press
+clears it - a refusal arriving then clears the owed record so a later
+fold runs no cleanup, while a throw for that press clears only its
+tracking and leaves the owed cleanup standing for the later fold. A
+rejection after the fallback is defensive-only: the shipped socket resolves or
 throws a revoke dispatch synchronously, so that branch serves only a
 non-shipped `Connection`, and it suppresses the later fold's focus
 handoff because the press's tracking is already gone. A seatless
 refusal frame arriving after a non-own timeout matches no pending wait
 and leaves the non-own tracking standing; when an owed own-device
 cleanup stands, it clears that owed record instead. A non-own press that timed out keeps its record until
-the focus handoff consumes it or a new press replaces it; its row leaving
-with the keyboard elsewhere leaves the record standing. While the press
+the focus handoff consumes it, a new press replaces it, or a throw for
+that press clears it; its row leaving with the keyboard elsewhere leaves
+the record standing. While the press
 record still tracks the press, if the keyboard sat on the pressed revoke
 button as its row left - the readable list dropping that enrolment purpose
 (including an owed cleanup's post-timeout fold or a timed-out non-own
