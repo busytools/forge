@@ -9,6 +9,7 @@ use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime};
 
@@ -233,6 +234,7 @@ impl BashEditDiffGuard for NoEditDiff {
 /// proxy and no foreign spawn.
 struct TestBashHost {
     cwd: PathBuf,
+    cwd_changes: Mutex<Vec<CwdChange>>,
 }
 
 impl BashHost for TestBashHost {
@@ -316,7 +318,11 @@ impl BashHost for TestBashHost {
         false
     }
 
-    fn record_cwd_change(&self, _change: CwdChange) {}
+    fn record_cwd_change(&self, change: CwdChange) {
+        if let Ok(mut changes) = self.cwd_changes.lock() {
+            changes.push(change);
+        }
+    }
 
     fn read_back_cwd(&self, _file: &Path) -> Option<CwdChange> {
         None
@@ -450,7 +456,7 @@ impl BashHost for TestBashHost {
 
 #[test]
 fn the_root_export_keeps_the_tool_body_helpers() {
-    let host = TestBashHost { cwd: PathBuf::from("/tmp") };
+    let host = TestBashHost { cwd: PathBuf::from("/tmp"), cwd_changes: Mutex::new(Vec::new()) };
     // The ast analyzer's SimpleCommand is unchanged beside the tool body's
     // renamed CommandPart.
     let (classification, _) = classify("echo hi");
@@ -506,7 +512,7 @@ fn the_root_export_keeps_the_git_operation_detection() {
 
 #[test]
 fn the_root_export_keeps_the_tool_body_seam() {
-    let host = TestBashHost { cwd: PathBuf::from("/tmp") };
+    let host = TestBashHost { cwd: PathBuf::from("/tmp"), cwd_changes: Mutex::new(Vec::new()) };
     let input = serde_json::json!({"command": "ls"});
     match execute(&input, "toolu", None, &host) {
         BashOutcome::NeedsPermission(ask) => {
@@ -531,9 +537,7 @@ fn the_root_export_keeps_the_tool_body_seam() {
         new_cwd: PathBuf::from("/var"),
         base_cwd: PathBuf::from("/var"),
     };
-    let recorded = change.clone();
-    host.record_cwd_change(change);
-    assert_eq!(recorded.new_cwd, PathBuf::from("/var"));
-    assert!(matches!(BashSandboxed::Wrapped("line".to_owned()), BashSandboxed::Wrapped(_)));
-    assert!(matches!(BashOutcome::NeedsClassifier, BashOutcome::NeedsClassifier));
+    host.record_cwd_change(change.clone());
+    let recorded = host.cwd_changes.lock().expect("recorded cwd changes").clone();
+    assert_eq!(recorded, vec![change]);
 }
