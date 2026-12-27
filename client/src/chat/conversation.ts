@@ -3578,8 +3578,8 @@ export class Chat {
    * move under them. A threshold here would pull them down mid-sentence.
    *
    * `bySend` marks the one arm that may move a reader who is not at the foot:
-   * the reader's own act - their send, or their answer to a parked ask - so
-   * the foot goes under their eyes wherever they were.
+   * the reader's own act asks for something to arrive - a send, or an answer
+   * to a parked ask - so the foot goes under their eyes wherever they were.
    */
   following(follows: boolean, bySend = false): void {
     const armed = follows && bySend;
