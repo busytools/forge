@@ -57,11 +57,7 @@ impl MockHost {
             conditional_rules: std::sync::Mutex::new(Vec::new()),
             nested_memories: std::sync::Mutex::new(Vec::new()),
             processed_image: None,
-            image_limits: ImageLimits {
-                max_width: 1568,
-                max_height: 1568,
-                target_raw_size: 1_500_000,
-            },
+            image_limits: ImageLimits { max_width: 1568, max_height: 1568 },
             max_base64_size: 5_000_000,
         }
     }
@@ -95,10 +91,6 @@ impl MockHost {
 impl FileHost for MockHost {
     fn cwd(&self) -> &Path {
         &self.cwd
-    }
-
-    fn session_id(&self) -> &'static str {
-        "00000000-0000-0000-0000-000000000000"
     }
 
     fn read_entry(&self, path: &Path) -> Option<ReadEntryView> {

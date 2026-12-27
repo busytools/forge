@@ -4,7 +4,7 @@
 //! line diff, and the moved Glob and Grep search tools.
 //!
 //! What the host supplies comes through [`FileHost`] and [`FileState`]: the
-//! session's working directory and id, the read state the read-before-write
+//! session's working directory, the read state the read-before-write
 //! guard and unchanged-file check consult, the connector's permission
 //! predicates and gates (`early_refusal`, `gate_write`, `gate_read`,
 //! `search_gate`), the side-effect queues (conditional rules, nested
@@ -38,7 +38,6 @@ use std::time::SystemTime;
 
 use serde_json::{Value, json};
 
-use crate::native::NativeInvalid;
 use crate::native::wrap_tool_error;
 
 pub use crate::native::js::{js_boolean_string, js_numeric_string};
@@ -78,9 +77,6 @@ pub enum FileOutcome {
         /// The rendered throw message.
         message: String,
     },
-    /// The input failed schema validation: the rendered content block and
-    /// the `tool_use_result` string.
-    Invalid(NativeInvalid),
     /// A connector gate stopped the call (never Allow).
     Gate(FileStop),
 }
@@ -216,15 +212,13 @@ pub struct ReadRecord {
     pub is_partial: bool,
 }
 
-/// The image pipeline's limits.
+/// The image pipeline's dimension limits.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImageLimits {
     /// The maximum display width.
     pub max_width: u32,
     /// The maximum display height.
     pub max_height: u32,
-    /// The target raw byte size after resizing.
-    pub target_raw_size: usize,
 }
 
 /// One image's original and display dimensions.
@@ -260,9 +254,6 @@ pub enum ImageProcessing {
 pub trait FileHost: Send + Sync {
     /// The session's working directory.
     fn cwd(&self) -> &Path;
-
-    /// The session id.
-    fn session_id(&self) -> &str;
 
     /// The stored read entry for a path: the port's `ReadState::peek`, with
     /// no recency touch.
@@ -363,9 +354,10 @@ pub trait FileHost: Send + Sync {
     /// `mcp_image::process_image(bytes, &DEFAULT_IMAGE_LIMITS)`.
     fn process_image(&self, bytes: &[u8]) -> ImageProcessing;
 
-    /// The image pipeline's limits, the port's
-    /// `mcp_image::DEFAULT_IMAGE_LIMITS` (2000x2000 with the port's
-    /// 3,932,160-byte target raw size).
+    /// The image pipeline's limits: the port's
+    /// `mcp_image::DEFAULT_IMAGE_LIMITS` dimensions (2000x2000); the
+    /// 3,932,160-byte target raw size is the host's own `process_image`
+    /// limit.
     fn image_limits(&self) -> ImageLimits;
 
     /// The API client's maximum base64 payload size, the port's
