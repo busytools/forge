@@ -659,6 +659,10 @@ fn every_socket_record_the_protocol_history_names_exists() {
             named.push(version);
         }
     }
+    assert!(
+        named.iter().any(|version| version == &PROTOCOL_VERSION.to_string()),
+        "the protocol history names the current version v{PROTOCOL_VERSION}",
+    );
     assert!(named.iter().any(|version| version == "44"), "the history names no v44 record");
     assert!(named.iter().any(|version| version == "45"), "the history names no v45 record");
     assert!(named.iter().any(|version| version == "46"), "the history names no v46 record");
@@ -1463,12 +1467,28 @@ fn frames_record() -> Value {
                 key: seat.clone(),
                 ask: forge_primitives::settings::SettingsWriteAsk {
                     id: uuid::Uuid::from_u128(11),
-                    edits: vec![forge_primitives::settings::SettingsWriteChange {
-                        key: "orgs.Default.projects.forge.max_threads".to_owned(),
-                        current: serde_json::json!(2),
-                        proposed: serde_json::json!(4),
-                        unset: false,
-                    }],
+                    edits: vec![
+                        forge_primitives::settings::SettingsWriteChange {
+                            key: "orgs.Default.projects.forge.max_threads".to_owned(),
+                            current: serde_json::json!(2),
+                            proposed: serde_json::json!(4),
+                            unset: false,
+                            removed: false,
+                        },
+                        forge_primitives::settings::SettingsWriteChange {
+                            key: "accounts.Qwen4".to_owned(),
+                            current: serde_json::json!({
+                                "display_name": "Qwen4",
+                                "provider": "anthropic",
+                                "base_url": "http://127.0.0.1:4010",
+                                "token": "<masked>",
+                                "models": ["qwen4-35b-a3b"],
+                            }),
+                            proposed: serde_json::Value::Null,
+                            unset: true,
+                            removed: true,
+                        },
+                    ],
                 },
             }),
             seq: Some(9),

@@ -147,6 +147,7 @@ mod tests {
                 current: json!(2),
                 proposed: json!(4),
                 unset: false,
+                removed: false,
             }],
         }
     }

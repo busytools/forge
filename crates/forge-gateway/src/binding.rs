@@ -392,6 +392,15 @@ pub fn credential_variable_for(provider: Provider) -> &'static str {
     if provider.uses_base_url() { AUTH_TOKEN_VARIABLE } else { OAUTH_VARIABLE }
 }
 
+/// The credential variables a removal card masks in the removed account's
+/// record, and the credential half of the env keys the loader drops from
+/// env layers: the loader maps an account's flat token onto one of these
+/// (`credential_variable_for`) and never injects `ANTHROPIC_API_KEY`.
+/// `ANTHROPIC_BASE_URL` is a gateway key but not a credential, so it is
+/// not here.
+pub const CREDENTIAL_ENV_VARIABLES: [&str; 3] =
+    [OAUTH_VARIABLE, AUTH_TOKEN_VARIABLE, API_KEY_VARIABLE];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -423,6 +432,20 @@ mod tests {
 
     fn env_contains_secret(env: &EnvSet, secret: &str) -> bool {
         env.0.iter().any(|(_, v)| v.contains(secret))
+    }
+
+    /// The base URL is a gateway key, not a credential, so it must never be
+    /// masked; the credential list excludes it. The three members' masking
+    /// and drop behaviour is pinned by the account-removal and env-layer
+    /// tests.
+    #[test]
+    fn the_credential_env_variables_exclude_the_base_url() {
+        // A base URL is a gateway key, not a credential, so it must never be
+        // masked.
+        assert!(
+            !CREDENTIAL_ENV_VARIABLES.contains(&"ANTHROPIC_BASE_URL"),
+            "ANTHROPIC_BASE_URL is a gateway key but not a credential",
+        );
     }
 
     #[test]
