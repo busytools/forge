@@ -11803,15 +11803,15 @@ impl Workspace {
         self.live_threads.lock().entry(project_key.clone()).or_default().push(entry);
     }
 
-    /// Insert `entry` only if no live (non-`Failed`) thread already holds
-    /// its label in `project_key`, and - when `cap` is `Some` - only if
-    /// that project's live thread count is under it. Admitting the insert
-    /// supersedes any non-live entry (`Failed` or `Restarting`) for the
-    /// label, so the registry keeps at most one entry per label, and hands
-    /// those superseded entries back. A refused spawn restores the
-    /// `Failed` tombstones from them; a `Restarting` tombstone is dropped
-    /// at admission, as before, because restoring it can outlive its heal
-    /// timer. Holds `live_threads.lock()` across the
+    /// Insert `entry` only if no live (`Spawning` or `Running`) thread
+    /// already holds its label in `project_key`, and - when `cap` is
+    /// `Some` - only if that project's live thread count is under it.
+    /// Admitting the insert supersedes any non-live entry (`Failed` or
+    /// `Restarting`) for the label, so the registry keeps at most one entry
+    /// per label, and hands those superseded entries back. A refused spawn
+    /// restores the `Failed` tombstones from them; a `Restarting` tombstone
+    /// is dropped at admission, as before, because restoring it can outlive
+    /// its heal timer. Holds `live_threads.lock()` across the
     /// label-check, the cap-check AND the insert, so two
     /// genuinely-concurrent SpawnThread dispatches (a reconnect re-spawn
     /// racing a manual `agents__spawn`, say) can't both pass a
