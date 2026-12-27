@@ -170,12 +170,13 @@ pub enum ThreadDespawnError {
     UnknownLabel { label: String, project_key: String },
     /// The despawn did not happen. The workspace channel failed, the
     /// handler dropped the reply, or the store could not be read or
-    /// written, so whether a thread's row exists is unknown; or a
-    /// pre-dispatch refusal declined it - the thread's worktree collides
-    /// with another project's tree or a refused spawn's rollback claim, or
-    /// another operation already holds the worktree claim - leaving the
-    /// row untouched. Distinct from [`Self::UnknownLabel`], which claims
-    /// there is none.
+    /// written, so whether a thread's row exists is unknown; or the handler
+    /// refused it before any teardown - the thread's worktree collides with
+    /// another project's tree or a project's own checkout, another
+    /// project's thread rows are unreadable, a refused spawn's rollback
+    /// claim holds it, or another operation already holds the worktree
+    /// claim - leaving the row untouched. Distinct from
+    /// [`Self::UnknownLabel`], which claims there is none.
     DispatchFailed { message: String },
 }
 
