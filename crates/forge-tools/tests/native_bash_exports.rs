@@ -8,12 +8,14 @@ use std::path::{Path, PathBuf};
 
 use forge_primitives::permissions::{AllowRule, DecisionReason, RuleSource};
 use forge_tools::native::bash::{
-    BashPermissionsHost, COMMAND_DIRECTIONS, Complexity, GuardAsk, Node, Parser, PathAsk,
-    PathDecision, PathOperation, PathPolicy, PathRules, PolicyContext, PolicyNode, ReadBlockWalk,
-    assignment_allowed, cd_resolved_path, classify, command_verb, em_path_decision,
-    env_prefix_unsafe, home_dir, per_command_policy, read_block_walk, read_paths_for_command,
-    removal_guard, sed_reads_only, sed_script_is_read_only, split_guard_commands,
-    suggestion_directory, variable_removal_guard,
+    BashPermissionsHost, CMDSUB_OUTPUT, COMMAND_DIRECTIONS, Complexity, GuardAsk, Node, Parser,
+    PathAsk, PathDecision, PathOperation, PathPolicy, PathRules, PolicyContext, PolicyNode,
+    ReadBlockWalk, SimpleCommand, TRACKED_VAR, assignment_allowed, awk_program_flag,
+    awk_program_refusal, cd_resolved_path, classify, command_verb, em_path_decision,
+    env_prefix_unsafe, gap_has_newline, has_compound_statement, has_glob, has_subshell, home_dir,
+    is_standalone_assignment, per_command_policy, quote_word, read_block_walk,
+    read_paths_for_command, removal_guard, rule_behavior, sed_reads_only, sed_script_is_read_only,
+    split_guard_commands, spot, suggestion_directory, variable_removal_guard,
 };
 
 /// A host over one session cwd whose path gate admits every path.
@@ -71,10 +73,34 @@ fn the_root_export_keeps_the_parser_and_analyzer() {
     let (classification, tree): (Complexity, Option<Node>) = classify("ls -la");
     assert_eq!(tree.as_ref().map(|node| node.kind.as_str()), Some("program"));
     let argv = match &classification {
-        Complexity::Simple { commands, .. } => commands.first().map(|command| command.argv.clone()),
+        Complexity::Simple { commands, .. } => {
+            let first: Option<&SimpleCommand> = commands.first();
+            first.map(|command| command.argv.clone())
+        }
         Complexity::TooComplex { .. } => None,
     };
     assert_eq!(argv, Some(vec!["ls".to_owned(), "-la".to_owned()]));
+
+    assert_eq!(spot(CMDSUB_OUTPUT), "$(\u{2026})");
+    assert_eq!(spot(TRACKED_VAR), "${\u{2026}}");
+    assert!(awk_program_flag("-f"));
+    assert!(!awk_program_flag("prog.awk"));
+    assert!(awk_program_refusal("system(\"id\")").is_some());
+    assert!(awk_program_refusal("{print}").is_none());
+    assert!(gap_has_newline(b"a\nb", 0, 3));
+    assert!(!gap_has_newline(b"ab", 0, 2));
+    assert!(has_glob("*.txt"));
+    assert!(!has_glob("a.txt"));
+    assert!(is_standalone_assignment("FOO=bar"));
+    assert!(!is_standalone_assignment("echo hi"));
+    assert_eq!(quote_word("a b", None), "'a b'");
+    assert_eq!(quote_word("ab", None), "ab");
+    let subshell = Parser::parse("(echo hi)").expect("the subshell parses");
+    assert!(has_subshell(&subshell));
+    assert!(!has_compound_statement(&subshell));
+    let compound = Parser::parse("{ echo hi; }").expect("the compound statement parses");
+    assert!(has_compound_statement(&compound));
+    assert!(!has_subshell(&compound));
 }
 
 #[test]
@@ -98,6 +124,8 @@ fn the_root_export_keeps_the_permission_helpers() {
     assert_eq!(command_verb("ls"), Some("read"));
     assert_eq!(command_verb("sed"), Some("write"));
     assert_eq!(command_verb("echo"), None);
+    assert_eq!(rule_behavior("Write"), "Edit");
+    assert_eq!(rule_behavior("Bash"), "Bash");
     assert!(COMMAND_DIRECTIONS.contains(&("rm", "remove files from")));
     assert!(!env_prefix_unsafe("GOEXPERIMENT=x ls"));
     assert!(env_prefix_unsafe("FOO=bar ls"));
@@ -132,7 +160,6 @@ fn the_root_export_keeps_the_permission_seam() {
         deny: Vec::new(),
         ask: Vec::new(),
     };
-    assert_eq!(host.matching_path_rules(&rules.allow, "Read", Path::new("/tmp"), true).len(), 1);
     let ctx = PolicyContext { host: &host, rules: &rules, effective_cwd: None };
     let decision = em_path_decision("a.txt", PathOperation::Read, &ctx);
     assert!(decision.allowed);
@@ -159,7 +186,6 @@ fn the_root_export_keeps_the_permission_seam() {
         plain: false,
     };
     assert!(ask.is_read_block(&host));
-    assert!(matches!(PathPolicy::Ask(ask), PathPolicy::Ask(_)));
 
     let refusal = ReadBlockWalk::unanalyzable("detail");
     assert!(matches!(refusal, ReadBlockWalk::Ask { suggestions: true, code: false, .. }));
