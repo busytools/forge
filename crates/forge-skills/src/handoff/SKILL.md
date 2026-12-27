@@ -95,9 +95,10 @@ what it is handing over, so the successor knows what to resume and how:
   `agents__send_message`; a failed one is the orchestrator's to spawn again with
   `agents__spawn`, reusing the charter `agents__list` reports - try `resume_session: true`
   first; a session with no transcript is refused without spawning and the refusal names the
-  fresh route, so re-issue without `resume_session`, restating `cwd` and `engine` if the
-  failed spawn named them; a restarting one is already being healed, so wait for its next
-  attempt;
+  fresh route, so re-issue without `resume_session`, restating the `cwd` and `engine` the
+  failed spawn used; `agents__list` shows neither, so record a failed spawn's `cwd` and
+  `engine` in this note when you know them, and say when you cannot know; a restarting one
+  is already being healed, so wait for its next attempt;
 - every subagent this session dispatched, by its task and where its transcript lives - a
   subagent cannot be resumed: the swap kills it. Name the task and transcript so the successor
   re-dispatches the work; when the transcript is gone, say so - there is nothing to re-dispatch
