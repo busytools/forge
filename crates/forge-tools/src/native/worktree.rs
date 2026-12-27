@@ -14,8 +14,9 @@
 //! the pure git worktree engine in the `git` child module: creating and
 //! reusing a worktree, the session liveness lock, the `.worktreeinclude` copy
 //! and the agent worktree that is removed only when unchanged. It re-exports
-//! the engine pieces the connector's launch and agent-isolation paths call
-//! ([`create`], [`create_agent_worktree`], [`AgentWorktree`], [`repo_root`]).
+//! the engine pieces the connector's launch, agent-isolation and
+//! `WorktreeCreate` hook paths call ([`create`], [`create_agent_worktree`],
+//! [`AgentWorktree`], [`repo_root`], [`random_name`], [`validate_name`]).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -28,7 +29,9 @@ use crate::native::{NativeInvalid, NativeTool, wrap_tool_error};
 
 mod git;
 
-pub use git::{AgentWorktree, create, create_agent_worktree, repo_root};
+pub use git::{
+    AgentWorktree, create, create_agent_worktree, random_name, repo_root, validate_name,
+};
 
 /// An active `EnterWorktree` session.
 #[derive(Clone, Debug)]

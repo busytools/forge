@@ -22,8 +22,9 @@ const VERBS: &[&str] = &[
 const NOUNS: &[&str] =
     &["dove", "otter", "crane", "fox", "heron", "lynx", "marten", "panda", "raven", "wolf"];
 
-/// A two- or three-word name in the reference's shape.
-pub(crate) fn random_name() -> String {
+/// A two- or three-word name in the reference's shape, re-exported for the
+/// connector's `WorktreeCreate` hook when the request names no worktree.
+pub fn random_name() -> String {
     let uuid = uuid::Uuid::new_v4();
     let bytes = uuid.as_bytes();
     let pick = |list: &[&str], byte: u8| list[byte as usize % list.len()].to_owned();
@@ -91,8 +92,10 @@ fn main_root(cwd: &Path) -> Option<PathBuf> {
 
 /// `Ske`: the reference's worktree-name validation. A name is at most 64
 /// characters, each `/`-separated segment is non-empty and `[a-zA-Z0-9._-]+`,
-/// and no segment is `.`, `..` or a `.git` reserved name.
-pub(crate) fn validate_name(name: &str) -> Result<(), String> {
+/// and no segment is `.`, `..` or a `.git` reserved name. Re-exported for
+/// the connector's `WorktreeCreate` hook, which refuses an invalid requested
+/// name before running the hook.
+pub fn validate_name(name: &str) -> Result<(), String> {
     let units = name.encode_utf16().count();
     if units > 64 {
         return Err(format!("Invalid worktree name: must be 64 characters or fewer (got {units})"));
