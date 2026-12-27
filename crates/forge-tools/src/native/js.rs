@@ -1,6 +1,8 @@
 //! The JavaScript-shaped helpers the native tool families share. Moved with
 //! the tools so their output matches the reference byte for byte.
 
+use serde_json::{Map, Value};
+
 /// JavaScript's `\s`: the ECMAScript whitespace and line-terminator set.
 /// `String.prototype.trim` uses this set, not Rust's Unicode `White_Space`.
 pub(crate) fn is_js_space(character: char) -> bool {
@@ -81,6 +83,61 @@ pub(crate) fn js_float_string(value: f64) -> String {
         }
     };
     if negative { format!("-{body}") } else { body }
+}
+
+/// Spreads a non-object input into the object shape zod sees: a string
+/// spreads its UTF-16 code units keyed `"0"`, `"1"`, ..., an array its
+/// elements keyed by index, and any other value no keys.
+pub(crate) fn spread_input_fields(input: &Value) -> Map<String, Value> {
+    match input {
+        Value::String(text) => text
+            .encode_utf16()
+            .enumerate()
+            .map(|(index, unit)| {
+                let character = String::from_utf16(&[unit]).unwrap_or_default();
+                (index.to_string(), Value::String(character))
+            })
+            .collect(),
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(index, value)| (index.to_string(), value.clone()))
+            .collect(),
+        _ => Map::new(),
+    }
+}
+
+/// `de_bool`: the reference's environment boolean. Only an explicit true
+/// spelling counts, after a JavaScript trim and case fold.
+pub fn js_boolean_string(value: &str) -> bool {
+    matches!(js_trim(value).to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+}
+
+/// `Uke` through `p0`: a numeric string (`"2"`, `" 2"`, `"-1.5"`, `"+2"`) as
+/// its number. The reference's grammar is `^[-+]?\d+(\.\d+)?$` over the text
+/// trimmed with JavaScript's whitespace set (BOM and NBSP trimmed, NEL not),
+/// and only a finite number is returned, so a leading or trailing dot, an
+/// exponent, an overflowing digit string or any other character stays a
+/// string for the schema to refuse.
+pub fn js_numeric_string(text: &str) -> Option<f64> {
+    let trimmed = js_trim(text);
+    let bytes = trimmed.as_bytes();
+    let digits = match bytes.first() {
+        Some(b'+' | b'-') => &bytes[1..],
+        _ => bytes,
+    };
+    let (whole, fraction) = match digits.iter().position(|byte| *byte == b'.') {
+        Some(at) => (&digits[..at], Some(&digits[at + 1..])),
+        None => (digits, None),
+    };
+    let fraction_ok = match fraction {
+        Some(fraction) => !fraction.is_empty() && fraction.iter().all(u8::is_ascii_digit),
+        None => true,
+    };
+    if whole.is_empty() || !whole.iter().all(u8::is_ascii_digit) || !fraction_ok {
+        return None;
+    }
+    trimmed.parse::<f64>().ok().filter(|number| number.is_finite())
 }
 
 /// A deep clone whose walk is iterative, so a value at a parser's depth bound

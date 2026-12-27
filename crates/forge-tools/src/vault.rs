@@ -34,7 +34,7 @@ pub mod session;
 pub mod tools;
 
 pub use ask::VaultAsks;
-pub use client::{UNLOCK_BOUND, VaultClient};
+pub use client::{REQUEST_TIMEOUT, UNLOCK_BOUND, VaultClient};
 pub use crypto::Unlocked;
 pub(crate) use facade::MAX_BATCH_ACTIONS;
 #[cfg(any(test, feature = "testing"))]
@@ -222,6 +222,18 @@ pub enum VaultError {
     /// been carried out, so a retry has to check first.
     #[error("the server answered but the reply could not be read: {}", http_class(.0))]
     UnreadableReply(reqwest::Error),
+}
+
+impl VaultError {
+    /// Whether the failure was the client's own bound on the server: a
+    /// request that timed out or a reply that timed out mid-read. Every other
+    /// class is a server answer or a local refusal.
+    pub fn is_timeout(&self) -> bool {
+        matches!(
+            self,
+            Self::Http(error) | Self::UnreadableReply(error) if error.is_timeout()
+        )
+    }
 }
 
 fn http_class(error: &reqwest::Error) -> &'static str {

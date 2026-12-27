@@ -380,6 +380,14 @@ pub enum Command {
     ///
     /// **The vault page is its only shipped sender**: a person's press while
     /// the vault is open starts an enrolment, and nothing enrols on its own.
+    ///
+    /// **The vault purpose is gated on a person-present unlock.** For
+    /// `purpose == "vault"` the connection must have proved one: the command
+    /// refuses without an enrolment grant (one unlocked with the master
+    /// password verified at the identity server or the session's own released
+    /// material on that connection), and a successful enrol consumes the
+    /// grant, so one unlock enrols one device. Another purpose keeps the
+    /// ungated contract: it neither needs nor spends a grant.
     BiometricEnrol {
         enrolment: uuid::Uuid,
         /// The device's own name for itself; the vault page draws it in the
@@ -395,6 +403,10 @@ pub enum Command {
         /// whether the vault must lock (decision 15).
         #[serde(skip)]
         respond: Option<oneshot::Sender<bool>>,
+        /// The connection that sent the command, stamped by the transport;
+        /// never crosses the wire.
+        #[serde(skip)]
+        initiator: Option<u64>,
     },
     /// A rotation's rewrite of an **existing** enrolment: the same purpose
     /// and a fresh blob on an id the core already holds.
@@ -417,18 +429,41 @@ pub enum Command {
     /// purpose is not enrolled on this device - the state a client falls back
     /// to the password on. A store failure is a dispatch refusal instead, so
     /// the two cannot read alike.
+    ///
+    /// **A matched release links the connection to the enrolment**: only
+    /// when a purpose row answered `Some` is the connection recorded as
+    /// linked, so a later revoke of that enrolment clears its vault enrolment
+    /// grant. A client-named id the store does not hold links nothing. No
+    /// grant is required: the blob is wrapped and the base row was already
+    /// exposed.
     BiometricRelease {
         enrolment: uuid::Uuid,
         purpose: String,
         #[serde(skip)]
         respond: Option<oneshot::Sender<Option<forge_primitives::biometric::BiometricBlob>>>,
+        /// The connection that sent the command, stamped by the transport;
+        /// never crosses the wire.
+        #[serde(skip)]
+        initiator: Option<u64>,
     },
     /// The reader dropped one purpose's enrolment, or (`purpose: None`) the
     /// device's whole enrolment. App-level; the outcome rides
     /// [`SessionUpdate::BiometricEnrolmentsChanged`].
+    ///
+    /// **The connection must have proved a person-present unlock of the
+    /// shared vault for the vault purpose or a whole-device revoke**:
+    /// `purpose == Some("vault")` and `purpose == None` refuse without an
+    /// enrolment grant, while another purpose keeps the ungated contract. A
+    /// successful revoke clears the grant of every connection linked to the
+    /// revoked enrolment, so a revoked device's open connection cannot
+    /// re-enrol or revoke again until it unlocks again.
     BiometricRevoke {
         enrolment: uuid::Uuid,
         purpose: Option<String>,
+        /// The connection that sent the command, stamped by the transport;
+        /// never crosses the wire.
+        #[serde(skip)]
+        initiator: Option<u64>,
     },
     /// The reader locked the shared vault now, rather than waiting for the
     /// idle clock. **App-level**: the process holds one vault session, so no
@@ -441,8 +476,9 @@ pub enum Command {
     /// The material a client wraps to enrol this device: the shared session's
     /// current refresh token and the account's user key, base64. Answers
     /// through `reply_to` with [`forge_primitives::vault::VaultReleased`],
-    /// and `null` while the session is locked - the state a device cannot
-    /// enrol from.
+    /// and `null` while the session is locked or the connection holds no
+    /// vault enrolment grant - an ungranted connection is the state a device
+    /// cannot enrol from, even while the session is open.
     ///
     /// **It is the vault's material, not the biometric gate's.** The gate
     /// stores and releases whatever blob a consumer wraps; only the vault
@@ -451,12 +487,23 @@ pub enum Command {
     VaultEnrolmentMaterial {
         #[serde(skip)]
         respond: Option<oneshot::Sender<Option<forge_primitives::vault::VaultReleased>>>,
+        /// The connection that sent the command, stamped by the transport;
+        /// never crosses the wire.
+        #[serde(skip)]
+        initiator: Option<u64>,
     },
     /// A client's direct unlock of the shared vault: the master
     /// password with the optional 2FA code, or the material a platform
     /// authenticator released. The held-call answer carries the same two
     /// paths; this is a client's own door, sent by the vault page's unlock
     /// form.
+    ///
+    /// **A verified unlock grants the sending connection vault enrolment.**
+    /// An already-unlocked session verifies the password at the identity
+    /// server, or matches released material against the session's own held
+    /// state, so the grant always rests on a person-present proof. Refused
+    /// and timed-out unlocks grant nothing; a successful enrolment consumes
+    /// the grant.
     ///
     /// **The password and the code are secrets.** They cross the local
     /// socket, are zeroized in the handler, and never appear in `Debug`.
@@ -472,6 +519,10 @@ pub enum Command {
         released: Option<forge_primitives::vault::VaultReleased>,
         #[serde(skip)]
         respond: Option<oneshot::Sender<forge_primitives::vault::VaultUnlockOutcome>>,
+        /// The connection that sent the command, stamped by the transport;
+        /// never crosses the wire.
+        #[serde(skip)]
+        initiator: Option<u64>,
     },
     RespondQuestion {
         key: SessionSlot,
@@ -1104,7 +1155,7 @@ impl std::fmt::Debug for Command {
                 .field("enrolment", enrolment)
                 .field("purpose", purpose)
                 .finish_non_exhaustive(),
-            Self::BiometricRevoke { enrolment, purpose } => f
+            Self::BiometricRevoke { enrolment, purpose, .. } => f
                 .debug_struct("BiometricRevoke")
                 .field("enrolment", enrolment)
                 .field("purpose", purpose)
@@ -3933,6 +3984,7 @@ mod vault_unlock_command_tests {
             two_factor: Some("123456".to_owned()),
             released: None,
             respond: None,
+            initiator: None,
         };
         let encoded = serde_json::to_value(&password).expect("encodes");
         assert!(encoded.get("vault_unlock").is_some(), "the command names its variant");
@@ -3948,6 +4000,7 @@ mod vault_unlock_command_tests {
                 user_key: "user-key".to_owned(),
             }),
             respond: None,
+            initiator: None,
         };
         let encoded = serde_json::to_value(&released).expect("encodes");
         assert_eq!(encoded["vault_unlock"]["released"]["refresh_token"], "refresh");
@@ -3963,6 +4016,7 @@ mod vault_unlock_command_tests {
                 user_key: "user-key-secret".to_owned(),
             }),
             respond: None,
+            initiator: None,
         };
         let shown = format!("{command:?}");
         for secret in ["open sesame", "123456", "refresh-secret", "user-key-secret"] {

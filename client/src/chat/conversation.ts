@@ -6172,6 +6172,9 @@ export class Chat {
     // the column's count: it bumps `dropped` to reset the whole debt and
     // advances `settledAsks` once when a column ask was still held.
     if (held) this.forgot();
+    // A swap opens a new chat: the outgoing occupant's retry backoff must not carry into its successor.
+    this.emptyAt = 0;
+    this.emptyBeats = 0;
     // **A swap asks no page of its own.** A numbered `session_replaced`
     // arrives on the subscription the client already holds and the server
     // pushes the new occupant's full record on it; that record's conversation

@@ -9289,6 +9289,37 @@ describe('the dock', () => {
         [['null', 'the cleared value is not drawn as `null`']],
       ],
       [
+        'draws an account removed from the configuration, not cleared to its default',
+        () =>
+          settingsWriteAsk({
+            edits: [
+              {
+                key: 'accounts.Qwen4-Local',
+                current: {
+                  display_name: 'Qwen4-Local',
+                  provider: 'anthropic',
+                  base_url: 'http://127.0.0.1:4010',
+                  token: '<masked>',
+                  models: ['qwen4-35b-a3b'],
+                },
+                proposed: null,
+                unset: true,
+                removed: true,
+              },
+            ],
+          }),
+        [
+          ['accounts.Qwen4-Local', 'the removed account is named'],
+          ['<masked>', 'the token is drawn masked'],
+          ['removed from the configuration', 'the card says the entry is removed'],
+          ['Write it', 'the approve verb is drawn'],
+        ],
+        [
+          ['cleared to its default', 'a removed entry is not drawn as cleared to its default'],
+          ['null', 'the removed value is not drawn as `null`'],
+        ],
+      ],
+      [
         'draws a key with no value as currently unset',
         () =>
           settingsWriteAsk({

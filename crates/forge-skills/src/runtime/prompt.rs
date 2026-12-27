@@ -10,9 +10,9 @@ use super::frontmatter::{argument_names, body_after_frontmatter};
 const SHELL_DISABLED: &str = "[shell command execution disabled by policy]";
 
 /// Runs one skill shell block the way the Skill tool can: the raw pattern and
-/// its command, returning the stdout text or the reference's failure
-/// sentence. The caller captures the working directory, session and effort
-/// its shell needs.
+/// its command, returning the block's combined output with trailing whitespace
+/// trimmed or the reference's failure sentence. The caller captures the
+/// working directory, session and effort its shell needs.
 pub type ShellBlockRunner<'a> = dyn Fn(&str, &str) -> Result<String, String> + 'a;
 
 /// The environment a skill prompt composes in.

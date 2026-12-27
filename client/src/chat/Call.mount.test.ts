@@ -8,7 +8,7 @@ import type { ToolLeaf } from './leaves';
 import { leafOf } from './leaves';
 import { outputs } from './outputs.svelte';
 import { subagents } from './subagents.svelte';
-import { chatStub } from './testing/chat-stub';
+import { chatStub, type ChatStubOptions } from './testing/chat-stub';
 import Refold from './testing/call-refold.svelte';
 import type { SubagentCard } from '../session/wire';
 import type { SessionSlot } from '../wire/types';
@@ -871,8 +871,8 @@ describe('the dispatch row, mounted', () => {
   }
 
   /** Mount one dispatch row over a stub connection and its dispatch binding. */
-  function mounted(openFirst = false): Mounted {
-    const stub = chatStub(ORCHESTRATOR);
+  function mounted(openFirst = false, options: ChatStubOptions = {}): Mounted {
+    const stub = chatStub(ORCHESTRATOR, options);
     subagents.sync([card]);
     const binding: DispatchAccess = {
       open: (id) => dispatches.open(stub.connection, ORCHESTRATOR, id),
@@ -1183,6 +1183,95 @@ describe('the dispatch row, mounted', () => {
     }
   });
 
+  it('returns a failed dispatch row to loading on a reconnect refetch', () => {
+    const m = mounted();
+    try {
+      m.open();
+      m.stub.send({
+        kind: 'error',
+        what: 'dispatch',
+        why: 'forge cannot place this seat',
+        seat: ORCHESTRATOR,
+      });
+      expect(m.row().textContent ?? '', 'precondition: the failure drew').toContain(
+        'forge cannot place this seat',
+      );
+
+      m.stub.status('closed');
+      m.stub.status('open');
+      const loading = m.row().textContent ?? '';
+      expect(loading, 'the row draws the loading line again').toContain('Loading agent transcript');
+      expect(loading, 'not the old failure line').not.toContain(
+        'Could not load the agent transcript',
+      );
+      expect(loading, 'nor the old server sentence').not.toContain('forge cannot place this seat');
+
+      answer(m, [dispatchFrame(), prose('p1', 'refetched-after-failure')], null);
+      expect(m.row().textContent ?? '', 'the refetched page draws').toContain(
+        'refetched-after-failure',
+      );
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('returns empty and unavailable dispatch rows to loading on a reconnect refetch', () => {
+    for (const state of ['empty', 'unavailable'] as const) {
+      const m = mounted();
+      try {
+        m.open();
+        answer(m, [], null, state);
+        const stateWords =
+          state === 'empty' ? 'No agent transcript yet' : 'Agent transcript not available';
+        expect(m.row().textContent ?? '', `precondition: ${state} drew`).toContain(stateWords);
+
+        m.stub.status('closed');
+        m.stub.status('open');
+        const loading = m.row().textContent ?? '';
+        expect(loading, 'the row draws the loading line again').toContain(
+          'Loading agent transcript',
+        );
+        expect(loading, `not the old ${state} state`).not.toContain(stateWords);
+        expect(dispatches.view(ORCHESTRATOR, 'toolu_task')?.state, 'and the entry is loading').toBe(
+          'loading',
+        );
+      } finally {
+        void unmount(m.app);
+      }
+    }
+  });
+
+  it('clears the old failure sentence when the reconnect resend cannot cross', () => {
+    const m = mounted();
+    try {
+      m.open();
+      m.stub.send({
+        kind: 'error',
+        what: 'dispatch',
+        why: 'forge cannot place this seat',
+        seat: ORCHESTRATOR,
+      });
+      expect(m.row().textContent ?? '', 'precondition: the failure drew').toContain(
+        'forge cannot place this seat',
+      );
+
+      m.stub.refusePage(true);
+      m.stub.status('closed');
+      m.stub.status('open');
+      const text = m.row().textContent ?? '';
+      expect(text, 'the row still says it could not load').toContain(
+        'Could not load the agent transcript',
+      );
+      expect(text, 'without the old server sentence').not.toContain('forge cannot place this seat');
+      expect(
+        dispatches.view(ORCHESTRATOR, 'toolu_task')?.failure ?? null,
+        'and the entry carries no old failure',
+      ).toBeNull();
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
   it('collapse sends watch false and drops the entry; re-expand asks again', () => {
     const m = mounted();
     try {
@@ -1317,11 +1406,176 @@ describe('the dispatch row, mounted', () => {
         why: 'forge cannot place this seat',
         seat: ORCHESTRATOR,
       });
-      expect(m.row().textContent ?? '').toContain('Could not load the agent transcript');
+      const view = dispatches.view(ORCHESTRATOR, 'toolu_task');
+      expect(view?.failure, 'the seat refusal sentence is kept on the entry').toBe(
+        'forge cannot place this seat',
+      );
+      const text = m.row().textContent ?? '';
+      expect(text, 'the failure line draws').toContain('Could not load the agent transcript');
+      expect(text, 'and the server sentence draws under it').toContain(
+        'forge cannot place this seat',
+      );
       expect(
         m.row().querySelector('.sg-result')?.textContent ?? '',
         'and the row result prose still draws',
       ).toContain('closed');
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('announces the failed transcript row as an alert with the server sentence', () => {
+    const m = mounted();
+    try {
+      m.open();
+      m.stub.send({
+        kind: 'error',
+        what: 'dispatch',
+        why: 'forge cannot place this seat',
+        seat: ORCHESTRATOR,
+      });
+      const alert = m.row().querySelector('.body [role="alert"]');
+      expect(alert, 'the failed state is announced as an alert').not.toBeNull();
+      expect(alert?.textContent ?? '', 'with the failure line').toContain(
+        'Could not load the agent transcript',
+      );
+      expect(alert?.textContent ?? '', 'and the server sentence').toContain(
+        'forge cannot place this seat',
+      );
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('fails a loading row with the server sentence on a client_message refusal', () => {
+    const m = mounted(false, { protocol: 64 });
+    try {
+      m.open();
+      m.stub.send({
+        kind: 'error',
+        what: 'client_message',
+        why: 'that is not a message this server knows',
+        seat: null,
+      });
+      const view = dispatches.view(ORCHESTRATOR, 'toolu_task');
+      expect(view?.state, 'the loading entry fails').toBe('failed');
+      expect(view?.failure, 'carrying the server sentence').toBe(
+        'that is not a message this server knows',
+      );
+      const text = m.row().textContent ?? '';
+      expect(text, 'the row draws the failure').toContain('Could not load the agent transcript');
+      expect(text, 'and the server sentence').toContain('that is not a message this server knows');
+      expect(text, 'not the loading line').not.toContain('Loading agent transcript');
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('re-opens a fresh entry after a client_message refusal', () => {
+    const m = mounted(false, { protocol: 64 });
+    try {
+      m.open();
+      m.stub.send({
+        kind: 'error',
+        what: 'client_message',
+        why: 'that is not a message this server knows',
+        seat: null,
+      });
+      expect(dispatches.view(ORCHESTRATOR, 'toolu_task')?.state, 'the loading entry fails').toBe(
+        'failed',
+      );
+      m.collapse();
+      m.open();
+      expect(m.stub.asks.dispatchPage, 'the re-open asks for the page again').toHaveLength(2);
+      answer(m, [dispatchFrame(), prose('p1', 'fresh-after-refusal')], null);
+      expect(m.row().textContent ?? '', 'the re-open page draws').toContain('fresh-after-refusal');
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('keeps a loading row and its ask on a client_message refusal from a protocol 65 server', () => {
+    for (const protocol of [65, null] as const) {
+      const m = mounted(false, { protocol });
+      try {
+        m.open();
+        expect(
+          m.stub.asks.dispatchPage,
+          `precondition: the ask went out (${protocol})`,
+        ).toHaveLength(1);
+        m.stub.send({
+          kind: 'error',
+          what: 'client_message',
+          why: 'another frame could not be decoded',
+          seat: null,
+        });
+        const view = dispatches.view(ORCHESTRATOR, 'toolu_task');
+        expect(view?.state, `the loading entry stays loading (${protocol})`).toBe('loading');
+        expect(view?.failure ?? null, `and carries no failure (${protocol})`).toBeNull();
+        expect(m.row().textContent ?? '', `the loading line still draws (${protocol})`).toContain(
+          'Loading agent transcript',
+        );
+        expect(m.stub.asks.dispatchPage, `no re-ask is sent (${protocol})`).toHaveLength(1);
+
+        answer(m, [dispatchFrame(), prose('p1', 'page-after-refusal')], null);
+        expect(
+          m.row().textContent ?? '',
+          `the genuine page answer applies (${protocol})`,
+        ).toContain('page-after-refusal');
+      } finally {
+        void unmount(m.app);
+      }
+    }
+  });
+
+  it('keeps a loaded row drawing when a client_message refusal arrives', () => {
+    const m = mounted();
+    try {
+      m.open();
+      answer(m, [dispatchFrame(), prose('p1', 'loaded-line')], 'u:c1');
+      m.stub.send({
+        kind: 'error',
+        what: 'client_message',
+        why: 'that is not a message this server knows',
+        seat: null,
+      });
+      const view = dispatches.view(ORCHESTRATOR, 'toolu_task');
+      expect(view?.state, 'the loaded entry stays ready').toBe('ready');
+      expect(view?.failure ?? null, 'and carries no failure').toBeNull();
+      const text = m.row().textContent ?? '';
+      expect(text, 'the loaded timeline still draws').toContain('loaded-line');
+      expect(text, 'and the failure line does not take the row').not.toContain(
+        'Could not load the agent transcript',
+      );
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('keeps a buffered frame drawing when a client_message refusal arrives', () => {
+    const m = mounted();
+    try {
+      m.open();
+      m.stub.send({
+        kind: 'dispatch_frame',
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        msg: prose('p-live', 'buffered-line'),
+      });
+      m.stub.send({
+        kind: 'error',
+        what: 'client_message',
+        why: 'that is not a message this server knows',
+        seat: null,
+      });
+      const view = dispatches.view(ORCHESTRATOR, 'toolu_task');
+      expect(view?.state, 'the buffered entry stays ready').toBe('ready');
+      expect(view?.failure ?? null, 'and carries no failure').toBeNull();
+      const text = m.row().textContent ?? '';
+      expect(text, 'the buffered frame still draws').toContain('buffered-line');
+      expect(text, 'and the failure line does not take the row').not.toContain(
+        'Could not load the agent transcript',
+      );
     } finally {
       void unmount(m.app);
     }
@@ -1351,6 +1605,10 @@ describe('the dispatch row, mounted', () => {
       expect(dispatches.view(ORCHESTRATOR, 'toolu_task')?.state, 'the entry stays ready').toBe(
         'ready',
       );
+      expect(
+        dispatches.view(ORCHESTRATOR, 'toolu_task')?.failure ?? null,
+        'and carries no failure sentence',
+      ).toBeNull();
 
       m.stub.send({
         kind: 'dispatch_frame',

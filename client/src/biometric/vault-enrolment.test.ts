@@ -15,6 +15,7 @@ import {
   enrolVault,
   enrolmentId,
   enrolmentIdIfMinted,
+  forgetVaultDevice,
   forgetVaultMaterial,
   forgetVaultRotation,
   releaseVaultMaterial,
@@ -243,6 +244,39 @@ describe('enrolling this device', () => {
 
     expect(enrolmentIdIfMinted()).toBeNull();
     expect(globalThis.localStorage.length, 'and stores nothing at all').toBe(0);
+  });
+
+  /// **An id under the pre-rename key is the same device.** A client enrolled
+  /// before the device-scoped key adopts its id rather than reading "no row"
+  /// and naming a second one; the old key goes.
+  it('adopts an id enrolled under the pre-rename key', () => {
+    const legacy = 'abcdef12-3456-7890-abcd-ef1234567890';
+    globalThis.localStorage.setItem('forge.biometric.enrolment.vault', legacy);
+
+    expect(enrolmentIdIfMinted()).toBe(legacy);
+    expect(globalThis.localStorage.getItem('forge.biometric.device')).toBe(legacy);
+    expect(
+      globalThis.localStorage.getItem('forge.biometric.enrolment.vault'),
+      'the old key is cleared',
+    ).toBeNull();
+  });
+
+  /// **A revoked local vault purpose forgets the minted id and the gate
+  /// record.** Both device keys go, so a legacy id cannot revive the revoked
+  /// enrolment through adoption.
+  it('forgets the minted id, both device keys and the gate record', async () => {
+    expect(enrolmentId(), 'precondition: an id was minted').not.toBeNull();
+    globalThis.localStorage.setItem('forge.biometric.enrolment.vault', 'legacy-id');
+
+    await forgetVaultDevice();
+
+    expect(gateRemove, 'the local gate record goes').toHaveBeenCalledWith('vault');
+    expect(enrolmentIdIfMinted(), 'the minted id is forgotten').toBeNull();
+    expect(globalThis.localStorage.getItem('forge.biometric.device')).toBeNull();
+    expect(
+      globalThis.localStorage.getItem('forge.biometric.enrolment.vault'),
+      'and the legacy key too',
+    ).toBeNull();
   });
 
   /// **The ceremony runs in the press's own turn.** A server round-trip first

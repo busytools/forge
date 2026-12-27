@@ -308,6 +308,16 @@ pub enum WorkspaceError {
          project, or start the session from one that is configured"
     )]
     SpawnResolvesToNoProject { slot: String },
+    /// A spawn selected an account that the configuration no longer declares
+    /// (a save, rename or edit dropped it while the spawn was in flight). The
+    /// child would be bound to an undeclared account; the caller starts the
+    /// session again.
+    #[error(
+        "session '{slot}' selected account '{account}', which the configuration no longer \
+         declares (it was removed or renamed while the session was spawning); start the \
+         session again"
+    )]
+    SpawnAccountRemoved { slot: String, account: String },
     /// A recovery spawn found the seat closed: the reader stopped it while
     /// the spawn was being prepared, and only an opening door may undo that.
     #[error("session '{slot}' was closed while its recovery spawn was in flight; the close stands")]

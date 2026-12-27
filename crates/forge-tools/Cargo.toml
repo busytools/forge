@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "One module per integration: the Gotify connector, the Slack and cron families' subsystems, facades and tools, the outbound Vaultwarden client, the vault family's session, tools and held asks, the settings and documents MCP families, and the native-tool seam for the LSP and web tools moved from the claude-headless port."
+description = "One module per integration: the Gotify connector, the Slack and cron families' subsystems, facades and tools, the outbound Vaultwarden client, the vault family's session, tools and held asks, the settings and documents MCP families, and the native-tool seam for LSP, the web tools, Monitor, TaskStop, Skill and the file tools moved from the claude-headless port."
 publish = false
 
 [lints]
@@ -32,6 +32,9 @@ forge-primitives = { workspace = true }
 # answers calls through a trait the SDK host consumes, so it never depends
 # on the CLI subprocess crate.
 forge-mcp = { workspace = true }
+# The skill runtime the native Skill tool reads: the built-in catalogue,
+# prompt composition, materialisation and the skillOverrides resolver.
+forge-skills = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 base64 = { workspace = true }
@@ -50,6 +53,9 @@ futures = { workspace = true }
 html5ever = "0.40"
 hmac = "0.13"
 hyper = { workspace = true }
+# The native search tools' walker: ripgrep's ignore and hidden filters for
+# Glob and Grep.
+ignore = { workspace = true }
 libc = "0.2"
 markup5ever_rcdom = "0.40"
 parking_lot = { workspace = true }

@@ -18,7 +18,7 @@ forge-paths      ───── leaf (machine-local path helpers; depends on no
 forge-env        ───→ primitives (live environment probes)
 forge-userdata   ───→ primitives + sdk (on-disk Claude user data)
 forge-gateway    ───→ primitives
-forge-tools      ───→ primitives + mcp
+forge-tools      ───→ primitives + mcp + skills
 forge-sdk        ───→ primitives + mcp + paths
 forge-agent      ───→ primitives + env + userdata + sdk + gateway
 forge-store      ───→ primitives + paths + agent + env + userdata + dictate
@@ -142,7 +142,7 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   that approval with no card and no ask frame, audited `cached`, and an
   all-cached read-only batch runs with no card; writes are never cached;
   every valid write call parks a card). Depends on
-  forge-primitives and forge-mcp. Two of the small MCP families live here
+  forge-primitives, forge-mcp and forge-skills. Two of the small MCP families live here
   with their facades - settings and documents - each a `ToolProvider` over
   a facade trait its host implements; the workspace keeps only the host
   side (the code that reads forge's own config, store and state) in its
@@ -180,9 +180,16 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   claude-headless port) implements, while the connector keeps the tool
   order and advertisement, the schema coercions, the permission gate and
   its ask frames, the hooks, the tool context and the engine dispatch. The
-  first moved families are `native::lsp` (the LSP tool, behind `LspHost`)
-  and `native::web` (WebFetch and WebSearch, with their HTML-to-markdown
-  and fence helpers, behind `WebHost`); they are not MCP tools and are not
+  moved families are `native::file` (Read, Write, Edit, NotebookEdit,
+  Glob and Grep, with their structured-patch line diff and search
+  helpers, behind `FileHost` and `FileState`), `native::lsp` (the LSP
+  tool, behind `LspHost`),
+  `native::web` (WebFetch and WebSearch, with their HTML-to-markdown and
+  fence helpers, behind `WebHost`), `native::monitor` (the Monitor tool,
+  its ws target guard and notification texts, behind `MonitorHost`),
+  `native::task_stop` (TaskStop and its id display, behind `TaskStopHost`)
+  and `native::skill` (the Skill tool, its fork decision and prompt
+  helpers, behind `SkillHost`); they are not MCP tools and are not
   registered through `forge-mcp`'s `ToolProvider`. No generic connector
   trait: the variety is still small, and a trait waits until it is real.
 - **`forge-sdk`** - owns the agent subprocess (the certified
@@ -383,10 +390,11 @@ ahead of the domain items below.
    `CronHost` and `CronFacadeHost`, the vault family's `VaultHost` and
    `VaultEmit`). A family's tools are described
    through `forge-mcp`'s `ToolProvider`, never built against forge-sdk.
-   A native tool moved out of the claude-headless port (LSP, WebFetch and
-   WebSearch today) goes in `forge-tools`'s `native` module behind a host
-   port the connector implements, not through `forge-mcp`'s
-   `ToolProvider`, which is the MCP seam.
+   A native tool moved out of the claude-headless port (LSP, WebFetch,
+   WebSearch, Monitor, TaskStop, Skill and the file tools: Read, Write,
+   Edit, NotebookEdit, Glob and Grep today) goes in `forge-tools`'s
+   `native` module behind a host port the connector implements, not
+   through `forge-mcp`'s `ToolProvider`, which is the MCP seam.
    Two of the small families belong here on the same terms - settings and
    documents: the tool text, the facade trait and its mock live in
    `forge-tools`, and the workspace keeps only the host impl in its
@@ -1524,6 +1532,16 @@ socket's contract is recorded under
     the wire. Each finding is checked against the shipped head by the
     sweep itself; one that cannot be anchored is labelled speculative
     rather than reported as a regression.
+
+    **The orchestrator opens the sweep itself, without waiting to be
+    asked.** The trigger is the new version installed AND the running
+    server restarted onto it - not `just release` completion. Once both
+    hold, the orchestrator spawns the `v<version>-regression-sweep`
+    thread over previous-tag..shipped-head. The thread's subagents test
+    the shipped features live against the running stack rather than code
+    lenses alone, and the thread reports to
+    `docs/superpowers/reports/v<version>-regression-sweep.md` and hands
+    that report to the maintainer.
 
     **No finding is a regression until its reproduction proves it.** The
     reproduction is the failing test, command or probe output that shows

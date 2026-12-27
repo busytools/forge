@@ -601,6 +601,7 @@ impl Workspace {
             death_clear_probe: Mutex::new(None),
             spawn_lookup_probe: Mutex::new(None),
             spawn_rebuild_probe: Mutex::new(None),
+            spawn_bind_probe: Mutex::new(None),
             session_drop_probe: Mutex::new(None),
             pre_connect_release_probe: Mutex::new(None),
             progress: Arc::new(crate::progress::ProgressWatch::new()),
@@ -640,6 +641,7 @@ impl Workspace {
             next_terminal_id: std::sync::atomic::AtomicU16::new(1),
             settings_writes,
             vault,
+            vault_enrol: Mutex::new(crate::vault_host::VaultEnrolState::default()),
             vault_asks,
             vault_ports,
             ask_sources,
@@ -1315,6 +1317,7 @@ impl Workspace {
                             current: serde_json::json!(2),
                             proposed: serde_json::json!(4),
                             unset: false,
+                            removed: false,
                         }],
                     };
                     self.settings_writes.lock().insert(ask.id, (slot.clone(), ask, None));

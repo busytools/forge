@@ -217,9 +217,25 @@
     if (piece.kind === 'text') return piece.text;
     if (piece.kind === 'error') return piece.message;
     if (piece.kind === 'omitted') return omittedText(piece.bytes);
+    if (piece.kind === 'tools') {
+      const note = toolNote(piece.note);
+      const lines = [
+        ...(piece.query === '' ? [] : [`query  ${piece.query}`]),
+        ...piece.loaded.map((tool) => `${tool.short} \u{b7} ${tool.wire}`),
+        ...(note === null ? [] : [note]),
+      ];
+      return lines.length === 0 ? 'ToolSearch' : lines.join('\n');
+    }
     // Truthy rather than non-null, matching the image arm's own drawing: a
     // mime the wire sent as an empty string draws no separator after it.
     return piece.mime ? `image \u{b7} ${piece.mime}` : 'image';
+  }
+
+  /** The note a tool-search body draws, escapes stripped, or null when it draws nothing. */
+  function toolNote(note: string | null): string | null {
+    if (note === null) return null;
+    const text = stripEscapes(note);
+    return text.trim() === '' ? null : text;
   }
 
   /**
@@ -883,7 +899,12 @@
     </div>
   {:else if opened && card !== undefined && view !== undefined && view.state === 'failed'}
     <div class="body">
-      <div class="sg-pr">Could not load the agent transcript</div>
+      <div role="alert">
+        <div class="sg-pr">Could not load the agent transcript</div>
+        {#if view.failure !== undefined && view.failure !== null && view.failure !== ''}
+          <div class="sg-pr">{view.failure}</div>
+        {/if}
+      </div>
       {@render dispatchResult()}
     </div>
   {:else if opened && card !== undefined && hasDispatch}
@@ -1077,6 +1098,9 @@
            style: the same font and size as the figures under a diff, not a
            second kind of drawing (#2374). -->
       <div class="patchline"><span class="patchmark">{omittedText(piece.bytes)}</span></div>
+    {:else if piece.kind === 'tools'}
+      <!-- prettier-ignore -->
+      <div class="panel bodytext">{#if piece.query !== ''}<span class="dim">query</span>{'\u{20}\u{20}'}{piece.query}{/if}{#each piece.loaded as tool, at (at)}{#if at > 0 || piece.query !== ''}<br />{/if}<span class="tsn">{tool.short}</span>{' \u{b7} '}<span class="dim">{tool.wire}</span>{/each}{#if toolNote(piece.note) !== null}{#if piece.query !== '' || piece.loaded.length > 0}<br />{/if}{toolNote(piece.note)}{/if}{#if piece.query === '' && piece.loaded.length === 0 && toolNote(piece.note) === null}ToolSearch{/if}</div>
     {:else if asProse}
       <Prose text={stripEscapes(textOf(piece))} preserveLines />
     {:else if (mcpParts(call.name) !== null || isBrowserTool(call.name)) && !commandOutput}

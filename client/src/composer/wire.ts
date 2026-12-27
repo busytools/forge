@@ -220,14 +220,20 @@ export interface BrowserHandOff {
 
 /** One key's change in a held configuration write. */
 export interface SettingsWriteChange {
-  /** The concrete catalogue path the change names. */
+  /** The concrete catalogue path, or the account entry path for a removal. */
   key: string;
-  /** The value the key stands at now; `null` when it is unset. */
+  /**
+   * The value the key stands at now; `null` when it is unset. On a removal it
+   * is the removed account's record with `token` and the gateway credential
+   * env keys masked.
+   */
   current: unknown;
-  /** The value the change would leave; `null` when it clears the key. */
+  /** The value the change would leave; `null` when it clears the key or removes the entry. */
   proposed: unknown;
-  /** Whether the change clears the key rather than setting it. */
+  /** Whether the change clears the key; with `removed`, the whole entry is removed. */
   unset: boolean;
+  /** Whether the change removes a whole entry rather than clearing one key. */
+  removed: boolean;
 }
 
 /**
@@ -607,6 +613,7 @@ function settingsWriteFrom(value: unknown): Ask {
           current: row['current'],
           proposed: row['proposed'],
           unset: row['unset'] === true,
+          removed: row['removed'] === true,
         };
       }),
     },
