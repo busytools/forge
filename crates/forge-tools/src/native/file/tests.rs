@@ -3293,6 +3293,40 @@ fn a_malformed_notebook_reports_the_jsc_parse_sentence() {
 }
 
 #[test]
+fn the_host_free_notebook_render_uses_the_parse_error_callback() {
+    let notebook = json!({
+        "cells": [{
+            "cell_type": "code",
+            "id": "cell-a",
+            "source": "print(1)\n",
+            "metadata": {},
+            "outputs": [],
+            "execution_count": 1,
+        }],
+        "metadata": {"language_info": {"name": "python"}},
+    });
+    let render = crate::native::file::notebook_render_with(
+        &notebook.to_string(),
+        &|_: &str, _: &serde_json::Error| "unused".to_owned(),
+    )
+    .expect("the notebook renders");
+    assert_eq!(render.cells.len(), 1);
+    assert_eq!(render.blocks[0]["type"], "text");
+    let body = "{\"cells\": [";
+    let error =
+        crate::native::file::notebook_render_with(body, &|seen: &str, _: &serde_json::Error| {
+            assert_eq!(seen, body);
+            "sentinel parse error".to_owned()
+        })
+        .err()
+        .expect("a truncated notebook is refused");
+    assert_eq!(
+        error,
+        "Notebook file is not valid JSON (it may be truncated, corrupted, or still being written): JSON Parse error: sentinel parse error"
+    );
+}
+
+#[test]
 fn a_notebook_cell_output_over_10k_is_replaced() {
     let root = sandbox("notebook-output-cap");
     for (name, length, replaced) in

@@ -53,8 +53,8 @@ pub use paths::{
 };
 pub use read::{
     IMAGE_EXTENSIONS, NotebookRender, READ_WHOLE_FILE_MAX_BYTES, base64_decode, base64_encode,
-    image_dimensions, image_mime, new_hex_id, notebook_render, number_lines, select_lines,
-    text_block,
+    image_dimensions, image_mime, new_hex_id, notebook_render, notebook_render_with, number_lines,
+    select_lines, text_block,
 };
 pub use search::{
     glob_execute, glob_search_dir, glob_tool, grep_execute, grep_tool, validate_search,

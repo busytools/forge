@@ -636,6 +636,16 @@ pub struct NotebookRender {
 /// host's JSON Parse error sentence, as the reference's JavaScriptCore parse
 /// reports it.
 pub fn notebook_render(text: &str, host: &dyn FileHost) -> Result<NotebookRender, String> {
+    notebook_render_with(text, &|body, error| host.json_parse_error(body, error))
+}
+
+/// A notebook's rendered cells and blocks, using the caller's JSON Parse
+/// error sentence for a parse refusal; the connector's restore calls this
+/// without a host.
+pub fn notebook_render_with(
+    text: &str,
+    parse_error: &dyn Fn(&str, &serde_json::Error) -> String,
+) -> Result<NotebookRender, String> {
     use std::fmt::Write as _;
 
     // The reference parses the file with JavaScriptCore's JSON.parse, so the
@@ -644,7 +654,7 @@ pub fn notebook_render(text: &str, host: &dyn FileHost) -> Result<NotebookRender
     let notebook: Value = serde_json::from_str(text).map_err(|error| {
         format!(
             "Notebook file is not valid JSON (it may be truncated, corrupted, or still being written): JSON Parse error: {}",
-            host.json_parse_error(text, &error)
+            parse_error(text, &error)
         )
     })?;
     let Some(cells) = notebook["cells"].as_array().filter(|cells| {
