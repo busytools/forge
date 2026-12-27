@@ -849,9 +849,10 @@ configuration write or vault ask on the dock, or a hand-off from the docked
 ask deck on the browser or terminal takeover (one press sends the note and
 the ending): the answer resumes the turn, so the column goes to the foot
 for the answer and the frames it draws after it. A message the reader sends
-from another client lands where they are and joins the count, and a nudge
-from a page that does not draw the column, such as filing a review or
-answering a document on the document page, leaves their place to reopen.
+from another client, or an answer given from another client, lands where
+they are and joins the count, and a nudge from a page that does not draw
+the column, such as filing a review or answering a document on the
+document page, leaves their place to reopen.
 
 **The composer is the chat column's in-flow foot, and the conversation box
 ends at its top.** The composer is the last flex child of the
