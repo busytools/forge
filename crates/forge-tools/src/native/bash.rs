@@ -277,7 +277,8 @@ pub struct CwdChange {
 pub struct BashForegroundSpawn<'a> {
     /// The shell path the command runs in.
     pub shell: &'a Path,
-    /// The `-c` script, or under `sandboxed` the line `/bin/sh -c` runs.
+    /// The `-c` script the shell runs when `sandboxed` is unset; when
+    /// `sandboxed` is set, the host runs that wrapper line instead.
     pub script: &'a str,
     /// The sandbox wrapper line, when the sandbox wrapped the command.
     pub sandboxed: Option<&'a str>,
