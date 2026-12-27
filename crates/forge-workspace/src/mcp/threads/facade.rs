@@ -95,8 +95,10 @@ pub enum ThreadSpawnError {
     /// the tools closure-bind a real key at spawn time, so this
     /// should never fire in practice).
     UnknownCallerProject,
-    /// Spawn was dispatched but the workspace returned an error
-    /// (e.g. tag-write failed). Forwarded as-is to the LLM.
+    /// The spawn did not complete. A pre-dispatch refusal on a transient
+    /// state (a refused spawn's worktree rollback still running) lands
+    /// here, as does a workspace error after dispatch (e.g. tag-write
+    /// failed). Forwarded as-is to the LLM.
     DispatchFailed { message: String },
     /// The thread's git worktree is missing or unusable, so nothing was
     /// spawned: claude could not create `--worktree <label>` (its reason
