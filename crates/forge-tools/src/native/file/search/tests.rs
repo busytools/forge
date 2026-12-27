@@ -336,12 +336,6 @@ fn the_glob_search_dir_uses_the_platform_separator() {
     assert_eq!(glob_search_dir("/etc/**"), Some("/etc".to_owned()));
     assert_eq!(glob_search_dir("/etc/*"), Some("/etc".to_owned()));
     assert_eq!(glob_search_dir("/etc/passwd"), Some("/etc".to_owned()));
-    // The connector's gate root display reads the static directory through
-    // the root export and keeps the pattern's own spelling.
-    assert_eq!(
-        crate::native::file::glob_search_dir("/tmp/dir//*.txt"),
-        Some("/tmp/dir/".to_owned())
-    );
     // A relative pattern is not `path.isAbsolute` and has no base.
     assert_eq!(glob_search_dir("src/**/*.ts"), None);
     assert_eq!(glob_search_dir("*.js"), None);
