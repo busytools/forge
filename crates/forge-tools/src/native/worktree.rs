@@ -144,6 +144,12 @@ pub struct WorktreePermissionAsk {
 /// What the moved worktree tools need from their host: everything
 /// session-shaped or connector-owned they no longer read themselves.
 /// Implemented by the connector.
+///
+/// One host instance serves one session and callers serialize its calls: the
+/// tools read `state()` and write it back through separate host calls
+/// (`publish_worktree`, `set_state`, `set_cwd`, `set_transcript_cwd`), so
+/// concurrent `enter`/`exit` on one host would interleave; the port keeps
+/// `EnterWorktree`/`ExitWorktree` on its serial path (`parallel_round_kind`).
 pub trait WorktreeHost: Send + Sync {
     /// The port's `ToolContext::cwd`: for a subagent, the agent's own cell
     /// (the locked `agent_cwd` when present, else the live cwd); the main
