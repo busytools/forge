@@ -1,10 +1,10 @@
 //! AS-IS transcription of the extracted Bash parser
-//! (`ref/js/modules/chunk-vjmsyfyw.js`). Slice 1a covers the lexer state
-//! (`Ne`), the character classes (`Ie`, `Ee`, `ge`, `oe`, `O`, `B`, `E`, `Oe`,
-//! `Re`, `De`), the position helpers (`n`, `L`, `ye`, `x`, `Ae`, `T`, `v`,
-//! `Ce`) and the tokenizer (`g`). Later slices add the statement and word
-//! parsers. The JS names are kept in comments against each item so the
-//! transcription can be diffed against the source.
+//! (`ref/js/modules/chunk-vjmsyfyw.js`): the lexer state (`Ne`), the
+//! character classes (`Ie`, `Ee`, `ge`, `oe`, `O`, `B`, `E`, `Oe`, `Re`,
+//! `De`), the position helpers (`n`, `L`, `ye`, `x`, `Ae`, `T`, `v`, `Ce`),
+//! the tokenizer (`g`), the word parser and the statement parser. The JS
+//! names are kept in comments against each item so the transcription can be
+//! diffed against the source.
 
 /// A heredoc tracked by the lexer (`e.L.heredocs` entries): the delimiter,
 /// the `<<-` tab flag, whether the delimiter was quoted, and the body/end

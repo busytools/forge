@@ -5,8 +5,8 @@
 //! refuse a target that a variable expansion could turn into the filesystem
 //! root. This module is the transcription of that half, from `WIt` (the
 //! comment/quote mask) through `iMe`/`nMe` (the removal scan) and `sMe`/`gx`
-//! (the ask it builds). `jOt` is the async entry; the command-policy table
-//! (`$k`/`eF`) it consults sits in the permissions slice.
+//! (the ask it builds). `jOt` is the sync entry; the command-policy table
+//! (`$k`/`eF`) it consults sits in the `permissions` module.
 
 use std::sync::LazyLock;
 

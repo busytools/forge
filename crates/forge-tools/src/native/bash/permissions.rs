@@ -4,8 +4,8 @@
 //! `$k` answers "which arguments of this command name a path?", per command
 //! and flag-aware. The removal policy (`eF`) uses those targets to decide
 //! whether an `rm`/`rmdir` could expand onto the filesystem root, a critical
-//! directory, the workspace or its parent. `bash_guard`'s `jOt` entry calls
-//! this module.
+//! directory, the workspace or its parent. The `guard` module's `jOt` entry
+//! calls this module.
 //!
 //! The host's permission engine answers the path gate through
 //! [`BashPermissionsHost`]; the port's `rule_behavior` lives here as a pure
@@ -1878,7 +1878,7 @@ fn dynamic_value(value: &str) -> bool {
 // The per-command path policy (`chunk-dt8bvbsd.js`: `owr`, `nOt`, `oOt`,
 // `sOt`). `owr` answers one command's path arguments against the path gate
 // (`eM`/`sv`); `nOt` names the cp/mv sources; `oOt` filters git's carve-outs;
-// `sOt`'s removal branch is already wired through `bash_guard::removal_guard`
+// `sOt`'s removal branch is already wired through `guard::removal_guard`
 // and its suggestion half is the Bash ask layer's.
 
 /// The AST fields `oOt` reads (`iwr`'s command node). A path policy run over
