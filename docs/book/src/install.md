@@ -28,11 +28,11 @@
   certified port; a stored thread row that records `forge` outranks those
   keys, so resume that thread through `agents__spawn` with `resume_session`
   and the `engine` argument `cli` (a resume that states an engine revises
-  the row), or despawn it. A row whose session never wrote a transcript
-  cannot be resumed: spawn it fresh with `agents__spawn` under the same
-  label without `resume_session`, passing the same `engine` argument
-  (`cli` here) and the same `cwd` if the thread named one. Never install the
-  port as `claude`:
+  the row); if its session never wrote a transcript the resume is refused
+  without spawning and names the fresh route, so spawn it fresh with
+  `agents__spawn` under the same label without `resume_session`, passing the
+  same `engine` argument (`cli` here) and the same `cwd` if the thread named
+  one - or despawn it. Never install the port as `claude`:
   that name is the `cli` engine's binary, and taking it over leaves every
   CLI session running the port. It takes the same arguments, stdin and
   environment as `claude -p`, and needs no config or side file; forge never

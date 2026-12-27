@@ -93,11 +93,11 @@ what it is handing over, so the successor knows what to resume and how:
 
 - every other live thread, from `agents__list`, by label and slot - a live thread takes
   `agents__send_message`; a failed one is the orchestrator's to spawn again with
-  `agents__spawn`, reusing the charter `agents__list` reports - with `resume_session: true`
-  when its session wrote a transcript, or without it to start fresh when it did not (a resume
-  of a session with no transcript is refused and names that route; restate `cwd` and `engine`
-  if the failed spawn named them); a restarting one is already being healed, so wait for its
-  next attempt;
+  `agents__spawn`, reusing the charter `agents__list` reports - try `resume_session: true`
+  first; a session with no transcript is refused without spawning and the refusal names the
+  fresh route, so re-issue without `resume_session`, restating `cwd` and `engine` if the
+  failed spawn named them; a restarting one is already being healed, so wait for its next
+  attempt;
 - every subagent this session dispatched, by its task and where its transcript lives - a
   subagent cannot be resumed: the swap kills it. Name the task and transcript so the successor
   re-dispatches the work; when the transcript is gone, say so - there is nothing to re-dispatch
