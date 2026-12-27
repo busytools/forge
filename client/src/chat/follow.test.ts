@@ -7394,8 +7394,9 @@ describe('a forced re-measure under one seat', () => {
  * the column goes there and follows, the arm the reader's own send applies.
  * Without it a column parked above the foot stayed where the reader was while
  * the answer landed below (measured live, 2026-12-26 21:46 IST: parked at
- * 4102 while an AskUserQuestion was answered, the turn grew to 5850 and the
- * column never moved).
+ * 4102 while an AskUserQuestion was answered; a glide moved the column to
+ * 4399 by 21:46:43 while the height stayed 5489, the height reached 5850 by
+ * 21:49:27, and no pin ever fired because the column never reached the foot).
  */
 describe('a prompt answered in the dock', () => {
   /** The question the dock holds, in its own shape. */
