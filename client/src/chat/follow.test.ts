@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ServerMessage } from '../protocol';
 import type { Connection } from '../socket';
+import type { Ask } from '../composer/wire';
 import type { SessionSlot } from '../wire/types';
 
 /**
@@ -64,6 +65,7 @@ const { subjectKey } = await import('../protocol');
 const { pileExtent } = await import('./pile-extent.svelte');
 const { followBottom } = await import('./follow-lift');
 const { default: Chat } = await import('./Chat.svelte');
+const { default: Dock } = await import('../composer/Dock.svelte');
 const { default: ChatProbe } = await import('./testing/ChatProbe.svelte');
 const { default: Seats } = await import('./testing/Seats.svelte');
 const { default: SeatSwitch } = await import('./testing/seat-switch.svelte');
@@ -261,13 +263,22 @@ function stub() {
   const watchers = new Set<(status: 'closed' | 'open') => void>();
   /** Every ask for older turns the column made, by the cursor it asked from. */
   const asks: Array<string | null> = [];
+  /** Every command the page dispatched, in the order it went. */
+  const sent: unknown[] = [];
   /** How many results this seat has sent, so each settles its own turn. */
   let results = 0;
+  /** How the link takes commands: open, a shut one throws, a dead one rejects. */
+  let link: 'open' | 'shut' | 'dead' = 'open';
   const connection = {
     subscribe: () => ({ state: () => ({ kind: 'ready' as const }) }),
     unsubscribe: () => undefined,
     refresh: () => undefined,
-    dispatch: () => null,
+    dispatch: (command: unknown) => {
+      if (link === 'shut') throw new Error('the socket is not open');
+      if (link === 'dead') return Promise.reject(new Error('the socket is not open'));
+      sent.push(command);
+      return Promise.resolve(null);
+    },
     more: (_conversation: SessionSlot, before: string | null, _turns: number) => {
       asks.push(before);
       return true;
@@ -333,10 +344,16 @@ function stub() {
     connection,
     /** Every ask for older turns the column made, by the cursor it asked from. */
     asks,
+    /** Every command the page dispatched, in the order it went. */
+    sent,
     /** The socket drops, the way it does mid-ask. */
     drop(): void {
       for (const fn of watchers) fn('closed');
       flushSync();
+    },
+    /** The link fails before an answer crosses; `shut` throws, `dead` rejects. */
+    crossFails(how: 'shut' | 'dead'): void {
+      link = how;
     },
     /**
      * A page landing. `cursor` says there are older turns above it, which is
@@ -435,6 +452,13 @@ function stub() {
         fn(frameMessage());
       }
       flushSync();
+    },
+    /** One raw `chat_appended` frame for the seat. */
+    appended(msg: unknown): void {
+      send({
+        kind: 'update',
+        update: { chat_appended: { key: ORCHESTRATOR, msg } },
+      });
     },
     /**
      * A frame this client's own press put on the wire, by the id it minted.
@@ -7358,4 +7382,264 @@ describe('a forced re-measure under one seat', () => {
       vi.stubGlobal('cancelAnimationFrame', realCancel);
     }
   });
+});
+
+/**
+ * **The reader answering a prompt is the reader asking for the latest.**
+ *
+ * The dock is the ask's body on the chat column's foot. Answering it - the
+ * option on a question, the verb on a permission, a hand-off or a held
+ * Slack draft - is the reader acting in this client, and it resumes the
+ * turn: what they answered and the frames the turn goes on to draw are the
+ * newest content, so the column goes there and follows, the arm the
+ * reader's own send applies. Without it a column parked above the foot
+ * stayed where the reader was while the answer landed below (measured live,
+ * 2026-12-26 21:46 IST: parked at 4102 while an AskUserQuestion was
+ * answered; a glide moved the column to 4399 by 21:46:43 while the height
+ * stayed 5489, the height reached 5850 by 21:49:27, and no pin ever fired
+ * because the column never reached the foot).
+ */
+describe('a prompt answered in the dock', () => {
+  /** The question the dock holds, in its own shape. */
+  const question: Ask = {
+    kind: 'question',
+    request: {
+      toolId: 'toolu_q',
+      header: 'Environments',
+      question: 'Which one?',
+      multiSelect: false,
+      options: [{ optionId: 'a', label: 'a', description: null, preview: null }],
+      index: 0,
+      total: 1,
+    },
+  };
+
+  /** The assistant frame that asked it, as the running turn carries it. */
+  const asking = {
+    type: 'assistant',
+    uuid: 'a-ask',
+    message: {
+      role: 'assistant',
+      model: 'claude-opus-5',
+      content: [
+        {
+          type: 'tool_use',
+          id: 'toolu_q',
+          name: 'AskUserQuestion',
+          input: { questions: [{ question: 'Which one?', options: [{ label: 'a' }] }] },
+        },
+      ],
+    },
+  };
+
+  /** The tool result the answer produces, which is what the card reads. */
+  const chose = {
+    type: 'user',
+    uuid: 'u-q-answer',
+    message: {
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: 'toolu_q', content: 'answered' }],
+    },
+    tool_use_result: { answers: { 'Which one?': 'a' } },
+  };
+
+  /** A browser hand-off card, as the dock draws one. */
+  const handOff: Ask = {
+    kind: 'browser_hand_off',
+    request: {
+      id: 'browser-1',
+      reason: 'The sign-in page is showing a CAPTCHA.',
+      tab: 2,
+      target: 'page-2',
+    },
+  };
+
+  /** An unlocked vault ask, as the dock draws one. */
+  const vault: Ask = {
+    kind: 'vault',
+    request: {
+      id: 'vault-1',
+      tool: 'vault__get',
+      summary: "read the password for 'bank'",
+      itemId: 'cipher-bank',
+      itemName: 'bank',
+      field: 'password',
+      destination: null,
+      maskedDiff: null,
+      attachment: null,
+      needsUnlock: false,
+    },
+  };
+
+  /** The dock, over the same connection the column reads. */
+  function openDock(server: ReturnType<typeof stub>): Record<string, unknown> {
+    return mount(Dock, {
+      target: document.body,
+      props: { ask: question, slot: ORCHESTRATOR, connection: server.connection },
+    });
+  }
+
+  it('carries a parked reader to the foot when they answer a question', async () => {
+    const server = stub();
+    await draw(server);
+    // The question is asked in the running turn; the reader has scrolled up
+    // the history while it waited.
+    server.appended(asking);
+    await settle();
+    readerAt(50);
+    await settle();
+    expect(following(server), 'precondition: the reader is parked').toBe(false);
+    clear();
+
+    const dock = openDock(server);
+    try {
+      const option = document.querySelector<HTMLElement>('.dock .opt');
+      if (option === null) throw new Error('the dock drew no option');
+      option.click();
+      flushSync();
+      expect(server.sent, 'the answer crossed the wire').toMatchObject([
+        { respond_question: { tool_id: 'toolu_q' } },
+      ]);
+
+      // The answer's own frames land - the tool result draws the answered
+      // card and the turn's next frame comes after it - and the column's
+      // content grows with them.
+      setElement(TOTAL + 120, VIEWPORT);
+      setModel(TOTAL + 120);
+      server.appended(chose);
+      server.frame();
+      resized();
+      await settle();
+
+      expect(following(server), 'answering asked for the latest').toBe(true);
+      expect(element.offset, 'and the column went to the foot the answer left').toBe(
+        Math.floor(TOTAL + 120) - VIEWPORT,
+      );
+    } finally {
+      await unmount(dock);
+    }
+  });
+
+  it('carries a parked reader to the foot when they answer a hand-off card', async () => {
+    const server = stub();
+    await draw(server);
+    readerAt(50);
+    await settle();
+    expect(following(server), 'precondition: the reader is parked').toBe(false);
+    clear();
+
+    const dock = mount(Dock, {
+      target: document.body,
+      props: { ask: handOff, slot: ORCHESTRATOR, connection: server.connection },
+    });
+    try {
+      const done = [...document.querySelectorAll<HTMLButtonElement>('.dock .hc-acts button')].find(
+        (button) => button.textContent?.trim() === 'Done',
+      );
+      if (done === undefined) throw new Error('the hand-off card drew no Done');
+      done.click();
+      flushSync();
+      expect(server.sent, 'the answer crossed the wire').toMatchObject([
+        { respond_browser_hand_off: { id: 'browser-1' } },
+      ]);
+
+      await settle();
+
+      expect(following(server), 'answering asked for the latest').toBe(true);
+      expect(element.offset, 'and the column went to the foot').toBe(FOOT);
+    } finally {
+      await unmount(dock);
+    }
+  });
+
+  it('carries a parked reader to the foot when they answer a vault ask', async () => {
+    const server = stub();
+    await draw(server);
+    readerAt(50);
+    await settle();
+    expect(following(server), 'precondition: the reader is parked').toBe(false);
+    clear();
+
+    const dock = mount(Dock, {
+      target: document.body,
+      props: { ask: vault, slot: ORCHESTRATOR, connection: server.connection },
+    });
+    try {
+      const decline = [...document.querySelectorAll<HTMLButtonElement>('.dock button')].find(
+        (button) => button.textContent?.trim().startsWith('Decline') === true,
+      );
+      if (decline === undefined) throw new Error('the vault card drew no Decline');
+      decline.click();
+      await settle();
+
+      expect(server.sent, 'the answer crossed the wire').toMatchObject([
+        { respond_vault_ask: { id: 'vault-1' } },
+      ]);
+      expect(following(server), 'answering asked for the latest').toBe(true);
+      expect(element.offset, 'and the column went to the foot').toBe(FOOT);
+    } finally {
+      await unmount(dock);
+    }
+  });
+
+  it('leaves the column where it was when a vault answer never crossed', async () => {
+    const server = stub();
+    await draw(server);
+    readerAt(50);
+    await settle();
+    expect(following(server), 'precondition: the reader is parked').toBe(false);
+    clear();
+
+    server.crossFails('dead');
+    const dock = mount(Dock, {
+      target: document.body,
+      props: { ask: vault, slot: ORCHESTRATOR, connection: server.connection },
+    });
+    try {
+      const decline = [...document.querySelectorAll<HTMLButtonElement>('.dock button')].find(
+        (button) => button.textContent?.trim().startsWith('Decline') === true,
+      );
+      if (decline === undefined) throw new Error('the vault card drew no Decline');
+      decline.click();
+      await settle();
+
+      expect(server.sent, 'nothing reached the wire').toEqual([]);
+      expect(following(server), 'an answer that never crossed asked for nothing').toBe(false);
+      expect(element.offset, 'and the column stayed where the reader left it').toBe(50);
+    } finally {
+      await unmount(dock);
+    }
+  });
+
+  it.each(['shut', 'dead'] as const)(
+    'leaves the column where it was when the answer never crossed (%s)',
+    async (how) => {
+      const server = stub();
+      await draw(server);
+      server.appended(asking);
+      await settle();
+      readerAt(50);
+      await settle();
+      expect(following(server), `${how}: precondition: the reader is parked`).toBe(false);
+      clear();
+
+      server.crossFails(how);
+      const dock = openDock(server);
+      try {
+        const option = document.querySelector<HTMLElement>('.dock .opt');
+        if (option === null) throw new Error('the dock drew no option');
+        option.click();
+        flushSync();
+        await settle();
+
+        expect(server.sent, `${how}: nothing reached the wire`).toEqual([]);
+        expect(following(server), `${how}: an answer that never crossed asked for nothing`).toBe(
+          false,
+        );
+        expect(element.offset, `${how}: and the column stayed where the reader left it`).toBe(50);
+      } finally {
+        await unmount(dock);
+      }
+    },
+  );
 });

@@ -856,10 +856,10 @@ claude session id is that conversation reloading, so the place survives it -
 unless the place was recorded before any id was known, which goes with the
 first id announced; a given-up place is not reopened by the reload, and a
 later entry whose window carries its row restores it and clears the mark. A
-place the reader gave up, by a send from this client while the column is
-drawn or by scrolling back to the latest, is not restored; a `/new` or a
-`/resume` to a different claude session id is a different conversation and
-opens at its latest (#1673, #2834).
+place the reader gave up, by a send or an answer from this client while the
+column is drawn or by scrolling back to the latest, is not restored; a
+`/new` or a `/resume` to a different claude session id is a different
+conversation and opens at its latest (#1673, #2834).
 
 **A parked column is frozen.** The moment the reader scrolls up, the row
 under their eye holds its exact offset - sub-pixel included, so a reflow
@@ -874,11 +874,19 @@ there, and it is a 44px target on every client, finger or pointer. **The
 circle counts what was missed**: the turns appended after the one the reader
 parked at ride a small badge that reads `9+` from nine, and following clears
 it. Sending from this client while the column is drawn - the composer, a
-takeover answer, the palette - is the reader asking for the latest, so it
-goes there and follows; a message the reader sends from another client lands
-where they are and joins the count, and a nudge from a page that does not
-draw the column, such as filing a review or answering a document, leaves
-their place to reopen.
+takeover answer's note (the words typed in the hand-off's docked ask deck,
+sent as a prompt under the answer), the palette - is the reader asking for
+the latest, so it goes there and follows; so is answering a prompt card
+from here - the question, permission, hand-off, held Slack draft, held
+configuration write or vault ask on the dock, or a hand-off from the docked
+ask deck on the browser or terminal takeover (one press sends the note and
+the answer): the answer resumes the turn, so the column goes to the foot
+for the answer and the frames it draws after it. A message the reader sends
+from another client, or an answer given from another client, lands where
+they are: the message joins the count, while an answer continues the live
+turn and adds no turn to the count. A nudge from a page that does not
+draw the column, such as filing a review or answering a document on the
+document page, leaves their place to reopen.
 
 **The composer is the chat column's in-flow foot, and the conversation box
 ends at its top.** The composer is the last flex child of the

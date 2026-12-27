@@ -76,4 +76,10 @@
   };
 </script>
 
-<Composer {...held} />
+<!-- `held` is `$state`, so spreading it alone would pass the composer a
+     reactive proxy of `wire.connection` rather than the raw object. The
+     explicit `connection={wire.connection}` overrides that, mirroring the
+     page (`Shell.svelte` holds its `connection` in `$state.raw`), because the
+     live-chat store `conversationsFor(connection)` that `followAnswer` reads
+     is keyed by the connection object's identity. -->
+<Composer {...held} connection={wire.connection} />
