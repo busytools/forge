@@ -2812,19 +2812,41 @@ impl DespawnCleanup {
         // the path still exists, so its persisted review state can be judged
         // once the worktree is gone. Keyed by the forge.toml project NAME to
         // match what the diff overlay saved under.
+        //
+        // A worktree that is already gone is the expected stranded-row
+        // shape and has no HEAD to read: the branch is the conventional
+        // `worktree-<label>` one `reap_thread_branch` targets. Only a
+        // present worktree whose branch cannot be read is a warning.
         let review_key = worktree_path.as_ref().and_then(|path| {
-            let Some(branch) = forge_env::worktree::worktree_branch(path) else {
-                tracing::warn!(
+            let branch = if worktree_already_gone || !path.exists() {
+                tracing::debug!(
                     target: "forge_workspace::spawn",
+                    event_name = "despawn_worktree_branch_from_convention",
                     project = %project_key.as_str(),
                     label = %label,
-                    "despawn: could not resolve the worktree branch (detached HEAD or git error); its review threads are not cleaned up and may resurrect on a later worktree reusing the branch",
+                    worktree = %path.display(),
+                    "despawn: the worktree directory is already gone, so the branch is the \
+                     conventional worktree-<label> one",
                 );
-                return None;
+                format!("worktree-{label}")
+            } else {
+                let Some(branch) = forge_env::worktree::worktree_branch(path) else {
+                    tracing::warn!(
+                        target: "forge_workspace::spawn",
+                        event_name = "despawn_worktree_branch_unreadable",
+                        project = %project_key.as_str(),
+                        label = %label,
+                        worktree = %path.display(),
+                        "despawn: could not resolve the worktree branch (detached HEAD or git error); its review threads are not cleaned up and may resurrect on a later worktree reusing the branch",
+                    );
+                    return None;
+                };
+                branch
             };
             let Some(name) = project_view.as_ref().map(|v| v.name.clone()) else {
                 tracing::warn!(
                     target: "forge_workspace::spawn",
+                    event_name = "despawn_project_name_unknown",
                     project = %project_key.as_str(),
                     label = %label,
                     branch = %branch,
@@ -11273,6 +11295,7 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
         let (workspace, project_key, wt, repo, _config) = stranded_git_despawn_fixture("reviewer");
         run_git(repo.path(), &["worktree", "remove", wt.to_str().expect("utf8 path")]);
         assert!(!wt.exists(), "nothing on disk before the despawn");
+        workspace.upsert_review_thread("forge", "worktree-reviewer", review_thread("a"));
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
         handle_despawn_thread(&workspace, &project_key, "reviewer", false, tx);
@@ -11297,6 +11320,10 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
             "the branch outlives the worktree - `git worktree remove` never deletes one - so a \
              worktree that is already gone is still a branch to reap, and with the directory gone \
              it is not checked out",
+        );
+        assert!(
+            workspace.load_review_threads("forge", "worktree-reviewer").expect("load").is_empty(),
+            "the gone worktree's review state for its conventional branch is cleaned up too",
         );
         let record = std::fs::read_to_string(repo.path().join(".git").join("forge-worktrees"))
             .expect("the despawn recorded the gone worktree");
