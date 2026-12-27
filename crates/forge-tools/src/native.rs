@@ -12,15 +12,16 @@
 //! [`file::edit::tool`], [`file::notebook::tool`],
 //! [`file::search::glob_tool`], [`file::search::grep_tool`], [`lsp::tool`],
 //! [`monitor::tool`], [`skill::tool`], [`task_stop::tool`], [`web::tools`],
-//! [`web::web_fetch_tool`], [`web::web_search_tool`]) are what a connector
+//! [`web::web_fetch_tool`], [`web::web_search_tool`],
+//! [`worktree::enter_tool`], [`worktree::exit_tool`]) are what a connector
 //! wiring them would advertise; the connector currently advertises its own
 //! captured copies of the descriptions and schemas from its tool table,
 //! with its own captured-copy rewrites (the month and cache-TTL lines and
 //! the wider non-single-shot Monitor deadlines), and calls this module for
 //! validation, execution and the fork decision, the rule, host and
 //! formatting helpers, and the prompt and notification-queue helpers (the
-//! file, web, monitor, skill and task_stop builders are exercised by this
-//! crate's tests). The connector keeps
+//! file, web, monitor, skill, task_stop and worktree builders are
+//! exercised by this crate's tests). The connector keeps
 //! which tools are advertised and their order, the schema coercions, the
 //! permission gate and its ask frames, the hooks, the `ToolContext` and the
 //! engine dispatch; a permission decision is therefore the host's, and
