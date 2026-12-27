@@ -3568,6 +3568,91 @@ async fn a_thread_resume_replaces_the_failed_tombstone() {
     forge_agent::set_test_sdk_binary(None);
 }
 
+/// **A refused task-less resume keeps the Failed tombstone it set out to
+/// replace.** The spawn fails synchronously at the account walk, before any
+/// session task exists; the tombstone's diagnostic and session id must come
+/// back unchanged rather than being dropped by a pre-clear before the
+/// attempt is even admitted.
+#[tokio::test]
+async fn a_refused_taskless_resume_keeps_the_failed_tombstone() {
+    use forge_primitives::ThreadLiveness;
+
+    let dir = tempdir().expect("tempdir");
+    let project = tempdir().expect("project");
+    let workspace = resume_workspace(dir.path(), project.path());
+    workspace.seed_test_account_state("Stargate", forge_gateway::LoadingState::Loading);
+    let project_key = workspace.project_key_for_name("forge").expect("project");
+    let named = "22222222-3333-4444-5555-666666666666";
+    workspace
+        .record_thread_row(
+            &project_key,
+            "labourer",
+            named,
+            "the stored charter",
+            None,
+            None,
+            false,
+            crate::threads::ThreadTree { is_git_repo: false, cwd: None },
+            None,
+            None,
+        )
+        .expect("seed the thread row");
+    let slot = SessionSlot::thread("Default", "forge", "labourer");
+    workspace.insert_live_thread(
+        &project_key,
+        crate::threads::ThreadEntry {
+            label: "labourer".to_owned(),
+            charter: "the stored charter".to_owned(),
+            slot: slot.clone(),
+            session_id: Some(forge_primitives::SessionId::new(named)),
+            spawn_nonce: crate::threads::test_spawn_nonce(),
+            status: ThreadLiveness::Failed,
+            spawned_at: std::time::SystemTime::UNIX_EPOCH,
+            spawned_by: SessionSlot::orchestrator("Default", "forge"),
+            needs_tag: false,
+            is_git_repo_at_spawn: false,
+            cwd: None,
+            diagnostic: Some("earlier start failed".to_owned()),
+            kick: None,
+        },
+    );
+    let mut updates = workspace.subscribe_mirror();
+
+    let sent = workspace.dispatch_from_view(Command::Prompt {
+        key: slot.clone(),
+        text: format!("/resume {named}"),
+        attachments: Vec::new(),
+    });
+    assert!(sent.is_ok(), "the resume is taken rather than refused: {sent:?}");
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(seat) = updates.recv().await {
+            if let SessionUpdate::Notice { key: seen, text, .. } = &*seat.update
+                && *seen == slot
+            {
+                assert!(
+                    text.contains("the resume was refused"),
+                    "the refusal is announced: {text}"
+                );
+                return;
+            }
+        }
+        panic!("the update stream closed before the refusal was announced");
+    })
+    .await
+    .expect("the refusal is announced");
+
+    let entries = workspace.list_live_threads(&project_key);
+    assert_eq!(entries.len(), 1, "the original Failed entry stays, not the refused spawn");
+    assert_eq!(entries[0].status, ThreadLiveness::Failed);
+    assert_eq!(entries[0].diagnostic.as_deref(), Some("earlier start failed"));
+    assert_eq!(
+        entries[0].session_id.as_ref().map(forge_primitives::SessionId::as_str),
+        Some(named),
+        "with its session id unchanged",
+    );
+}
+
 /// **A refused restore says so.** The spawn handler answers a refusal
 /// with its reason; the route surfaces that as a Notice rather than
 /// echoing the `/resume` as accepted.

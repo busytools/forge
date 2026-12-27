@@ -1331,6 +1331,72 @@ mod tests {
         assert!(session.test_has_seat_approvals(&other), "another seat keeps its cached approvals");
     }
 
+    /// **A refused heal resume keeps the Failed entry it set out to
+    /// replace.** The heal's resume is refused at the project cap before
+    /// any entry is admitted; the thread's original Failed entry keeps its
+    /// diagnostic and session id rather than being dropped by a pre-clear
+    /// before the refusal.
+    #[tokio::test]
+    async fn a_refused_heal_resume_keeps_the_failed_entry() {
+        use crate::mcp::threads::facade::ProdThreadFacade;
+
+        let (workspace, slot) = seeded_thread();
+        let project_key = {
+            workspace
+                .list_projects()
+                .into_iter()
+                .find(|view| view.name == "forge")
+                .expect("the seeded project")
+                .key
+        };
+        for n in 0..crate::config::DEFAULT_MAX_THREADS_PER_PROJECT {
+            let other = SessionSlot::thread("TestOrg", "forge", &format!("other-{n}"));
+            let mut entry = thread_entry(&other);
+            entry.status = forge_primitives::ThreadLiveness::Running;
+            workspace.insert_live_thread(&project_key, entry);
+        }
+        let mut failed = thread_entry(&slot);
+        failed.status = forge_primitives::ThreadLiveness::Failed;
+        failed.diagnostic = Some("earlier heal attempt failed".to_owned());
+        failed.session_id = Some(forge_primitives::SessionId::new("probe-heal-test-id"));
+        workspace.insert_live_thread(&project_key, failed);
+
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        let facade = ProdThreadFacade::from_arc(&workspace);
+        let outcome = facade
+            .spawn_thread_for_heal(
+                &orchestrator,
+                "probe-heal".to_owned(),
+                "charter for probe-heal".to_owned(),
+                None,
+                None,
+                false,
+                true,
+                None,
+                None,
+                None,
+            )
+            .await;
+        let error = outcome.expect_err("the heal resume is refused at the thread cap");
+        assert!(
+            error.message().contains("thread limit reached"),
+            "the refusal is the cap's: {}",
+            error.message(),
+        );
+        let entries = workspace.list_live_threads(&project_key);
+        let entry = entries
+            .iter()
+            .find(|entry| entry.slot == slot)
+            .expect("the original Failed entry remains after the refused heal");
+        assert_eq!(entry.status, forge_primitives::ThreadLiveness::Failed);
+        assert_eq!(entry.diagnostic.as_deref(), Some("earlier heal attempt failed"));
+        assert_eq!(
+            entry.session_id.as_ref().map(forge_primitives::SessionId::as_str),
+            Some("probe-heal-test-id"),
+            "with its session id unchanged",
+        );
+    }
+
     /// **A stale death cannot clear a live successor's cached approvals even
     /// when it spends the last of the heal budget.** The exhausted-budget
     /// clear is fenced on the dying task still owning the slot, so the old
