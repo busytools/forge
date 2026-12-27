@@ -198,8 +198,10 @@ pub struct ReadEntryView {
     pub is_partial: bool,
 }
 
-/// One entry the module stores (the connector computes `content_hash` and
-/// applies its caps).
+/// One entry the module stores. The connector computes `content_hash` from
+/// `content` when storing the entry (the read content is already normalized
+/// with `normalize_read_content`), as the port's `ReadState::store_entry`
+/// does, and applies its cache caps.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReadRecord {
     /// The read's own time.
@@ -387,9 +389,15 @@ pub trait FileState: FileHost {
     /// Stores a read entry.
     fn store_read(&mut self, path: &Path, record: ReadRecord);
 
-    /// Records the state a write leaves behind: the entry survives for the
-    /// read-before-write guard but no longer matches the unchanged-file
-    /// check.
+    /// Records the state a write leaves behind. The connector stats the
+    /// written path for the file's mtime, computes `content_hash` over
+    /// `normalize_read_content(content)` directly from the written content
+    /// (no read-back; `None` when `content` is `None`), and stores
+    /// `content: None`, `offset: None`, `limit: None` and `is_partial: false`,
+    /// replacing any seeded or previous entry. The stored hash is what lets
+    /// the content escape (`reopened_is_stale` / `entry_content_matches`)
+    /// accept a whole-file write whose bytes still match after an external
+    /// mtime touch.
     fn record_write(&mut self, path: &Path, content: Option<&str>);
 }
 
