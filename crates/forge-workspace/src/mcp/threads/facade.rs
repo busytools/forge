@@ -869,12 +869,22 @@ impl ProdThreadFacade {
                     }
                 }
             }
+            // A live label is refused by the shared core's label guard, as
+            // it always was: skip the transcript check when one holds the
+            // label, so a running thread that has not written its
+            // transcript yet cannot turn the refusal into "nothing to
+            // resume".
+            let label_live = crate::threads::live_thread_with_label(
+                &ws.list_live_threads(&cp.project_key),
+                &label,
+            )
+            .is_some();
             match ws.resolve_thread_resume_session(
                 &view.org,
                 &view.name,
                 &run_dir,
                 &label,
-                check_transcript,
+                check_transcript && !label_live,
             ) {
                 Ok(ResumeTarget::Found { session_id, restamp }) => {
                     if restamp {

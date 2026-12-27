@@ -2114,6 +2114,46 @@ async fn mcp_label_live_refusal_rolls_back_a_minted_worktree() {
     );
 }
 
+/// A `resume_session: true` on a label that is already live is refused as
+/// "already live", as it was before the transcript check: the running
+/// thread may not have written its transcript yet, and that must not turn
+/// the refusal into "nothing to resume".
+#[tokio::test]
+async fn a_resume_on_a_live_label_refuses_already_live_before_the_transcript_check() {
+    let project = tempfile::tempdir().expect("project dir");
+    let cfg = tempfile::tempdir().expect("cfg dir");
+    let (ws, key, _worktree) = git_thread_fixture(&project, &cfg, "steward");
+    let stored_id = "550e8400-e29b-41d4-a716-446655440099";
+    let _store = seed_stored_session(&ws, "steward", stored_id);
+    ws.insert_live_thread(&key, thread_entry("steward"));
+    let facade = crate::mcp::threads::facade::ProdThreadFacade::from_arc(&ws);
+
+    let err = facade
+        .spawn_thread(
+            &orchestrator_slot(),
+            "steward".to_owned(),
+            "charter".to_owned(),
+            None,
+            None,
+            false,
+            true,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect_err("a live label refuses the resume");
+    let message = err.message();
+    assert!(
+        message.contains("already live"),
+        "the live label's refusal survives the transcript check: {message}"
+    );
+    assert!(
+        !message.contains("no transcript"),
+        "the refusal is the label guard, not the missing transcript: {message}"
+    );
+}
+
 /// When the recreation itself cannot happen (the label's branch is
 /// checked out in a second worktree, so `git worktree add` refuses),
 /// the orchestrator gets WorktreeCreationFailed and nothing dispatches - a
