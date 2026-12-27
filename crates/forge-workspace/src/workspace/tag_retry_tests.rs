@@ -491,8 +491,7 @@ async fn non_notfound_rollback_leftover_row(
         "crashed",
         &cwd.path().to_string_lossy(),
         false,
-        needs_tag,
-        minted_row,
+        ThreadTagFacts { needs_tag, minted_row },
         cfg.path(),
         None,
     );
@@ -586,8 +585,7 @@ async fn a_non_notfound_tag_failure_restores_the_superseded_failed_tombstone() {
         "crashed",
         &cwd.path().to_string_lossy(),
         false,
-        true,
-        false,
+        ThreadTagFacts { needs_tag: true, minted_row: false },
         cfg.path(),
         None,
     );
@@ -654,8 +652,7 @@ async fn a_tag_rollback_leaves_a_newer_occupants_pooled_session_alone() {
         "crashed",
         &cwd.path().to_string_lossy(),
         false,
-        true,
-        false,
+        ThreadTagFacts { needs_tag: true, minted_row: false },
         cfg.path(),
         Some(old_handle),
     );
@@ -710,8 +707,7 @@ async fn jsonl_present_clears_needs_tag() {
         "prompt-driven",
         &cwd.path().to_string_lossy(),
         false,
-        true,
-        true,
+        ThreadTagFacts { needs_tag: true, minted_row: true },
         cfg.path(),
         None,
     );
@@ -838,8 +834,7 @@ async fn thread_tag_re_applied_after_new_session_rekey() {
         "reviewer",
         &cwd.path().to_string_lossy(),
         false,
-        true,
-        true,
+        ThreadTagFacts { needs_tag: true, minted_row: true },
         cfg.path(),
         None,
     );
@@ -888,8 +883,7 @@ async fn thread_tag_re_applied_after_new_session_rekey() {
         "reviewer",
         &cwd.path().to_string_lossy(),
         false,
-        true,
-        true,
+        ThreadTagFacts { needs_tag: true, minted_row: true },
         cfg.path(),
         None,
     );
@@ -976,8 +970,7 @@ async fn git_repo_thread_tag_lands_under_worktree_path() {
         "debugger",
         &repo_root.path().to_string_lossy(),
         true,
-        true,
-        true,
+        ThreadTagFacts { needs_tag: true, minted_row: true },
         cfg.path(),
         None,
     );

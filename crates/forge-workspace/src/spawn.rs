@@ -11476,8 +11476,7 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
             "reviewer",
             &cwd.path().to_string_lossy(),
             false,
-            true,
-            false,
+            crate::workspace::ThreadTagFacts { needs_tag: true, minted_row: false },
             cfg.path(),
             Some(handle),
         );

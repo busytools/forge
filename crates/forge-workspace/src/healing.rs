@@ -1350,7 +1350,7 @@ mod tests {
                 .key
         };
         for n in 0..crate::config::DEFAULT_MAX_THREADS_PER_PROJECT {
-            let other = SessionSlot::thread("TestOrg", "forge", &format!("other-{n}"));
+            let other = SessionSlot::thread("TestOrg", "forge", format!("other-{n}"));
             let mut entry = thread_entry(&other);
             entry.status = forge_primitives::ThreadLiveness::Running;
             workspace.insert_live_thread(&project_key, entry);

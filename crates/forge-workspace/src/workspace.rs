@@ -13297,8 +13297,7 @@ impl Workspace {
             &label,
             cwd,
             is_git_repo_at_spawn,
-            needs_tag,
-            minted_row,
+            ThreadTagFacts { needs_tag, minted_row },
             &config_dir,
             Some(handle),
         );
@@ -13319,8 +13318,8 @@ impl Workspace {
     /// main working tree, so the lookup matches where claude's
     /// `--worktree <label>` actually wrote the JSONL.
     ///
-    /// `needs_tag` and `minted_row` together decide whether a rollback
-    /// takes the thread's durable row with it; see the arm below.
+    /// `facts`' `needs_tag` and `minted_row` together decide whether a
+    /// rollback takes the thread's durable row with it; see the arm below.
     pub(crate) fn apply_thread_tag_or_rollback_with_config_dir(
         self: &Arc<Self>,
         session_key: &SessionSlot,
@@ -13330,8 +13329,7 @@ impl Workspace {
         label: &str,
         cwd: &str,
         is_git_repo_at_spawn: bool,
-        needs_tag: bool,
-        minted_row: bool,
+        facts: ThreadTagFacts,
         config_dir: &std::path::Path,
         handle: Option<Arc<AgentHandle>>,
     ) {
@@ -13349,7 +13347,7 @@ impl Workspace {
             project_key,
             label,
             &effective_cwd,
-            ThreadTagFacts { needs_tag, minted_row },
+            facts,
             config_dir,
             ThreadTagRetryBudget {
                 max_attempts: THREAD_TAG_RETRY_ATTEMPTS,
@@ -13973,8 +13971,8 @@ pub(crate) struct ThreadTagRetryBudget {
 /// would delete.
 #[derive(Clone, Copy)]
 pub(crate) struct ThreadTagFacts {
-    needs_tag: bool,
-    minted_row: bool,
+    pub(crate) needs_tag: bool,
+    pub(crate) minted_row: bool,
 }
 
 /// Discriminator for how a successful `apply_thread_tag_or_rollback`
