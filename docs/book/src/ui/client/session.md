@@ -844,12 +844,12 @@ it. Sending from this client while the column is drawn - the composer, a
 takeover answer, the palette - is the reader asking for the latest, so it
 goes there and follows; so is answering a prompt card from here - the
 question, permission, hand-off, draft, settings write or vault ask on the
-dock, or a hand-off from the takeover bar or the terminal deck: the answer
-resumes the turn, so the column goes to the foot for the answer and the
-frames it draws after it. A message the reader sends from another client
-lands where they are and joins the count, and a nudge from a page that does
-not draw the column, such as filing a review or answering a document on the
-document page, leaves their place to reopen.
+dock, or a hand-off from the docked ask deck on the browser or terminal
+takeover: the answer resumes the turn, so the column goes to the foot for
+the answer and the frames it draws after it. A message the reader sends
+from another client lands where they are and joins the count, and a nudge
+from a page that does not draw the column, such as filing a review or
+answering a document on the document page, leaves their place to reopen.
 
 **The composer is the chat column's in-flow foot, and the conversation box
 ends at its top.** The composer is the last flex child of the
