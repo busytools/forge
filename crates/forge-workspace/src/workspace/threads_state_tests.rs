@@ -302,7 +302,7 @@ fn insert_if_label_absent_retires_the_restarting_priors_tombstone_record() {
     let prior_nonce = prior.spawn_nonce;
     ws.insert_live_thread_if_label_absent(&project, prior, None)
         .expect("the prior spawn is admitted over the Failed tombstone");
-    ws.mark_thread_restarting(&project, &slot);
+    let _ = ws.mark_thread_restarting(&project, &slot);
     assert!(
         ws.superseded_tombstones.lock().contains_key(&(slot.clone(), prior_nonce)),
         "precondition: the Restarting prior carries a tombstone record",

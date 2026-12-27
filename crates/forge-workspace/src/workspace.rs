@@ -11028,8 +11028,14 @@ impl Workspace {
     }
 
     /// `slot`'s thread is between heal attempts: its row draws
-    /// `Restarting`, and the label is free for the resume.
-    pub(crate) fn mark_thread_restarting(&self, project_key: &ProjectKey, slot: &SessionSlot) {
+    /// `Restarting`, and the label is free for the resume. Answers the
+    /// spawn identity of the entry it marked, so the heal can name that
+    /// occupant on a later transition without re-resolving the slot.
+    pub(crate) fn mark_thread_restarting(
+        &self,
+        project_key: &ProjectKey,
+        slot: &SessionSlot,
+    ) -> Option<u64> {
         let entry = {
             let mut threads = self.live_threads.lock();
             threads.get_mut(project_key).and_then(|entries| {
@@ -11039,14 +11045,15 @@ impl Workspace {
                 })
             })
         };
-        if let Some(entry) = entry {
-            let status = self.thread_status_snapshot(&entry);
-            let _ = self.update_tx.send(SessionUpdate::ThreadStatusChanged {
-                project_key: project_key.clone(),
-                action: crate::protocol::ThreadStatusAction::StatusChanged,
-                status,
-            });
-        }
+        let entry = entry?;
+        let spawn_nonce = entry.spawn_nonce;
+        let status = self.thread_status_snapshot(&entry);
+        let _ = self.update_tx.send(SessionUpdate::ThreadStatusChanged {
+            project_key: project_key.clone(),
+            action: crate::protocol::ThreadStatusAction::StatusChanged,
+            status,
+        });
+        Some(spawn_nonce)
     }
 
     /// A reader has been shown the death on `slot` - the seat's page was
@@ -12109,12 +12116,19 @@ impl Workspace {
     }
 
     /// The stable spawn identity of the thread entry currently filling
-    /// `slot`, when one stands. Callers that hold only a slot use it to
-    /// name the occupant they act on, so a later occupant is never
-    /// mistaken for the one they saw.
-    pub(crate) fn live_thread_spawn_nonce(&self, slot: &SessionSlot) -> Option<u64> {
+    /// `slot` while it is still `Restarting`, when one stands: the heal's
+    /// fallback when no mark was captured, which names only an entry a
+    /// heal left between attempts and never a later live occupant a fresh
+    /// spawn admitted over it.
+    pub(crate) fn restarting_thread_spawn_nonce(&self, slot: &SessionSlot) -> Option<u64> {
         let threads = self.live_threads.lock();
-        threads.values().flatten().find(|entry| entry.slot == *slot).map(|entry| entry.spawn_nonce)
+        threads
+            .values()
+            .flatten()
+            .find(|entry| {
+                entry.slot == *slot && entry.status == forge_primitives::ThreadLiveness::Restarting
+            })
+            .map(|entry| entry.spawn_nonce)
     }
 
     /// Whether the occupant holding `label` in `project_key` differs from
@@ -14064,6 +14078,13 @@ fn transition_thread_to_running(
 /// available) or the error variant name. Keep it short - the
 /// Projects pane renders it as a one-row sub-line below the thread
 /// label, truncated to the row's available width.
+///
+/// `spawn_nonce` names the spawn the caller belongs to: an entry another
+/// spawn admitted for the slot is left untouched, so a stale heal or death
+/// task cannot mark a later occupant failed or clear its tombstone record.
+/// The transition and the record clear happen under one `live_threads`
+/// lock, so no concurrent insert can slip between them and have its record
+/// taken.
 pub(crate) fn transition_thread_to_failed(
     workspace: &Arc<Workspace>,
     project_key: &ProjectKey,
