@@ -33,7 +33,9 @@
 import { SvelteMap } from 'svelte/reactivity';
 
 import { clearJournal, openJournal } from '../eviction-journal';
+import { subjectKey } from '../protocol';
 import type { Connection } from '../socket';
+import type { SessionSlot } from '../wire/types';
 import type { Anchor } from './anchor';
 import type { Chat, Conversation } from './conversation';
 import { sizes, type RowSizes } from './row-sizes';
@@ -223,6 +225,37 @@ export function conversationsFor(connection: Connection): Conversations {
   };
   HELD.set(connection, fresh);
   return fresh;
+}
+
+/**
+ * The reader answered a prompt for `seat` from this client.
+ *
+ * An answer is the reader's own act the way their own send is: the ask clears
+ * and the turn resumes with the answer and the frames it draws after it, so
+ * the column goes to the foot for them - a reader parked above it is carried
+ * down, and one already at it follows on. A seat whose column holds no live
+ * conversation has nothing to move, so this does nothing.
+ *
+ * `connection` is the narrowed connection the dock and composer carry - a
+ * `Pick<Connection, 'dispatch' | 'onMessage'>`; the whole `Connection`
+ * satisfies the parameter too - and must be the same object reference the
+ * chat column was mounted with, and the same object passed to
+ * `conversationsFor`, whose module-level WeakMap is keyed by that reference,
+ * with the conversation maps for a connection made on first use - not a copy
+ * or a reactive (`$state`) proxy of it; any other object resolves to a fresh,
+ * empty store and `followAnswer` silently does nothing. The cast to
+ * `Connection` inside exists only so the object can key the store's WeakMap.
+ */
+export function followAnswer(
+  connection: Pick<Connection, 'dispatch' | 'onMessage'>,
+  seat: SessionSlot,
+): void {
+  // The live map is keyed by the connection object's reference, and every
+  // caller holds the object the chat column was mounted with; the cast only
+  // restates that identity contract for the store lookup.
+  conversationsFor(connection as Connection)
+    .live.get(subjectKey({ session: seat }))
+    ?.chat.following(true, true);
 }
 
 /** The shown-or-visited seat's measured turn heights; survives switches. */
