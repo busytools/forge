@@ -2204,6 +2204,24 @@ fn emit_thread_removed(
     });
 }
 
+/// The demoted record for a close whose peeked entry vanished before
+/// teardown. Its target is one the default log directives keep, because
+/// the race is read from a log a user reads without configuring anything.
+pub(crate) fn record_close_entry_vanished(
+    project_key: &ProjectKey,
+    label: &str,
+    slot: &SessionSlot,
+) {
+    tracing::debug!(
+        target: "forge_workspace::spawn",
+        event_name = "thread_close_entry_vanished",
+        project = %project_key.as_str(),
+        label = %label,
+        slot = %slot.display(),
+        "handle_close_thread: the peeked entry vanished before teardown"
+    );
+}
+
 /// Handle a `Command::CloseThread` (a view's per-row X-button): tear
 /// the thread down via [`teardown_thread`]. Does NOT touch the git
 /// worktree - that's the `agents__despawn` path's job; the X-button's
@@ -2257,14 +2275,7 @@ pub(crate) fn handle_close_thread(
         if dismiss_failed_thread(workspace, project_key, label, None) {
             return;
         }
-        tracing::debug!(
-            target: "forge_workspace::spawn",
-            event_name = "thread_close_entry_vanished",
-            project = %project_key.as_str(),
-            label = %label,
-            slot = %expected.slot.display(),
-            "handle_close_thread: the peeked entry vanished before teardown"
-        );
+        record_close_entry_vanished(project_key, label, &expected.slot);
         return;
     };
     emit_thread_removed(workspace, project_key, &entry);

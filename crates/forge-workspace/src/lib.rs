@@ -137,6 +137,16 @@ pub mod testing {
             false,
         );
     }
+
+    /// Emit one vanished close-entry record through the close handler's own
+    /// emitter, so a log-filter test reads it under the default directives.
+    pub fn emit_a_vanished_close_entry() {
+        crate::spawn::record_close_entry_vanished(
+            &crate::ProjectKey::new("TestOrg"),
+            "probe-heal",
+            &crate::SessionSlot::thread("TestOrg", "forge", "probe-heal"),
+        );
+    }
 }
 
 pub use agents::{agent_path, agents_dir, install_agents};

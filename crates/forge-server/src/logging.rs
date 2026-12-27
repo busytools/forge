@@ -145,6 +145,15 @@ impl LoggingRuntime {
 /// the brief's size and its two part counts, which is how the brief's shape
 /// is observed rather than asserted.
 ///
+/// `forge_workspace::spawn` carries the spawn and despawn bookkeeping a
+/// reader needs when a thread row misbehaves: the close whose peeked entry
+/// vanished before teardown (`thread_close_entry_vanished`) and the despawn
+/// worktree records (`despawn_worktree_branch_from_convention` and the
+/// stranded, forced-removal and leftover lines a torn-down tree leaves).
+/// They are `debug` because the vanished entry is a benign race and a
+/// stranded worktree is the row's own shape rather than forge's health, and
+/// without the directive those records land nowhere.
+///
 /// `forge_workspace::vault_host` carries the vault host's `debug` records -
 /// the fill and origin read failures and refusals, the enrolment authority's
 /// grant clears and spends, and the grant restores
@@ -201,6 +210,7 @@ pub const DEFAULT_LOG_DIRECTIVES: &str = "info,\
     forge_workspace::output_tail=debug,\
     forge_workspace::documents=debug,\
     forge_workspace::handoff=debug,\
+    forge_workspace::spawn=debug,\
     forge_workspace::drive=debug,\
     forge_workspace::voice=debug,\
     forge_workspace::work=debug,\
@@ -554,7 +564,7 @@ mod tests {
         // the sites emit under so renaming that constant cannot leave the
         // directive pointing at a name no record carries.
         let scan_directive = format!("{}=debug", forge_workspace::logging::targets::CATALOG_SCAN);
-        let cases: [(&str, &str); 29] = [
+        let cases: [(&str, &str); 30] = [
             ("app.input=debug", "input submission records stay readable"),
             ("bridge.lifecycle=debug", "connect and spawn records stay readable"),
             (
@@ -610,6 +620,10 @@ mod tests {
             (
                 "forge_workspace::account=debug",
                 "the spawn, heal and model-switch account binding records stay readable",
+            ),
+            (
+                "forge_workspace::spawn=debug",
+                "the vanished close entry and despawn worktree records stay readable",
             ),
         ];
         let directives: Vec<&str> = DEFAULT_LOG_DIRECTIVES.split(',').map(str::trim).collect();
@@ -767,6 +781,26 @@ mod tests {
             caught.contains("output_tail_line_unreadable"),
             "the demoted record must land under the default directives: {caught}",
         );
+    }
+
+    /// **The vanished close entry is `debug`, so the default directives
+    /// are the only thing that keeps it readable.** Driven through the
+    /// close handler's own emitter, not a target written here: a directive
+    /// that matched no record would pass a string read while the log still
+    /// said nothing.
+    #[test]
+    fn the_demoted_close_entry_vanished_record_emits_under_the_default_directives() {
+        let caught = emitted_under_defaults(forge_workspace::testing::emit_a_vanished_close_entry);
+
+        assert!(
+            caught.contains("thread_close_entry_vanished"),
+            "the demoted record must land under the default directives: {caught}",
+        );
+        assert!(
+            caught.contains("forge_workspace::spawn"),
+            "and carry the target its directive names: {caught}",
+        );
+        assert!(caught.contains("probe-heal"), "and name the label whose entry vanished: {caught}",);
     }
 
     /// **The vault ask lifecycle is `debug`, so the default directives are
