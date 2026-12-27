@@ -170,10 +170,10 @@ pub struct NativeInvalid {
     /// is bare (`exactly one of command or ws is required`).
     pub content: String,
     /// The `tool_use_result` string: `InputValidationError: <pretty JSON
-    /// issue array>` for a schema refusal ([`lsp::validate_input`],
-    /// [`web::validate`], [`monitor::validate_input`], [`monitor::plan`]'s
-    /// `ws` refinement, [`skill::validate_input`],
-    /// [`task_stop::validate_input`]) and
+    /// issue array>` for a schema refusal ([`file::search::validate_search`],
+    /// [`lsp::validate_input`], [`web::validate`],
+    /// [`monitor::validate_input`], [`monitor::plan`]'s `ws` refinement,
+    /// [`skill::validate_input`], [`task_stop::validate_input`]) and
     /// `Error: <message>` for a value refusal ([`lsp::validate`]'s path
     /// check, [`web::validate`]'s `WebSearch` domain conflict,
     /// [`monitor::plan`]'s exactly-one refusal, [`task_stop::validate_input`]'s
