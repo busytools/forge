@@ -62,9 +62,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
-use crate::native::js::{clone_deep, js_float_string};
+use crate::native::js::{clone_deep, js_float_string, spread_input_fields};
 use crate::native::paths::{normalise, resolve_path};
-use crate::native::{NativeInvalid, NativeOutcome, NativeResult, NativeTool};
+use crate::native::{NativeInvalid, NativeOutcome, NativeResult, NativeTool, wrap_tool_error};
 
 /// What the moved LSP tool needs from its host: the session state the
 /// module no longer reads itself. Implemented by the connector.
@@ -3632,11 +3632,6 @@ pub struct Validated {
     pub len: u64,
 }
 
-/// Wraps a validation message the way the reference's error block does.
-fn wrap_tool_error(message: &str) -> String {
-    format!("<tool_use_error>{message}</tool_use_error>")
-}
-
 /// The LSP tool's input schema: the nine-operation union, the file path, the
 /// 1-based positive safe integers and the optional query; unknown keys are
 /// refused. The messages and issue shapes are measured 2026-11-19 against
@@ -3662,35 +3657,14 @@ pub fn validate_input(input: &Value) -> Option<NativeInvalid> {
     // The tool input arrives as an object; any other JSON value is spread into
     // one first (a string's characters become indexed keys, an array's
     // elements indexes, null and numbers no keys), so the schema sees the
-    // same shape for every input (measured 2026-11-19).
-    let spread: Map<String, Value>;
-    let fields: &Map<String, Value> = match input {
-        Value::Object(fields) => fields,
-        Value::String(text) => {
-            // JavaScript spreads UTF-16 code units, so an astral character
-            // becomes two keys (measured 2026-11-19).
-            spread = text
-                .encode_utf16()
-                .enumerate()
-                .map(|(index, unit)| {
-                    let character = String::from_utf16(&[unit]).unwrap_or_default();
-                    (index.to_string(), Value::String(character))
-                })
-                .collect();
-            &spread
-        }
-        Value::Array(items) => {
-            spread = items
-                .iter()
-                .enumerate()
-                .map(|(index, value)| (index.to_string(), value.clone()))
-                .collect();
-            &spread
-        }
-        _ => {
-            spread = Map::new();
-            &spread
-        }
+    // same shape for every input (measured 2026-11-19). JavaScript spreads
+    // UTF-16 code units, so an astral character becomes two keys.
+    let spread;
+    let fields: &Map<String, Value> = if let Value::Object(fields) = input {
+        fields
+    } else {
+        spread = spread_input_fields(input);
+        &spread
     };
     let mut lines: Vec<String> = Vec::new();
     let mut details: Vec<Value> = Vec::new();
@@ -5380,7 +5354,7 @@ process.stdin.on("data", (chunk) => {
         match outcome {
             NativeOutcome::Answered(result) => result.text(),
             NativeOutcome::Interrupted { message, .. } => message,
-            other @ NativeOutcome::Invalid(_) => {
+            other @ (NativeOutcome::Invalid(_) | NativeOutcome::Thrown { .. }) => {
                 panic!("the LSP answer is a successful result, got {other:?}")
             }
         }

@@ -5,13 +5,15 @@
 //! A native tool family owns its description, input schema, validation,
 //! execution and result formatting, and reads everything session-shaped
 //! through a host port that the connector implements ([`lsp::LspHost`],
-//! [`web::WebHost`]). The family builders ([`lsp::tool`], [`web::tools`],
+//! [`monitor::MonitorHost`], [`skill::SkillHost`], [`task_stop::TaskStopHost`],
+//! [`web::WebHost`]). The family builders ([`lsp::tool`], [`monitor::tool`],
+//! [`skill::tool`], [`task_stop::tool`], [`web::tools`],
 //! [`web::web_fetch_tool`], [`web::web_search_tool`]) are what a connector
 //! wiring them would advertise; the connector currently advertises its own
 //! captured copies of the descriptions and schemas from its tool table,
 //! with its own month and cache-TTL rewrites, and calls this module only
 //! for validation, execution and the rule, host and formatting helpers (the
-//! web builders are exercised by this crate's tests). The connector keeps
+//! builders are exercised by this crate's tests). The connector keeps
 //! which tools are advertised and their order, the schema coercions, the
 //! permission gate and its ask frames, the hooks, the `ToolContext` and the
 //! engine dispatch; a permission decision is therefore the host's, and
@@ -21,16 +23,27 @@
 //! [`NativeTool`] is a tool's name, description and input schema,
 //! [`NativeResult`] is its content blocks, error flag, structured
 //! `tool_use_result` and line counts, and [`NativeOutcome`] adds the
-//! validation refusal and the interrupt outcome the engine renders
-//! separately.
+//! validation refusal, the uncaught throw and the interrupt outcome the
+//! engine renders separately. Skill carries its own [`skill::SkillOutcome`]
+//! because its permission ask, rule denial, user-rejected denial and
+//! not-ported answer have no [`NativeOutcome`] shape.
 
 use serde_json::Value;
 
 pub mod lsp;
+pub mod monitor;
+pub mod skill;
+pub mod task_stop;
 pub mod web;
 
 mod js;
 mod paths;
+
+/// Wraps a validation, refusal or spawn message the way the reference's
+/// error block does.
+pub(crate) fn wrap_tool_error(message: &str) -> String {
+    format!("<tool_use_error>{message}</tool_use_error>")
+}
 
 /// One native tool as its owning module describes it for advertisement: the
 /// name the model calls, the description it reads, and the JSON Schema of the
@@ -121,23 +134,39 @@ impl NativeResult {
     }
 }
 
-/// A validation refusal: the wrapped `<tool_use_error>` result content and
-/// the `tool_use_result` string the invalid call records. That string has
-/// two shapes, chosen by the producer: a schema refusal from
-/// [`lsp::validate_input`] or [`web::validate`] is
-/// `InputValidationError: <pretty JSON issue array>`, while a refusal of the
-/// input's resolved value - the path check in [`lsp::validate`], and
-/// [`web::validate`]'s `WebSearch` domain conflict, whose message already
-/// begins with `Error: ` so the prefix appears twice - is `Error: <message>`.
+/// A validation refusal: the result content block and the `tool_use_result`
+/// string the invalid call records.
+///
+/// `content` is the rendered result block content verbatim: normally
+/// `<tool_use_error>`-wrapped, with [`monitor::plan`]'s both/neither
+/// refusal the one bare exception.
+///
+/// `tool_use_result` has two shapes, chosen by the producer:
+///
+/// - a schema refusal from [`lsp::validate_input`], [`web::validate`],
+///   [`monitor::validate_input`], [`monitor::plan`]'s `ws` refinement,
+///   [`skill::validate_input`] or [`task_stop::validate_input`] is
+///   `InputValidationError: <pretty JSON issue array>`;
+/// - a value refusal is `Error: <message>`: [`lsp::validate`]'s path check,
+///   [`web::validate`]'s `WebSearch` domain conflict (whose message already
+///   begins with `Error: ` so the prefix appears twice),
+///   [`monitor::plan`]'s exactly-one refusal, and
+///   [`task_stop::validate_input`]'s missing-parameter refusal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeInvalid {
-    /// The `<tool_use_error>`-wrapped content block the result carries.
+    /// The rendered result content block, verbatim: normally
+    /// `<tool_use_error>`-wrapped; [`monitor::plan`]'s both/neither refusal
+    /// is bare (`exactly one of command or ws is required`).
     pub content: String,
     /// The `tool_use_result` string: `InputValidationError: <pretty JSON
     /// issue array>` for a schema refusal ([`lsp::validate_input`],
-    /// [`web::validate`]) and `Error: <message>` for a value refusal
-    /// ([`lsp::validate`]'s path check, [`web::validate`]'s `WebSearch`
-    /// domain conflict).
+    /// [`web::validate`], [`monitor::validate_input`], [`monitor::plan`]'s
+    /// `ws` refinement, [`skill::validate_input`],
+    /// [`task_stop::validate_input`]) and
+    /// `Error: <message>` for a value refusal ([`lsp::validate`]'s path
+    /// check, [`web::validate`]'s `WebSearch` domain conflict,
+    /// [`monitor::plan`]'s exactly-one refusal, [`task_stop::validate_input`]'s
+    /// missing-parameter refusal).
     pub tool_use_result: String,
 }
 
@@ -152,6 +181,15 @@ pub enum NativeOutcome {
     Answered(NativeResult),
     /// The input failed the tool's own validation before execution.
     Invalid(NativeInvalid),
+    /// An uncaught tool throw: the connector renders `message` verbatim as
+    /// the failed result content and records `message` with any
+    /// `<tool_use_error>` wrapper layers stripped and no `Error: ` prefix as
+    /// `tool_use_result` (Monitor's `ws` target guard throws its own bare
+    /// sentence).
+    Thrown {
+        /// The message the result carries.
+        message: String,
+    },
     /// An interrupt abandoned the call: the reference's synthetic message
     /// and its denial kind.
     Interrupted {
