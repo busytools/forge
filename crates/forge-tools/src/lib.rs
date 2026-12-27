@@ -28,8 +28,12 @@
 //! than over MCP: the moved families own their descriptions, validation,
 //! execution and formatting behind a host port, and the connector keeps the
 //! permission gate, the hooks and the session wiring. LSP, the web tools,
-//! Monitor, TaskStop, Skill, EnterWorktree and ExitWorktree, and the file
-//! tools (Read, Write, Edit, NotebookEdit, Glob and Grep) are there today.
+//! Monitor, TaskStop, Skill, EnterWorktree and ExitWorktree and the file
+//! tools (Read, Write, Edit, NotebookEdit, Glob and Grep) are the moved
+//! families there today, beside `native::bash`, an analysis seam whose
+//! parser, AST classifier and removal guard are host-free and called
+//! directly by the connector's Bash gate while only its path-gate answers
+//! arrive through a host port; the Bash tool body stays connector-side.
 //!
 //! Four integrations exist today, and there is still deliberately no generic
 //! connector trait: the ports differ because what each integration needs

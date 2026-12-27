@@ -8,6 +8,10 @@
 //! [`file::FileState`], [`lsp::LspHost`], [`monitor::MonitorHost`],
 //! [`skill::SkillHost`], [`task_stop::TaskStopHost`], [`web::WebHost`],
 //! [`worktree::WorktreeHost`]).
+//! The bash module is an analysis seam rather than a moved tool family: its
+//! parser, AST classifier and removal guard are host-free and called
+//! directly, and only its path-gate answers arrive through
+//! [`bash::BashPermissionsHost`].
 //! The family builders ([`file::read::tool`], [`file::write::tool`],
 //! [`file::edit::tool`], [`file::notebook::tool`],
 //! [`file::search::glob_tool`], [`file::search::grep_tool`], [`lsp::tool`],
@@ -40,10 +44,16 @@
 //! Grep; [`mod@file`] carries the seam and all six moved tools. The worktree
 //! family (`EnterWorktree` and `ExitWorktree`) shares [`mod@worktree`] with
 //! the git worktree engine the connector's launch and agent-isolation paths
-//! call.
+//! call. The bash analysis seam ([`mod@bash`]) carries the pure shell
+//! command-analysis modules the connector's Bash gate calls directly (the
+//! parser, the AST classifier, the removal guard and the permission
+//! analyzer); only the path-gate answers arrive through
+//! [`bash::BashPermissionsHost`], and the Bash tool body stays
+//! connector-side.
 
 use serde_json::Value;
 
+pub mod bash;
 pub mod file;
 pub mod lsp;
 pub mod monitor;
