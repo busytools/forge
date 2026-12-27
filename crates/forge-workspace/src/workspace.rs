@@ -12473,12 +12473,13 @@ impl Workspace {
     }
 
     /// Turn the caller's spawn claim into the discard claim, under the
-    /// claims lock, so `claim_worktree` refuses a re-entrant spawn of the
-    /// same owner and label for the whole decision-and-removal window.
-    /// Answers `false` when the caller holds no claim or does not hold it
-    /// alone - another in-flight claim of the same owner and label, or a
-    /// claim of another owner or operation - and the path is therefore not
-    /// the caller's to discard.
+    /// claims lock. The exclusion is the Discard claim state itself - the
+    /// mutex is not held across the removal - so `claim_worktree` refuses
+    /// a re-entrant spawn of the same owner and label until the guard
+    /// drops. Answers `false` when the caller holds no claim or does not
+    /// hold it alone - another in-flight claim of the same owner and
+    /// label, or a claim of another owner or operation - and the path is
+    /// therefore not the caller's to discard.
     pub(crate) fn begin_worktree_discard(
         &self,
         claim: Option<&WorktreeClaimGuard>,

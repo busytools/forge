@@ -633,13 +633,14 @@ pub(super) fn validate_thread_spawn(
 /// created, so a refusal strands neither worktree nor branch. `ensured`
 /// is `None` when this spawn never touched a worktree.
 ///
-/// The decision and the removal are one critical section under
-/// `worktree_claims`: this spawn's own claim turns into the discard claim
-/// first, which refuses a re-entrant spawn of the same owner and label
-/// until the guard drops, so no spawn can be admitted in between and lose
-/// the tree it ensured. A concurrent spawn anywhere in the repository
-/// that won this tree holds it now - a claim, or a live seat, in ANY
-/// project - so the rollback leaves it alone.
+/// The exclusion is the Discard claim state, not a lock held across the
+/// removal: this spawn's own claim turns into the discard claim first,
+/// under `worktree_claims`, and that state refuses a re-entrant spawn of
+/// the same owner and label until the guard drops, so no spawn can be
+/// admitted in between and lose the tree it ensured. The claims mutex is
+/// released before the removal runs. A concurrent spawn anywhere in the
+/// repository that won this tree holds it now - a claim, or a live seat,
+/// in ANY project - so the rollback leaves it alone.
 fn discard_refused_worktree(
     ws: &Workspace,
     project_key: &crate::target::ProjectKey,
