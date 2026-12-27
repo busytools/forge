@@ -9905,7 +9905,10 @@ impl Workspace {
     /// session id: `true` for an ordinary spawn, `false` for the heal's
     /// resume, which returns the row's session id as `Found` without
     /// statting the transcript (base behaviour, so a metadata error does
-    /// not refuse a heal either).
+    /// not refuse a heal either). The ordinary spawn's caller passes
+    /// `check_transcript && !label_live`: a live thread already holding the
+    /// label is refused as already live by the shared core, so its stored
+    /// no-transcript row must not turn that refusal into `NoTranscript`.
     ///
     /// `Ok(ResumeTarget::None)` is a label with nothing in either,
     /// `Ok(ResumeTarget::NoTranscript { .. })` is a row whose session

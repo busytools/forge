@@ -321,7 +321,10 @@ pub trait ThreadFacade: Send + Sync {
     /// in the reply's [`SessionChoice`]; a row naming a session with no
     /// transcript on disk returns `ThreadSpawnError::NothingToResume`; a
     /// lookup that could not answer returns
-    /// `ThreadSpawnError::ResumeLookupFailed`. `spawn_thread_for_heal`
+    /// `ThreadSpawnError::ResumeLookupFailed`. A live thread already
+    /// holding the label is refused as already live (`DispatchFailed`)
+    /// before the transcript check, so its stored no-transcript row never
+    /// turns that refusal into `NothingToResume`. `spawn_thread_for_heal`
     /// skips the no-transcript refusal.
     ///
     /// `cwd` names the tree the thread should run in when it is not the
