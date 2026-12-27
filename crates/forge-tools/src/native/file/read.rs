@@ -358,7 +358,7 @@ pub fn execute(
     // A whole-file read over the byte cap is refused before reading; the
     // selected-range cap and the token cap apply to the returned content.
     // Both messages render their size with the reference's `Dt`
-    // (`forge_tools::native::web::byte_size`): one decimal, a trailing `.0`
+    // (`crate::native::web::byte_size`): one decimal, a trailing `.0`
     // dropped.
     let whole = offset <= 1 && limit.is_none();
     if whole && metadata.len() > READ_WHOLE_FILE_MAX_BYTES {
@@ -389,13 +389,12 @@ pub fn execute(
             }
         }
     } else {
-        // The pre-existing empty-read choice for a non-regular text path; it
-        // stays as recorded in FINDINGS.
+        // A non-regular text path reads as empty, the same choice as a
+        // missing or swapped node.
         Vec::new()
     };
-    // An image signature selects the image path whatever the extension says.
-    // Read routes by extension: an image signature in a text-extension file
-    // is decoded as text, as the reference does.
+    // Read routes by extension alone: an image signature in a text-extension
+    // file is decoded as text, as the reference does.
     // Read shows the raw bytes lossily, so a UTF-16LE file appears as its
     // code units rather than decoded text.
     let decoded = String::from_utf8_lossy(&bytes).into_owned();
