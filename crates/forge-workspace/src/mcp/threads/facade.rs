@@ -650,6 +650,8 @@ fn discard_refused_worktree(
     if !ws.begin_worktree_discard(claim, project_key, label) {
         tracing::debug!(
             target: "forge_workspace::mcp::threads",
+            event_name = "spawn_refused_worktree_held_by_claim",
+            project = %project_key.as_str(),
             %label,
             worktree = %worktree.display(),
             "a refused spawn's worktree is held by another claim; the rollback leaves it",
