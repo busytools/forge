@@ -13366,39 +13366,6 @@ mod tests {
             .expect("the reply is in the frame log")
     }
 
-    /// Serve the vault unlock's HTTP answers in order: a wrong password's
-    /// prelogin and 400 login, a full unlock's prelogin, login token and
-    /// sync, and an already-unlocked verification's prelogin and login.
-    async fn serve_vault_unlock(token: String) -> std::net::SocketAddr {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();
-        let sync = r#"{"profile":{},"folders":[],"ciphers":[]}"#.to_owned();
-        let answers: Vec<(&str, String)> = vec![
-            ("200 OK", prelogin.clone()),
-            ("400 Bad Request", r#"{"error":"invalid"}"#.to_owned()),
-            ("200 OK", prelogin.clone()),
-            ("200 OK", token.clone()),
-            ("200 OK", sync),
-            ("200 OK", prelogin),
-            ("200 OK", token),
-        ];
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let address = listener.local_addr().expect("addr");
-        tokio::spawn(async move {
-            for (status, body) in answers {
-                let (mut socket, _) = listener.accept().await.expect("accept");
-                let mut buffer = [0u8; 8192];
-                let _ = socket.read(&mut buffer).await;
-                let response = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = socket.write_all(response.as_bytes()).await;
-            }
-        });
-        address
-    }
-
     /// Serve vault identity and sync answers in the given order, one
     /// connection per answer.
     async fn serve_vault_script(answers: Vec<(u16, String)>) -> std::net::SocketAddr {
@@ -13662,12 +13629,16 @@ mod tests {
         );
     }
 
-    /// **A connection must prove a person-present unlock before the vault's
-    /// enrolment doors open.** Over the wire: an ungranted connection reads
-    /// `null` material and is refused an enrol; a refused unlock grants
-    /// nothing; a verified unlock grants that connection, after which the
-    /// material carries the session's refresh token and user key and one
-    /// enrol lands; the spent grant refuses further enrols and revokes.
+    /// **The transport stamps a connection onto vault commands that arrive
+    /// with `initiator: None`.** On a real connection an ungranted material
+    /// request answers `null`, an ungranted enrol is refused by name through
+    /// the reply (`answered`'s closed-sender arm), and an ungranted revoke
+    /// arrives as an `Error` frame; a verified unlock sent without an
+    /// initiator then grants that connection, and the stamped material
+    /// carries the session's refresh token and user key. The grant's own
+    /// lifecycle and the refusal gates are covered in forge-workspace's
+    /// biometric tests, and the material reply route in
+    /// `a_vault_enrolment_material_answers_through_its_reply`.
     #[tokio::test]
     async fn a_connection_must_prove_an_unlock_before_the_vault_enrolment_doors_open() {
         use forge_tools::vault::crypto::derive_master_key;
@@ -13682,13 +13653,19 @@ mod tests {
         let master_key =
             derive_master_key("open sesame", "vault@example.com", &pre).expect("the master key");
         let (user_key, wrapped) = master_key.make_user_key().expect("the user key");
+        let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();
         let token = serde_json::json!({
             "access_token": "access",
             "refresh_token": "refresh",
             "Key": wrapped.to_string(),
         })
         .to_string();
-        let address = serve_vault_unlock(token).await;
+        let address = serve_vault_script(vec![
+            (200, prelogin),
+            (200, token),
+            (200, r#"{"profile":{},"folders":[],"ciphers":[]}"#.to_owned()),
+        ])
+        .await;
         let config = forge_tools::vault::VaultConfig {
             url: format!("http://{address}"),
             email: "vault@example.com".to_owned(),
@@ -13747,7 +13724,7 @@ mod tests {
                     enrolment: id,
                     device: "this device".to_owned(),
                     purpose: "vault".to_owned(),
-                    blob: blob.clone(),
+                    blob,
                     respond: None,
                     initiator: None,
                 },
@@ -13761,104 +13738,6 @@ mod tests {
         );
         assert!(workspace.biometric_enrolments().expect("read").is_empty(), "nothing was stored");
 
-        to_server
-            .send(ask_command(
-                3,
-                Command::VaultUnlock {
-                    password: Some("wrong password".to_owned()),
-                    two_factor: None,
-                    released: None,
-                    respond: None,
-                    initiator: None,
-                },
-            ))
-            .expect("the refused unlock goes");
-        let refused = awaited_reply(&fed, 3).await;
-        assert_eq!(refused["outcome"], "refused", "a wrong password is refused: {refused}");
-        to_server
-            .send(ask_command(
-                4,
-                Command::VaultEnrolmentMaterial { respond: None, initiator: None },
-            ))
-            .expect("the material ask goes");
-        assert_eq!(
-            awaited_reply(&fed, 4).await,
-            serde_json::Value::Null,
-            "a refused unlock granted nothing",
-        );
-
-        to_server
-            .send(ask_command(
-                5,
-                Command::VaultUnlock {
-                    password: Some("open sesame".to_owned()),
-                    two_factor: None,
-                    released: None,
-                    respond: None,
-                    initiator: None,
-                },
-            ))
-            .expect("the verified unlock goes");
-        let answer = awaited_reply(&fed, 5).await;
-        assert_eq!(answer["outcome"], "unlocked", "the password unlocked the session: {answer}");
-
-        to_server
-            .send(ask_command(
-                6,
-                Command::VaultEnrolmentMaterial { respond: None, initiator: None },
-            ))
-            .expect("the material ask goes");
-        let material = awaited_reply(&fed, 6).await;
-        assert_eq!(
-            material["refresh_token"], "refresh",
-            "the session's refresh token rides: {material}"
-        );
-        assert_eq!(
-            material["user_key"],
-            user_key.0.to_base64().to_string(),
-            "the account's user key rides with it: {material}",
-        );
-
-        to_server
-            .send(ask_command(
-                7,
-                Command::BiometricEnrol {
-                    enrolment: id,
-                    device: "this device".to_owned(),
-                    purpose: "vault".to_owned(),
-                    blob,
-                    respond: None,
-                    initiator: None,
-                },
-            ))
-            .expect("the granted enrol goes");
-        assert_eq!(
-            awaited_reply(&fed, 7).await,
-            serde_json::json!(true),
-            "the grant lets one enrol through",
-        );
-        assert_eq!(workspace.biometric_enrolments().expect("read").len(), 1, "the row landed");
-
-        to_server
-            .send(ask_command(
-                8,
-                Command::BiometricEnrol {
-                    enrolment: uuid::Uuid::new_v4(),
-                    device: "second device".to_owned(),
-                    purpose: "vault".to_owned(),
-                    blob: base64::engine::general_purpose::STANDARD.encode(b"sealed-2"),
-                    respond: None,
-                    initiator: None,
-                },
-            ))
-            .expect("the second enrol goes");
-        let refused = awaited_reply(&fed, 8).await;
-        assert!(
-            refused.as_str().is_some_and(|why| why
-                .contains("unlock it with the master password or an enrolled device's gesture")),
-            "the spent grant refuses a second enrol: {refused}",
-        );
-
         to_server.send(revoke(id)).expect("the ungranted revoke goes");
         assert!(
             until_frame(&fed, |message| matches!(
@@ -13868,15 +13747,10 @@ mod tests {
             .await,
             "the ungranted revoke is refused by name",
         );
-        assert_eq!(
-            workspace.biometric_enrolments().expect("read").len(),
-            1,
-            "the ungranted revoke kept the row",
-        );
 
         to_server
             .send(ask_command(
-                9,
+                3,
                 Command::VaultUnlock {
                     password: Some("open sesame".to_owned()),
                     two_factor: None,
@@ -13885,18 +13759,26 @@ mod tests {
                     initiator: None,
                 },
             ))
-            .expect("the verification unlock goes");
-        let answer = awaited_reply(&fed, 9).await;
+            .expect("the verified unlock goes");
+        let answer = awaited_reply(&fed, 3).await;
+        assert_eq!(answer["outcome"], "unlocked", "the password unlocked the session: {answer}");
+
+        to_server
+            .send(ask_command(
+                4,
+                Command::VaultEnrolmentMaterial { respond: None, initiator: None },
+            ))
+            .expect("the material ask goes");
+        let material = awaited_reply(&fed, 4).await;
         assert_eq!(
-            answer["outcome"], "unlocked",
-            "the already-unlocked session verified the password: {answer}"
+            material["refresh_token"], "refresh",
+            "the session's refresh token rides: {material}"
         );
-        to_server.send(revoke(id)).expect("the granted revoke goes");
-        until(
-            || workspace.biometric_enrolments().expect("read").is_empty(),
-            "the granted revoke dropped the row",
-        )
-        .await;
+        assert_eq!(
+            material["user_key"],
+            user_key.0.to_base64().to_string(),
+            "the account's user key rides with it: {material}",
+        );
         drop(to_server);
         let _ = driven.await;
     }
