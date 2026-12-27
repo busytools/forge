@@ -212,7 +212,7 @@ static ZSH_MOD_SPECIAL: LazyLock<Pattern> =
     LazyLock::new(|| Pattern::new(r"^[A-Za-z0-9_]*(\[|:[a-zA-Z&])"));
 
 /// `O`: a node's text with a word's backslash escapes removed.
-pub fn unquote(e: &Node) -> String {
+pub(crate) fn unquote(e: &Node) -> String {
     if e.kind == "word" {
         return Pattern::new(r"\\(.)").replace_all(&e.text, "$1").into_owned();
     }
@@ -220,7 +220,7 @@ pub fn unquote(e: &Node) -> String {
 }
 
 /// `Ve`: the text with matching outer quotes removed.
-pub fn unquote_text(text: &str) -> String {
+pub(crate) fn unquote_text(text: &str) -> String {
     let bytes = text.as_bytes();
     if bytes.len() >= 2
         && ((bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"')
@@ -250,12 +250,16 @@ pub fn spot(text: &str) -> String {
 }
 
 /// `Xe`: the node at `n` is preceded by a newline.
-pub fn preceded_by_newline(text: &[u8], n: usize) -> bool {
+#[allow(
+    dead_code,
+    reason = "reference analyzer helper transcribed with the module; forge calls none yet"
+)]
+pub(crate) fn preceded_by_newline(text: &[u8], n: usize) -> bool {
     n > 0 && text[n - 1] == b'\n'
 }
 
 /// `Ae`: does the tree hold a node of this type?
-pub fn contains_kind(e: &Node, kind: &str) -> bool {
+pub(crate) fn contains_kind(e: &Node, kind: &str) -> bool {
     if e.kind == kind {
         return true;
     }
@@ -263,22 +267,22 @@ pub fn contains_kind(e: &Node, kind: &str) -> bool {
 }
 
 /// `B`: does the tree hold an ANSI-C string?
-pub fn has_ansi_c_string(e: &Node) -> bool {
+pub(crate) fn has_ansi_c_string(e: &Node) -> bool {
     e.kind == "ansi_c_string" || e.children.iter().any(has_ansi_c_string)
 }
 
 /// `Y`: the command head with `$'` and quotes/backslashes removed.
-pub fn command_head(text: &str) -> String {
+pub(crate) fn command_head(text: &str) -> String {
     Pattern::new(r#" \$(['"])"#).replace_all(text, "$1").replace(['"', '\'', '\\'], "")
 }
 
 /// `Pe`: does the tree hold a comment?
-pub fn has_comment(e: &Node) -> bool {
+pub(crate) fn has_comment(e: &Node) -> bool {
     e.children.iter().any(|child| child.kind == "comment" || has_comment(child))
 }
 
 /// `_e`: is the operand a plain variable name?
-pub fn plain_variable_name(text: &str, extended: bool, strip_subscript: bool) -> bool {
+pub(crate) fn plain_variable_name(text: &str, extended: bool, strip_subscript: bool) -> bool {
     let name_re = if extended {
         Pattern::new(r"^[A-Za-z_][\w.:-]*$")
     } else {
@@ -313,7 +317,7 @@ pub fn plain_variable_name(text: &str, extended: bool, strip_subscript: bool) ->
 }
 
 /// `N`: the text before the first top-level `=`.
-pub fn before_equals(text: &str) -> &str {
+pub(crate) fn before_equals(text: &str) -> &str {
     let bytes = text.as_bytes();
     let mut depth = 0;
     let mut quote: Option<u8> = None;
@@ -348,7 +352,7 @@ pub fn before_equals(text: &str) -> &str {
 }
 
 /// `E`: a flag word's inner value.
-pub fn flag_value(text: &str) -> &str {
+pub(crate) fn flag_value(text: &str) -> &str {
     let bytes = text.as_bytes();
     let start = usize::from(bytes.first() == Some(&b'$'));
     if let Some(&quote) = bytes.get(start)
@@ -370,7 +374,7 @@ pub fn flag_value(text: &str) -> &str {
 }
 
 /// `C`: does the declaration command hold only inert assignment operands?
-pub fn declaration_is_inert(e: &Node) -> bool {
+pub(crate) fn declaration_is_inert(e: &Node) -> bool {
     let flags: String = e
         .children
         .iter()
@@ -421,7 +425,7 @@ fn inert_assignment(text: &str) -> bool {
 static NAME_DOT: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^[A-Za-z_][\w.-]*$"));
 
 /// `dt`: only spaces, tabs and escaped newlines between the two offsets.
-pub fn inert_gap(source: &[u8], start: usize, end: usize) -> bool {
+pub(crate) fn inert_gap(source: &[u8], start: usize, end: usize) -> bool {
     let mut i = start;
     while i < end {
         match source.get(i) {
@@ -442,7 +446,7 @@ pub fn gap_has_newline(source: &[u8], start: usize, end: usize) -> bool {
 }
 
 /// `Se`: mask brace contents so a brace body cannot be read as an operand.
-pub fn mask_braces(text: &str) -> String {
+pub(crate) fn mask_braces(text: &str) -> String {
     if !text.contains('{') {
         return text.to_owned();
     }
@@ -611,7 +615,7 @@ pub fn has_glob(text: &str) -> bool {
 }
 
 /// `ve`: is there a `(` inside an expansion by `zsh`'s reading?
-pub fn has_suspicious_paren(e: &Node) -> bool {
+pub(crate) fn has_suspicious_paren(e: &Node) -> bool {
     if e.kind == "expansion"
         && Pattern::new(r"\$\(\(?|[<>]\( ").replace_all(&e.text, "").contains('(')
     {
@@ -621,7 +625,11 @@ pub fn has_suspicious_paren(e: &Node) -> bool {
 }
 
 /// `qe`: a command's leading variable assignments.
-pub fn leading_assignments(e: &Node) -> Vec<String> {
+#[allow(
+    dead_code,
+    reason = "reference analyzer helper transcribed with the module; forge calls none yet"
+)]
+pub(crate) fn leading_assignments(e: &Node) -> Vec<String> {
     if e.kind != "command" {
         return Vec::new();
     }
@@ -637,7 +645,7 @@ pub fn leading_assignments(e: &Node) -> Vec<String> {
 }
 
 /// `H`: is the operand a plain declaration name with an inert value?
-pub fn declaration_operand_is_plain(e: &Node, function_flag: bool) -> bool {
+pub(crate) fn declaration_operand_is_plain(e: &Node, function_flag: bool) -> bool {
     if e.kind == "number" || e.text.chars().all(|c| c.is_ascii_digit()) {
         return true;
     }
@@ -841,7 +849,7 @@ fn source_gate(source: &str) -> Option<Complexity> {
 }
 
 /// `ZSe`: the analyzer over the source text and its parsed tree.
-pub fn analyze(source: &str, tree: &Node) -> Complexity {
+pub(crate) fn analyze(source: &str, tree: &Node) -> Complexity {
     if let Some(result) = source_gate(source) {
         return result;
     }

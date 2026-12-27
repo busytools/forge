@@ -10,11 +10,10 @@ use forge_primitives::permissions::{AllowRule, DecisionReason, RuleSource};
 use forge_tools::native::bash::{
     BashPermissionsHost, COMMAND_DIRECTIONS, Complexity, GuardAsk, Node, Parser, PathAsk,
     PathDecision, PathOperation, PathPolicy, PathRules, PolicyContext, PolicyNode, ReadBlockWalk,
-    RemovalDecision, assignment_allowed, cd_resolved_path, classify, command_targets, command_verb,
-    count_if, em_path_decision, env_prefix_unsafe, guard_ask, home_dir, per_command_policy,
-    read_block_walk, read_paths_for_command, removal_guard, removal_policy, sed_reads_only,
-    sed_script_is_read_only, split_guard_commands, suggestion_directory, unique,
-    variable_removal_guard,
+    assignment_allowed, cd_resolved_path, classify, command_verb, em_path_decision,
+    env_prefix_unsafe, home_dir, per_command_policy, read_block_walk, read_paths_for_command,
+    removal_guard, sed_reads_only, sed_script_is_read_only, split_guard_commands,
+    suggestion_directory, variable_removal_guard,
 };
 
 /// A host over one session cwd whose path gate admits every path.
@@ -85,11 +84,8 @@ fn the_root_export_keeps_the_guard_helpers() {
     let tree: Option<Node> = Parser::parse("rm -rf /");
     let removal = tree.as_ref().and_then(|tree| removal_guard(tree, "/tmp", &[]));
     assert!(removal.is_some(), "rm -rf / asks the guard");
-
-    let ask: GuardAsk = guard_ask("rm", "message".to_owned(), "on target");
+    let ask: GuardAsk = removal.expect("the guard asks");
     assert_eq!(ask.behavior, "ask");
-    assert_eq!(ask.reason, "Dangerous rm operation on target");
-    assert_eq!(ask.to_value()["decisionReason"]["circuitBreaker"], "dangerousRemoval");
 }
 
 #[test]
@@ -104,13 +100,6 @@ fn the_root_export_keeps_the_permission_helpers() {
     assert!(!sed_reads_only(&["-i", "s/a/b/", "file.txt"], false));
     assert!(sed_reads_only(&["-i", "s/a/b/", "file.txt"], true));
     assert_eq!(cd_resolved_path("/tmp", "sub"), "/tmp/sub");
-    assert_eq!(
-        unique(vec!["a".to_owned(), "b".to_owned(), "a".to_owned()]),
-        vec!["a".to_owned(), "b".to_owned()]
-    );
-    assert_eq!(count_if(&["a".to_owned(), String::new()], |value| !value.is_empty()), 1);
-    let awk_args = ["-f".to_owned(), "prog.awk".to_owned(), "a.txt".to_owned()];
-    assert_eq!(command_targets("awk", &awk_args), Some(vec!["a.txt".to_owned()]));
     let _: fn() -> String = home_dir;
     let _: fn(&str, &str) -> String = suggestion_directory;
 
@@ -171,8 +160,4 @@ fn the_root_export_keeps_the_permission_seam() {
     assert!(matches!(refusal, ReadBlockWalk::Ask { suggestions: true, code: false, .. }));
     let safe = ["echo".to_owned()];
     assert!(read_block_walk(&safe, &ctx, false, false).is_none());
-
-    let decision =
-        removal_policy("rm", &["-f".to_owned(), "file.txt".to_owned()], "/tmp", &[], false);
-    assert!(matches!(decision, RemovalDecision::Passthrough(_)));
 }

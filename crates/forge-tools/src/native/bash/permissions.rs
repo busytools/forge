@@ -712,7 +712,7 @@ fn without_devices(args: Vec<String>) -> Vec<String> {
 }
 
 /// `U`: the distinct values, in first-seen order.
-pub fn unique(values: Vec<String>) -> Vec<String> {
+pub(crate) fn unique(values: Vec<String>) -> Vec<String> {
     let mut out = Vec::new();
     for value in values {
         if !out.contains(&value) {
@@ -723,7 +723,7 @@ pub fn unique(values: Vec<String>) -> Vec<String> {
 }
 
 /// `z`: count the values a predicate accepts.
-pub fn count_if<F: Fn(&String) -> bool>(values: &[String], predicate: F) -> usize {
+pub(crate) fn count_if<F: Fn(&String) -> bool>(values: &[String], predicate: F) -> usize {
     values.iter().filter(|value| predicate(value)).count()
 }
 
@@ -1052,7 +1052,7 @@ fn awk_targets(args: &[String]) -> Vec<String> {
 }
 
 /// `$k`: the path arguments of one command invocation.
-pub fn command_targets(name: &str, args: &[String]) -> Option<Vec<String>> {
+pub(crate) fn command_targets(name: &str, args: &[String]) -> Option<Vec<String>> {
     let targets = match name {
         "cd" => {
             let found = positionals(args);
@@ -3058,13 +3058,14 @@ static REMOVAL_STAR_SLASH: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"\
 static GLOB_CHAR: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"[*?\[]"));
 
 /// The removal policy's answer.
-pub enum RemovalDecision {
+#[allow(dead_code, reason = "port parity: the passthrough message rides beside the ask decision")]
+pub(crate) enum RemovalDecision {
     Ask(super::guard::GuardAsk),
     Passthrough(String),
 }
 
 /// `eF`: the policy over `rm`/`rmdir` targets.
-pub fn removal_policy(
+pub(crate) fn removal_policy(
     command: &str,
     args: &[String],
     cwd: &str,

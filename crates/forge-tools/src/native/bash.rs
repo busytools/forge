@@ -1,10 +1,10 @@
 //! The native `bash` family: the pure shell command-analysis modules and the
 //! seam the connector's Bash permission gate implements.
 //!
-//! [`parser`] carries the extracted Bash parser (the lexer, the word parser
-//! and the statement parser); [`ast`] carries the analyzer's AST walk that
-//! classifies a command; [`guard`] carries the static removal guard's text
-//! and parse half; [`permissions`] carries the command-target path policy and
+//! `parser` carries the extracted Bash parser (the lexer, the word parser
+//! and the statement parser); `ast` carries the analyzer's AST walk that
+//! classifies a command; `guard` carries the static removal guard's text
+//! and parse half; `permissions` carries the command-target path policy and
 //! the removal policy. The Bash tool body, its permission engine, the sandbox
 //! and the task registry stay connector-side, so what the analysis modules
 //! need from that engine arrives through [`BashPermissionsHost`].
@@ -13,10 +13,10 @@ use std::path::{Path, PathBuf};
 
 use forge_primitives::permissions::{AllowRule, DecisionReason};
 
-pub mod ast;
-pub mod guard;
-pub mod parser;
-pub mod permissions;
+mod ast;
+mod guard;
+mod parser;
+mod permissions;
 
 pub use ast::{
     CMDSUB_OUTPUT, Complexity, SimpleCommand, TRACKED_VAR, awk_program_flag, awk_program_refusal,
@@ -24,15 +24,14 @@ pub use ast::{
     is_standalone_assignment, quote_word, spot,
 };
 pub use guard::{
-    GuardAsk, assignment_allowed, guard_ask, removal_guard, split_guard_commands,
-    variable_removal_guard,
+    GuardAsk, assignment_allowed, removal_guard, split_guard_commands, variable_removal_guard,
 };
-pub use parser::{Abort, HeredocSpec, Mode, Node, Parser, Token, with_parser_stack};
+pub use parser::{Node, Parser};
 pub use permissions::{
     COMMAND_DIRECTIONS, PathAsk, PathPolicy, PolicyContext, PolicyNode, ReadBlockWalk,
-    RemovalDecision, cd_resolved_path, command_targets, command_verb, count_if, em_path_decision,
-    env_prefix_unsafe, home_dir, per_command_policy, read_block_walk, read_paths_for_command,
-    removal_policy, sed_reads_only, sed_script_is_read_only, suggestion_directory, unique,
+    cd_resolved_path, command_verb, em_path_decision, env_prefix_unsafe, home_dir,
+    per_command_policy, read_block_walk, read_paths_for_command, sed_reads_only,
+    sed_script_is_read_only, suggestion_directory,
 };
 
 /// The file-tool operation the path gate sees (port `GateOperation`).

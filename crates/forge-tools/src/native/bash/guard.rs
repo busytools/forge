@@ -1851,7 +1851,7 @@ pub fn variable_removal_guard(command: &str) -> Option<GuardAsk> {
 }
 
 /// `gx`: the ask the guard returns for a dangerous removal.
-pub fn guard_ask(kind: &str, message: String, detail: &str) -> GuardAsk {
+pub(crate) fn guard_ask(kind: &str, message: String, detail: &str) -> GuardAsk {
     GuardAsk { behavior: "ask", message, reason: format!("Dangerous {kind} operation {detail}") }
 }
 
@@ -1866,7 +1866,8 @@ impl GuardAsk {
     /// `gx`'s ask object: a safetyCheck reason carrying the dangerousRemoval
     /// circuit breaker and no suggestions. This is the shape the reference's
     /// internal permission result has, and what the committed corpus pins.
-    pub fn to_value(&self) -> serde_json::Value {
+    #[cfg(test)]
+    pub(crate) fn to_value(&self) -> serde_json::Value {
         serde_json::json!({
             "behavior": self.behavior,
             "message": self.message,

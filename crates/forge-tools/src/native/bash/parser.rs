@@ -10,42 +10,42 @@
 /// the `<<-` tab flag, whether the delimiter was quoted, and the body/end
 /// byte offsets filled in by `Le`.
 #[derive(Debug, Clone)]
-pub struct HeredocSpec {
-    pub delimiter: Vec<u16>,
-    pub strip_tabs: bool,
-    pub quoted: bool,
-    pub body_start: usize,
-    pub body_end: usize,
-    pub end_start: usize,
-    pub end_end: usize,
+pub(crate) struct HeredocSpec {
+    pub(crate) delimiter: Vec<u16>,
+    pub(crate) strip_tabs: bool,
+    pub(crate) quoted: bool,
+    pub(crate) body_start: usize,
+    pub(crate) body_end: usize,
+    pub(crate) end_start: usize,
+    pub(crate) end_end: usize,
 }
 
 /// The lexer state (`Ne`): the source as UTF-16 code units (JS string
 /// semantics), the code-unit index `i`, the UTF-8 byte offset `b`, the pending
 /// heredocs, the lazily built byte table and the zsh `[[ ( ...` flag.
-pub struct Lexer {
-    pub units: Vec<u16>,
-    pub len: usize,
-    pub i: usize,
-    pub b: usize,
-    pub heredocs: Vec<HeredocSpec>,
-    pub byte_table: Option<Vec<u32>>,
-    pub zsh_cond_paren_diff: bool,
+pub(crate) struct Lexer {
+    pub(crate) units: Vec<u16>,
+    pub(crate) len: usize,
+    pub(crate) i: usize,
+    pub(crate) b: usize,
+    pub(crate) heredocs: Vec<HeredocSpec>,
+    pub(crate) byte_table: Option<Vec<u32>>,
+    pub(crate) zsh_cond_paren_diff: bool,
 }
 
 /// One token from `g`: `type` is the JS token type, `value` its text.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Token {
-    pub kind: &'static str,
-    pub value: String,
-    pub start: usize,
-    pub end: usize,
+pub(crate) struct Token {
+    pub(crate) kind: &'static str,
+    pub(crate) value: String,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
 }
 
 /// `g`'s mode argument: `cmd` (command position, keyword operators recognized)
 /// or `arg` (word position).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
+pub(crate) enum Mode {
     Cmd,
     Arg,
 }
@@ -590,7 +590,7 @@ const PARSER_STACK_SIZE: usize = 1024 * 1024 * 1024;
 /// budget. A panic inside the worker is the reference's caught parser throw
 /// (`$e` returns null), so it yields `fallback` instead of escaping the
 /// parser thread.
-pub fn with_parser_stack<T: Send>(fallback: T, f: impl FnOnce() -> T + Send) -> T {
+pub(crate) fn with_parser_stack<T: Send>(fallback: T, f: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|scope| {
         let Ok(worker) = std::thread::Builder::new()
             .stack_size(PARSER_STACK_SIZE)
@@ -623,7 +623,7 @@ pub struct Parser {
 
 /// The JS throw: `$e` catches it and returns null.
 #[derive(Debug)]
-pub struct Abort;
+pub(crate) struct Abort;
 
 impl Parser {
     /// `Be`: the node budget. It is deterministic for a given input; a
@@ -741,6 +741,7 @@ impl Parser {
     }
 
     /// The word parser alone, for the word-level oracle.
+    #[cfg(test)]
     pub fn parse_word(source: &str) -> Option<Node> {
         let units: Vec<u16> = source.encode_utf16().collect();
         let src_bytes = byte_len(&units);
@@ -3182,30 +3183,6 @@ fn arithmetic_right_associative(operator: &str) -> bool {
 }
 
 impl Parser {
-    /// `qe`: a `$((` variable list entry.
-    pub fn subscript_text(&mut self, start: usize, end: usize) -> Result<Node, Abort> {
-        let text = self.text(start, end);
-        if !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()) {
-            return self.node("number", start, end, Vec::new());
-        }
-        if let Some(name) = text.strip_prefix('$')
-            && is_variable_name(name)
-        {
-            let dollar = self.node("$", start, start + 1, Vec::new())?;
-            let variable = self.node("variable_name", start + 1, end, Vec::new())?;
-            return self.node("simple_expansion", start, end, vec![dollar, variable]);
-        }
-        if text.chars().count() == 2 && text.starts_with('$') {
-            let second = text.chars().nth(1).unwrap_or_default();
-            if matches!(second, '?' | '$' | '@' | '*' | '#' | '-' | '!' | '_') {
-                let dollar = self.node("$", start, start + 1, Vec::new())?;
-                let variable = self.node("special_variable_name", start + 1, end, Vec::new())?;
-                return self.node("simple_expansion", start, end, vec![dollar, variable]);
-            }
-        }
-        self.node("word", start, end, Vec::new())
-    }
-
     /// `A`: one word.
     fn word(&mut self, _mode: Mode) -> Result<Option<Node>, Abort> {
         self.skip();
