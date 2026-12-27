@@ -11180,6 +11180,32 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
         drop(held);
     }
 
+    /// **A second cleanup mark for one label does not shadow the first.**
+    /// Two concurrent despawns of one label share the key; dropping the
+    /// second's guard must leave the label reserved until the first's
+    /// cleanup also finishes.
+    #[test]
+    fn two_cleanup_marks_for_one_label_hold_it_until_both_drop() {
+        let (workspace, _rx) = Workspace::testing_stub();
+        let project_key = ProjectKey::new("forge");
+        let first = workspace.mark_despawn_cleanup_pending(&project_key, "shared");
+        let second = workspace.mark_despawn_cleanup_pending(&project_key, "shared");
+        assert!(
+            workspace.despawn_cleanup_pending(&project_key, "shared"),
+            "the label is reserved while both cleanups run",
+        );
+        drop(second);
+        assert!(
+            workspace.despawn_cleanup_pending(&project_key, "shared"),
+            "the first cleanup still holds the label after the second guard drops",
+        );
+        drop(first);
+        assert!(
+            !workspace.despawn_cleanup_pending(&project_key, "shared"),
+            "and the label frees once the first cleanup also drops",
+        );
+    }
+
     /// A git thread with a clean worktree despawns AND removes the
     /// worktree AND reaps the `worktree-<label>` branch behind it.
     #[tokio::test]

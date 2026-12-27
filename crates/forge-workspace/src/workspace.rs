@@ -1145,14 +1145,17 @@ pub struct Workspace {
     /// registry is per project; this is the repository-wide one, so two
     /// projects composing the same path cannot both act on it.
     worktree_claims: Arc<parking_lot::Mutex<HashMap<PathBuf, WorktreeClaim>>>,
-    /// The `(project, label)` pairs whose despawn cleanup is still running.
-    /// The label's worktree is being torn down for that whole window, so a
+    /// The `(project, label)` pairs whose despawn cleanup is still running,
+    /// each holding the tokens of the marks currently reserving it. The
+    /// label's worktree is being torn down for that whole window, so a
     /// spawn taking the label now would enter a directory the removal is
     /// about to delete. Held from the cleanup's handoff until it finishes,
-    /// and released by its own `Drop` so a panicking cleanup cannot leave a
-    /// label blocked forever. In-memory only, like the rest of the thread
-    /// registry.
-    despawn_cleanups: Mutex<HashSet<(ProjectKey, String)>>,
+    /// and released by its own `Drop` only for its own token, so two
+    /// concurrent despawns of one label cannot clear each other's
+    /// reservation. In-memory only, like the rest of the thread registry.
+    despawn_cleanups: Mutex<HashMap<(ProjectKey, String), HashSet<u64>>>,
+    /// The next token a despawn cleanup mark stores in `despawn_cleanups`.
+    next_despawn_cleanup_token: std::sync::atomic::AtomicU64,
     /// Why the last spawn or connection for a slot failed, keyed by slot.
     /// Survives the failed attempt itself, which is what a `DomainSession`
     /// cannot: a connection failure releases the session, so by the time a
@@ -1564,14 +1567,19 @@ pub(crate) struct DespawnCleanupPending {
     workspace: Arc<Workspace>,
     project_key: ProjectKey,
     label: String,
+    /// The token of this mark, so the drop clears only its own reservation.
+    token: u64,
 }
 
 impl Drop for DespawnCleanupPending {
     fn drop(&mut self) {
-        self.workspace
-            .despawn_cleanups
-            .lock()
-            .remove(&(self.project_key.clone(), self.label.clone()));
+        let key = (self.project_key.clone(), self.label.clone());
+        let mut cleanups = self.workspace.despawn_cleanups.lock();
+        let Some(tokens) = cleanups.get_mut(&key) else { return };
+        tokens.remove(&self.token);
+        if tokens.is_empty() {
+            cleanups.remove(&key);
+        }
     }
 }
 
@@ -3071,7 +3079,8 @@ impl Workspace {
             slack_edit_settle_gate: Mutex::new(None),
             drive_clocks: Mutex::new(HashMap::new()),
             worktree_claims: Arc::new(parking_lot::Mutex::new(HashMap::new())),
-            despawn_cleanups: Mutex::new(HashSet::new()),
+            despawn_cleanups: Mutex::new(HashMap::new()),
+            next_despawn_cleanup_token: std::sync::atomic::AtomicU64::new(1),
             spawn_failures: Mutex::new(HashMap::new()),
             failed_pre_connect_attempts: Mutex::new(HashSet::new()),
             fresh_thread_starts: Mutex::new(HashMap::new()),
@@ -12054,20 +12063,27 @@ impl Workspace {
         project_key: &ProjectKey,
         label: &str,
     ) -> DespawnCleanupPending {
+        let token =
+            self.next_despawn_cleanup_token.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         {
             let _live = self.live_threads.lock();
-            self.despawn_cleanups.lock().insert((project_key.clone(), label.to_owned()));
+            self.despawn_cleanups
+                .lock()
+                .entry((project_key.clone(), label.to_owned()))
+                .or_default()
+                .insert(token);
         }
         DespawnCleanupPending {
             workspace: Arc::clone(self),
             project_key: project_key.clone(),
             label: label.to_owned(),
+            token,
         }
     }
 
     /// Whether `label`'s despawn cleanup is still running in `project_key`.
     pub(crate) fn despawn_cleanup_pending(&self, project_key: &ProjectKey, label: &str) -> bool {
-        self.despawn_cleanups.lock().contains(&(project_key.clone(), label.to_owned()))
+        self.despawn_cleanups.lock().contains_key(&(project_key.clone(), label.to_owned()))
     }
 
     /// The project's cap-relevant thread count: the same number
