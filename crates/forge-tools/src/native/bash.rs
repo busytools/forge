@@ -30,7 +30,7 @@ pub use parser::{Node, Parser};
 pub use permissions::{
     COMMAND_DIRECTIONS, PathAsk, PathPolicy, PolicyContext, PolicyNode, ReadBlockWalk,
     cd_resolved_path, command_verb, em_path_decision, env_prefix_unsafe, home_dir,
-    per_command_policy, read_block_walk, read_paths_for_command, sed_reads_only,
+    per_command_policy, read_block_walk, read_paths_for_command, rule_behavior, sed_reads_only,
     sed_script_is_read_only, suggestion_directory,
 };
 
