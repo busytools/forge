@@ -101,11 +101,11 @@ pub fn newest_thread_session(
 /// JSONL that `--resume <session_id>` opens.
 ///
 /// `session_id` must be a single path component: an id carrying '/' or
-/// '\\', or a NUL byte, or an absolute id, could leave `<projects dir>/
-/// <project key>` or fail metadata on an invalid path, so those return
-/// `None`. An empty, "." or ".." id would form a filename that stays
-/// inside the directory (`.jsonl`, `..jsonl`, `...jsonl`), but none is a
-/// session id, so those return `None` too.
+/// '\\', or a NUL byte, or an absolute id, could leave the directory
+/// `<projects dir>/<project key>` or fail metadata on an invalid path, so
+/// those return `None`. An empty, "." or ".." id would form a filename that
+/// stays inside the directory (`.jsonl`, `..jsonl`, `...jsonl`), but none is
+/// a session id, so those return `None` too.
 pub fn session_transcript_path(
     config_dir: &Path,
     run_dir: &Path,
