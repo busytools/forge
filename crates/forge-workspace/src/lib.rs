@@ -190,6 +190,8 @@ pub use workspace::{
 pub use forge_tools::cron::schedule::next_fire_after;
 pub use gotify::GotifyNotification;
 pub use peers::{MessageId, WrappedKind, WrappedPrompt};
+#[cfg(any(test, feature = "testing"))]
+pub use threads::test_spawn_nonce;
 pub use threads::{LiveThreadState, ThreadEntry};
 
 // Re-export forge-agent types that public surface returns, so

@@ -205,9 +205,13 @@ pub struct ThreadEntry {
 
 /// A process-unique spawn nonce for a test `ThreadEntry`, so two entries a
 /// test inserts for one slot never collide on their spawn identity.
-#[cfg(test)]
-pub(crate) fn test_spawn_nonce() -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+///
+/// The fixture range starts at `1 << 62`, well above the real spawn
+/// counter `Workspace::next_spawn_nonce` (which starts at 1), so a fixture
+/// entry can never share a nonce with an admitted spawn on the same slot.
+#[cfg(any(test, feature = "testing"))]
+pub fn test_spawn_nonce() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 62);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 

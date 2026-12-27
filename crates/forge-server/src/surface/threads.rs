@@ -62,6 +62,7 @@ mod tests {
             charter: format!("charter for {label}"),
             slot: SessionSlot::thread("TestOrg", project, label),
             session_id: None,
+            spawn_nonce: forge_workspace::test_spawn_nonce(),
             status: ThreadLiveness::Running,
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
             spawned_by: SessionSlot::orchestrator("TestOrg", project),
