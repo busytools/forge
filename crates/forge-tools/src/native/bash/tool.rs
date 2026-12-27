@@ -3138,7 +3138,7 @@ mod tests {
         }
     }
 
-    /// The 6c edit-diff guard a dev-disabled snapshot answers with.
+    /// The edit-diff guard a dev-disabled snapshot answers with.
     struct NoEditDiff;
 
     impl BashEditDiffGuard for NoEditDiff {

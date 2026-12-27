@@ -363,7 +363,7 @@ pub struct BashConvertedTask {
     pub reader_done: Arc<AtomicBool>,
 }
 
-/// The connector's 6c `bashEditDiff` snapshot handle: the port's
+/// The connector's `bashEditDiff` snapshot handle: the port's
 /// `BashEditDiffStart`.
 pub trait BashEditDiffGuard {
     /// Port `BashEditDiffStart::finish`: the `bashEditDiff` object the
@@ -373,8 +373,8 @@ pub trait BashEditDiffGuard {
 
 /// What the moved Bash tool body needs from the connector: every
 /// session-shaped or connector-owned value the port's `ToolContext`, settings
-/// reads, shell-task registry, sandbox proxy, child environment and 6c edit
-/// diff held. Implemented by the connector.
+/// reads, shell-task registry, sandbox proxy, child environment and the
+/// edit-diff snapshot held. Implemented by the connector.
 pub trait BashHost: Send + Sync {
     /// Port `ToolContext::cwd`.
     fn cwd(&self) -> &Path;

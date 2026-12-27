@@ -219,7 +219,7 @@ fn the_root_export_keeps_the_permission_seam() {
     assert!(read_block_walk(&safe, &ctx, false, false).is_none());
 }
 
-/// The 6c edit-diff guard the export host returns: off, so the result
+/// The edit-diff guard the export host returns: off, so the result
 /// carries no `bashEditDiff`.
 struct NoEditDiff;
 
