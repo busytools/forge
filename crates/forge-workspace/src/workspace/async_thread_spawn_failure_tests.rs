@@ -200,6 +200,33 @@ async fn async_failure_without_worktree_classification_transitions_to_failed() {
     );
 }
 
+/// A Failed tombstone sharing the slot must not shadow the next spawn's
+/// entry: the async failure transition moves the new entry (same slot),
+/// not the tombstone, leaving one Failed entry and no orphan Spawning one.
+#[tokio::test]
+async fn async_failure_after_a_failed_tombstone_marks_the_new_entry() {
+    let (workspace, _rx) = Workspace::testing_stub();
+    let project_key = ProjectKey::new("proj-x");
+    let mut tombstone = fake_thread("reviewer", "same-slot", "orchestrator-uuid", true);
+    tombstone.status = forge_primitives::ThreadLiveness::Failed;
+    tombstone.diagnostic = Some("first spawn failed".to_owned());
+    workspace.insert_live_thread(&project_key, tombstone);
+    let mut fresh = fake_thread("reviewer", "same-slot", "orchestrator-uuid", true);
+    fresh.status = forge_primitives::ThreadLiveness::Spawning;
+    workspace
+        .insert_live_thread_if_label_absent(&project_key, fresh, None)
+        .expect("a Failed entry does not hold the label");
+    assert!(workspace.handle_async_thread_spawn_failure(
+        &SessionSlot::from_str_for_test("same-slot"),
+        "second spawn failed",
+        SpawnFailureKind::Unclassified,
+    ));
+    let entries = workspace.list_live_threads(&project_key);
+    assert_eq!(entries.len(), 1, "one entry for the label");
+    assert_eq!(entries[0].status, forge_primitives::ThreadLiveness::Failed);
+    assert_eq!(entries[0].diagnostic.as_deref(), Some("second spawn failed"));
+}
+
 /// #146: non-thread session_key (e.g. an orchestrator failure) returns
 /// false and changes nothing - the caller's existing
 /// ConnectionFailed flow proceeds unchanged.

@@ -139,7 +139,9 @@ fn insert_if_label_absent_rejects_duplicate_label() {
 }
 
 /// A `Failed` entry does not hold its label - the atomic guard lets
-/// its label be re-spawned (parity with `live_thread_with_label`).
+/// its label be re-spawned (parity with `live_thread_with_label`) and
+/// supersedes the tombstone, so one entry remains and the by-slot reads
+/// reach the new one instead of the Failed tombstone.
 #[test]
 fn insert_if_label_absent_allows_reinsert_over_failed() {
     let (ws, _rx) = Workspace::testing_stub();
@@ -147,12 +149,17 @@ fn insert_if_label_absent_allows_reinsert_over_failed() {
     let mut failed = fake_entry("reviewer", "dead");
     failed.status = ThreadLiveness::Failed;
     ws.insert_live_thread(&project, failed);
-    assert!(
-        ws.insert_live_thread_if_label_absent(&project, fake_entry("reviewer", "fresh"), None)
-            .is_ok(),
-        "a Failed entry does not block a re-spawn of its label",
+    let superseded = ws
+        .insert_live_thread_if_label_absent(&project, fake_entry("reviewer", "fresh"), None)
+        .expect("a Failed entry does not block a re-spawn of its label");
+    assert_eq!(superseded.len(), 1, "the superseded tombstone is handed back for restore");
+    let entries = ws.list_live_threads(&project);
+    assert_eq!(entries.len(), 1, "the Failed tombstone went with the spawn that superseded it");
+    assert_eq!(
+        entries[0].slot,
+        SessionSlot::from_str_for_test("fresh"),
+        "the spawn's own entry is what remains",
     );
-    assert_eq!(ws.list_live_threads(&project).len(), 2);
 }
 
 /// **A spawn supersedes a heal's tombstone rather than sitting beside

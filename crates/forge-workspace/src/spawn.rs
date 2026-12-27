@@ -1712,57 +1712,62 @@ pub(crate) fn handle_spawn_thread(
             .and_then(|project| project.max_threads)
             .unwrap_or(crate::config::DEFAULT_MAX_THREADS_PER_PROJECT)
     });
-    if let Err(refusal) =
-        workspace.insert_live_thread_if_label_absent(&project_key, entry.clone(), cap)
-    {
-        match refusal {
-            LiveThreadRefusal::LabelLive(existing) => {
-                let existing_session = existing.display();
-                tracing::debug!(
-                    target: "forge_workspace::spawn",
-                    project = %project_key.as_str(),
-                    label = %label,
-                    %existing_session,
-                    "spawn_thread: label already live; skipping duplicate spawn",
-                );
-                let _ = return_to.send(Err(format!(
-                    "a thread labeled '{label}' is already live (session {existing_session}); message it with agents__send_message or close it first (one live thread per label)"
-                )));
+    let superseded = match workspace.insert_live_thread_if_label_absent(
+        &project_key,
+        entry.clone(),
+        cap,
+    ) {
+        Ok(superseded) => superseded,
+        Err(refusal) => {
+            match refusal {
+                LiveThreadRefusal::LabelLive(existing) => {
+                    let existing_session = existing.display();
+                    tracing::debug!(
+                        target: "forge_workspace::spawn",
+                        project = %project_key.as_str(),
+                        label = %label,
+                        %existing_session,
+                        "spawn_thread: label already live; skipping duplicate spawn",
+                    );
+                    let _ = return_to.send(Err(format!(
+                            "a thread labeled '{label}' is already live (session {existing_session}); message it with agents__send_message or close it first (one live thread per label)"
+                        )));
+                }
+                LiveThreadRefusal::CleanupPending => {
+                    tracing::info!(
+                        target: "forge_workspace::spawn",
+                        project = %project_key.as_str(),
+                        label = %label,
+                        "spawn_thread: refused, the label's previous despawn is still cleaning up",
+                    );
+                    // No "worktree" in this sentence, and no interpolated
+                    // label either (a label may carry the word): the facade's
+                    // failure classifier routes that word to a
+                    // worktree-creation failure, which is not what happened.
+                    let _ = return_to.send(Err(
+                            "this label's previous despawn is still cleaning up; retry once it finishes"
+                                .to_owned(),
+                        ));
+                }
+                LiveThreadRefusal::AtCap { live, cap } => {
+                    tracing::info!(
+                        target: "forge_workspace::spawn",
+                        project = %project_key.as_str(),
+                        label = %label,
+                        live,
+                        cap,
+                        "spawn_thread: refused, at the concurrent thread cap",
+                    );
+                    let _ = return_to.send(Err(thread_limit_reached_message(
+                        project_key.as_str(),
+                        live,
+                        cap,
+                    )));
+                }
             }
-            LiveThreadRefusal::CleanupPending => {
-                tracing::info!(
-                    target: "forge_workspace::spawn",
-                    project = %project_key.as_str(),
-                    label = %label,
-                    "spawn_thread: refused, the label's previous despawn is still cleaning up",
-                );
-                // No "worktree" in this sentence, and no interpolated
-                // label either (a label may carry the word): the facade's
-                // failure classifier routes that word to a
-                // worktree-creation failure, which is not what happened.
-                let _ = return_to.send(Err(
-                    "this label's previous despawn is still cleaning up; retry once it finishes"
-                        .to_owned(),
-                ));
-            }
-            LiveThreadRefusal::AtCap { live, cap } => {
-                tracing::info!(
-                    target: "forge_workspace::spawn",
-                    project = %project_key.as_str(),
-                    label = %label,
-                    live,
-                    cap,
-                    "spawn_thread: refused, at the concurrent thread cap",
-                );
-                let _ = return_to.send(Err(thread_limit_reached_message(
-                    project_key.as_str(),
-                    live,
-                    cap,
-                )));
-            }
+            return;
         }
-        return;
-    }
+    };
     // The thread's directory is not optional, and claude's `--worktree
     // <label>` creation is not a check: when it does nothing (measured:
     // the derived branch is already checked out in another worktree),
@@ -1802,6 +1807,9 @@ pub(crate) fn handle_spawn_thread(
             );
         } else {
             let _ = workspace.remove_latest_thread(&project_key, label);
+            for prior in superseded {
+                workspace.insert_live_thread(&project_key, prior);
+            }
             // The refused entry is gone, so anything parked for its slot is
             // released for re-offer (#3284).
             workspace.expire_parked_for_slot(
@@ -2082,6 +2090,9 @@ pub(crate) fn handle_spawn_thread(
             // whatever was parked for its slot while it spawned - the
             // rolled-back entry is no drainer (#3284).
             let removed = workspace.remove_latest_thread(&project_key, label);
+            for prior in superseded {
+                workspace.insert_live_thread(&project_key, prior);
+            }
             workspace.expire_parked_for_slot(
                 &slot,
                 crate::peers::PeerFailureReason::TargetConnectionFailed,
@@ -7532,6 +7543,40 @@ heal_stable = "30s"
         assert!(held.is_empty(), "and is not left in flight");
     }
 
+    /// A spawn refused after admission (worktree obstacle) restores the
+    /// Failed tombstone D3 superseded, so the registry is unchanged.
+    #[tokio::test]
+    async fn a_refused_spawn_over_a_failed_tombstone_keeps_the_tombstone() {
+        let (workspace, key, _derived, repo, _config) = git_spawn_fixture("reviewer");
+        let elsewhere = tempdir().expect("elsewhere tempdir");
+        run_git(
+            repo.path(),
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "worktree-reviewer",
+                elsewhere.path().to_str().expect("utf8 path"),
+            ],
+        );
+        let mut failed = fake_thread_entry("reviewer", "reviewer-uuid");
+        failed.slot = SessionSlot::thread("Default", "forge", "reviewer");
+        failed.status = forge_primitives::ThreadLiveness::Failed;
+        failed.diagnostic = Some("earlier spawn failed".to_owned());
+        workspace.insert_live_thread(&key, failed);
+
+        let err = spawn_reply(&workspace, &key, "reviewer", false)
+            .await
+            .expect("reply channel")
+            .expect_err("the branch is held elsewhere, so the spawn is refused");
+        assert!(err.contains("already checked out"), "the obstacle refusal: {err}");
+        let entries = workspace.list_live_threads(&key);
+        assert_eq!(entries.len(), 1, "the superseded tombstone is restored");
+        assert_eq!(entries[0].status, forge_primitives::ThreadLiveness::Failed);
+        assert_eq!(entries[0].diagnostic.as_deref(), Some("earlier spawn failed"));
+    }
+
     /// A boot re-spawn's reply is dropped, so rolling the entry back would
     /// leave the row listed, nothing running, and the reason only in the
     /// log. The entry stays as the visible failure the async spawn
@@ -8009,7 +8054,7 @@ provider = "anthropic"
         let mut refused = 0;
         for handle in handles {
             match handle.await.expect("insert task joins") {
-                Ok(()) => admitted += 1,
+                Ok(_) => admitted += 1,
                 Err(LiveThreadRefusal::AtCap { live, cap }) => {
                     refused += 1;
                     assert_eq!((live, cap), (1, 1), "the refusal names the count and the cap");

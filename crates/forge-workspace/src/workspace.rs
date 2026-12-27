@@ -11765,23 +11765,26 @@ impl Workspace {
 
     /// Insert `entry` only if no live (non-`Failed`) thread already holds
     /// its label in `project_key`, and - when `cap` is `Some` - only if
-    /// that project's live thread count is under it. Holds
-    /// `live_threads.lock()` across the label-check, the cap-check AND
-    /// the push, so two genuinely-concurrent SpawnThread dispatches (a
-    /// reconnect re-spawn racing a manual `agents__spawn`, say) can't
-    /// both pass a check-then-insert window and fork two subprocesses
-    /// onto one worktree or overshoot the cap. The label check precedes
-    /// the cap check, so a duplicate-label spawn at the cap reports the
-    /// collision. `cap: None` is the boot re-spawn exemption. Returns
-    /// `Ok(())` on insert. This is the sole enforcement point for the
-    /// at-most-one-live-thread-per-label invariant and the per-project
-    /// thread cap.
+    /// that project's live thread count is under it. Admitting the insert
+    /// supersedes any non-live entry (`Failed` or `Restarting`) for the
+    /// label, so the registry keeps at most one entry per label, and hands
+    /// those superseded entries back so a spawn refused after the insert
+    /// can restore them. Holds `live_threads.lock()` across the
+    /// label-check, the cap-check AND the insert, so two
+    /// genuinely-concurrent SpawnThread dispatches (a reconnect re-spawn
+    /// racing a manual `agents__spawn`, say) can't both pass a
+    /// check-then-insert window and fork two subprocesses onto one
+    /// worktree or overshoot the cap. The label check precedes the cap
+    /// check, so a duplicate-label spawn at the cap reports the collision.
+    /// `cap: None` is the boot re-spawn exemption. This is the sole
+    /// enforcement point for the at-most-one-live-thread-per-label
+    /// invariant and the per-project thread cap.
     pub fn insert_live_thread_if_label_absent(
         &self,
         project_key: &ProjectKey,
         entry: crate::threads::ThreadEntry,
         cap: Option<usize>,
-    ) -> Result<(), LiveThreadRefusal> {
+    ) -> Result<Vec<crate::threads::ThreadEntry>, LiveThreadRefusal> {
         // The cleanup marker is read while holding the live registry's lock,
         // in the same order `mark_despawn_cleanup_pending` writes it, so a
         // spawn cannot pass between "the label is free" and "the cleanup is
@@ -11805,26 +11808,26 @@ impl Workspace {
                 return Err(LiveThreadRefusal::AtCap { live, cap });
             }
         }
-        // **The heal's tombstone goes with the spawn that supersedes it.**
-        // The label gate admits a same-label spawn because a `Restarting`
-        // entry is not live, while the cap counts that entry; a push beside
-        // it would count the slot twice, and the heal's timer aborts on the
-        // now-live label, leaving a tombstone that holds a cap slot for the
-        // rest of the run. Cleared after the refusals above, so a refused
-        // spawn never frees the heal's slot.
-        // **The heal's tombstone goes with the spawn that supersedes it.**
-        // The label gate admits a same-label spawn because a `Restarting`
-        // entry is not live, while the cap counts that entry; a push beside
-        // it would count the slot twice, and the heal's timer aborts on the
-        // now-live label, leaving a tombstone that holds a cap slot for the
-        // rest of the run. Cleared after the refusals above, so a refused
-        // spawn never frees the heal's slot.
+        // **Every non-live tombstone for the label goes with the spawn that
+        // supersedes it.** The label gate above admits a same-label spawn
+        // because a `Failed` or `Restarting` entry is not live, and the cap
+        // counts a `Restarting` one; a push beside either leaves two entries
+        // on the slot, and the by-slot reads take the first match - the
+        // tombstone - so the new entry would never leave `Spawning`, and the
+        // heal's timer would abort on the now-live label holding a cap slot
+        // for the rest of the run. Cleared after the refusals above, so a
+        // refused spawn never frees the slot. The dropped entries are handed
+        // back so a spawn refused after this insert can restore them.
+        let mut superseded = Vec::new();
         threads.entry(project_key.clone()).or_default().retain(|existing| {
-            existing.slot != entry.slot
-                || !matches!(existing.status, forge_primitives::ThreadLiveness::Restarting)
+            let keep = existing.label != entry.label || existing.is_live();
+            if !keep {
+                superseded.push(existing.clone());
+            }
+            keep
         });
         threads.entry(project_key.clone()).or_default().push(entry);
-        Ok(())
+        Ok(superseded)
     }
 
     /// Mark `label`'s despawn cleanup as in flight in `project_key`, and
