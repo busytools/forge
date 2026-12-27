@@ -596,6 +596,7 @@ mod resolve_scope_tests {
                 charter: "build".to_owned(),
                 slot: caller.clone(),
                 session_id: None,
+                spawn_nonce: crate::threads::test_spawn_nonce(),
                 status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
                 spawned_by: SessionSlot::orchestrator("TestOrg", "myproj"),

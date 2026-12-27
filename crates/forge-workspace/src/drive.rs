@@ -1752,6 +1752,7 @@ mod tests {
                 charter: "charter".to_owned(),
                 slot: SessionSlot::thread("TestOrg", PROJECT, label),
                 session_id: None,
+                spawn_nonce: crate::threads::test_spawn_nonce(),
                 status,
                 spawned_at: epoch(0),
                 spawned_by: orchestrator(),

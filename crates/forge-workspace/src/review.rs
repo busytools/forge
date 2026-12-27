@@ -1804,6 +1804,7 @@ mod tests {
                 charter: "review".to_owned(),
                 slot: SessionSlot::from_str_for_test("thread-uuid"),
                 session_id: None,
+                spawn_nonce: crate::threads::test_spawn_nonce(),
                 status: forge_primitives::ThreadLiveness::Spawning,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
                 spawned_by: SessionSlot::from_str_for_test("orchestrator"),

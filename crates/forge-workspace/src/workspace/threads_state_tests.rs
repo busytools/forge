@@ -9,6 +9,7 @@ fn fake_entry(label: &str, key: &str) -> ThreadEntry {
         charter: "test charter".into(),
         slot: SessionSlot::from_str_for_test(key),
         session_id: None,
+        spawn_nonce: crate::threads::test_spawn_nonce(),
         status: ThreadLiveness::Running,
         spawned_at: SystemTime::UNIX_EPOCH,
         spawned_by: SessionSlot::from_str_for_test("orchestrator-uuid"),
@@ -251,17 +252,18 @@ fn a_superseded_tombstone_is_taken_once_and_cleared_by_terminal_transitions() {
     let mut fresh = fake_entry("reviewer", "fresh");
     fresh.session_id = Some(forge_primitives::SessionId::new("fresh-session"));
     let slot = fresh.slot.clone();
+    let spawn_nonce = fresh.spawn_nonce;
     ws.insert_live_thread_if_label_absent(&project, fresh, None).expect("admitted");
-    let taken = ws.take_superseded_tombstones(&slot, "fresh-session");
+    let taken = ws.take_superseded_tombstones(&slot, spawn_nonce);
     assert_eq!(
         taken.len(),
         1,
-        "the superseded Failed tombstone is recorded under the spawn's slot and session id"
+        "the superseded Failed tombstone is recorded under the spawn's slot and stable identity"
     );
     assert_eq!(taken[0].status, ThreadLiveness::Failed);
     assert_eq!(taken[0].diagnostic.as_deref(), Some("first spawn failed"));
     assert!(
-        ws.take_superseded_tombstones(&slot, "fresh-session").is_empty(),
+        ws.take_superseded_tombstones(&slot, spawn_nonce).is_empty(),
         "the record is taken once"
     );
 
@@ -274,17 +276,98 @@ fn a_superseded_tombstone_is_taken_once_and_cleared_by_terminal_transitions() {
         let mut fresh = fake_entry("reviewer", "fresh");
         fresh.session_id = Some(forge_primitives::SessionId::new("fresh-session"));
         let slot = fresh.slot.clone();
+        let spawn_nonce = fresh.spawn_nonce;
         ws.insert_live_thread_if_label_absent(&project, fresh, None).expect("admitted");
         if to_running {
-            transition_thread_to_running(&ws, &project, &slot, TagWriteResult::Succeeded);
+            transition_thread_to_running(
+                &ws,
+                &project,
+                &slot,
+                spawn_nonce,
+                TagWriteResult::Succeeded,
+            );
         } else {
             transition_thread_to_failed(&ws, &project, &slot, Some("second failed".to_owned()));
         }
         assert!(
-            ws.take_superseded_tombstones(&slot, "fresh-session").is_empty(),
+            ws.take_superseded_tombstones(&slot, spawn_nonce).is_empty(),
             "a terminal transition clears the recorded superseded tombstone",
         );
     }
+}
+
+/// A rewrite of `entry.session_id`, as `note_thread_session_id` does when
+/// the CLI adopts another id at `Connected` or a `/clear` replaces the
+/// occupant, leaves the tombstone record, the transition and the rollback
+/// bound to the spawn that admitted the entry.
+#[test]
+fn a_session_id_rewrite_keeps_the_record_and_rollback_bound_to_the_spawn() {
+    let (ws, _rx) = Workspace::testing_stub();
+    let project = ProjectKey::new("forge");
+    let mut failed = fake_entry("reviewer", "dead");
+    failed.status = ThreadLiveness::Failed;
+    failed.diagnostic = Some("first spawn failed".to_owned());
+    failed.session_id = Some(forge_primitives::SessionId::new("dead-session"));
+    ws.insert_live_thread(&project, failed);
+    let mut fresh = fake_entry("reviewer", "fresh");
+    fresh.session_id = Some(forge_primitives::SessionId::new("fresh-session"));
+    let slot = fresh.slot.clone();
+    let spawn_nonce = fresh.spawn_nonce;
+    ws.insert_live_thread_if_label_absent(&project, fresh, None).expect("admitted");
+    // The CLI adopts another id after the spawn admitted the entry.
+    for entry in ws.live_threads.lock().values_mut().flatten() {
+        if entry.slot == slot {
+            entry.session_id = Some(forge_primitives::SessionId::new("adopted-session"));
+        }
+    }
+    transition_thread_to_running(&ws, &project, &slot, spawn_nonce, TagWriteResult::Succeeded);
+    let entries = ws.list_live_threads(&project);
+    assert_eq!(entries.len(), 1, "the entry survives the rewrite and transition");
+    assert_eq!(entries[0].status, ThreadLiveness::Running);
+    assert_eq!(
+        entries[0].session_id.as_ref().map(forge_primitives::SessionId::as_str),
+        Some("adopted-session"),
+    );
+    assert!(
+        ws.take_superseded_tombstones(&slot, spawn_nonce).is_empty(),
+        "the transition clears the record under the spawn's stable identity",
+    );
+
+    let (ws, _rx) = Workspace::testing_stub();
+    let project = ProjectKey::new("forge");
+    let mut failed = fake_entry("reviewer", "dead");
+    failed.status = ThreadLiveness::Failed;
+    failed.diagnostic = Some("first spawn failed".to_owned());
+    failed.session_id = Some(forge_primitives::SessionId::new("dead-session"));
+    ws.insert_live_thread(&project, failed);
+    let mut fresh = fake_entry("reviewer", "fresh");
+    fresh.session_id = Some(forge_primitives::SessionId::new("fresh-session"));
+    let slot = fresh.slot.clone();
+    let spawn_nonce = fresh.spawn_nonce;
+    let superseded =
+        ws.insert_live_thread_if_label_absent(&project, fresh, None).expect("admitted");
+    for entry in ws.live_threads.lock().values_mut().flatten() {
+        if entry.slot == slot {
+            entry.session_id = Some(forge_primitives::SessionId::new("adopted-session"));
+        }
+    }
+    let removed = ws
+        .roll_back_spawn(&project, "reviewer", &slot, spawn_nonce, superseded)
+        .expect("the spawn is still identified after the id rewrite");
+    assert_eq!(removed.slot, slot);
+    let entries = ws.list_live_threads(&project);
+    assert_eq!(entries.len(), 1, "the Failed tombstone is restored once");
+    assert_eq!(entries[0].status, ThreadLiveness::Failed);
+    assert_eq!(entries[0].diagnostic.as_deref(), Some("first spawn failed"));
+    assert_eq!(
+        entries[0].session_id.as_ref().map(forge_primitives::SessionId::as_str),
+        Some("dead-session"),
+        "the restored tombstone is the one the spawn superseded",
+    );
+    assert!(
+        ws.take_superseded_tombstones(&slot, spawn_nonce).is_empty(),
+        "the rollback took the record once",
+    );
 }
 
 /// A refused spawn's rollback removes the exact entry it admitted and
@@ -301,10 +384,11 @@ fn a_spawn_rollback_identifies_its_entry_and_skips_a_closed_label() {
     let mut fresh = fake_entry("reviewer", "fresh");
     fresh.session_id = Some(forge_primitives::SessionId::new("fresh-session"));
     let slot = fresh.slot.clone();
+    let spawn_nonce = fresh.spawn_nonce;
     let superseded =
         ws.insert_live_thread_if_label_absent(&project, fresh, None).expect("admitted");
     let removed = ws
-        .roll_back_spawn(&project, "reviewer", &slot, "fresh-session", superseded)
+        .roll_back_spawn(&project, "reviewer", &slot, spawn_nonce, superseded)
         .expect("the admitted entry is rolled back");
     assert_eq!(removed.slot, slot, "the removed entry is the admitted one");
     let entries = ws.list_live_threads(&project);
@@ -320,18 +404,19 @@ fn a_spawn_rollback_identifies_its_entry_and_skips_a_closed_label() {
     let mut fresh = fake_entry("reviewer", "fresh");
     fresh.session_id = Some(forge_primitives::SessionId::new("fresh-session"));
     let slot = fresh.slot.clone();
+    let spawn_nonce = fresh.spawn_nonce;
     ws.insert_live_thread_if_label_absent(&project, fresh, None).expect("admitted");
     let closed =
         ws.remove_latest_thread(&project, "reviewer").expect("the close removed the entry");
     assert_eq!(closed.slot, slot);
     assert!(
-        ws.roll_back_spawn(&project, "reviewer", &slot, "fresh-session", Vec::new()).is_none(),
+        ws.roll_back_spawn(&project, "reviewer", &slot, spawn_nonce, Vec::new()).is_none(),
         "an entry that is already gone is not rolled back"
     );
     assert!(ws.list_live_threads(&project).is_empty(), "and no tombstone is restored");
 }
 
-/// A stale rollback names its own session id: when the slot's Failed
+/// A stale rollback names its own spawn identity: when the slot's Failed
 /// tombstone was superseded by a newer spawn of the same label, rolling
 /// back the earlier occupant removes nothing, leaves the newer entry
 /// standing and leaves the newer spawn's record for its own rollback.
@@ -344,13 +429,15 @@ fn a_rollback_for_an_earlier_occupant_leaves_the_newer_entry() {
     earlier.status = ThreadLiveness::Failed;
     earlier.session_id = Some(forge_primitives::SessionId::new("old-session"));
     earlier.diagnostic = Some("earlier spawn failed".to_owned());
+    let earlier_nonce = earlier.spawn_nonce;
     ws.insert_live_thread(&project, earlier);
     let mut fresh = fake_entry("reviewer", "reviewer");
     fresh.session_id = Some(forge_primitives::SessionId::new("fresh-session"));
+    let fresh_nonce = fresh.spawn_nonce;
     ws.insert_live_thread_if_label_absent(&project, fresh, None).expect("admitted");
 
     assert!(
-        ws.roll_back_spawn(&project, "reviewer", &slot, "old-session", Vec::new()).is_none(),
+        ws.roll_back_spawn(&project, "reviewer", &slot, earlier_nonce, Vec::new()).is_none(),
         "the stale rollback for the earlier occupant removes no entry",
     );
     let entries = ws.list_live_threads(&project);
@@ -360,12 +447,12 @@ fn a_rollback_for_an_earlier_occupant_leaves_the_newer_entry() {
         Some("fresh-session"),
     );
     assert_eq!(
-        ws.take_superseded_tombstones(&slot, "fresh-session").len(),
+        ws.take_superseded_tombstones(&slot, fresh_nonce).len(),
         1,
         "the newer spawn's recorded tombstone stays for its own rollback",
     );
     assert!(
-        ws.take_superseded_tombstones(&slot, "old-session").is_empty(),
+        ws.take_superseded_tombstones(&slot, earlier_nonce).is_empty(),
         "the stale rollback took no record",
     );
 }

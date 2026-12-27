@@ -8,6 +8,7 @@ fn fake_thread(label: &str, thread_key: &str, orchestrator_id: &str, is_git: boo
         charter: "test".to_owned(),
         slot: SessionSlot::from_str_for_test(thread_key),
         session_id: None,
+        spawn_nonce: crate::threads::test_spawn_nonce(),
         status: forge_primitives::ThreadLiveness::Spawning,
         spawned_at: std::time::SystemTime::UNIX_EPOCH,
         spawned_by: SessionSlot::from_str_for_test(orchestrator_id),
@@ -652,10 +653,9 @@ async fn transition_thread_to_running_clears_prior_failed_diagnostic() {
     let project_key = ProjectKey::new("proj-x");
     let thread_key = "thread-uuid";
     let session_key = SessionSlot::from_str_for_test(thread_key);
-    workspace.insert_live_thread(
-        &project_key,
-        fake_thread("reviewer", thread_key, "orchestrator", true),
-    );
+    let entry = fake_thread("reviewer", thread_key, "orchestrator", true);
+    let spawn_nonce = entry.spawn_nonce;
+    workspace.insert_live_thread(&project_key, entry);
 
     // Flip to Failed with a diagnostic.
     transition_thread_to_failed(
@@ -670,7 +670,13 @@ async fn transition_thread_to_running_clears_prior_failed_diagnostic() {
     );
 
     // Transition back to Running. Diagnostic must clear.
-    transition_thread_to_running(&workspace, &project_key, &session_key, TagWriteResult::Succeeded);
+    transition_thread_to_running(
+        &workspace,
+        &project_key,
+        &session_key,
+        spawn_nonce,
+        TagWriteResult::Succeeded,
+    );
     let entry = &workspace.list_live_threads(&project_key)[0];
     assert_eq!(entry.status, forge_primitives::ThreadLiveness::Running);
     assert!(

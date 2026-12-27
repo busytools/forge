@@ -163,6 +163,13 @@ pub struct ThreadEntry {
     /// at spawn (or the one resumed), refreshed if the CLI ever adopts
     /// another. `None` before the spawn's id is known.
     pub session_id: Option<forge_primitives::SessionId>,
+    /// Stable identity of the spawn that admitted this entry. A spawn's
+    /// session id can be rewritten when the CLI adopts another on
+    /// `Connected` or a `/clear` replaces the occupant, so the tombstone
+    /// record and the rollback and transition lookups key on this nonce
+    /// instead - a stale task for an earlier spawn can never match a later
+    /// occupant. Workspace-internal, never part of the wire shape.
+    pub spawn_nonce: u64,
     pub status: ThreadLiveness,
     pub spawned_at: SystemTime,
     /// The slot of the session that spawned this thread - its project's
@@ -194,6 +201,14 @@ pub struct ThreadEntry {
     /// kick-less spawn, where the thread idles until the orchestrator sends an
     /// `agents__send_message`.
     pub kick: Option<String>,
+}
+
+/// A process-unique spawn nonce for a test `ThreadEntry`, so two entries a
+/// test inserts for one slot never collide on their spawn identity.
+#[cfg(test)]
+pub(crate) fn test_spawn_nonce() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl ThreadEntry {
@@ -279,6 +294,7 @@ mod is_git_repo_at_spawn_tests {
             charter: "review the diff".into(),
             slot: SessionSlot::from_str_for_test("uuid-1"),
             session_id: None,
+            spawn_nonce: test_spawn_nonce(),
             status: ThreadLiveness::Running,
             spawned_at: SystemTime::UNIX_EPOCH,
             spawned_by: SessionSlot::from_str_for_test("orchestrator-uuid"),

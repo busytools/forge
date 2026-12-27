@@ -16,6 +16,7 @@ fn thread_entry(label: &str) -> crate::threads::ThreadEntry {
         charter: "test".to_owned(),
         slot: SessionSlot::thread("TestOrg", "demo", label),
         session_id: None,
+        spawn_nonce: crate::threads::test_spawn_nonce(),
         status: forge_primitives::ThreadLiveness::Running,
         spawned_at: std::time::SystemTime::UNIX_EPOCH,
         spawned_by: orchestrator_slot(),
@@ -2549,6 +2550,7 @@ async fn mcp_resume_refuses_a_worktree_another_project_holds() {
         session_id: Some(forge_primitives::SessionId::new(
             "550e8400-e29b-41d4-a716-446655440084".to_owned(),
         )),
+        spawn_nonce: crate::threads::test_spawn_nonce(),
         status: forge_primitives::ThreadLiveness::Running,
         spawned_at: std::time::SystemTime::UNIX_EPOCH,
         spawned_by: SessionSlot::orchestrator("TestOrg", "proj-a"),

@@ -1681,13 +1681,19 @@ pub(crate) fn handle_spawn_thread(
     // The entry is keyed by the thread's slot, and carries the id it
     // runs under: a fresh one was minted above and recorded below, once
     // the guard admits the spawn, so the pool, the registry and the
-    // child's `--session-id` agree from the first instant and `Connected`
-    // has nothing to move.
+    // child's `--session-id` start in agreement. That agreement does not
+    // hold for the whole life: the CLI can adopt another id at `Connected`,
+    // or a `/clear` can replace the occupant, and `note_thread_session_id`
+    // rewrites `session_id` to mirror it. The agent's session id mirrors
+    // whatever the CLI adopted, so the spawn's stable identity is the nonce
+    // minted here, which no rewrite touches.
+    let spawn_nonce = workspace.next_spawn_nonce();
     let entry = crate::threads::ThreadEntry {
         label: label.to_owned(),
         charter: charter.clone(),
         slot: slot.clone(),
         session_id: Some(session_id.clone()),
+        spawn_nonce,
         status: forge_primitives::ThreadLiveness::Spawning,
         spawned_at: std::time::SystemTime::now(),
         spawned_by,
@@ -1806,13 +1812,7 @@ pub(crate) fn handle_spawn_thread(
                 Some(obstacle.clone()),
             );
         } else {
-            let _ = workspace.roll_back_spawn(
-                &project_key,
-                label,
-                &slot,
-                session_id.as_str(),
-                superseded,
-            );
+            let _ = workspace.roll_back_spawn(&project_key, label, &slot, spawn_nonce, superseded);
             // The refused entry is gone, so anything parked for its slot is
             // released for re-offer (#3284).
             workspace.expire_parked_for_slot(
@@ -2092,13 +2092,8 @@ pub(crate) fn handle_spawn_thread(
             // Roll back the live_threads entry we just inserted, and release
             // whatever was parked for its slot while it spawned - the
             // rolled-back entry is no drainer (#3284).
-            let rolled = workspace.roll_back_spawn(
-                &project_key,
-                label,
-                &slot,
-                session_id.as_str(),
-                superseded,
-            );
+            let rolled =
+                workspace.roll_back_spawn(&project_key, label, &slot, spawn_nonce, superseded);
             workspace.expire_parked_for_slot(
                 &slot,
                 crate::peers::PeerFailureReason::TargetConnectionFailed,
@@ -2148,10 +2143,7 @@ fn teardown_thread(
     let entry = workspace.remove_latest_thread(project_key, label)?;
     // The label is closed, so the superseded tombstone this spawn recorded
     // has no rollback left to come back into.
-    workspace.clear_superseded_tombstones(
-        &entry.slot,
-        entry.session_id.as_ref().map_or("", forge_primitives::SessionId::as_str),
-    );
+    workspace.clear_superseded_tombstones(&entry.slot, entry.spawn_nonce);
     // Both entry points into this routine (the Projects-pane close and
     // the `agents__despawn` MCP tool) delete the persisted thread row so
     // it never re-spawns. Cancel and the orchestrator-close cascade go through
@@ -2279,10 +2271,7 @@ fn dismiss_failed_thread(
     // The label is dismissed, so a superseded tombstone has no rollback
     // left to come back into.
     if let Some(entry) = entry {
-        workspace.clear_superseded_tombstones(
-            &entry.slot,
-            entry.session_id.as_ref().map_or("", forge_primitives::SessionId::as_str),
-        );
+        workspace.clear_superseded_tombstones(&entry.slot, entry.spawn_nonce);
         let _ = workspace.remove_thread_by_session_key(&entry.slot);
     }
     workspace.announce_release(&slot);
@@ -3920,6 +3909,7 @@ provider = "anthropic"
             charter: "c".into(),
             slot: SessionSlot::from_str_for_test(key),
             session_id: None,
+            spawn_nonce: crate::threads::test_spawn_nonce(),
             status: forge_primitives::ThreadLiveness::Running,
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
             spawned_by: SessionSlot::from_str_for_test("orchestrator-uuid"),
@@ -11400,6 +11390,7 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
         fresh.session_id = Some(forge_primitives::SessionId::new("not-a-uuid"));
         fresh.status = forge_primitives::ThreadLiveness::Spawning;
         fresh.needs_tag = true;
+        let spawn_nonce = fresh.spawn_nonce;
         workspace
             .insert_live_thread_if_label_absent(&project, fresh, None)
             .expect("the Failed tombstone does not hold the label");
@@ -11425,6 +11416,7 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
         workspace.apply_thread_tag_or_rollback_with_config_dir(
             &slot,
             "not-a-uuid",
+            spawn_nonce,
             &project,
             "reviewer",
             &cwd.path().to_string_lossy(),
@@ -12327,6 +12319,7 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
                 charter: "c".into(),
                 slot: thread_key.clone(),
                 session_id: None,
+                spawn_nonce: crate::threads::test_spawn_nonce(),
                 status: forge_primitives::ThreadLiveness::Spawning,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
                 spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
@@ -12387,6 +12380,7 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
             charter: "c".into(),
             slot: slot.clone(),
             session_id: Some(forge_primitives::SessionId::new(session_id)),
+            spawn_nonce: crate::threads::test_spawn_nonce(),
             status: forge_primitives::ThreadLiveness::Running,
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
             spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
@@ -12547,6 +12541,7 @@ provider = "anthropic"
                 // The entry carries the id the thread runs under: the
                 // opportunistic tag retry reads it from here.
                 session_id: Some(forge_primitives::SessionId::new(&session_id)),
+                spawn_nonce: crate::threads::test_spawn_nonce(),
                 status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
                 spawned_by: SessionSlot::orchestrator(&project_view.org, &project_view.name),
@@ -12672,6 +12667,7 @@ provider = "anthropic"
                 charter: "c".into(),
                 slot: session_key.clone(),
                 session_id: Some(forge_primitives::SessionId::new(&session_id)),
+                spawn_nonce: crate::threads::test_spawn_nonce(),
                 status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
                 spawned_by: SessionSlot::orchestrator(&project_view.org, &project_view.name),
@@ -13223,6 +13219,7 @@ provider = "anthropic"
                 charter: "charter".to_owned(),
                 slot: resume_slot.clone(),
                 session_id: None,
+                spawn_nonce: crate::threads::test_spawn_nonce(),
                 status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
                 spawned_by: SessionSlot::orchestrator("TestOrg", "proj"),

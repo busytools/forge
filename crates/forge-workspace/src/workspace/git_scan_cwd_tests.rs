@@ -10,6 +10,7 @@ fn thread_entry(label: &str, session_key: &SessionSlot, is_git: bool) -> ThreadE
         charter: "test charter".into(),
         slot: session_key.clone(),
         session_id: None,
+        spawn_nonce: crate::threads::test_spawn_nonce(),
         status: ThreadLiveness::Running,
         spawned_at: SystemTime::UNIX_EPOCH,
         spawned_by: SessionSlot::from_str_for_test("orchestrator-uuid"),

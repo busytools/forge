@@ -164,6 +164,7 @@ fn fake_spawning_entry(
         charter: "test".into(),
         slot: session_key.clone(),
         session_id: None,
+        spawn_nonce: crate::threads::test_spawn_nonce(),
         status: forge_primitives::ThreadLiveness::Spawning,
         spawned_at: std::time::SystemTime::UNIX_EPOCH,
         spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
@@ -198,7 +199,9 @@ async fn notfound_keeps_thread_with_needs_tag_flag() {
     ));
     let session_id = "550e8400-e29b-41d4-a716-446655440010";
     let session_key = SessionSlot::thread("TestOrg", "forge", "idle");
-    workspace.insert_live_thread(&project_key, fake_spawning_entry("idle", &session_key, true));
+    let entry = fake_spawning_entry("idle", &session_key, true);
+    let spawn_nonce = entry.spawn_nonce;
+    workspace.insert_live_thread(&project_key, entry);
     workspace
         .record_thread_row(
             &project_key,
@@ -228,6 +231,7 @@ async fn notfound_keeps_thread_with_needs_tag_flag() {
     workspace.apply_thread_tag_or_rollback_with_budget(
         &session_key,
         session_id,
+        spawn_nonce,
         &project_key,
         "idle",
         cwd.path(),
@@ -296,6 +300,7 @@ fn connect_worktree_check(
             charter: "charter".to_owned(),
             slot: session_key.clone(),
             session_id: None,
+            spawn_nonce: crate::threads::test_spawn_nonce(),
             status: forge_primitives::ThreadLiveness::Spawning,
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
             spawned_by: SessionSlot::orchestrator("TestOrg", "proj-x"),
@@ -415,6 +420,7 @@ fn a_failed_thread_with_a_gone_worktree_stays_in_the_listing() {
             charter: "charter".to_owned(),
             slot: session_key.clone(),
             session_id: Some(forge_primitives::SessionId::new("builder-session")),
+            spawn_nonce: crate::threads::test_spawn_nonce(),
             status: forge_primitives::ThreadLiveness::Spawning,
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
             spawned_by: SessionSlot::orchestrator("TestOrg", "proj-x"),
@@ -457,6 +463,7 @@ async fn non_notfound_rollback_leftover_row(
     let session_key = SessionSlot::thread("TestOrg", "proj-x", "crashed");
     let mut entry = fake_spawning_entry("crashed", &session_key, needs_tag);
     entry.session_id = Some(forge_primitives::SessionId::new("not-a-uuid"));
+    let spawn_nonce = entry.spawn_nonce;
     workspace.insert_live_thread(&project_key, entry);
     workspace
         .record_thread_row(
@@ -478,6 +485,7 @@ async fn non_notfound_rollback_leftover_row(
     workspace.apply_thread_tag_or_rollback_with_config_dir(
         &session_key,
         "not-a-uuid",
+        spawn_nonce,
         &project_key,
         "crashed",
         &cwd.path().to_string_lossy(),
@@ -561,6 +569,7 @@ async fn a_non_notfound_tag_failure_restores_the_superseded_failed_tombstone() {
     workspace.insert_live_thread(&project_key, failed);
     let mut fresh = fake_spawning_entry("crashed", &session_key, true);
     fresh.session_id = Some(forge_primitives::SessionId::new("not-a-uuid"));
+    let spawn_nonce = fresh.spawn_nonce;
     workspace
         .insert_live_thread_if_label_absent(&project_key, fresh, None)
         .expect("the Failed tombstone does not hold the label");
@@ -570,6 +579,7 @@ async fn a_non_notfound_tag_failure_restores_the_superseded_failed_tombstone() {
     workspace.apply_thread_tag_or_rollback_with_config_dir(
         &session_key,
         "not-a-uuid",
+        spawn_nonce,
         &project_key,
         "crashed",
         &cwd.path().to_string_lossy(),
@@ -599,7 +609,7 @@ async fn a_non_notfound_tag_failure_restores_the_superseded_failed_tombstone() {
         "the restored entry is the superseded tombstone, not the failed spawn's",
     );
     assert!(
-        workspace.take_superseded_tombstones(&session_key, "not-a-uuid").is_empty(),
+        workspace.take_superseded_tombstones(&session_key, spawn_nonce).is_empty(),
         "the rollback takes the recorded tombstone once",
     );
 }
@@ -616,8 +626,9 @@ async fn jsonl_present_clears_needs_tag() {
     let project_key = workspace.project_key_for_name("forge").expect("seeded project");
     let session_id = "550e8400-e29b-41d4-a716-446655440011";
     let session_key = SessionSlot::thread("TestOrg", "forge", "prompt-driven");
-    workspace
-        .insert_live_thread(&project_key, fake_spawning_entry("prompt-driven", &session_key, true));
+    let entry = fake_spawning_entry("prompt-driven", &session_key, true);
+    let spawn_nonce = entry.spawn_nonce;
+    workspace.insert_live_thread(&project_key, entry);
 
     let cfg = tempdir().expect("cfg");
     let cwd = tempdir().expect("cwd");
@@ -627,6 +638,7 @@ async fn jsonl_present_clears_needs_tag() {
     workspace.apply_thread_tag_or_rollback_with_config_dir(
         &session_key,
         session_id,
+        spawn_nonce,
         &project_key,
         "prompt-driven",
         &cwd.path().to_string_lossy(),
@@ -740,7 +752,9 @@ async fn thread_tag_re_applied_after_new_session_rekey() {
 
     // Seed the ThreadEntry at the slot the thread was spawned
     // under, which `/new` leaves alone.
-    workspace.insert_live_thread(&project_key, fake_spawning_entry("reviewer", &key_1, true));
+    let entry = fake_spawning_entry("reviewer", &key_1, true);
+    let spawn_nonce = entry.spawn_nonce;
+    workspace.insert_live_thread(&project_key, entry);
 
     let cfg = tempdir().expect("cfg");
     let cwd = tempdir().expect("cwd");
@@ -751,6 +765,7 @@ async fn thread_tag_re_applied_after_new_session_rekey() {
     workspace.apply_thread_tag_or_rollback_with_config_dir(
         &key_1,
         session_id_1,
+        spawn_nonce,
         &project_key,
         "reviewer",
         &cwd.path().to_string_lossy(),
@@ -799,6 +814,7 @@ async fn thread_tag_re_applied_after_new_session_rekey() {
     workspace.apply_thread_tag_or_rollback_with_config_dir(
         &key_1,
         session_id_2,
+        spawn_nonce,
         &project_key,
         "reviewer",
         &cwd.path().to_string_lossy(),
@@ -866,6 +882,7 @@ async fn git_repo_thread_tag_lands_under_worktree_path() {
     // triggers claude's --worktree fork.
     let mut entry = fake_spawning_entry("debugger", &session_key, true);
     entry.is_git_repo_at_spawn = true;
+    let spawn_nonce = entry.spawn_nonce;
     workspace.insert_live_thread(&project_key, entry);
 
     let cfg = tempdir().expect("cfg");
@@ -884,6 +901,7 @@ async fn git_repo_thread_tag_lands_under_worktree_path() {
     workspace.apply_thread_tag_or_rollback_with_config_dir(
         &session_key,
         session_id,
+        spawn_nonce,
         &project_key,
         "debugger",
         &repo_root.path().to_string_lossy(),

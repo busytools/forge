@@ -940,6 +940,7 @@ mod tests {
             charter: "charter".to_owned(),
             slot: slot.clone(),
             session_id: None,
+            spawn_nonce: crate::threads::test_spawn_nonce(),
             status: forge_primitives::ThreadLiveness::Failed,
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
             spawned_by: SessionSlot::orchestrator(slot.org(), slot.project()),

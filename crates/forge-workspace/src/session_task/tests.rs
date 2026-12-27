@@ -388,6 +388,7 @@ pub(super) fn thread_entry(
         charter: "c".to_owned(),
         slot: slot.clone(),
         session_id: None,
+        spawn_nonce: crate::threads::test_spawn_nonce(),
         status,
         spawned_at: std::time::SystemTime::UNIX_EPOCH,
         spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
