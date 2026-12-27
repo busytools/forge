@@ -1753,6 +1753,62 @@ async fn the_heal_resume_skips_the_transcript_refusal() {
     spawner.abort();
 }
 
+/// The heal's resume does not stat the transcript at all: an unreadable
+/// transcript directory is a lookup failure for an ordinary spawn, but the
+/// heal keeps dispatching the resume so its retry loop receives the
+/// engine's missing-transcript failure as before.
+#[tokio::test]
+async fn the_heal_resume_does_not_stat_the_transcript_directory() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let project = tempfile::tempdir().expect("project dir");
+    let cfg = tempfile::tempdir().expect("cfg dir");
+    let (ws, _key, worktree) = git_thread_fixture(&project, &cfg, "steward");
+    let stored_id = "550e8400-e29b-41d4-a716-446655440099";
+    let _store = seed_stored_session(&ws, "steward", stored_id);
+    let worktree_str = worktree.to_string_lossy().replace('\\', "/");
+    run_git_in(
+        project.path(),
+        &["worktree", "add", "-q", "-b", "worktree-steward", worktree_str.as_str()],
+    );
+    let dir = thread_transcript_dir(&cfg, &worktree);
+    std::fs::create_dir_all(&dir).expect("transcript dir");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    ws.enable_test_dispatch_intercept();
+    let facade = crate::mcp::threads::facade::ProdThreadFacade::from_arc(&ws);
+
+    let spawner = tokio::spawn(async move {
+        facade
+            .spawn_thread_for_heal(
+                &orchestrator_slot(),
+                "steward".to_owned(),
+                "charter".to_owned(),
+                None,
+                None,
+                false,
+                true,
+                None,
+                None,
+                None,
+            )
+            .await
+    });
+    let resume_existing = poll_spawn_thread_field(&ws, |cmd| match cmd {
+        Command::SpawnThread { label, resume_existing, .. } if label == "steward" => {
+            Some(resume_existing.clone())
+        }
+        _ => None,
+    })
+    .await;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("chmod back");
+    spawner.abort();
+    assert_eq!(
+        resume_existing.expect("the heal dispatches despite the unreadable transcript directory"),
+        Some(stored_id.to_owned()),
+        "the heal resumes the row's session without statting its transcript",
+    );
+}
+
 /// A one-commit git repo as the project plus a workspace booted over
 /// a one-project forge.toml naming it. Returns the workspace, the
 /// project's key, and the label's worktree path (not created).
@@ -1839,8 +1895,9 @@ async fn a_despawned_label_resolves_from_its_transcripts() {
         "fixture precondition: the despawn took the row the label used to be found by",
     );
 
-    let found =
-        ws.resolve_thread_resume_session("TestOrg", "demo", &worktree, "steward").expect("lookup");
+    let found = ws
+        .resolve_thread_resume_session("TestOrg", "demo", &worktree, "steward", true)
+        .expect("lookup");
     assert_eq!(
         found,
         ResumeTarget::Found { session_id: "aaaa".to_owned(), restamp: true },
@@ -1863,8 +1920,9 @@ async fn a_registered_labels_row_wins_over_its_transcripts() {
     write_tagged_transcript(&cfg, &worktree, "aaaa", "steward");
     let _store = seed_stored_session(&ws, "steward", "bbbb");
 
-    let found =
-        ws.resolve_thread_resume_session("TestOrg", "demo", &worktree, "steward").expect("lookup");
+    let found = ws
+        .resolve_thread_resume_session("TestOrg", "demo", &worktree, "steward", true)
+        .expect("lookup");
     assert_eq!(
         found,
         ResumeTarget::Found { session_id: "bbbb".to_owned(), restamp: false },
@@ -1886,7 +1944,7 @@ async fn an_unreadable_transcript_directory_is_a_failure_not_an_absence() {
     write_tagged_transcript(&cfg, &worktree, "aaaa", "steward");
     let dir = thread_transcript_dir(&cfg, &worktree);
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).expect("chmod");
-    let found = ws.resolve_thread_resume_session("TestOrg", "demo", &worktree, "steward");
+    let found = ws.resolve_thread_resume_session("TestOrg", "demo", &worktree, "steward", true);
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("chmod back");
 
     let error = found.expect_err("a directory that cannot be read is not an absence");

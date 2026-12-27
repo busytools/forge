@@ -9891,6 +9891,12 @@ impl Workspace {
     /// it, or this install never had it - and there the newest transcript
     /// in `run_dir`'s directory carrying the label's thread tag wins.
     ///
+    /// `check_transcript` gates the transcript check on the row's stored
+    /// session id: `true` for an ordinary spawn, `false` for the heal's
+    /// resume, which returns the row's session id as `Found` without
+    /// statting the transcript (base behaviour, so a metadata error does
+    /// not refuse a heal either).
+    ///
     /// `Ok(ResumeTarget::None)` is a label with nothing in either,
     /// `Ok(ResumeTarget::NoTranscript { .. })` is a row whose session
     /// never wrote a transcript, and `Err` is a store, directory or
@@ -9903,8 +9909,12 @@ impl Workspace {
         project: &str,
         run_dir: &std::path::Path,
         label: &str,
+        check_transcript: bool,
     ) -> Result<ResumeTarget, anyhow::Error> {
         if let Some(session_id) = self.stored_session_id(org, project, label)? {
+            if !check_transcript {
+                return Ok(ResumeTarget::Found { session_id, restamp: false });
+            }
             return if forge_userdata::transcripts::session_transcript_exists(
                 &self.config_dir,
                 run_dir,

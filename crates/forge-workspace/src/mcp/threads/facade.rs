@@ -348,10 +348,12 @@ pub trait ThreadFacade: Send + Sync {
         engine: Option<forge_agent::client::Engine>,
     ) -> Result<ThreadSpawnReply, ThreadSpawnError>;
 
-    /// The heal's resume: the same spawn with the no-transcript refusal
-    /// off, so a dead seat comes back exactly as it did before that check
-    /// existed. The default forwards to [`Self::spawn_thread`];
-    /// `ProdThreadFacade` overrides it to skip the check.
+    /// The heal's resume: the same spawn with the transcript check off, so
+    /// a dead seat comes back exactly as it did before that check existed -
+    /// its retry loop receives the engine's missing-transcript failure as
+    /// before. Ordinary spawns use [`Self::spawn_thread`]. The default
+    /// forwards to [`Self::spawn_thread`]; `ProdThreadFacade` overrides it
+    /// to skip the check.
     async fn spawn_thread_for_heal(
         &self,
         caller: &SessionSlot,
@@ -859,7 +861,13 @@ impl ProdThreadFacade {
                     }
                 }
             }
-            match ws.resolve_thread_resume_session(&view.org, &view.name, &run_dir, &label) {
+            match ws.resolve_thread_resume_session(
+                &view.org,
+                &view.name,
+                &run_dir,
+                &label,
+                check_transcript,
+            ) {
                 Ok(ResumeTarget::Found { session_id, restamp }) => {
                     if restamp {
                         // A pre-upgrade tag row carries no project; stamp
@@ -898,15 +906,9 @@ impl ProdThreadFacade {
                 // there is nothing on disk to continue, and passing the id
                 // to `--resume` only dies "No conversation found". Refuse
                 // the orchestrator's spawn and name the fresh route.
-                Ok(ResumeTarget::NoTranscript { session_id }) if check_transcript => {
+                Ok(ResumeTarget::NoTranscript { session_id }) => {
                     discard_refused_worktree(&ws, &cp.project_key, &base, &label, ensured.take());
                     return Err(ThreadSpawnError::NothingToResume { label, session_id });
-                }
-                // The heal resumes a dead seat exactly as before the check:
-                // the engine reports a missing transcript through the failure
-                // the heal retries.
-                Ok(ResumeTarget::NoTranscript { session_id }) => {
-                    (Some(session_id), SessionChoice::Resumed)
                 }
                 // A lookup that failed is not an absence. Starting fresh
                 // on it would answer a question the lookup never
