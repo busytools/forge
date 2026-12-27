@@ -13,7 +13,8 @@ use super::parser::Node;
 
 /// A compiled constant regex pattern. A literal that fails to compile leaves
 /// the pattern unset, so matching degrades to no match (fail-open); the
-/// module's construction test guards every literal.
+/// module's construction test compiles every module-level pattern literal,
+/// and `Pattern::new` asserts any other literal a test constructs.
 struct Pattern(Option<Regex>);
 
 impl Pattern {
