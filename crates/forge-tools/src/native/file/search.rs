@@ -1037,8 +1037,10 @@ fn glob_pattern_split(pattern: &str) -> Option<(String, String)> {
 }
 
 /// The static search directory alone, for the read gate and the ask's
-/// display path.
-fn glob_search_dir(pattern: &str) -> Option<String> {
+/// display path. The connector's gate root display (`search_root_display`)
+/// calls this so the pattern's static search directory keeps its own
+/// spelling, trailing separator included.
+pub fn glob_search_dir(pattern: &str) -> Option<String> {
     glob_pattern_split(pattern).map(|(base, _)| base)
 }
 
