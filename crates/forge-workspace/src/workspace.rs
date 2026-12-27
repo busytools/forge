@@ -1542,7 +1542,7 @@ pub(crate) struct PooledAgent {
 /// the pool state can never disagree.
 #[derive(Debug)]
 pub enum LiveThreadRefusal {
-    /// A live (non-`Failed`) thread already holds the label.
+    /// A `Spawning` or `Running` thread already holds the label.
     LabelLive(SessionSlot),
     /// The label's previous despawn is still cleaning up: its worktree is
     /// mid-removal, so a thread admitted onto the label now would be handed

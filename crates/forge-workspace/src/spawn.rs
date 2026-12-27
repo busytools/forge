@@ -8438,8 +8438,8 @@ provider = "anthropic"
     }
 
     /// The same gate through the full handler: eight concurrent
-    /// orchestrator-driven spawns at cap 1, and the live (non-`Failed`) count
-    /// never exceeds 1.
+    /// orchestrator-driven spawns at cap 1, and the live (`Spawning`/`Running`)
+    /// count never exceeds 1.
     ///
     /// Exactly one of the eight is admitted, which the stand-in is what
     /// makes assertable: with a real child the reply count is tolerant,
