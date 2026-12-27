@@ -215,14 +215,16 @@ impl ThreadEntry {
     /// Live in the label-gate sense: a subprocess holds the label, so a
     /// spawn for it is a duplicate. A `Restarting` entry is excluded - the
     /// heal's own resume takes the label, and a seat with no subprocess is
-    /// not holding one. The cap count is [`Self::holds_slot`]'s, not this.
+    /// not holding one. The cap count is [`Self::holds_slot`]'s, not this:
+    /// it includes a `Restarting` entry.
     pub(crate) fn is_live(&self) -> bool {
         matches!(self.status, ThreadLiveness::Spawning | ThreadLiveness::Running)
     }
 
-    /// Holding a cap slot: a `Restarting` thread still spends the user's
-    /// thread budget until its heal gives up, so the cap does not free a
-    /// slot the heal's own resume is about to take.
+    /// Holding a cap slot: the cap count includes a `Restarting` entry,
+    /// which still spends the user's thread budget until its heal gives
+    /// up, so the cap does not free a slot the heal's own resume is about
+    /// to take.
     fn holds_slot(&self) -> bool {
         matches!(
             self.status,
@@ -274,10 +276,11 @@ pub(crate) fn live_thread_with_label<'a>(
     entries.iter().find(|w| w.label == label && w.is_live())
 }
 
-/// Threads that count against the cap, a seat between heal attempts
-/// included: its slot is not free until the heal gives up. The cap check
-/// and the `agents__capacity` read both go through here, so the reported
-/// number cannot drift from the enforced one.
+/// Threads that count against the cap: the live (`Spawning` or `Running`)
+/// entries plus any `Restarting` entry - a seat between heal attempts is
+/// not free until the heal gives up. The cap check and the
+/// `agents__capacity` read both go through here, so the reported number
+/// cannot drift from the enforced one.
 pub(crate) fn live_thread_count(entries: &[ThreadEntry]) -> usize {
     entries.iter().filter(|w| w.holds_slot()).count()
 }

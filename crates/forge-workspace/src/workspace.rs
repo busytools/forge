@@ -11867,7 +11867,9 @@ impl Workspace {
 
     /// Insert `entry` only if no live (`Spawning` or `Running`) thread
     /// already holds its label in `project_key`, and - when `cap` is
-    /// `Some` - only if that project's live thread count is under it.
+    /// `Some` - only if that project's cap count is under it. The cap
+    /// count includes a `Restarting` entry as well as the live ones: a
+    /// seat between heal attempts still spends the user's thread budget.
     /// Admitting the insert supersedes any non-live entry (`Failed` or
     /// `Restarting`) for the label, so the registry keeps at most one entry
     /// per label, and hands those superseded entries back. A refused spawn
