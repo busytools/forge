@@ -93,8 +93,8 @@ fn main_root(cwd: &Path) -> Option<PathBuf> {
 /// `Ske`: the reference's worktree-name validation. A name is at most 64
 /// characters, each `/`-separated segment is non-empty and `[a-zA-Z0-9._-]+`,
 /// and no segment is `.`, `..` or a `.git` reserved name. Re-exported for
-/// the connector's `WorktreeCreate` hook, which refuses an invalid requested
-/// name before running the hook.
+/// the connector's `WorktreeCreate` hook, which skips the hook when the
+/// requested name fails validation so the schema reports the invalid name.
 pub fn validate_name(name: &str) -> Result<(), String> {
     let units = name.encode_utf16().count();
     if units > 64 {
