@@ -11965,8 +11965,9 @@ impl Workspace {
             let mut recorded = self.superseded_tombstones.lock();
             // A superseded prior can never have its record restored, and a
             // `Restarting` prior is already dropped by design: retire every
-            // prior's record in the same lock that retires the entry, so a
-            // heal's replaced tombstone record does not outlive it.
+            // prior's record in the same lock that retires the entry, so the
+            // record of an entry a heal had marked `Restarting`, which a
+            // later spawn replaced, does not outlive that entry.
             for prior in &superseded {
                 recorded.remove(&(prior.slot.clone(), prior.spawn_nonce));
             }
