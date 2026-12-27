@@ -6,7 +6,8 @@
 //! execution and result formatting, and reads everything session-shaped
 //! through a host port that the connector implements ([`file::FileHost`],
 //! [`file::FileState`], [`lsp::LspHost`], [`monitor::MonitorHost`],
-//! [`skill::SkillHost`], [`task_stop::TaskStopHost`], [`web::WebHost`]).
+//! [`skill::SkillHost`], [`task_stop::TaskStopHost`], [`web::WebHost`],
+//! [`worktree::WorktreeHost`]).
 //! The family builders ([`file::read::tool`], [`file::write::tool`],
 //! [`file::edit::tool`], [`file::notebook::tool`],
 //! [`file::search::glob_tool`], [`file::search::grep_tool`], [`lsp::tool`],
@@ -35,7 +36,9 @@
 //! not-ported answer have no [`NativeOutcome`] shape.
 //!
 //! The file tools are the family Read, Write, Edit, NotebookEdit, Glob and
-//! Grep; [`mod@file`] carries the seam and all six moved tools.
+//! Grep; [`mod@file`] carries the seam and all six moved tools. The worktree
+//! family (`EnterWorktree` and `ExitWorktree`) shares [`mod@worktree`] with
+//! the git worktree engine its launch and agent-isolation paths call.
 
 use serde_json::Value;
 
@@ -45,6 +48,7 @@ pub mod monitor;
 pub mod skill;
 pub mod task_stop;
 pub mod web;
+pub mod worktree;
 
 mod js;
 mod paths;
