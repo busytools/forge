@@ -368,9 +368,11 @@ pub struct BashConvertedTask {
 ///
 /// The connector's guard must clean up on drop: `execute_with` drops the
 /// guard without calling [`BashEditDiffGuard::finish`] when the foreground
-/// spawn fails, when the call times out or is interrupted, and when the
-/// command moves to the background. The port's `BashEditDiffStart` removes
-/// its shadow directory in `Drop` when a shadow is active.
+/// spawn fails, when the command fails (a non-zero exit, a prompt-shell
+/// failure or an interrupt) or times out, and when the command moves to the
+/// background - any early return before `finish`. The port's
+/// `BashEditDiffStart` removes its shadow directory in `Drop` when a shadow
+/// is active.
 pub trait BashEditDiffGuard {
     /// Port `BashEditDiffStart::finish`: the `bashEditDiff` object the
     /// result attaches, or `None` when the gate kept the snapshot off.
