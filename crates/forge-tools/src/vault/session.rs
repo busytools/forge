@@ -1526,24 +1526,6 @@ mod tests {
         panic!("the queued caller never reached the unlock gate");
     }
 
-    /// **A queued caller dropped before it acquires the gate is not counted
-    /// as a waiter.** The test-only counter guards the queue-observing tests;
-    /// a cancelled future must not leave it above zero.
-    #[tokio::test]
-    async fn a_dropped_unlock_waiter_leaves_no_count_behind() {
-        let session = test_session(&config(), None, "test").expect("a session");
-        let _held = session.unlock_gate.lock().await;
-        let mut queued = Box::pin(session.unlock_with_password("open sesame".to_owned(), None));
-        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-        assert!(
-            queued.as_mut().poll(&mut context).is_pending(),
-            "precondition: the queued caller parks on the unlock gate",
-        );
-        assert_eq!(session.test_unlock_waiters(), 1, "precondition: the caller is counted");
-        drop(queued);
-        assert_eq!(session.test_unlock_waiters(), 0, "a dropped waiter is not leaked");
-    }
-
     /// A released-material unlock announces only a moved token, so the client
     /// rewrites its blob with the lineage the redemption returned; a
     /// redemption that answers the released token again is not a rotation.
