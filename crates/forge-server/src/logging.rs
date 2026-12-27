@@ -148,11 +148,16 @@ impl LoggingRuntime {
 /// `forge_workspace::spawn` carries the spawn and despawn bookkeeping a
 /// reader needs when a thread row misbehaves: the close whose peeked entry
 /// vanished before teardown (`thread_close_entry_vanished`) and the despawn
-/// worktree records (`despawn_worktree_branch_from_convention` and the
-/// stranded, forced-removal and leftover lines a torn-down tree leaves).
-/// They are `debug` because the vanished entry is a benign race and a
-/// stranded worktree is the row's own shape rather than forge's health, and
-/// without the directive those records land nowhere.
+/// worktree `DEBUG` records the directive admits - the branch read from
+/// convention (`despawn_worktree_branch_from_convention`), a stranded tree
+/// already gone (`despawn_stranded_worktree_already_gone`), the
+/// forced-removal retry (`despawn_worktree_removal_forced`) and a leftover
+/// path kept (`despawn_worktree_leftover_kept`). They are `debug` because
+/// the vanished entry is a benign race and a stranded worktree is the row's
+/// own shape rather than forge's health, and without the directive those
+/// records land nowhere. The leftover path a fallback deleted
+/// (`despawn_worktree_leftover_removed`) is `info` and already clears the
+/// baseline.
 ///
 /// `forge_workspace::vault_host` carries the vault host's `debug` records -
 /// the fill and origin read failures and refusals, the enrolment authority's
