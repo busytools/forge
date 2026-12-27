@@ -242,7 +242,13 @@ export function conversationsFor(connection: Connection): Conversations {
  * (`$state`) proxy of it; any other object resolves to a fresh, empty store
  * and `followAnswer` silently does nothing.
  */
-export function followAnswer(connection: object, seat: SessionSlot): void {
+export function followAnswer(
+  connection: Pick<Connection, 'dispatch' | 'onMessage'>,
+  seat: SessionSlot,
+): void {
+  // The live map is keyed by the connection object's reference, and every
+  // caller holds the object the chat column was mounted with; the cast only
+  // restates that identity contract for the store lookup.
   conversationsFor(connection as Connection)
     .live.get(subjectKey({ session: seat }))
     ?.chat.following(true, true);
