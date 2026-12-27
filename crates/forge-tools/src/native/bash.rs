@@ -12,9 +12,10 @@
 //! snapshots, the foreground spawn and capture, output shaping and
 //! persistence, the git-operation detection and the entrypoints - which
 //! reads everything session-shaped through [`BashHost`]. The port's
-//! permission engine and gate, sandbox, shell-task registry, process spawn
-//! and hooks stay connector-side, so only the path-gate answers arrive
-//! through [`BashPermissionsHost`] and the rest through [`BashHost`].
+//! permission engine and gate, sandbox, shell-task registry, the Bash
+//! child's process spawn and child environment, and hooks stay
+//! connector-side, so only the path-gate answers arrive through
+//! [`BashPermissionsHost`] and the rest through [`BashHost`].
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

@@ -199,8 +199,9 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   body itself - shell selection and snapshots, the foreground spawn and
   capture, output shaping and persistence, the git-operation detection and
   the entrypoints - runs behind `BashHost`. The port's permission gate and
-  engine, sandbox, shell-task registry, process spawn and hooks stay
-  connector-side. The moved families are not MCP tools and are not
+  engine, sandbox, shell-task registry, the Bash child's process spawn and
+  child environment, and hooks stay connector-side. The moved families are
+  not MCP tools and are not
   registered through `forge-mcp`'s `ToolProvider`. No generic connector
   trait: the variety is still small, and a trait waits until it is real.
 - **`forge-sdk`** - owns the agent subprocess (the certified
@@ -412,8 +413,8 @@ ahead of the domain items below.
    classifier and removal guard are host-free and called directly by the
    connector, the path-gate answers arrive through `BashPermissionsHost`,
    and the tool body runs behind `BashHost`. The port's permission gate,
-   sandbox, shell-task registry, process spawn and hooks stay
-   connector-side.
+   sandbox, shell-task registry, the Bash child's process spawn and child
+   environment, and hooks stay connector-side.
    Two of the small families belong here on the same terms - settings and
    documents: the tool text, the facade trait and its mock live in
    `forge-tools`, and the workspace keeps only the host impl in its

@@ -35,7 +35,8 @@
 //! guard host-free and called directly by the connector's Bash gate, its
 //! path-gate answers arriving through a host port) and the Bash tool body
 //! behind its own host port; the port's permission gate, sandbox,
-//! shell-task registry, process spawn and hooks stay connector-side.
+//! shell-task registry, the Bash child's process spawn and child
+//! environment, and hooks stay connector-side.
 //!
 //! Four integrations exist today, and there is still deliberately no generic
 //! connector trait: the ports differ because what each integration needs

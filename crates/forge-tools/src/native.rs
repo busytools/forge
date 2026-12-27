@@ -53,7 +53,8 @@
 //! and snapshots, the foreground spawn and capture, output shaping and
 //! persistence, the git-operation detection and the entrypoints - behind
 //! [`bash::BashHost`]. The port's permission gate, sandbox, shell-task
-//! registry, process spawn and hooks stay connector-side.
+//! registry, the Bash child's process spawn and child environment, and
+//! hooks stay connector-side.
 
 use serde_json::Value;
 
