@@ -640,6 +640,7 @@ impl Workspace {
             next_terminal_id: std::sync::atomic::AtomicU16::new(1),
             settings_writes,
             vault,
+            vault_enrol: Mutex::new(crate::vault_host::VaultEnrolState::default()),
             vault_asks,
             vault_ports,
             ask_sources,

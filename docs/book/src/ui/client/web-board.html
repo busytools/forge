@@ -174,10 +174,36 @@
     background: var(--ok); animation: b-breath 2.4s ease-in-out infinite; }
   @keyframes b-breath { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
   .b-acts { display: flex; gap: 6px; align-items: center; margin-left: auto; }
-  .b-pick { display: inline-flex; align-items: center; gap: 5px; background: transparent; border: 0;
-    color: var(--dim); font-family: var(--mono); font-size: 12.5px; padding: 5px 7px;
-    border-radius: 8px; cursor: pointer; }
-  .b-pick:hover { background: var(--s3); color: var(--text); }
+  /* The shared Picker's compact triggers (client/src/components/Picker.svelte):
+     the inline owner/epic trigger and the pill snooze trigger, copied from the
+     component's own rules rather than a retired board picker. */
+  .pick { flex: 1; min-width: 0; display: flex; align-items: center;
+    justify-content: space-between; gap: 10px; min-height: 44px; padding: 0 14px;
+    border: 1px solid var(--ctl); border-radius: 9px; background: var(--s2);
+    color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+  .pick[disabled] { color: var(--dim); cursor: default; }
+  .pick .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pick .arw { flex: none; opacity: 1; transform: rotate(90deg); color: var(--muted);
+    margin-right: 6px; }
+  .pick.inline { flex: 0 1 auto; min-width: 0; max-width: 100%;
+    justify-content: flex-start; gap: 5px; min-height: 0; padding: 5px 7px;
+    border: 0; border-radius: 8px; background: transparent; color: var(--dim);
+    font-family: var(--mono); font-size: 12.5px; }
+  .pick.pill { flex: none; justify-content: flex-start; gap: 5px; min-height: 24px;
+    padding: 0 10px; border: 1px solid var(--line); border-radius: 999px;
+    background: transparent; color: var(--dim); font-family: var(--mono);
+    font-size: 12.5px; white-space: nowrap; }
+  .pick.inline .who { white-space: normal; }
+  .pick.inline:hover, .pick.pill:hover, .pick.pill.on { background: var(--s3);
+    color: var(--text); }
+  .pick.inline:disabled, .pick.pill:disabled { color: var(--dim); cursor: default; }
+  .pick.inline .arw, .pick.pill .arw { flex: none; width: 12px; height: 12px;
+    opacity: 1; transform: rotate(90deg); color: currentColor; margin-right: 0; }
+  .pick.inline:focus-visible, .pick.pill:focus-visible { outline: 2px solid var(--blue);
+    outline-offset: 2px; }
+  @media (pointer: coarse) {
+    .pick.inline, .pick.pill { min-height: 44px; }
+  }
 
   /* marks: shape first, colour second */
   .b-mark { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--dim);
@@ -317,11 +343,6 @@
     font: inherit; white-space: nowrap; cursor: pointer; text-decoration: none; }
   .w-foot-link.w-foot-ghost { border: 1px dashed var(--line); }
   .w-foot-link.w-seen { color: var(--muted); background: var(--s3); cursor: default; }
-  .w-foot-pill { display: inline-flex; align-items: center; gap: 5px; min-height: 24px;
-    padding: 0 10px; border-radius: 999px; border: 1px solid var(--line);
-    background: transparent; color: var(--dim); font-family: var(--mono);
-    font-size: 12.5px; white-space: nowrap; cursor: pointer; }
-  .w-foot-pill.w-foot-on { background: var(--s3); color: var(--text); }
   .w-chip.warn { color: var(--warn); }
   .w-list { list-style: none; }
   .w-exc {
@@ -453,7 +474,7 @@
     text-align: left; cursor: pointer; }
   .pickopt.current { background: var(--sel); }
   .pickopt .who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .pick-tick { flex: none; color: var(--accent); font-family: var(--mono); font-size: 13px; }
+  .pickopt .tick { flex: none; width: 15px; height: 15px; color: var(--accent); }
   .pick-sheet .cancel { flex: none; min-height: 44px; margin: 10px 18px 0; border: 1px solid var(--line);
     border-radius: 9px; background: transparent; color: var(--text); font: inherit; cursor: pointer; }
 </style>
@@ -522,7 +543,7 @@
             <a class="w-foot-link" href="./web-session.html">discuss</a>
             <button class="w-foot-link">open the row</button>
             <span class="w-foot-link w-seen">&#10003; seen</span>
-            <button class="w-foot-pill">snooze <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg></button>
+            <button class="pick pill" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="snooze this ask"><span class="who">snooze</span><svg class="ic arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button>
           </div>
         </article>
         <article class="w-need snoozed">
@@ -551,7 +572,7 @@
             <a class="w-foot-link" href="./web-session.html">discuss</a>
             <button class="w-foot-link">open the row</button>
             <button class="w-foot-link w-foot-ghost">mark seen</button>
-            <button class="w-foot-pill w-foot-on">snoozed <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg></button>
+            <button class="pick pill on" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="snooze this ask"><span class="who">snoozed</span><svg class="ic arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button>
           </div>
         </article>
         <article class="w-need">
@@ -570,7 +591,7 @@
             <a class="w-foot-link" href="./web-session.html">discuss</a>
             <button class="w-foot-link">open the row</button>
             <button class="w-foot-link w-foot-ghost">mark seen</button>
-            <button class="w-foot-pill">snooze <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg></button>
+            <button class="pick pill" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="snooze this ask"><span class="who">snooze</span><svg class="ic arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button>
           </div>
         </article>
         <article class="w-need">
@@ -594,7 +615,7 @@
             <a class="w-foot-link" href="./web-session.html">discuss</a>
             <button class="w-foot-link">open the row</button>
             <button class="w-foot-link w-foot-ghost">mark seen</button>
-            <button class="w-foot-pill">snooze <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg></button>
+            <button class="pick pill" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="snooze this ask"><span class="who">snooze</span><svg class="ic arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button>
           </div>
         </article>
         <article class="w-need">
@@ -612,7 +633,7 @@
             <a class="w-foot-link" href="./web-session.html">discuss</a>
             <button class="w-foot-link">open the row</button>
             <span class="w-foot-link w-seen">&#10003; seen</span>
-            <button class="w-foot-pill">snooze <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg></button>
+            <button class="pick pill" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="snooze this ask"><span class="who">snooze</span><svg class="ic arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button>
           </div>
         </article>
         <article class="w-need">
@@ -631,7 +652,7 @@
             <a class="w-foot-link" href="./web-session.html">discuss</a>
             <button class="w-foot-link">open the row</button>
             <button class="w-foot-link w-foot-ghost">mark seen</button>
-            <button class="w-foot-pill">snooze <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg></button>
+            <button class="pick pill" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="snooze this ask"><span class="who">snooze</span><svg class="ic arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button>
           </div>
         </article>
       </div>
@@ -816,7 +837,7 @@
         <div class="b-last">
           <span class="b-prog"><span class="b-time">worked 0s</span></span>
           <span class="b-wrote">wrote 5h ago</span>
-          <span class="b-acts"><button class="b-pick">unclaimed &#9662;</button></span>
+          <span class="b-acts"><button class="pick inline" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="the seat holding book pages for the new surface"><span class="who">unclaimed</span><svg class="ic arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button></span>
         </div>
       </article>
       <article class="b-card">
@@ -831,7 +852,7 @@
         <div class="b-last">
           <span class="b-prog"><span class="b-time">worked 0s</span></span>
           <span class="b-wrote">wrote 4h ago</span>
-          <span class="b-acts"><button class="b-pick">hand &#9662;</button></span>
+          <span class="b-acts"><button class="pick inline" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="the seat holding the drag's ghost follows the pointer"><span class="who">hand</span><svg class="ic arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button></span>
         </div>
       </article>
       <article class="b-card">
@@ -846,7 +867,7 @@
         <div class="b-last">
           <span class="b-prog"><span class="b-time">worked 10m</span></span>
           <span class="b-wrote">wrote 4h ago</span>
-          <span class="b-acts"><button class="b-pick">steward &#9662;</button></span>
+          <span class="b-acts"><button class="pick inline" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="the seat holding the epic pill lands on its card"><span class="who">steward</span><svg class="ic arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button></span>
         </div>
       </article>
       <article class="b-card">
@@ -861,7 +882,7 @@
         <div class="b-last">
           <span class="b-prog"><span class="b-time">worked 0s</span></span>
           <span class="b-wrote">wrote 3h ago</span>
-          <span class="b-acts"><button class="b-pick">fleet &#9662;</button></span>
+          <span class="b-acts"><button class="pick inline" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="the seat holding the count stays true while the group folds"><span class="who">fleet</span><svg class="ic arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button></span>
         </div>
       </article>
       <article class="b-card">
@@ -876,7 +897,7 @@
         <div class="b-last">
           <span class="b-prog"><span class="b-time">worked 20m</span></span>
           <span class="b-wrote">wrote 3h ago</span>
-          <span class="b-acts"><button class="b-pick">task-board &#9662;</button></span>
+          <span class="b-acts"><button class="pick inline" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="the seat holding a dropped card keeps its place"><span class="who">task-board</span><svg class="ic arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button></span>
         </div>
       </article>
       <article class="b-card">
@@ -891,7 +912,7 @@
         <div class="b-last">
           <span class="b-prog"><span class="b-time">worked 0s</span></span>
           <span class="b-wrote">wrote 2h ago</span>
-          <span class="b-acts"><button class="b-pick">probe &#9662;</button></span>
+          <span class="b-acts"><button class="pick inline" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="the seat holding the drawer's task list is a door"><span class="who">probe</span><svg class="ic arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button></span>
         </div>
       </article>
       <article class="b-card">
@@ -906,7 +927,7 @@
         <div class="b-last">
           <span class="b-prog"><span class="b-time">worked 5m</span></span>
           <span class="b-wrote">wrote 2h ago</span>
-          <span class="b-acts"><button class="b-pick">forge &#9662;</button></span>
+          <span class="b-acts"><button class="pick inline" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="the seat holding the seats draw only for a held project"><span class="who">forge</span><svg class="ic arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button></span>
         </div>
       </article>
       <article class="b-card">
@@ -921,7 +942,7 @@
         <div class="b-last">
           <span class="b-prog"><span class="b-time">worked 0s</span></span>
           <span class="b-wrote">wrote 1h ago</span>
-          <span class="b-acts"><button class="b-pick">asker &#9662;</button></span>
+          <span class="b-acts"><button class="pick inline" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="the seat holding the create line files at the queue's end"><span class="who">asker</span><svg class="ic arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button></span>
         </div>
       </article>
       <article class="b-card">
@@ -936,7 +957,7 @@
         <div class="b-last">
           <span class="b-prog"><span class="b-time">worked 15m</span></span>
           <span class="b-wrote">wrote 1h ago</span>
-          <span class="b-acts"><button class="b-pick">hand &#9662;</button></span>
+          <span class="b-acts"><button class="pick inline" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="the seat holding the lane head carries the count"><span class="who">hand</span><svg class="ic arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button></span>
         </div>
       </article>
       <article class="b-card">
@@ -951,7 +972,7 @@
         <div class="b-last">
           <span class="b-prog"><span class="b-time">worked 0s</span></span>
           <span class="b-wrote">wrote 40m ago</span>
-          <span class="b-acts"><button class="b-pick">steward &#9662;</button></span>
+          <span class="b-acts"><button class="pick inline" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="the seat holding the fold opens on the row it was asked for"><span class="who">steward</span><svg class="ic arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button></span>
         </div>
       </article>
       <button class="b-fold" aria-expanded="false">show all (11)</button>
@@ -977,7 +998,7 @@
         <div class="b-last">
           <span class="b-prog"><span class="b-time">worked 35m / 2h</span></span>
           <span class="b-wrote">wrote 12m ago</span>
-          <span class="b-acts"><button class="b-pick">wire-cut &#9662;</button></span>
+          <span class="b-acts"><button class="pick inline" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="the seat holding wire the multi-blocker wait"><span class="who">wire-cut</span><svg class="ic arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button></span>
         </div>
       </article>
       <article class="b-card">
@@ -997,7 +1018,7 @@
         <div class="b-last">
           <span class="b-prog"><span class="b-time">worked 20m</span></span>
           <span class="b-wrote">wrote 3m ago</span>
-          <span class="b-acts"><button class="b-pick">steward &#9662;</button></span>
+          <span class="b-acts"><button class="pick inline" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="the seat holding seed the look's data"><span class="who">steward</span><svg class="ic arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button></span>
         </div>
       </article>
     </section>
@@ -1024,7 +1045,7 @@
             <span class="b-bar"><span class="b-fill" style="width:12%"></span></span>
           </span>
           <span class="b-wrote live">wrote 12s ago</span>
-          <span class="b-acts"><button class="b-pick">forge &#9662;</button></span>
+          <span class="b-acts"><button class="pick inline" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="the seat holding marking a moving row"><span class="who">forge</span><svg class="ic arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button></span>
         </div>
       </article>
       <article class="b-card">
@@ -1044,7 +1065,7 @@
             <span class="b-bar"><span class="b-fill" style="width:8%"></span></span>
           </span>
           <span class="b-wrote">wrote 4m ago</span>
-          <span class="b-acts"><button class="b-pick">steward &#9662;</button></span>
+          <span class="b-acts"><button class="pick inline" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="the seat holding eliding the long project names"><span class="who">steward</span><svg class="ic arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button></span>
         </div>
       </article>
     </section>
@@ -1053,7 +1074,7 @@
 
   <div class="b-create">
     <input class="b-in" placeholder="a new row">
-    <button class="b-pick">no epic &#9662;</button>
+    <button class="pick inline" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="the epic it belongs under"><span class="who">no epic</span><svg class="ic arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button>
     <button class="b-btn b-add">+ add</button>
   </div>
 
@@ -1066,7 +1087,7 @@
         <div class="b-row1"><span class="b-mark"></span><span class="b-sub"><span class="b-line">book pages for the new surface</span></span></div>
         <div class="b-meta"><span class="b-owner"><span class="b-ava">O</span>orchestrator</span></div>
         <div class="b-last"><span class="b-prog"><span class="b-time">worked 0s</span></span>
-          <span class="b-acts"><button class="b-pick">orchestrator &#9662;</button></span></div>
+          <span class="b-acts"><button class="pick inline" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="the seat holding book pages for the new surface"><span class="who">orchestrator</span><svg class="ic arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button></span></div>
       </div>
     </div>
     <div class="pick-veil"></div>
@@ -1076,7 +1097,7 @@
       <div class="pick-opts">
         <button class="pickopt" type="button"><span class="who">unclaimed</span></button>
         <button class="pickopt current" type="button" aria-current="true">
-          <span class="who">orchestrator</span><span class="pick-tick" aria-hidden="true">&#10003;</span>
+          <span class="who">orchestrator</span><svg class="ic tick" role="img" aria-label="the current choice" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></svg>
         </button>
         <button class="pickopt" type="button"><span class="who">growth</span></button>
       </div>

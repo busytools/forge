@@ -101,6 +101,10 @@
 
   .vault-page .pending { color: var(--muted); font-size: var(--fs-base); margin-top: 12vh;
     text-align: center; }
+  /* the component's scoped pending-status rule: inside the clients block,
+     under the read-failure line or empty box, left-aligned, not the centered
+     pending line */
+  .vault-page .pending.pending-status { margin-top: 10px; text-align: left; }
   .vault-page .block { margin-bottom: 28px; }
   .vault-page .hd4 { display: flex; align-items: baseline; gap: 9px; flex-wrap: wrap;
     font-size: var(--fs-label); font-weight: 500; letter-spacing: .11em;
@@ -156,6 +160,11 @@
   .vault-page .btn:disabled { opacity: .5; cursor: default; }
   .vault-page .btn:disabled:hover { border-color: var(--line); color: var(--muted); }
   .vault-page .btn.go:disabled:hover { color: var(--accent); }
+  .vault-page .btn[aria-disabled='true'], .vault-page .rev[aria-disabled='true'] {
+    opacity: .5; cursor: default; }
+  .vault-page .btn[aria-disabled='true']:hover { border-color: var(--line);
+    color: var(--muted); }
+  .vault-page .btn.go[aria-disabled='true']:hover { color: var(--accent); }
 
   /* the clients list: one card, a block per device, full-width purpose rows */
   .vault-page .clients-card {
@@ -184,6 +193,8 @@
   .vault-page .rev:hover { color: var(--bad); border-color: rgba(224,104,62,.45); }
   .vault-page .rev:disabled { opacity: .5; cursor: default; }
   .vault-page .rev:disabled:hover { color: var(--dim); border-color: var(--line); }
+  .vault-page .rev[aria-disabled='true']:hover { color: var(--dim);
+    border-color: var(--line); }
 
   /* the inline forms, full width on their own row inside the this-client card */
   .vault-page .vform { grid-column: 1 / -1; width: 100%; max-width: 640px;
@@ -347,7 +358,7 @@
   </div>
 
   <div class="tile">
-    <div class="tcap">desktop - <b>not enrolled, the enrol form open</b> - an unlocked press that gets no material opens the form inside the same row card with the retry refusal; a locked press opens the same form: full width, capped at 640px, fields side by side on one baseline</div>
+    <div class="tcap">desktop - <b>not enrolled, the enrol form open</b> - an unlocked press from a connection that has not proved the unlock gets no material and opens the form inside the same row card asking for the master password; a locked press opens the same form: full width, capped at 640px, fields side by side on one baseline</div>
     <main class="wrap vault-page">
       <header class="top pagetop">
         <div class="brand">
@@ -396,7 +407,7 @@
               <button class="btn go" type="button">Unlock and enrol</button>
               <button class="btn link" type="button">cancel</button>
             </div>
-            <p class="refusal" role="alert">the vault session has no enrolment material to hand over; retry</p>
+            <p class="refusal" role="alert">this connection has not unlocked the vault: enter the master password to enrol this client</p>
           </div>
         </div>
       </section>
@@ -416,7 +427,7 @@
         </div>
       </section>
     </main>
-    <div class="tnote">Pressing the action while the vault is unlocked runs the enrol flow directly with no form; an unlocked press that gets no enrolment material opens the form with the retry refusal drawn beneath the actions, and a locked press opens the same form, whose submit unlocks the session and then enrols. Both fields carry labels, and the primary action sits beside the <code>cancel</code> link.</div>
+    <div class="tnote">Pressing the action while the vault is unlocked runs the enrol flow directly with no form; an unlocked press that gets no material opens the form with <code>this connection has not unlocked the vault: enter the master password to enrol this client</code> drawn beneath the actions, and a locked press opens the same form, whose submit unlocks the session and then enrols. Both fields carry labels, and the primary action sits beside the <code>cancel</code> link.</div>
   </div>
 
   <div class="tile">
@@ -725,6 +736,14 @@
         <div class="rowcard">
           <span class="role">this client</span>
           <div class="rfacts">
+            <div class="rnm"><span class="dot off"></span>not enrolled</div>
+            <div class="rmeta bad">the enrolment did not land: the unlocked vault session holds no refresh token to enrol this client with</div>
+          </div>
+          <div class="rside"><button class="btn go" type="button">enrol again</button></div>
+        </div>
+        <div class="rowcard">
+          <span class="role">this client</span>
+          <div class="rfacts">
             <div class="rnm"><span class="dot ok"></span>enrolled</div>
             <div class="rmeta">the gesture unlocks the vault here</div>
             <div class="rmeta">Chrome on macOS (3f2a9c1b)</div>
@@ -733,7 +752,7 @@
         </div>
       </section>
     </main>
-    <div class="tnote">The unavailable and failed states carry their reason; <code>unlock</code> appears only while the session is locked. A web focus refusal keeps an already-enrolled client's state (<code>enrolled</code> or <code>enrolled here</code>) and draws the platform's sentence as a status note beside the row; a first press from <code>not enrolled</code> lands in the failed state with <code>the enrolment did not land: &lt;reason&gt;</code> instead. Retrying the press clears the note.</div>
+    <div class="tnote">The unavailable and failed states carry their reason; <code>unlock</code> appears only while the session is locked. A web focus refusal keeps an already-enrolled client's state (<code>enrolled</code> or <code>enrolled here</code>) and draws the platform's sentence as a status note beside the row; a first press from <code>not enrolled</code> lands in the failed state with <code>the enrolment did not land: &lt;reason&gt;</code> instead. A form submit that has just unlocked this connection and gets no material lands in the failed state with <code>the enrolment did not land: the unlocked vault session holds no refresh token to enrol this client with</code> and closes the form; an unlocked press from a connection that has not proved the unlock opens the enrol form with <code>this connection has not unlocked the vault: enter the master password to enrol this client</code>, or <code>the vault locked again; unlock it to enrol</code> when the session locked again before the answer. Retrying the press clears the note.</div>
   </div>
 
   <div class="tile">
@@ -769,6 +788,92 @@
       </section>
     </main>
     <div class="tnote">With an answering gate the unlock form leads with the gesture button and hides the password fields behind <code>use the Vaultwarden password</code>; with the gate <code>unavailable</code> it draws the password fields directly and omits the gesture button altogether.</div>
+  </div>
+
+  <div class="tile">
+    <div class="tcap">the clients card with a revoke in flight: <b>revoking...</b>, <code>aria-busy</code> and a busy accessible name, the governed controls <code>aria-disabled</code></div>
+    <main class="wrap vault-page">
+      <section class="block" style="margin-bottom: 0">
+        <h2 class="hd4" tabindex="-1">clients <span class="ct">2</span> <span class="why">every device the core holds; revoke drops one purpose's blob</span></h2>
+        <div class="clients-card">
+          <div class="client">
+            <div class="chead">
+              <div class="nm">Chrome on macOS (3f2a9c1b) <span class="mine">this client</span></div>
+              <div class="when">enrolled 2h ago</div>
+            </div>
+            <div class="plist">
+              <div class="prow"><span class="pcode">vault</span><span class="use">last used 5m ago</span><button class="rev" type="button" aria-busy="true" aria-disabled="true" aria-label="revoking vault on Chrome on macOS (3f2a9c1b)">revoking...</button></div>
+              <div class="prow"><span class="pcode">sso</span><span class="use">never used</span><button class="rev" type="button" aria-disabled="true" aria-label="revoke sso on Chrome on macOS (3f2a9c1b)">revoke</button></div>
+            </div>
+          </div>
+          <div class="client">
+            <div class="chead">
+              <div class="nm">macOS app (7d1e4f20)</div>
+              <div class="when">enrolled 9h ago</div>
+            </div>
+            <div class="plist">
+              <div class="prow"><span class="pcode">vault</span><span class="use">last used 2h ago</span><button class="rev" type="button" aria-disabled="true" aria-label="revoke vault on macOS app (7d1e4f20)">revoke</button></div>
+            </div>
+          </div>
+        </div>
+        <p class="note">A revoked device falls back to the Vaultwarden password on its next start until someone enrols it again. The list is the core's runtime state, not a <code>forge.toml</code> key.</p>
+      </section>
+    </main>
+    <div class="tnote">While a revoke waits, its purpose's button reads <code>revoking...</code> with <code>aria-busy="true"</code> and a busy accessible name (<code>revoking vault on Chrome on macOS (3f2a9c1b)</code>); every other revoke press and the this-client row action are marked <code>aria-disabled</code> and ignore presses. The pressed button is not <code>disabled</code>, so it keeps the keyboard. Each accepted revoke press creates a press record (a press ignored while a revoke waits or an enrol, gesture or unlock request is in flight creates none), and <code>revokePress</code> tracks that record and the pressed control for the focus handoff. A refusal that matches the pending wait or an owed cleanup, or a throw for the press's request, clears that press's tracking. A successful wire fold of the waiting press, or of its owed cleanup, clears the record too; for an own-device press that runs the cleanup, the fold also clears any standing owed own-device record so the cleanup runs once (rather than the owed record's own fold running it a second time), while a row-dropping fold after a non-own timeout clears the record only through the focus handoff. A new press replaces <code>revokePress</code> - only one press is pending at a time, and a timed-out press may be followed by a new press. The 15-second fallback clears the pending wait and not the press record: an own-device press keeps the record past the fallback through its owed cleanup only until a refusal, a new press, or a throw for that press clears it - a refusal arriving then clears the owed record so a later fold runs no cleanup, while a throw for that press clears only its tracking and leaves the owed cleanup standing for the later fold. A rejection after the fallback is defensive-only: the shipped socket resolves or throws a revoke dispatch synchronously, so that branch serves only a non-shipped <code>Connection</code>, and it suppresses the later fold's focus handoff because the press's tracking is already gone. A seatless refusal frame arriving after a non-own timeout matches no pending wait and leaves the non-own tracking standing; when an owed own-device cleanup stands, it clears that owed record instead. A non-own press that timed out keeps its record until the focus handoff consumes it, a new press replaces it, or a throw for that press clears it; its row leaving with the keyboard elsewhere leaves the record standing. While the press record still tracks the press, if the keyboard sits on the pressed revoke button as its row leaves - the readable list dropping that enrolment purpose (including an owed cleanup's post-timeout fold or a timed-out non-own press's later row removal), or the list turning unreadable and unmounting the clients card - focus moves to the <code>clients</code> heading (made focusable with <code>tabindex="-1"</code>), or to the home link when the heading is gone. Once a refusal or throw clears the press's tracking, no handoff runs. The wait ends on the wire's readable enrolment list no longer carrying that enrolment with that purpose, a seatless dispatch refusal, or the 15-second fallback that draws <code>the revoke did not answer</code>; when the list cannot draw the pressed row (read failed or empty), a status line <code>revoking &lt;purpose&gt;...</code> inside the clients block, under the read-failure line or empty box, names the pending revoke. A 15-second fallback leaves an own-device cleanup owed for a later readable list, and a dispatch error carrying a numeric <code>dispatch_id</code> (a prompt refusal) is ignored by the pending-revoke listener.</div>
+  </div>
+
+  <div class="tile">
+    <div class="tcap">a refused revoke: the bad-tone line under the clients card, the wait cleared, the minted id and gate record kept</div>
+    <main class="wrap vault-page">
+      <section class="block" style="margin-bottom: 0">
+        <h2 class="hd4">clients <span class="ct">1</span> <span class="why">every device the core holds; revoke drops one purpose's blob</span></h2>
+        <div class="clients-card">
+          <div class="client">
+            <div class="chead">
+              <div class="nm">Chrome on macOS (3f2a9c1b) <span class="mine">this client</span></div>
+              <div class="when">enrolled 2h ago</div>
+            </div>
+            <div class="plist">
+              <div class="prow"><span class="pcode">vault</span><span class="use">last used 5m ago</span><button class="rev" type="button" aria-label="revoke vault on Chrome on macOS (3f2a9c1b)">revoke</button></div>
+            </div>
+          </div>
+        </div>
+        <p class="note">A revoked device falls back to the Vaultwarden password on its next start until someone enrols it again. The list is the core's runtime state, not a <code>forge.toml</code> key.</p>
+        <p class="refusal" role="alert">the socket is not open</p>
+      </section>
+    </main>
+    <div class="tnote">A press whose dispatch throws synchronously or rejects, such as a closed socket's <code>the socket is not open</code>, is reported to the console and drawn as a bad-tone line carrying the dispatch error's reason; it did not cross, so the minted id and gate record are kept for a retry and no local cleanup runs. A pending revoke the core refuses draws its <code>{kind:'error', what:'dispatch', seat:null}</code> frame's reason the same way, in every list state (failed, empty or readable); a dispatch error carrying a numeric <code>dispatch_id</code> (a prompt refusal) is ignored by the pending-revoke listener, and a revoke that never answers draws <code>the revoke did not answer</code> after 15 seconds. This client's own local cleanup runs once a readable wire list no longer carries that enrolment with that purpose, never while the row is present and never on a throw or refusal; a 15-second fallback leaves it owed for a later readable list.</div>
+  </div>
+
+  <div class="tile">
+    <div class="tcap">a revoke in flight while the clients list cannot draw the pressed row: the status line names the pending revoke</div>
+    <main class="wrap vault-page">
+      <section class="block" style="margin-bottom: 0">
+        <h2 class="hd4">clients <span class="why">every device the core holds; revoke drops one purpose's blob</span></h2>
+        <p class="refusal">The enrolment list could not be read: the table is down</p>
+        <p class="pending pending-status" role="status">revoking vault...</p>
+      </section>
+    </main>
+    <div class="tnote">While a revoke is pending and the list cannot draw the pressed row (the read failed or the list is empty), a status line inside the clients block, under the read-failure line or empty box, names the pending revoke. The revoke refusal alert draws there in the failed, empty and readable list states alike.</div>
+  </div>
+
+  <div class="tile">
+    <div class="tcap">a failed lock press: the bad-tone refusal line under the session row</div>
+    <main class="wrap vault-page">
+      <section class="block" style="margin-bottom: 0">
+        <h2 class="hd4">vault <span class="why">the shared session and this client</span></h2>
+        <div class="rowcard">
+          <span class="role">session</span>
+          <div class="rfacts">
+            <div class="rnm"><span class="dot ok"></span>unlocked</div>
+            <div class="rmeta">locks after 15 minutes without use</div>
+          </div>
+          <div class="rside"><button class="btn" type="button">lock</button></div>
+        </div>
+        <p class="refusal" role="alert">the socket is not open</p>
+      </section>
+    </main>
+    <div class="tnote">A lock press whose dispatch throws or rejects is caught and reported rather than thrown from the click handler; the refusal line carries the reason under the session row.</div>
   </div>
 
 </div>

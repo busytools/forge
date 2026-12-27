@@ -62,6 +62,8 @@ import { handOff, surface as terminalSurface } from './terminal/surface.svelte';
 import { untouched } from './shell/testing/router-mount';
 import { violationsOf } from './testing/axe';
 import { updateState } from './update/state';
+import VaultPage from './vault/VaultPage.svelte';
+import type { BiometricEnrolment, HomeWire } from './wire/home';
 import { DEFAULT_SETTINGS } from './wire/types';
 
 /**
@@ -1170,6 +1172,69 @@ describe('axe over the rendered pages', () => {
     const html = render(Models, { props: { connection: null } }).body;
     expect(html).toContain('Reading the models');
     expect(await idsOf(html)).toEqual([]);
+  });
+
+  /**
+   * **The vault page as a server render reaches it.** The gate read and the
+   * forms are mount-only states (the page's own mount tests audit those
+   * through the same harness); what a server render can draw is the loading
+   * line, the no-vault sentence, the locked session with an enrolment list
+   * and the two clients-block endings.
+   */
+  it('draws the vault page in its server-rendered states with no violations', async () => {
+    const draw = (wire: HomeWire | null): string =>
+      render(VaultPage, { props: { connection: untouched(), wire, mark: null } }).body;
+    const withList = (
+      vault: { locked: boolean; idle_minutes: number | null } | null,
+      biometric: HomeWire['biometric'],
+    ): HomeWire => ({ ...homeWire, vault, biometric });
+    const enrolled: BiometricEnrolment = {
+      id: '11111111-2222-4333-8444-555555555555',
+      device: 'Chrome on macOS (3f2a9c1b)',
+      created_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+      purposes: [
+        {
+          purpose: 'vault',
+          created_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+          last_used_at: null,
+        },
+      ],
+    };
+
+    const loading = draw(null);
+    expect(loading, 'the pending line drew').toContain('Reading the vault...');
+    expect(await idsOf(loading), 'the loading state has no axe violations').toEqual([]);
+
+    const none = draw(withList(null, { outcome: 'read', value: [] }));
+    expect(none, 'the no-vault sentence drew').toContain(
+      'No [vault] is configured, so there is no session to enrol against.',
+    );
+    expect(await idsOf(none), 'the no-vault state has no axe violations').toEqual([]);
+
+    const empty = draw(
+      withList({ locked: true, idle_minutes: 15 }, { outcome: 'read', value: [] }),
+    );
+    expect(empty, 'the locked session row drew').toContain('locked');
+    expect(empty, 'the empty clients box drew').toContain('No client has enrolled');
+    expect(await idsOf(empty), 'the empty list state has no axe violations').toEqual([]);
+
+    const failed = draw(
+      withList(
+        { locked: false, idle_minutes: null },
+        { outcome: 'failed', value: 'the table is down' },
+      ),
+    );
+    expect(failed, 'the unreadable list refusal drew').toContain(
+      'The enrolment list could not be read: the table is down',
+    );
+    expect(await idsOf(failed), 'the failed list state has no axe violations').toEqual([]);
+
+    const listed = draw(
+      withList({ locked: false, idle_minutes: null }, { outcome: 'read', value: [enrolled] }),
+    );
+    expect(listed, 'the clients card drew its row').toContain('Chrome on macOS (3f2a9c1b)');
+    expect(listed, 'the revoke press drew').toContain('revoke vault on Chrome on macOS (3f2a9c1b)');
+    expect(await idsOf(listed), 'the clients card has no axe violations').toEqual([]);
   });
 
   /**

@@ -8,14 +8,17 @@
 //! the turn's usage ledger, the settings and env reads, the
 //! identity string, the JS-compatible compact JSON serializer for the
 //! WebSearch links payload and the session's tool-results directory for
-//! persisted bodies. The module supplies each tool's name, description and
-//! input schema ([`tools`], [`web_fetch_tool`], [`web_search_tool`], month
-//! and cache-TTL line included); the connector keeps which tools are
-//! advertised and their order, the schema coercions, the permission gate
-//! (`validate` and the rule predicates are here; the decision flow and its
-//! ask frame are the connector's), the hooks, the `ToolContext` and the
-//! engine dispatch, and it runs the gate before calling [`fetch`] or
-//! [`search`].
+//! persisted bodies. The module owns each tool's name, description, input
+//! schema and builder ([`tools`], [`web_fetch_tool`], [`web_search_tool`],
+//! with the live month and cache-TTL line spellings); the connector
+//! currently advertises its own captured copies of those descriptions and
+//! schemas from its tool table, with its own month and cache-TTL rewrites,
+//! and these builders are what a connector wiring them would use. The
+//! connector keeps which tools are advertised and their order, the schema
+//! coercions, the permission gate (`validate` and the rule predicates are
+//! here; the decision flow and its ask frame are the connector's), the
+//! hooks, the `ToolContext` and the engine dispatch, and it runs the gate
+//! before calling [`fetch`] or [`search`].
 
 mod fence;
 mod turndown;
@@ -73,22 +76,47 @@ pub trait WebHost: Send + Sync {
     /// that rejects disabled thinking (`opus-5-5`, an unknown model).
     fn nested_thinking(&self) -> Option<Value>;
 
-    /// The WebFetch summarizer request's `output_config`. The effort is the
-    /// shared `jR`/`Dle` resolution: the model catalogue default, overridden
-    /// by `CLAUDE_CODE_EFFORT_LEVEL` (the session's `--effort` and
-    /// `settings.effortLevel` do not reach this side call), capped by the
-    /// model's capability and clamped to `high` when the shared builder
-    /// sends the disabled thinking block and the effort is `xhigh` or `max`
-    /// (so `claude-opus-4-7` yields `high`, and env `xhigh`/`max` on
+    /// The WebFetch summarizer request's `output_config`. On the first-party
+    /// provider (`first_party` true, the default Forge's environment leaves:
+    /// `CLAUDE_CODE_USE_GATEWAY=1` with a base URL and auth token selects the
+    /// gateway), the effort is the shared `jR`/`Dle` mechanical side-call
+    /// resolution: the model
+    /// catalogue default overridden only by `CLAUDE_CODE_EFFORT_LEVEL` (the
+    /// session's `--effort`, the control plane's `effort` setting and
+    /// `settings.effortLevel` do not reach this side call), then clamped by
+    /// the settings `maxEffortLevel` ceiling (the lowest cap across the
+    /// enabled settings sources), the model's effort capability (an
+    /// unsupported `max` or `xhigh` becomes `high`) and the
+    /// disabled-thinking clamp (`high` when `nested_thinking()` carries the
+    /// disabled block and the effort is `xhigh` or `max`, so
+    /// `claude-opus-4-7` yields `high`, and env `xhigh`/`max` on
     /// `claude-sonnet-5`, `claude-opus-5` or `claude-opus-4-7` yields
-    /// `high`); with no effort layer configured, a resolved effort that
-    /// equals the catalogue default is sent as the generic `max`. `None`
-    /// when the env names `auto`/`unset` or a numeric budget, and for a
-    /// model with no effort support (`claude-haiku-4-5`,
-    /// `claude-sonnet-4-0`/`4-5`, the `claude-3-*` family) whenever any
-    /// effort layer is in force, including a levelled
-    /// `CLAUDE_CODE_EFFORT_LEVEL`; such a model yields the generic `max`
-    /// only when no layer is configured.
+    /// `high`). When `CLAUDE_CODE_EFFORT_LEVEL` names no level, an effort
+    /// that still equals the model's catalogue default is sent as the
+    /// generic `{"effort": "max"}`: with the env unset the catalogue default
+    /// is resolved (or the `high` fallback for an uncatalogued model); with
+    /// the env naming `auto` or `unset` no effort is sent unless a
+    /// `maxEffortLevel` cap is set, in which case the catalogue default is
+    /// resolved (clamped, and written as `max` when unchanged); with a
+    /// numeric budget no effort is sent unless a cap is set, in which case
+    /// the effort starts at `high`, clamped by the cap (and written as `max`
+    /// when the clamped effort equals the catalogue default). A model the
+    /// effort capability gate rejects (`claude-haiku-4-5`,
+    /// `claude-opus-4-0`/`4-1`, `claude-sonnet-4-0`/`4-5`, the `claude-3-*`
+    /// family) yields the generic `{"effort": "max"}` when the env names no
+    /// explicit level (unset, `auto`/`unset` or a numeric budget) and `None`
+    /// under a levelled `CLAUDE_CODE_EFFORT_LEVEL`. On a gateway provider
+    /// (`CLAUDE_CODE_USE_GATEWAY=1` with a base URL and auth token,
+    /// `first_party` false) the capability gate's provider fallback is false:
+    /// an uncatalogued model or a catalogued model without effort capability
+    /// that is not on the effort-rejection list (e.g. `claude-opus-4-5`)
+    /// yields `None` regardless of `CLAUDE_CODE_EFFORT_LEVEL`, so the `high`
+    /// fallback and the generic `{"effort": "max"}` rewrite do not apply
+    /// (barring a `CLAUDE_CODE_MODEL_CAPABILITIES` effort entry or
+    /// `CLAUDE_CODE_ALWAYS_ENABLE_EFFORT` that reopens the gate); a model on
+    /// the effort-rejection list (`claude-haiku-4-5`, `claude-opus-4-0`/`4-1`,
+    /// `claude-sonnet-4-0`/`4-5`, the `claude-3-*` family) keeps its
+    /// `{"effort": "max"}` / `None` rules on the gateway too.
     fn summarizer_output_config(&self) -> Option<Value>;
 
     /// The WebSearch nested request's `tool_choice`: `{"type": "auto"}`
@@ -102,17 +130,46 @@ pub trait WebHost: Send + Sync {
     /// key.
     fn web_search_tool_choice(&self) -> Value;
 
-    /// The WebSearch nested request's `output_config`. With a session
-    /// effort layer configured (`CLAUDE_CODE_EFFORT_LEVEL`, `--effort` or
-    /// `settings.effortLevel`), the resolved session effort is sent, clamped
-    /// to `high` when the wire carries the disabled thinking block
-    /// (`nested_thinking()` returns `Some({"type": "disabled"})`) and the
-    /// effort is `xhigh` or `max`. With no effort layer configured the
-    /// model catalogue default governs first: a default of `xhigh`
-    /// (`claude-opus-4-7`) clamps to `high` while the wire carries the
-    /// block, and any other catalogue default or a no-effort model yields
-    /// the generic `{"effort": "max"}` unclamped. When the thinking key is
-    /// omitted (`CLAUDE_CODE_DISABLE_THINKING=1`) there is no clamp.
+    /// The WebSearch nested request's `output_config`. The effort runs
+    /// through the same shared nested-effort resolution as the mechanical
+    /// side calls (`summarizer_output_config`): the settings
+    /// `maxEffortLevel` ceiling and the disabled-thinking clamp
+    /// (`high` when `nested_thinking()` carries the disabled block and the
+    /// effort is `xhigh` or `max`) apply to every path. A session effort
+    /// layer is `CLAUDE_CODE_EFFORT_LEVEL`, `--effort`, the control plane's
+    /// `effort` setting or `settings.effortLevel`: with the env unset and a
+    /// session layer configured the session's resolved effort is sent
+    /// (clamped by the cap and the model's capability), a levelled
+    /// `CLAUDE_CODE_EFFORT_LEVEL` overrides the session layers, and a model
+    /// the effort capability gate rejects yields `None`. With no session
+    /// layer configured the model catalogue default governs: a default of
+    /// `xhigh` (`claude-opus-4-7`) clamps to `high` while the wire carries
+    /// the disabled block, an effort that still equals the catalogue default
+    /// after the cap and clamps yields the generic `{"effort": "max"}`, and
+    /// a rejected model such as `claude-haiku-4-5` yields `{"effort": "max"}`
+    /// too. The env value `auto`/`unset` and a numeric budget ignore every
+    /// session layer: `auto`/`unset` yields `None` unless a `maxEffortLevel`
+    /// cap is set (then the catalogue default, clamped and written as `max`
+    /// when unchanged), and a numeric budget yields `None` unless a cap is
+    /// set (then `high` clamped by the cap and written as `max` when the
+    /// clamped effort equals the catalogue default); a rejected model yields
+    /// `{"effort": "max"}` on both. When the thinking key is omitted
+    /// (`CLAUDE_CODE_DISABLE_THINKING=1`) there is no clamp.
+    ///
+    /// The description above is the first-party provider that Forge's
+    /// environment leaves (`first_party` true; `CLAUDE_CODE_USE_GATEWAY=1`
+    /// with a base URL and auth token selects the gateway). On a gateway
+    /// provider (`first_party` false) the capability gate's provider fallback
+    /// is false, so an uncatalogued model or a catalogued model without effort
+    /// capability that is not on the effort-rejection list (e.g.
+    /// `claude-opus-4-5`) is rejected by the gate and yields `None` in every
+    /// case, with or without a session layer and under any
+    /// `CLAUDE_CODE_EFFORT_LEVEL` value: the `high` fallback and the generic
+    /// `{"effort": "max"}` rewrite do not apply (barring a
+    /// `CLAUDE_CODE_MODEL_CAPABILITIES` effort entry or
+    /// `CLAUDE_CODE_ALWAYS_ENABLE_EFFORT` that reopens the gate). A model on
+    /// the effort-rejection list keeps its `{"effort": "max"}` / `None` rules
+    /// on the gateway too.
     fn web_search_output_config(&self) -> Option<Value>;
 
     /// The calling turn is the built-in `web-fetch` agent.

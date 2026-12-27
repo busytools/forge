@@ -18,6 +18,31 @@ network and is never exposed publicly**, which is the whole reason the
 socket carries no authentication: the network is what the access control
 stands on, not a proxy in front of a public bind.
 
+**The socket is unauthenticated by design**: any peer that can open the
+connection has the core's command surface, and the network bind is what
+bounds it. Socket authentication is not implemented; the origin gate checks
+only a present `Origin` (a request with none is a native client and is
+allowed). The vault's person-present gate - a connection-scoped grant a peer
+earns by proving a person is present, with the master password verified at
+the vault server or the material a platform authenticator released from the
+device's sealed blob (the wrapped blob) - narrows the enrolment doors
+without changing that model. The gate covers the user key (the account's
+symmetric key that unlocks its vault data) in `vault_enrolment_material`,
+`biometric_enrol` when the purpose is `vault`, and `biometric_revoke` when
+the purpose is `vault` or omitted (whole-device), while `vault_unlock` is the
+door that proves the person present and issues the grant; an enrolment or
+revoke for another purpose is ungated and neither needs nor spends a grant,
+and one successful vault-purpose enrolment consumes the grant. What remains
+socket-trust until authenticated sockets land:
+`vault_enrolment_claim` hands the current refresh token to a connection
+naming a device whose enrolment row carries the vault purpose (the purpose
+string `vault`), while the session holds a refresh token (a locked session
+answers the claim with no token); `biometric_release` returns the wrapped
+blob (the enrolment bytes sealed under the device's key) for an existing
+row; `biometric_rewrite` updates an existing row; and `vault_rotated` goes
+to claimed connections (connections that sent `vault_enrolment_claim` for
+a row carrying the vault purpose that still carries it at delivery).
+
 **A browser origin must be one of the user's own.** A WebSocket handshake
 carries the page's `Origin`, and the server refuses a present origin that
 is not the shell's (`tauri://localhost`, `http://tauri.localhost`,
@@ -267,7 +292,10 @@ vault biometric enrolment and revoke commands are back - the app-level
 `biometric_enrol`, `biometric_revoke`, `vault_enrolment_material` and
 `vault_unlock` commands - and the home read carries `biometric` (the
 enrolment list) and `vault` (the shared session's lock state and idle bound)
-again; the two updates `biometric_enrolments_changed` and
+again; the enrolment doors are gated by the connection-scoped person-present
+unlock grant [the vault enrolment section](#vault-enrolment) describes, and
+their wire JSON is unchanged from protocol 45, the last baseline that
+carried them; the two updates `biometric_enrolments_changed` and
 `vault_lock_changed` move those home fields again, so a home subscriber is
 sent the patch when either moves. A v64 server refuses the four commands and
 the `dispatch` and `watch_dispatch` messages as unknown, and a v64 client
@@ -575,7 +603,10 @@ abandoned one. **The
 answer is a local channel**: it travels the same connection the card came
 over, and the password's privacy is the socket's - `[server] bind` is the
 boundary, so a vault answer is only meaningful over loopback or the private
-network the config names.
+network the config names. **The socket stays unauthenticated by design**
+(see [Reaching it](#reaching-it)): the enrolment doors' person-present
+grant narrows the enrolment commands without changing what the bind
+protects.
 
 **A batch of vault calls parks as one card.** A `vault__batch` call takes up
 to 50 actions, each one of the thirteen single tools. Every batch is
@@ -767,6 +798,8 @@ lock during or after the post-unlock refill) parks the destination
 confirmation card above naming the new destination before the batch runs;
 when no destination changed there is no second card.
 
+### Vault enrolment
+
 **A device's vault enrolment is created by a person's press and kept
 current over the socket.** Enrolment is never automatic: the
 [vault page](ui/client/vault.md) is its shipped door - the page at `/vault`
@@ -774,27 +807,72 @@ draws the clients list and sends `biometric_enrol`, `biometric_revoke`,
 `vault_enrolment_material` and `vault_unlock` - and nothing enrols on a lock
 frame or a start. The client's biometric gate holds the wrapping key under
 the platform authenticator and the core holds the bytes sealed under it.
+
+**The enrolment doors are gated by a connection-scoped person-present
+unlock grant.** A connection proves a person present by `vault_unlock`: the
+master password verified at the vault server (even when the session is
+already unlocked), or released material matched against the session's own
+held refresh token and user key (redeemed when locked). A verified unlock
+grants that connection alone; refused and timed-out unlocks grant nothing.
 `vault_enrolment_material` answers through `reply_to` with the shared
 session's current refresh token and the account's user key
-(`VaultReleased`), or `null` while the session is locked or no `[vault]` is
-configured - the state a device cannot enrol from. `biometric_enrol
-{enrolment, device, purpose, blob}` registers one purpose's wrapped blob
-under the device id the client minted, creating the enrolment when the id is
-new and replacing that purpose's bytes when it is not; its reply answers
-`true` when the blob was stored, and a store failure is a refusal rather
-than `false`. `biometric_revoke {enrolment, purpose}` drops one purpose's
-blob, or the device's whole enrolment when `purpose` is omitted; revoking
-the last purpose drops the device's row. **A rewrite is update-only**:
-`biometric_rewrite {enrolment, purpose, blob}` replaces an existing row's
-blob and answers `false` when the id or the purpose is gone, so a revoked
-device cannot re-register itself. `biometric_release {enrolment, purpose}`
-answers through `reply_to` with the sealed blob, or `null` when that purpose
-is not enrolled - the state a client falls back to the password on. A
-`vault_unlock {password, two_factor, released}` is a client's direct unlock
-of the shared session: the master password with its optional 2FA code, or
-the material a platform authenticator released; it answers through its
-reply with `VaultUnlockOutcome` (`unlocked`, or `refused` with a reason) and
-zeroizes the secrets. The home read carries `biometric` (the enrolment list:
+(`VaultReleased`) only on a granted connection, else `null` (a locked
+session, no `[vault]` configured, an ungranted connection, or an unlocked
+session holding no refresh token - its tokens or keys absent, or the refresh
+token empty - the state a device cannot enrol from); the read does not spend
+the grant and does not extend the idle clock.
+`biometric_enrol {enrolment, device, purpose, blob}`
+registers one purpose's wrapped blob under the device id the client minted,
+creating the enrolment when the id is new and replacing that purpose's bytes
+when it is not; when the purpose is `vault` it refuses without the grant
+with `the vault must be unlocked on this connection first: unlock it with
+the master password or an enrolled device's gesture, then enrol this
+device`, and its reply answers `true` when the blob was stored (a store
+failure is a refusal rather than `false`); an enrolment for another purpose
+is ungated and neither needs nor spends a grant. One successful vault-purpose
+enrol consumes the grant, so one unlock enrols one device.
+`biometric_revoke {enrolment, purpose}` drops one purpose's blob, or the
+device's whole enrolment when `purpose` is omitted; when the purpose is
+`vault` or omitted it refuses without the grant with `the vault must be
+unlocked on this connection first: lock and unlock it here with the master
+password or an enrolled device's gesture, then revoke`; a revoke of another
+purpose is ungated and neither needs nor spends a grant. **The revoke
+refusal's lock-first wording is advice for the vault page**: a `vault_unlock`
+with the master password on an already-unlocked session also verifies the
+password and grants, so a client calling `vault_unlock` need not lock first.
+A successful revoke of a vault purpose (or a whole-device revoke) clears the
+grant of every connection that claimed, released or enrolled the revoked
+enrolment - the initiator included when it claimed, released or enrolled it
+- while a connection that unlocked and revokes an unrelated device keeps its
+grant; revoking the last purpose drops the device's row; a non-vault or
+no-op revoke clears nothing. **Each grant is bound to the session instance
+its unlock proved, the session lock generation it proved there and a
+workspace epoch (a counter bumped whenever every grant is cleared)**: every
+lock of the session - a manual lock, the idle timeout, a token-refresh or
+key-decryption failure - invalidates earlier grants through its generation,
+and an unlock proof in flight across a clear is refused; an explicit lock, a
+config reload that rebuilds the `[vault]` session, a revoke that removes a
+vault purpose of an enrolment the connection claimed, released or enrolled,
+and a connection close also clear grants, while an unrelated config reload
+that reuses the same `[vault]` session does not.
+**A rewrite is update-only**: `biometric_rewrite {enrolment, purpose, blob}`
+replaces an existing row's blob and answers `false` when the id or the
+purpose is gone, so a revoked device cannot re-register itself.
+`biometric_release {enrolment, purpose}` answers through `reply_to` with the
+sealed blob, or `null` when that purpose is not enrolled - the state a
+client falls back to the password on; when the release matched an existing
+row carrying that purpose it records the connection's link to the enrolment
+before it answers, which is what makes a later revoke clear that
+connection's grant; a `null` answer links nothing. A
+`vault_unlock {password, two_factor, released}`
+is a client's direct unlock of the shared session: the master password with
+its optional 2FA code, or the material a platform authenticator released.
+When the session is already unlocked it verifies the password at the vault
+server, or matches released material against the session's own
+refresh token and user key, and refuses a mismatch, so a peer cannot claim
+an unlock it never proved. It answers through its reply with
+`VaultUnlockOutcome` (`unlocked`, or `refused` with a reason) and zeroizes
+the secrets. The home read carries `biometric` (the enrolment list:
 each device's id, name, creation time and each purpose with its creation
 stamp and its last-use stamp when it has one - never a wrapped blob) and
 `vault` (the session's `locked` state and `idle_minutes` bound, or `null`
@@ -804,8 +882,9 @@ When the session's refresh token rotates - its own refresh, or a release that
 redeems it - the core pushes the slot-less `vault_rotated` with the new
 token to **claimed connections only**: a client that holds an enrolment
 sends `vault_enrolment_claim` with the device id and purpose it sealed, the
-core checks the row, marks the connection even while the vault is locked,
-and hands it the token the session holds now when it has one. A client
+core checks the row for the vault purpose (the purpose string `vault`),
+marks the connection even while the vault is locked, and hands it the token
+the session holds now when it has one. A client
 holding this run's material rewrites its blob through the update-only
 `biometric_rewrite`; one that restarted without material keeps the token for
 its next release, which seals the blob it opens; one that never releases
@@ -1181,8 +1260,9 @@ connection holds the home.
 
 **`vault_enrolment_claim {enrolment, purpose}`** - this connection holds an
 enrolment's sealed blob: the device id the client minted and the purpose it
-sealed. The core checks that the vault purpose row exists and, when it does,
-marks this connection for `vault_rotated` - even while the vault is locked -
+sealed. The core checks that a row for the vault purpose (the purpose string
+`vault`) exists and, when it does, marks this connection for `vault_rotated`
+- even while the vault is locked -
 and pushes the token the session holds now when it holds one. A refused claim
 is silence, and the client's next start falls back to the password. **No
 claim goes to a peer that has not greeted**: the greeting is the server's
@@ -1653,11 +1733,35 @@ it acts.
 
 **`reply_to` is required on exactly thirteen of them**: a thread spawn, a
 despawn, the three review writes, the five biometric and vault commands - a
-`biometric_release`, a `biometric_enrol`, a rotation's update-only
-`biometric_rewrite`, `vault_enrolment_material` and `vault_unlock` - and the
-three file uploads. Their outcome rides the reply and no update carries it,
+`biometric_release`, a `biometric_enrol`, a refresh token rotation's
+update-only `biometric_rewrite`, `vault_enrolment_material` and
+`vault_unlock` - and the three file uploads. Their outcome rides the reply and no update carries it,
 so a client that omitted `reply_to` would not be declining a reply - it
-would be declining to learn whether the work happened.
+would be declining to learn whether the work happened. **The vault enrolment
+commands are scoped to one connection's person-present unlock grant**
+(described in [the vault enrolment section](#vault-enrolment)): `vault_enrolment_material`
+answers `VaultReleased` only on a connection that proved a person-present
+unlock (the master password verified at the vault server, or released
+material matched against the session's own refresh token and user key),
+else `null` (a locked session, no `[vault]` configured, an ungranted
+connection, or an unlocked session holding no refresh token); the gate
+covers `biometric_enrol` when the purpose is `vault` and the fire-and-forget
+`biometric_revoke` when the purpose is `vault` or omitted (whole-device),
+each refusing without the grant with the two sentences [the vault enrolment
+section](#vault-enrolment) quotes; an enrolment or revoke for another
+purpose is ungated and neither needs nor spends a grant; one successful
+vault-purpose enrol consumes the grant; every grant is bound to the session
+instance its unlock proved, the session lock generation it proved there and
+a workspace epoch (a counter bumped whenever every grant is cleared): every
+lock of the session - a manual lock, the idle timeout, a token-refresh or
+key-decryption failure - invalidates earlier grants through its generation,
+and an unlock proof in flight across a clear is refused; an explicit lock, a
+config reload that rebuilds the `[vault]` session, a revoke that removes a
+vault purpose of an enrolment the connection claimed, released or enrolled,
+and a connection close also clear grants, while an unrelated reload that
+reuses the session does not; and `vault_unlock`
+verifies the password even when the session is already unlocked and matches
+released material against the session's own material when unlocked.
 
 **Both mismatches are refused, with a sentence naming the field**, and
 refused before the command runs: a required field left off, and a
@@ -1744,11 +1848,18 @@ frame crossed the stream - and at most the newest own task lifecycle frames
 coalesced to the newest or dropped), count- and byte-capped inside the
 dispatch and seat caps (64 MiB per seat, 64 MiB per dispatch and 4,000
 frames) and the total budget (the `conversation_memory_budget_bytes` row in
-[configuration](./configuration.md)); a trim drops the oldest non-witness own
-frames first (keeping the newest) and never the call frame. When the seat's
-store is still over its byte cap with only call-frame-only entries left, the
-store evicts those entries whole (heaviest first), subtracting their charge
-from the store and the total budget, and a later read falls through to the
+[configuration](./configuration.md)); within the dispatch entry being
+trimmed, a trim drops the oldest parented frames first (marking coverage
+trimmed so a read past the store's oldest frame falls through to the
+sidecar), then the oldest non-witness own frames once no parented frame is
+left (keeping the newest), and never the call frame: the sidecar can serve
+the parented frames again, while the task lifecycle own frames exist only in
+the store. Over the seat's byte cap the store trims the droppable dispatch
+entry holding the most charged bytes, a frame at a time. When the seat's
+store is
+still over its byte cap with only call-frame-only entries left, the store
+evicts those entries whole (heaviest first), subtracting their charge from
+the store and the total budget, and a later read falls through to the
 sidecar; the call frame of a kept entry is never dropped. A store entry that
 never recorded the call frame resolves it through the same call-frame read
 whose frame the sidecar path prepends - the main transcript's call row, else

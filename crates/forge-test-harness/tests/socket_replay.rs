@@ -2339,6 +2339,7 @@ fn command_sampled(seat: &SessionSlot) -> BTreeMap<String, BTreeMap<String, Valu
             purpose: "vault".to_owned(),
             blob: "c2FtcGxl".to_owned(),
             respond: None,
+            initiator: None,
         }),
     );
     sampled.insert(
@@ -2356,6 +2357,7 @@ fn command_sampled(seat: &SessionSlot) -> BTreeMap<String, BTreeMap<String, Valu
             enrolment: uuid::Uuid::new_v4(),
             purpose: "vault".to_owned(),
             respond: None,
+            initiator: None,
         }),
     );
     sampled.insert(
@@ -2363,11 +2365,12 @@ fn command_sampled(seat: &SessionSlot) -> BTreeMap<String, BTreeMap<String, Valu
         sample(Command::BiometricRevoke {
             enrolment: uuid::Uuid::new_v4(),
             purpose: Some("vault".to_owned()),
+            initiator: None,
         }),
     );
     sampled.insert(
         "VaultEnrolmentMaterial".to_owned(),
-        sample(Command::VaultEnrolmentMaterial { respond: None }),
+        sample(Command::VaultEnrolmentMaterial { respond: None, initiator: None }),
     );
     sampled.insert("VaultLock".to_owned(), sample(Command::VaultLock));
     // The vault's direct unlock, which the client writes by hand: a rename of
@@ -2383,6 +2386,7 @@ fn command_sampled(seat: &SessionSlot) -> BTreeMap<String, BTreeMap<String, Valu
                 user_key: "sample-user-key".to_owned(),
             }),
             respond: None,
+            initiator: None,
         }),
     );
     // **The held Slack draft's answer**, which the dock writes by hand: a
