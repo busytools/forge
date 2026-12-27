@@ -5704,190 +5704,216 @@ mod tests {
         )
     }
 
-    /// The defensive global record cap keeps the pending rollback map
-    /// bounded when records stack whole segments: the cap trips before
+    /// The three defensive caps on pending `/model` rollback records: a
+    /// segment's stack stops at its per-segment cap, the segment cap
+    /// evicts the oldest segment, and the global record cap trips before
     /// the segment cap, evicting the oldest record of the oldest segment
     /// rather than dropping the segment.
-    #[test]
-    fn the_pending_rollback_map_evicts_the_oldest_past_its_global_caps() {
-        let gateway = bare_gateway();
-        let full_segments =
-            MAX_PENDING_MODEL_REBIND_RECORDS / MAX_PENDING_MODEL_REBINDS_PER_SEGMENT;
-        for segment in 0..full_segments {
-            for _ in 0..MAX_PENDING_MODEL_REBINDS_PER_SEGMENT {
-                gateway.push_pending_model_rebind(
-                    ("Busytools".to_owned(), "forge".to_owned(), format!("session-{segment}")),
-                    "m",
-                    Some(AccountKey("A".to_owned())),
-                    AccountKey("B".to_owned()),
-                );
+    #[tokio::test]
+    async fn the_pending_rollback_caps_bound_a_segment_and_evict_the_oldest_globally() {
+        enum CapBound {
+            StackCap,
+            SegmentEviction,
+            RecordEviction,
+        }
+        for bound in [CapBound::StackCap, CapBound::SegmentEviction, CapBound::RecordEviction] {
+            match bound {
+                CapBound::StackCap => {
+                    let harness = harness(Duration::ZERO).await;
+                    let switches = MAX_PENDING_MODEL_REBINDS_PER_SEGMENT + 1;
+                    let accounts: Vec<(String, Vec<String>)> = (0..=switches)
+                        .map(|index| (format!("Chain{index}"), vec![format!("m{index}")]))
+                        .collect();
+                    let specs: Vec<forge_primitives::account::LoadedAccount> = accounts
+                        .iter()
+                        .map(|(name, models)| forge_primitives::account::LoadedAccount {
+                            display_name: name.clone(),
+                            provider: forge_primitives::account::Provider::Anthropic,
+                            base_url: Some(harness.upstream_url.clone()),
+                            models: models.clone(),
+                            model_aliases: std::collections::HashMap::new(),
+                            model_slugs: std::collections::HashMap::new(),
+                            env: HashMap::new(),
+                        })
+                        .collect();
+                    harness.gateway.pool.replace_accounts(&specs);
+                    let names: Vec<&str> = accounts.iter().map(|(name, _)| name.as_str()).collect();
+                    mark_ready(&harness, &names);
+                    set_pin(&harness, &names, &[]);
+                    assert!(
+                        harness.gateway.bindings.bind(
+                            "Busytools",
+                            "forge",
+                            "session-1",
+                            AccountKey(accounts[0].0.clone()),
+                        ),
+                        "the fixture binds the first chain account",
+                    );
+                    for index in 1..=switches {
+                        let model = format!("m{index}");
+                        let outcome = harness.gateway.rebind_session_for_model(
+                            "Busytools",
+                            "forge",
+                            "session-1",
+                            &model,
+                        );
+                        assert_eq!(
+                            outcome,
+                            ModelRebind::Rebound {
+                                from: AccountKey(accounts[index - 1].0.clone()),
+                                to: AccountKey(accounts[index].0.clone()),
+                            },
+                            "switch {index} moves along the chain",
+                        );
+                    }
+                    let key = ("Busytools".to_owned(), "forge".to_owned(), "session-1".to_owned());
+                    let stack_len =
+                        harness.gateway.pending_model_rebinds.lock().get(&key).map_or(0, Vec::len);
+                    assert_eq!(
+                        stack_len, MAX_PENDING_MODEL_REBINDS_PER_SEGMENT,
+                        "the stack stops at its per-segment cap",
+                    );
+                    assert_eq!(
+                        harness.gateway.rollback_model_rebind(
+                            "Busytools",
+                            "forge",
+                            "session-1",
+                            "m1"
+                        ),
+                        None,
+                        "the oldest record was evicted, so a failure for it restores nothing",
+                    );
+                    let newest = format!("m{switches}");
+                    assert_eq!(
+                        harness.gateway.rollback_model_rebind(
+                            "Busytools",
+                            "forge",
+                            "session-1",
+                            &newest
+                        ),
+                        Some(ModelRollback::Restored {
+                            from: AccountKey(accounts[switches].0.clone()),
+                            to: AccountKey(accounts[switches - 1].0.clone()),
+                        }),
+                        "the newest record still rolls its switch back",
+                    );
+                }
+                CapBound::SegmentEviction => {
+                    let gateway = bare_gateway();
+                    let pushes = MAX_PENDING_MODEL_REBIND_SEGMENTS + 1;
+                    for index in 0..pushes {
+                        gateway.push_pending_model_rebind(
+                            (
+                                "Busytools".to_owned(),
+                                "forge".to_owned(),
+                                format!("session-{index}"),
+                            ),
+                            "m",
+                            Some(AccountKey("A".to_owned())),
+                            AccountKey("B".to_owned()),
+                        );
+                    }
+                    let pending = gateway.pending_model_rebinds.lock();
+                    let segments = pending.len();
+                    assert_eq!(
+                        segments, MAX_PENDING_MODEL_REBIND_SEGMENTS,
+                        "the map holds at most {MAX_PENDING_MODEL_REBIND_SEGMENTS} segments, got {segments}",
+                    );
+                    assert!(
+                        !pending.contains_key(&(
+                            "Busytools".to_owned(),
+                            "forge".to_owned(),
+                            "session-0".to_owned(),
+                        )),
+                        "the oldest segment was evicted",
+                    );
+                    assert!(
+                        pending.contains_key(&(
+                            "Busytools".to_owned(),
+                            "forge".to_owned(),
+                            format!("session-{}", pushes - 1),
+                        )),
+                        "the newest segment stays",
+                    );
+                }
+                CapBound::RecordEviction => {
+                    let gateway = bare_gateway();
+                    for index in 0..MAX_PENDING_MODEL_REBIND_RECORDS {
+                        gateway.push_pending_model_rebind(
+                            (
+                                "Busytools".to_owned(),
+                                "forge".to_owned(),
+                                format!(
+                                    "session-{}",
+                                    index / MAX_PENDING_MODEL_REBINDS_PER_SEGMENT
+                                ),
+                            ),
+                            "m",
+                            Some(AccountKey("A".to_owned())),
+                            AccountKey("B".to_owned()),
+                        );
+                    }
+                    let oldest =
+                        ("Busytools".to_owned(), "forge".to_owned(), "session-0".to_owned());
+                    {
+                        let pending = gateway.pending_model_rebinds.lock();
+                        let total: usize = pending.values().map(Vec::len).sum();
+                        assert_eq!(
+                            total, MAX_PENDING_MODEL_REBIND_RECORDS,
+                            "precondition: the map holds exactly its record cap",
+                        );
+                        assert_eq!(
+                            pending.get(&oldest).map(Vec::len),
+                            Some(MAX_PENDING_MODEL_REBINDS_PER_SEGMENT),
+                            "precondition: the oldest segment holds a full stack",
+                        );
+                    }
+                    // One more record in a new segment crosses the record cap while
+                    // the segment count stays under the segment cap.
+                    let next_segment = MAX_PENDING_MODEL_REBIND_RECORDS
+                        .div_ceil(MAX_PENDING_MODEL_REBINDS_PER_SEGMENT);
+                    let newest = (
+                        "Busytools".to_owned(),
+                        "forge".to_owned(),
+                        format!("session-{next_segment}"),
+                    );
+                    gateway.push_pending_model_rebind(
+                        newest.clone(),
+                        "m",
+                        Some(AccountKey("A".to_owned())),
+                        AccountKey("B".to_owned()),
+                    );
+                    let pending = gateway.pending_model_rebinds.lock();
+                    let total: usize = pending.values().map(Vec::len).sum();
+                    let segments = pending.len();
+                    assert_eq!(
+                        total, MAX_PENDING_MODEL_REBIND_RECORDS,
+                        "the map holds at most {MAX_PENDING_MODEL_REBIND_RECORDS} records, got {total}",
+                    );
+                    assert_eq!(
+                        segments,
+                        next_segment + 1,
+                        "the record cap tripped before the segment cap: {segments} segments",
+                    );
+                    let oldest_segment = pending.get(&oldest).expect("the oldest segment survives");
+                    assert_eq!(
+                        oldest_segment.len(),
+                        MAX_PENDING_MODEL_REBINDS_PER_SEGMENT - 1,
+                        "the oldest segment survives with its oldest record evicted",
+                    );
+                    assert_eq!(
+                        oldest_segment.first().map(|record| record.sequence),
+                        Some(1),
+                        "the evicted record is the oldest one",
+                    );
+                    assert_eq!(
+                        pending.get(&newest).map(Vec::len),
+                        Some(1),
+                        "the new segment keeps its one record",
+                    );
+                }
             }
         }
-        let oldest = ("Busytools".to_owned(), "forge".to_owned(), "session-0".to_owned());
-        {
-            let pending = gateway.pending_model_rebinds.lock();
-            let total: usize = pending.values().map(Vec::len).sum();
-            assert_eq!(
-                total, MAX_PENDING_MODEL_REBIND_RECORDS,
-                "precondition: the map holds exactly its record cap",
-            );
-            assert_eq!(
-                pending.get(&oldest).map(Vec::len),
-                Some(MAX_PENDING_MODEL_REBINDS_PER_SEGMENT),
-                "precondition: the oldest segment holds a full stack",
-            );
-        }
-        // One more record in a new segment crosses the record cap while
-        // the segment count stays under the segment cap.
-        let newest =
-            ("Busytools".to_owned(), "forge".to_owned(), format!("session-{full_segments}"));
-        gateway.push_pending_model_rebind(
-            newest.clone(),
-            "m",
-            Some(AccountKey("A".to_owned())),
-            AccountKey("B".to_owned()),
-        );
-        let pending = gateway.pending_model_rebinds.lock();
-        let total: usize = pending.values().map(Vec::len).sum();
-        let segments = pending.len();
-        assert_eq!(
-            total, MAX_PENDING_MODEL_REBIND_RECORDS,
-            "the map holds at most {MAX_PENDING_MODEL_REBIND_RECORDS} records, got {total}",
-        );
-        assert_eq!(
-            segments,
-            full_segments + 1,
-            "the record cap tripped before the segment cap: {segments} segments",
-        );
-        let oldest_segment = pending.get(&oldest).expect("the oldest segment survives");
-        assert_eq!(
-            oldest_segment.len(),
-            MAX_PENDING_MODEL_REBINDS_PER_SEGMENT - 1,
-            "the oldest segment survives with its oldest record evicted",
-        );
-        assert_eq!(
-            oldest_segment.first().map(|record| record.sequence),
-            Some(1),
-            "the evicted record is the oldest one",
-        );
-        assert_eq!(
-            pending.get(&newest).map(Vec::len),
-            Some(1),
-            "the new segment keeps its one record",
-        );
-    }
-
-    /// The defensive global segment cap evicts the oldest segment once
-    /// pushes span more distinct segments than it allows.
-    #[test]
-    fn the_pending_rollback_map_evicts_the_oldest_segment_past_its_segment_cap() {
-        let gateway = bare_gateway();
-        let pushes = MAX_PENDING_MODEL_REBIND_SEGMENTS + 1;
-        for index in 0..pushes {
-            gateway.push_pending_model_rebind(
-                ("Busytools".to_owned(), "forge".to_owned(), format!("session-{index}")),
-                "m",
-                Some(AccountKey("A".to_owned())),
-                AccountKey("B".to_owned()),
-            );
-        }
-        let pending = gateway.pending_model_rebinds.lock();
-        let segments = pending.len();
-        let total: usize = pending.values().map(Vec::len).sum();
-        assert_eq!(
-            segments, MAX_PENDING_MODEL_REBIND_SEGMENTS,
-            "the map holds at most {MAX_PENDING_MODEL_REBIND_SEGMENTS} segments, got {segments}",
-        );
-        assert!(
-            total <= MAX_PENDING_MODEL_REBIND_RECORDS,
-            "the map holds at most {MAX_PENDING_MODEL_REBIND_RECORDS} records, got {total}",
-        );
-        assert!(
-            !pending.contains_key(&(
-                "Busytools".to_owned(),
-                "forge".to_owned(),
-                "session-0".to_owned(),
-            )),
-            "the oldest segment was evicted",
-        );
-        assert!(
-            pending.contains_key(&(
-                "Busytools".to_owned(),
-                "forge".to_owned(),
-                format!("session-{}", pushes - 1),
-            )),
-            "the newest segment stays",
-        );
-    }
-
-    /// The pending rollback stack stops at its per-segment cap: the
-    /// oldest record is evicted past it and a failure for that model
-    /// restores nothing, while the newest record still rolls back.
-    #[tokio::test]
-    async fn the_pending_rollback_stack_stops_at_the_per_segment_cap() {
-        let harness = harness(Duration::ZERO).await;
-        let switches = MAX_PENDING_MODEL_REBINDS_PER_SEGMENT + 1;
-        let accounts: Vec<(String, Vec<String>)> = (0..=switches)
-            .map(|index| (format!("Chain{index}"), vec![format!("m{index}")]))
-            .collect();
-        let specs: Vec<forge_primitives::account::LoadedAccount> = accounts
-            .iter()
-            .map(|(name, models)| forge_primitives::account::LoadedAccount {
-                display_name: name.clone(),
-                provider: forge_primitives::account::Provider::Anthropic,
-                base_url: Some(harness.upstream_url.clone()),
-                models: models.clone(),
-                model_aliases: std::collections::HashMap::new(),
-                model_slugs: std::collections::HashMap::new(),
-                env: HashMap::new(),
-            })
-            .collect();
-        harness.gateway.pool.replace_accounts(&specs);
-        let names: Vec<&str> = accounts.iter().map(|(name, _)| name.as_str()).collect();
-        mark_ready(&harness, &names);
-        set_pin(&harness, &names, &[]);
-        assert!(
-            harness.gateway.bindings.bind(
-                "Busytools",
-                "forge",
-                "session-1",
-                AccountKey(accounts[0].0.clone()),
-            ),
-            "the fixture binds the first chain account",
-        );
-        for index in 1..=switches {
-            let model = format!("m{index}");
-            let outcome =
-                harness.gateway.rebind_session_for_model("Busytools", "forge", "session-1", &model);
-            assert_eq!(
-                outcome,
-                ModelRebind::Rebound {
-                    from: AccountKey(accounts[index - 1].0.clone()),
-                    to: AccountKey(accounts[index].0.clone()),
-                },
-                "switch {index} moves along the chain",
-            );
-        }
-        let key = ("Busytools".to_owned(), "forge".to_owned(), "session-1".to_owned());
-        let stack_len = harness.gateway.pending_model_rebinds.lock().get(&key).map_or(0, Vec::len);
-        assert_eq!(
-            stack_len, MAX_PENDING_MODEL_REBINDS_PER_SEGMENT,
-            "the stack stops at its per-segment cap",
-        );
-        assert_eq!(
-            harness.gateway.rollback_model_rebind("Busytools", "forge", "session-1", "m1"),
-            None,
-            "the oldest record was evicted, so a failure for it restores nothing",
-        );
-        let newest = format!("m{switches}");
-        assert_eq!(
-            harness.gateway.rollback_model_rebind("Busytools", "forge", "session-1", &newest),
-            Some(ModelRollback::Restored {
-                from: AccountKey(accounts[switches].0.clone()),
-                to: AccountKey(accounts[switches - 1].0.clone()),
-            }),
-            "the newest record still rolls its switch back",
-        );
     }
 
     /// A cleared segment's pending stack is gone: a failure event for it
