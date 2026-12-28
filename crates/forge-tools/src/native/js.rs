@@ -1,7 +1,48 @@
 //! The JavaScript-shaped helpers the native tool families share. Moved with
 //! the tools so their output matches the reference byte for byte.
 
+use std::path::{Component, Path, PathBuf};
+
 use serde_json::{Map, Value};
+
+/// Node's `path.posix.join`: joins the segments with `/` and normalizes the
+/// result, so an absolute segment stays under the base, `..` pops a normal
+/// segment (or stays leading when none is left to pop), `.` segments drop and
+/// an empty result is `.` (the port precedent is `sandbox::js_normalize`).
+pub(crate) fn js_join(base: &str, leaf: &str) -> String {
+    let joined = match (base.is_empty(), leaf.is_empty()) {
+        (true, true) => return ".".to_owned(),
+        (true, false) => leaf.to_owned(),
+        (false, true) => base.to_owned(),
+        (false, false) => format!("{base}/{leaf}"),
+    };
+    js_normalize(&joined)
+}
+
+fn js_normalize(path: &str) -> String {
+    if path.is_empty() {
+        return ".".to_owned();
+    }
+    let mut parts: Vec<Component<'_>> = Vec::new();
+    for component in Path::new(path).components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match parts.last() {
+                Some(Component::Normal(_)) => {
+                    parts.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => parts.push(Component::ParentDir),
+            },
+            other => parts.push(other),
+        }
+    }
+    let mut out: PathBuf = parts.iter().collect();
+    if out.as_os_str().is_empty() {
+        out = PathBuf::from(".");
+    }
+    out.to_string_lossy().into_owned()
+}
 
 /// JavaScript's `\s`: the ECMAScript whitespace and line-terminator set.
 /// `String.prototype.trim` uses this set, not Rust's Unicode `White_Space`.
@@ -30,6 +71,21 @@ pub(crate) fn is_js_space(character: char) -> bool {
 /// `String.prototype.trim` over [`is_js_space`].
 pub(crate) fn js_trim(text: &str) -> &str {
     text.trim_matches(is_js_space)
+}
+
+/// JavaScript's `String(number)`: a finite value formats through
+/// [`js_float_string`] (ECMAScript `Number::toString`), and a non-finite
+/// value names itself (`NaN`, `Infinity`, `-Infinity`).
+pub(crate) fn number_text(value: f64) -> String {
+    if value.is_finite() {
+        js_float_string(value)
+    } else if value.is_nan() {
+        "NaN".to_owned()
+    } else if value > 0.0 {
+        "Infinity".to_owned()
+    } else {
+        "-Infinity".to_owned()
+    }
 }
 
 /// ECMAScript `Number::toString`: decimal notation for

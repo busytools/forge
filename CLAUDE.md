@@ -192,6 +192,13 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   behind `SkillHost`) and `native::worktree` (EnterWorktree and
   ExitWorktree behind `WorktreeHost`, with the moved git worktree engine
   the connector's launch and agent-isolation paths call directly).
+  `native::report_findings` carries the ReportFindings body and its schema
+  validation, `native::repair` the streamed tool-input repair behind
+  `RepairHost`, `native::result_persist` the result persistence behind
+  `ResultPersistHost`, `native::messaging` `SendMessage` and `ListAgents`
+  behind `MessagingHost`, and `native::registry` the built-in tool
+  definitions data, the built-in name tables and the `--tools` grammar;
+  these are exposed for the connector, which has not adopted them yet.
   `native::bash` carries the Bash gate's command-analysis seam and the
   Bash tool body: the parser, the AST classifier and the removal guard are
   host-free and called directly by the connector's Bash gate with only the
@@ -414,9 +421,16 @@ ahead of the domain items below.
    the file tools: Read, Write, Edit, NotebookEdit, Glob and Grep today)
    goes in `forge-tools`'s `native` module behind a host port the
    connector implements, not through `forge-mcp`'s `ToolProvider`, which
-   is the MCP seam. The Bash gate's command-analysis modules (the parser,
-   the AST classifier, the removal guard and the permission analyzer
-   today) and the Bash tool body also live in `native`: the parser, AST
+   is the MCP seam. The small tools and registry also live in `native`:
+   `report_findings` (the ReportFindings body), `repair` (the streamed
+   tool-input repair behind `RepairHost`), `result_persist` (the result
+   persistence behind `ResultPersistHost`), `messaging` (SendMessage and
+   ListAgents behind `MessagingHost`) and `registry` (the built-in tool
+   definitions data, the name tables and the `--tools` grammar), exposed
+   for the connector and not yet adopted by it. The Bash gate's
+   command-analysis modules (the parser, the AST classifier, the removal
+   guard and the permission analyzer today) and the Bash tool body also
+   live in `native`: the parser, AST
    classifier and removal guard are host-free and called directly by the
    connector, the path-gate answers arrive through `BashPermissionsHost`,
    and the tool body runs behind `BashHost`. The bash edit-diff engine

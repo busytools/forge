@@ -4,10 +4,12 @@
 //!
 //! A native tool family owns its description, input schema, validation,
 //! execution and result formatting, and reads everything session-shaped
-//! through a host port that the connector implements ([`file::FileHost`],
-//! [`file::FileState`], [`lsp::LspHost`], [`monitor::MonitorHost`],
-//! [`skill::SkillHost`], [`task_stop::TaskStopHost`], [`web::WebHost`],
-//! [`worktree::WorktreeHost`]).
+//! through a port that the connector implements: the host ports
+//! [`file::FileHost`], [`lsp::LspHost`], [`messaging::MessagingHost`],
+//! [`monitor::MonitorHost`], [`repair::RepairHost`],
+//! [`result_persist::ResultPersistHost`], [`skill::SkillHost`],
+//! [`task_stop::TaskStopHost`], [`web::WebHost`], [`worktree::WorktreeHost`]
+//! and the state port [`file::FileState`].
 //! The bash module carries the Bash gate's command-analysis seam and the
 //! Bash tool body: its parser, AST classifier and removal guard are
 //! host-free and called directly, its path-gate answers arrive through
@@ -31,6 +33,13 @@
 //! permission gate and its ask frames, the hooks, the `ToolContext` and the
 //! engine dispatch; a permission decision is therefore the host's, and
 //! nothing here builds a second permission engine.
+//!
+//! The [`mod@registry`] module carries the built-in tool definitions data
+//! (the base, override, Glob/Grep, Monitor and LSP schema resources), the
+//! built-in name tables and the `--tools` registry grammar, exposed for the
+//! connector's advertising, gating and refusal sentences: the connector
+//! keeps the gate, the schema rewrites and coercions and the advertised wire
+//! order, and this module owns the registry name order.
 //!
 //! The seam's shapes come from what the moved families actually return:
 //! [`NativeTool`] is a tool's name, description and input schema,
@@ -59,13 +68,26 @@
 //! the shadow-repository snapshot behind [`bash::BashEditDiffHost`]. The
 //! port's sandbox, shell-task registry, and the Bash child's process spawn
 //! and child environment stay connector-side.
+//!
+//! [`repair`] carries the streamed tool-input repair behind
+//! [`repair::RepairHost`], [`report_findings`] carries the ReportFindings body
+//! and its schema validation, [`result_persist`] carries the result
+//! persistence behind [`result_persist::ResultPersistHost`], and
+//! [`mod@messaging`] carries `SendMessage` and `ListAgents` behind
+//! [`messaging::MessagingHost`]. These modules and [`mod@registry`] are
+//! exposed for the connector, which has not adopted them yet.
 
 use serde_json::Value;
 
 pub mod bash;
 pub mod file;
 pub mod lsp;
+pub mod messaging;
 pub mod monitor;
+pub mod registry;
+pub mod repair;
+pub mod report_findings;
+pub mod result_persist;
 pub mod skill;
 pub mod task_stop;
 pub mod web;
