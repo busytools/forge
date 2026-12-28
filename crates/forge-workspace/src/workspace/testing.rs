@@ -580,13 +580,16 @@ impl Workspace {
             session_teardowns: Mutex::new(HashMap::new()),
             shutting_down: std::sync::atomic::AtomicBool::new(false),
             live_threads: Mutex::new(HashMap::new()),
+            next_spawn_nonce: std::sync::atomic::AtomicU64::new(1),
+            superseded_tombstones: Mutex::new(HashMap::new()),
             #[cfg(any(test, feature = "testing"))]
             slack_park_gate: Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             slack_edit_settle_gate: Mutex::new(None),
             drive_clocks: Mutex::new(HashMap::new()),
             worktree_claims: std::sync::Arc::new(parking_lot::Mutex::new(HashMap::new())),
-            despawn_cleanups: Mutex::new(HashSet::new()),
+            despawn_cleanups: Mutex::new(HashMap::new()),
+            next_despawn_cleanup_token: std::sync::atomic::AtomicU64::new(1),
             spawn_failures: Mutex::new(HashMap::new()),
             failed_pre_connect_attempts: Mutex::new(HashSet::new()),
             fresh_thread_starts: Mutex::new(HashMap::new()),

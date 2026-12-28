@@ -137,6 +137,16 @@ pub mod testing {
             false,
         );
     }
+
+    /// Emit one vanished close-entry record through the close handler's own
+    /// emitter, so a log-filter test reads it under the default directives.
+    pub fn emit_a_vanished_close_entry() {
+        crate::spawn::record_close_entry_vanished(
+            &crate::ProjectKey::new("TestOrg"),
+            "probe-heal",
+            &crate::SessionSlot::thread("TestOrg", "forge", "probe-heal"),
+        );
+    }
 }
 
 pub use agents::{agent_path, agents_dir, install_agents};
@@ -190,6 +200,8 @@ pub use workspace::{
 pub use forge_tools::cron::schedule::next_fire_after;
 pub use gotify::GotifyNotification;
 pub use peers::{MessageId, WrappedKind, WrappedPrompt};
+#[cfg(any(test, feature = "testing"))]
+pub use threads::test_spawn_nonce;
 pub use threads::{LiveThreadState, ThreadEntry};
 
 // Re-export forge-agent types that public surface returns, so

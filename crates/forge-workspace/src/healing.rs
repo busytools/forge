@@ -42,6 +42,11 @@ struct Seat {
     /// supervisor. The next death consumes it and is not healed: the stop
     /// owns the seat, whatever its subprocess did on the way out.
     stopped: bool,
+    /// The spawn identity of the thread entry the heal marked `Restarting`
+    /// for this seat, captured when the mark landed. A transition out of
+    /// the heal names this spawn and never a later occupant that replaced
+    /// the Restarting entry.
+    restarting_nonce: Option<u64>,
 }
 
 /// The auto-heal supervisor. One per workspace, built lazily the first time
@@ -132,6 +137,9 @@ impl Healing {
         let policy = HealPolicy::from_config(&workspace.config_arc().sessions);
         let facts = seat_facts(&workspace, slot, &project_key);
         if !policy.is_eligible(facts) {
+            // Read the spawn identity the heal captured when it marked the
+            // entry Restarting before `forget` drops the seat.
+            let restarting_nonce = self.restarting_nonce(slot);
             // A shutdown, an ad-hoc seat or a heal turned off mid-flight
             // owns this seat now; a stale attempt from an earlier death
             // must not survive it, and the row must stop saying restarting
@@ -144,16 +152,25 @@ impl Healing {
             // task must not wipe a live successor's cache.
             workspace.clear_vault_seat_approvals_on_death(slot, owner);
             if !slot.is_orchestrator() {
-                // The entry a heal had marked Restarting would otherwise
-                // keep that word with nothing behind it. The progress is
-                // cleared above, so the transition is not skipped as an
-                // in-flight heal.
-                crate::workspace::transition_thread_to_failed(
-                    &workspace,
-                    &project_key,
-                    slot,
-                    Some(diagnostic.to_owned()),
-                );
+                let nonce =
+                    restarting_nonce.or_else(|| workspace.restarting_thread_spawn_nonce(slot));
+                if let Some(spawn_nonce) = nonce {
+                    // The entry a heal had marked Restarting would otherwise
+                    // keep that word with nothing behind it. The progress is
+                    // cleared above, so the transition is not skipped as an
+                    // in-flight heal. The captured spawn identity keeps this
+                    // transition on the occupant the heal marked Restarting,
+                    // never a later spawn that superseded it; with no
+                    // captured mark the fallback only takes an entry still
+                    // left Restarting.
+                    crate::workspace::transition_thread_to_failed(
+                        &workspace,
+                        &project_key,
+                        slot,
+                        spawn_nonce,
+                        Some(diagnostic.to_owned()),
+                    );
+                }
             }
             return;
         }
@@ -189,7 +206,7 @@ impl Healing {
             return ScheduleOutcome::StoodDown;
         }
         let policy = HealPolicy::from_config(&workspace.config_arc().sessions);
-        let (deaths, generation) = {
+        let (deaths, generation, restarting_nonce) = {
             let mut seats = self.seats.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let seat = seats.entry(slot.clone()).or_default();
             if seat.connected_at.is_some_and(|at| policy.resets_after(at.elapsed())) {
@@ -199,23 +216,32 @@ impl Healing {
             seat.connected_at = None;
             seat.stopped = false;
             seat.generation += 1;
-            (seat.deaths, seat.generation)
+            (seat.deaths, seat.generation, seat.restarting_nonce)
         };
         let Some(wait) = policy.next_after(deaths) else {
             // The budget is spent: the seat stays failed with the last
             // diagnostic, and this line is the record of the giving-up.
             workspace.clear_heal_progress(slot);
             if !slot.is_orchestrator() {
-                // The row must stop saying Restarting even when no further
-                // death arrives to repaint it - a refused final attempt has
-                // none. The progress is already cleared, so the transition
-                // is not skipped as an in-flight heal.
-                crate::workspace::transition_thread_to_failed(
-                    workspace,
-                    project_key,
-                    slot,
-                    Some(diagnostic.to_owned()),
-                );
+                let nonce =
+                    restarting_nonce.or_else(|| workspace.restarting_thread_spawn_nonce(slot));
+                if let Some(spawn_nonce) = nonce {
+                    // The row must stop saying Restarting even when no
+                    // further death arrives to repaint it - a refused final
+                    // attempt has none. The progress is already cleared, so
+                    // the transition is not skipped as an in-flight heal.
+                    // The captured spawn identity keeps this transition on
+                    // the occupant the heal marked Restarting, never a later
+                    // spawn that superseded it; with no captured mark the
+                    // fallback only takes an entry still left Restarting.
+                    crate::workspace::transition_thread_to_failed(
+                        workspace,
+                        project_key,
+                        slot,
+                        spawn_nonce,
+                        Some(diagnostic.to_owned()),
+                    );
+                }
             }
             tracing::warn!(
                 target: "forge_workspace::healing",
@@ -233,7 +259,13 @@ impl Healing {
         let next_at = SystemTime::now() + wait;
         workspace.set_heal_progress(slot, deaths, next_at);
         if !slot.is_orchestrator() {
-            workspace.mark_thread_restarting(project_key, slot);
+            let marked = workspace.mark_thread_restarting(project_key, slot);
+            let mut seats = self.seats.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(seat) = seats.get_mut(slot)
+                && seat.generation == generation
+            {
+                seat.restarting_nonce = marked;
+            }
         }
         tracing::info!(
             target: "forge_workspace::healing",
@@ -263,6 +295,7 @@ impl Healing {
         seat.generation += 1;
         seat.connected_at = Some(Instant::now());
         seat.stopped = false;
+        seat.restarting_nonce = None;
         drop(seats);
         if let Some(workspace) = self.workspace.upgrade() {
             workspace.clear_heal_progress(slot);
@@ -279,10 +312,18 @@ impl Healing {
         seat.deaths = 0;
         seat.connected_at = None;
         seat.stopped = true;
+        seat.restarting_nonce = None;
         drop(seats);
         if let Some(workspace) = self.workspace.upgrade() {
             workspace.clear_heal_progress(slot);
         }
+    }
+
+    /// The spawn identity the heal captured when it last marked `slot`'s
+    /// thread entry `Restarting`, if any.
+    fn restarting_nonce(&self, slot: &SessionSlot) -> Option<u64> {
+        let seats = self.seats.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        seats.get(slot).and_then(|seat| seat.restarting_nonce)
     }
 
     /// Forget one seat's attempts without touching the row: used when a
@@ -359,9 +400,6 @@ impl Healing {
                 workspace.clear_heal_progress(slot);
                 return;
             }
-            // The failed tombstone goes before the resume appends its own
-            // entry, or the by-slot reads would move the tombstone instead.
-            workspace.clear_failed_thread(&project_key, slot.label());
         }
         let outcome = self.restart.restart(slot).await;
         if !slot.is_orchestrator() {
@@ -480,7 +518,7 @@ async fn restart_thread(
     let facade = crate::mcp::threads::facade::ProdThreadFacade::from_arc(workspace);
     let kick = thread_resume_kick(&row);
     facade
-        .spawn_thread(
+        .spawn_thread_for_heal(
             &orchestrator,
             slot.label().to_owned(),
             row.charter.unwrap_or_default(),
@@ -947,6 +985,97 @@ mod tests {
         );
     }
 
+    /// **A heal's final failed attempt cannot repaint a fresh spawn that
+    /// replaced the Restarting entry.** The transition names the spawn
+    /// identity captured when the heal marked the entry Restarting; a spawn
+    /// admitted over it has its own, so its status, diagnostic and
+    /// superseded-tombstone record all stay untouched.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_heal_leaves_a_fresh_spawn_that_replaced_the_restarting_entry() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct ReplacingRestart {
+            workspace: Weak<Workspace>,
+            project_key: crate::ProjectKey,
+            slot: SessionSlot,
+            calls: AtomicUsize,
+            replacement: Mutex<Option<(u64, u64)>>,
+        }
+
+        #[async_trait::async_trait]
+        impl SeatRestart for ReplacingRestart {
+            async fn restart(&self, _slot: &SessionSlot) -> Result<Option<String>, String> {
+                let call = self.calls.fetch_add(1, Ordering::Relaxed) + 1;
+                if call == 3
+                    && let Some(workspace) = self.workspace.upgrade()
+                {
+                    // A failed tombstone for the fresh spawn to supersede, so
+                    // the spawn carries a record of its own.
+                    let tombstone_nonce = crate::threads::test_spawn_nonce();
+                    let mut tombstone = thread_entry(&self.slot);
+                    tombstone.spawn_nonce = tombstone_nonce;
+                    tombstone.status = forge_primitives::ThreadLiveness::Failed;
+                    tombstone.diagnostic = Some("the refused rollback's tombstone".to_owned());
+                    workspace.insert_live_thread(&self.project_key, tombstone);
+                    let fresh_nonce = crate::threads::test_spawn_nonce();
+                    let mut fresh = thread_entry(&self.slot);
+                    fresh.spawn_nonce = fresh_nonce;
+                    fresh.status = forge_primitives::ThreadLiveness::Spawning;
+                    fresh.diagnostic = None;
+                    workspace
+                        .insert_live_thread_if_label_absent(&self.project_key, fresh, None)
+                        .expect("the fresh spawn supersedes the Restarting entry");
+                    *self.replacement.lock().expect("replacement") =
+                        Some((fresh_nonce, tombstone_nonce));
+                }
+                Err("the worktree could not be re-created".to_owned())
+            }
+        }
+
+        let (workspace, slot) = seeded_thread();
+        let key = workspace.project_key_for_name("forge").expect("the fixture project");
+        let mut prior = thread_entry(&slot);
+        prior.status = forge_primitives::ThreadLiveness::Failed;
+        prior.diagnostic = Some("the earlier death".to_owned());
+        workspace.insert_live_thread(&key, prior);
+
+        let restart = Arc::new(ReplacingRestart {
+            workspace: Arc::downgrade(&workspace),
+            project_key: key.clone(),
+            slot: slot.clone(),
+            calls: AtomicUsize::new(0),
+            replacement: Mutex::new(None),
+        });
+        let (notify, _notices) = notifier();
+        let healing = Healing::new(Arc::downgrade(&workspace), restart.clone(), notify);
+
+        healing.note_death(&slot, "the subprocess closed", None);
+        for wait in [5u64, 30, 120] {
+            tokio::task::yield_now().await;
+            tokio::time::advance(Duration::from_secs(wait)).await;
+            tokio::task::yield_now().await;
+            tokio::task::yield_now().await;
+        }
+
+        assert_eq!(restart.calls.load(Ordering::Relaxed), 3, "all three attempts fired");
+        let (fresh_nonce, tombstone_nonce) =
+            restart.replacement.lock().expect("replacement").expect("the fresh spawn was admitted");
+        let entries = workspace.list_live_threads(&key);
+        assert_eq!(entries.len(), 1, "the fresh spawn stands alone");
+        let entry = &entries[0];
+        assert_eq!(entry.spawn_nonce, fresh_nonce);
+        assert_eq!(
+            entry.status,
+            forge_primitives::ThreadLiveness::Spawning,
+            "the failed heal leaves the fresh spawn's status alone",
+        );
+        assert_eq!(entry.diagnostic, None, "and carries no diagnostic onto it");
+        let record = workspace.take_superseded_tombstones(&slot, fresh_nonce);
+        assert_eq!(record.len(), 1, "the fresh spawn's own tombstone record survives");
+        assert_eq!(record[0].spawn_nonce, tombstone_nonce);
+        assert!(workspace.heal_progress(&slot).is_none(), "and the exhausted heal is over");
+    }
+
     /// The row entry a death leaves: not live, so a heal may take the label.
     fn thread_entry(slot: &SessionSlot) -> crate::ThreadEntry {
         crate::ThreadEntry {
@@ -954,6 +1083,7 @@ mod tests {
             charter: "charter".to_owned(),
             slot: slot.clone(),
             session_id: None,
+            spawn_nonce: crate::threads::test_spawn_nonce(),
             status: forge_primitives::ThreadLiveness::Failed,
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
             spawned_by: SessionSlot::orchestrator(slot.org(), slot.project()),
@@ -1334,6 +1464,71 @@ mod tests {
             "and its item entry with them",
         );
         assert!(session.test_has_seat_approvals(&other), "another seat keeps its cached approvals");
+    }
+
+    /// **A refused heal resume keeps the slot's entry.** The heal runs
+    /// through its own `fire` path with the workspace's production restart:
+    /// the resume is refused at the project cap before any entry is
+    /// admitted, and the thread's entry is not cleared - it stays for the
+    /// slot carrying the `Restarting` state the heal marked, its diagnostic
+    /// and its session id. That is the no-pre-clear invariant: the heal must not
+    /// pre-clear the entry before its spawn, so a refusal leaves the slot's
+    /// entry in place.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_heal_resume_keeps_the_entry_for_the_slot() {
+        let (workspace, slot) = seeded_thread();
+        let project_key = {
+            workspace
+                .list_projects()
+                .into_iter()
+                .find(|view| view.name == "forge")
+                .expect("the seeded project")
+                .key
+        };
+        for n in 0..crate::config::DEFAULT_MAX_THREADS_PER_PROJECT {
+            let other = SessionSlot::thread("TestOrg", "forge", format!("other-{n}"));
+            let mut entry = thread_entry(&other);
+            entry.status = forge_primitives::ThreadLiveness::Running;
+            workspace.insert_live_thread(&project_key, entry);
+        }
+        let mut failed = thread_entry(&slot);
+        failed.status = forge_primitives::ThreadLiveness::Failed;
+        failed.diagnostic = Some("earlier heal attempt failed".to_owned());
+        failed.session_id = Some(forge_primitives::SessionId::new("probe-heal-test-id"));
+        workspace.insert_live_thread(&project_key, failed);
+
+        let (notify, notices) = notifier();
+        let restart = Arc::new(WorkspaceRestart { workspace: Arc::downgrade(&workspace) });
+        let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
+
+        healing.note_death(&slot, "the subprocess closed", None);
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(5)).await;
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+
+        let notices = notices.lock().expect("notices");
+        let (from, body) = notices.first().expect("the refused attempt reaches the orchestrator");
+        assert_eq!(from, &slot, "the dying thread is the sender the envelope names");
+        assert!(body.contains("Restart failed, attempt 1 of 3"), "the refused attempt: {body}");
+        assert!(body.contains("thread limit reached"), "refused at the project cap: {body}");
+
+        let entries = workspace.list_live_threads(&project_key);
+        let entry = entries
+            .iter()
+            .find(|entry| entry.slot == slot)
+            .expect("the entry remains after the refused heal");
+        assert_eq!(
+            entry.status,
+            forge_primitives::ThreadLiveness::Restarting,
+            "the heal marked the entry restarting between attempts",
+        );
+        assert_eq!(entry.diagnostic.as_deref(), Some("earlier heal attempt failed"));
+        assert_eq!(
+            entry.session_id.as_ref().map(forge_primitives::SessionId::as_str),
+            Some("probe-heal-test-id"),
+            "with its session id unchanged",
+        );
     }
 
     /// **A stale death cannot clear a live successor's cached approvals even

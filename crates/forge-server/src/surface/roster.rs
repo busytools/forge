@@ -223,6 +223,7 @@ provider = "anthropic"
                 charter: "charter".to_owned(),
                 slot: SessionSlot::thread("TestOrg", "forge", "probe-cwd"),
                 session_id: None,
+                spawn_nonce: forge_workspace::test_spawn_nonce(),
                 status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
                 spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),

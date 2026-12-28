@@ -4322,8 +4322,14 @@ fix the parser, then the client row.";
             ("every other live thread, from `agents__list`, by label and slot", "threads"),
             ("a live thread takes `agents__send_message`", "a thread's resume"),
             (
-                "a failed one is the orchestrator's to spawn again with `agents__spawn` and \
-                 `resume_session: true`, reusing the charter `agents__list` reports",
+                "a failed one is the orchestrator's to spawn again with `agents__spawn`, \
+                 reusing the charter `agents__list` reports - try `resume_session: true` first; \
+                 a session with no transcript is refused without spawning and the refusal \
+                 names the fresh route, so re-issue without `resume_session`, restating the \
+                 `cwd` and `engine` the failed spawn used; `agents__list` shows neither, so \
+                 record the `cwd` and `engine` of every thread this session spawned whose \
+                 spawn named either, in this note when you know them, and say when you \
+                 cannot know",
                 "a failed thread's resume",
             ),
             ("a restarting one is already being healed", "a restarting thread's heal"),

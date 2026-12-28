@@ -10,6 +10,7 @@ fn entry(key: &str, status: ThreadLiveness) -> ThreadEntry {
         charter: "test charter".into(),
         slot: SessionSlot::from_str_for_test(key),
         session_id: None,
+        spawn_nonce: crate::threads::test_spawn_nonce(),
         status,
         spawned_at: SystemTime::UNIX_EPOCH,
         spawned_by: SessionSlot::from_str_for_test("orchestrator-uuid"),

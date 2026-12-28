@@ -163,6 +163,13 @@ pub struct ThreadEntry {
     /// at spawn (or the one resumed), refreshed if the CLI ever adopts
     /// another. `None` before the spawn's id is known.
     pub session_id: Option<forge_primitives::SessionId>,
+    /// Stable identity of the spawn that admitted this entry. A spawn's
+    /// session id can be rewritten when the CLI adopts another on
+    /// `Connected` or a `/clear` replaces the occupant, so the tombstone
+    /// record and the rollback and transition lookups key on this nonce
+    /// instead - a stale task for an earlier spawn can never match a later
+    /// occupant. Workspace-internal, never part of the wire shape.
+    pub spawn_nonce: u64,
     pub status: ThreadLiveness,
     pub spawned_at: SystemTime,
     /// The slot of the session that spawned this thread - its project's
@@ -196,18 +203,32 @@ pub struct ThreadEntry {
     pub kick: Option<String>,
 }
 
+/// A process-unique spawn nonce for a test `ThreadEntry`, so two entries a
+/// test inserts for one slot never collide on their spawn identity.
+///
+/// The fixture range starts at `1 << 62`, well above the real spawn
+/// counter `Workspace::next_spawn_nonce` (which starts at 1), so a fixture
+/// entry can never share a nonce with an admitted spawn on the same slot.
+#[cfg(any(test, feature = "testing"))]
+pub fn test_spawn_nonce() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 62);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 impl ThreadEntry {
     /// Live in the label-gate sense: a subprocess holds the label, so a
     /// spawn for it is a duplicate. A `Restarting` entry is excluded - the
     /// heal's own resume takes the label, and a seat with no subprocess is
-    /// not holding one. The cap count is [`Self::holds_slot`]'s, not this.
+    /// not holding one. The cap count is [`Self::holds_slot`]'s, not this:
+    /// it includes a `Restarting` entry.
     pub(crate) fn is_live(&self) -> bool {
         matches!(self.status, ThreadLiveness::Spawning | ThreadLiveness::Running)
     }
 
-    /// Holding a cap slot: a `Restarting` thread still spends the user's
-    /// thread budget until its heal gives up, so the cap does not free a
-    /// slot the heal's own resume is about to take.
+    /// Holding a cap slot: the cap count includes a `Restarting` entry,
+    /// which still spends the user's thread budget until its heal gives
+    /// up, so the cap does not free a slot the heal's own resume is about
+    /// to take.
     fn holds_slot(&self) -> bool {
         matches!(
             self.status,
@@ -259,10 +280,11 @@ pub(crate) fn live_thread_with_label<'a>(
     entries.iter().find(|w| w.label == label && w.is_live())
 }
 
-/// Threads that count against the cap, a seat between heal attempts
-/// included: its slot is not free until the heal gives up. The cap check
-/// and the `agents__capacity` read both go through here, so the reported
-/// number cannot drift from the enforced one.
+/// Threads that count against the cap: the live (`Spawning` or `Running`)
+/// entries plus any `Restarting` entry - a seat between heal attempts is
+/// not free until the heal gives up. The cap check and the
+/// `agents__capacity` read both go through here, so the reported number
+/// cannot drift from the enforced one.
 pub(crate) fn live_thread_count(entries: &[ThreadEntry]) -> usize {
     entries.iter().filter(|w| w.holds_slot()).count()
 }
@@ -279,6 +301,7 @@ mod is_git_repo_at_spawn_tests {
             charter: "review the diff".into(),
             slot: SessionSlot::from_str_for_test("uuid-1"),
             session_id: None,
+            spawn_nonce: test_spawn_nonce(),
             status: ThreadLiveness::Running,
             spawned_at: SystemTime::UNIX_EPOCH,
             spawned_by: SessionSlot::from_str_for_test("orchestrator-uuid"),

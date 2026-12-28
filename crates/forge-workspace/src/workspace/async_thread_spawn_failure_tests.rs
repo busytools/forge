@@ -8,6 +8,7 @@ fn fake_thread(label: &str, thread_key: &str, orchestrator_id: &str, is_git: boo
         charter: "test".to_owned(),
         slot: SessionSlot::from_str_for_test(thread_key),
         session_id: None,
+        spawn_nonce: crate::threads::test_spawn_nonce(),
         status: forge_primitives::ThreadLiveness::Spawning,
         spawned_at: std::time::SystemTime::UNIX_EPOCH,
         spawned_by: SessionSlot::from_str_for_test(orchestrator_id),
@@ -198,6 +199,86 @@ async fn async_failure_without_worktree_classification_transitions_to_failed() {
         Some("agent spawn failed: subprocess exited with code 2"),
         "diagnostic captures the ConnectionFailed message",
     );
+}
+
+/// A Failed tombstone sharing the slot must not shadow the next spawn's
+/// entry: the async failure transition moves the new entry (same slot),
+/// not the tombstone, leaving one Failed entry and no orphan Spawning one.
+#[tokio::test]
+async fn async_failure_after_a_failed_tombstone_marks_the_new_entry() {
+    let (workspace, _rx) = Workspace::testing_stub();
+    let project_key = ProjectKey::new("proj-x");
+    let mut tombstone = fake_thread("reviewer", "same-slot", "orchestrator-uuid", true);
+    tombstone.status = forge_primitives::ThreadLiveness::Failed;
+    tombstone.diagnostic = Some("first spawn failed".to_owned());
+    workspace.insert_live_thread(&project_key, tombstone);
+    let mut fresh = fake_thread("reviewer", "same-slot", "orchestrator-uuid", true);
+    fresh.status = forge_primitives::ThreadLiveness::Spawning;
+    workspace
+        .insert_live_thread_if_label_absent(&project_key, fresh, None)
+        .expect("a Failed entry does not hold the label");
+    assert!(workspace.handle_async_thread_spawn_failure(
+        &SessionSlot::from_str_for_test("same-slot"),
+        "second spawn failed",
+        SpawnFailureKind::Unclassified,
+    ));
+    let entries = workspace.list_live_threads(&project_key);
+    assert_eq!(entries.len(), 1, "one entry for the label");
+    assert_eq!(entries[0].status, forge_primitives::ThreadLiveness::Failed);
+    assert_eq!(entries[0].diagnostic.as_deref(), Some("second spawn failed"));
+}
+
+/// A Failed tombstone superseded by the next spawn comes back when that
+/// spawn fails as a worktree-creation failure: the thread never existed,
+/// so the previous Failed row stays visible as at base, with its original
+/// diagnostic, and the orchestrator still gets the notice.
+#[tokio::test]
+async fn worktree_failure_restores_the_superseded_failed_tombstone() {
+    let (workspace, _update_rx) = Workspace::testing_stub();
+    let _dir = install_db(&workspace);
+    workspace.enable_test_dispatch_intercept();
+    workspace.seed_test_project("proj-x", "/tmp/worktree-failure-tombstone-proj");
+    let project_key = workspace.project_key_for_name("proj-x").expect("seeded project");
+    let orchestrator_key = install_orchestrator_in_pool(&workspace, "orchestrator-uuid");
+    let mut tombstone = fake_thread("reviewer", "old-slot", "orchestrator-uuid", true);
+    tombstone.status = forge_primitives::ThreadLiveness::Failed;
+    tombstone.diagnostic = Some("first spawn failed".to_owned());
+    workspace.insert_live_thread(&project_key, tombstone);
+    seed_thread_row(&workspace, &project_key, "reviewer");
+    let fresh = fake_thread("reviewer", "thread-uuid", "orchestrator-uuid", true);
+    workspace
+        .insert_live_thread_if_label_absent(&project_key, fresh, None)
+        .expect("a Failed entry does not hold the label");
+    let session_key = SessionSlot::from_str_for_test("thread-uuid");
+    workspace.record_spawn_failure_for_test(&session_key, "the subprocess exited");
+
+    assert!(workspace.handle_async_thread_spawn_failure(
+        &session_key,
+        "fatal: 'reviewer' is already used by worktree at /a",
+        SpawnFailureKind::Unclassified,
+    ));
+
+    let entries = workspace.list_live_threads(&project_key);
+    assert_eq!(entries.len(), 1, "the previous Failed tombstone is back alone");
+    assert_eq!(entries[0].status, forge_primitives::ThreadLiveness::Failed);
+    assert_eq!(entries[0].diagnostic.as_deref(), Some("first spawn failed"));
+    assert_eq!(
+        entries[0].slot,
+        SessionSlot::from_str_for_test("old-slot"),
+        "the restored entry is the superseded tombstone, not the failed spawn's",
+    );
+    assert!(persisted_labels(&workspace, &project_key).is_empty(), "the row is deleted");
+    let dispatched = workspace.drain_test_dispatch_buffer();
+    let prompts: Vec<&Command> = dispatched
+        .iter()
+        .filter(|c| matches!(c, Command::Prompt { .. } | Command::PromptUnder { .. }))
+        .collect();
+    assert_eq!(prompts.len(), 1, "exactly one ThreadSpawnFailedNotice envelope");
+    let Command::PromptUnder { key, text, .. } = prompts[0] else {
+        panic!("the notice is dispatched as a PromptUnder, got {:?}", prompts[0]);
+    };
+    assert_eq!(*key, orchestrator_key, "notice targets the orchestrator session");
+    assert!(text.contains("already used by worktree"), "the notice names the failure: {text}");
 }
 
 /// #146: non-thread session_key (e.g. an orchestrator failure) returns
@@ -410,10 +491,9 @@ async fn transition_thread_to_failed_idempotent_for_identical_diagnostic() {
     let session_key = SessionSlot::from_str_for_test(thread_key);
     // Threadstarts Spawning + needs_tag = true (mirrors
     // fresh-spawn state pre-Connected).
-    workspace.insert_live_thread(
-        &project_key,
-        fake_thread("reviewer", thread_key, "orchestrator", true),
-    );
+    let entry = fake_thread("reviewer", thread_key, "orchestrator", true);
+    let spawn_nonce = entry.spawn_nonce;
+    workspace.insert_live_thread(&project_key, entry);
 
     // First call: flips to Failed, records diagnostic, clears
     // needs_tag, emits ThreadStatusChanged.
@@ -421,6 +501,7 @@ async fn transition_thread_to_failed_idempotent_for_identical_diagnostic() {
         &workspace,
         &project_key,
         &session_key,
+        spawn_nonce,
         Some("spawn failed".to_owned()),
     );
 
@@ -438,6 +519,7 @@ async fn transition_thread_to_failed_idempotent_for_identical_diagnostic() {
         &workspace,
         &project_key,
         &session_key,
+        spawn_nonce,
         Some("spawn failed".to_owned()),
     );
     let second_event = update_rx.try_recv();
@@ -451,6 +533,7 @@ async fn transition_thread_to_failed_idempotent_for_identical_diagnostic() {
         &workspace,
         &project_key,
         &session_key,
+        spawn_nonce,
         Some("more specific reason".to_owned()),
     );
     let third_event = update_rx.try_recv();
@@ -468,10 +551,9 @@ fn a_transition_to_failed_releases_the_slots_park() {
     let (workspace, _rx) = Workspace::testing_stub();
     let project_key = ProjectKey::new("proj-x");
     let session_key = SessionSlot::from_str_for_test("thread-uuid");
-    workspace.insert_live_thread(
-        &project_key,
-        fake_thread("reviewer", "thread-uuid", "orchestrator", false),
-    );
+    let entry = fake_thread("reviewer", "thread-uuid", "orchestrator", false);
+    let spawn_nonce = entry.spawn_nonce;
+    workspace.insert_live_thread(&project_key, entry);
     let message = forge_primitives::slack::SlackMessage {
         workspace: "acme".to_owned(),
         conversation: "D1".to_owned(),
@@ -494,6 +576,7 @@ fn a_transition_to_failed_releases_the_slots_park() {
         &workspace,
         &project_key,
         &session_key,
+        spawn_nonce,
         Some("died before connecting".to_owned()),
     );
 
@@ -572,16 +655,16 @@ async fn transition_thread_to_running_clears_prior_failed_diagnostic() {
     let project_key = ProjectKey::new("proj-x");
     let thread_key = "thread-uuid";
     let session_key = SessionSlot::from_str_for_test(thread_key);
-    workspace.insert_live_thread(
-        &project_key,
-        fake_thread("reviewer", thread_key, "orchestrator", true),
-    );
+    let entry = fake_thread("reviewer", thread_key, "orchestrator", true);
+    let spawn_nonce = entry.spawn_nonce;
+    workspace.insert_live_thread(&project_key, entry);
 
     // Flip to Failed with a diagnostic.
     transition_thread_to_failed(
         &workspace,
         &project_key,
         &session_key,
+        spawn_nonce,
         Some("connection refused".to_owned()),
     );
     assert_eq!(
@@ -590,7 +673,13 @@ async fn transition_thread_to_running_clears_prior_failed_diagnostic() {
     );
 
     // Transition back to Running. Diagnostic must clear.
-    transition_thread_to_running(&workspace, &project_key, &session_key, TagWriteResult::Succeeded);
+    transition_thread_to_running(
+        &workspace,
+        &project_key,
+        &session_key,
+        spawn_nonce,
+        TagWriteResult::Succeeded,
+    );
     let entry = &workspace.list_live_threads(&project_key)[0];
     assert_eq!(entry.status, forge_primitives::ThreadLiveness::Running);
     assert!(

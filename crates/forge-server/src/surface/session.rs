@@ -254,6 +254,7 @@ mod tests {
             charter: "charter".to_owned(),
             slot,
             session_id: None,
+            spawn_nonce: forge_workspace::test_spawn_nonce(),
             status: ThreadLiveness::Running,
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
             spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),

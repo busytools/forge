@@ -16,6 +16,7 @@ fn fake_entry(label: &str) -> ThreadEntry {
         charter: "test charter".into(),
         slot: SessionSlot::thread("Default", "forge", label),
         session_id: None,
+        spawn_nonce: crate::threads::test_spawn_nonce(),
         status: ThreadLiveness::Running,
         spawned_at: SystemTime::UNIX_EPOCH,
         spawned_by: orchestrator_slot(),

@@ -1800,6 +1800,7 @@ mod prod_facade_tests {
             charter: "review".to_owned(),
             slot: SessionSlot::thread("TestOrg", project, label),
             session_id: None,
+            spawn_nonce: crate::threads::test_spawn_nonce(),
             status: ThreadLiveness::Running,
             spawned_at: SystemTime::UNIX_EPOCH,
             spawned_by: SessionSlot::orchestrator("TestOrg", project),

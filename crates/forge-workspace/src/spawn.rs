@@ -1603,20 +1603,25 @@ pub(crate) fn handle_spawn_thread(
             crate::workspace::WorktreeOp::Spawn,
         ) {
             Ok(claim) => Some(claim),
-            Err(reason) => {
+            Err(refusal) => {
                 tracing::warn!(
                     target: "forge_workspace::spawn",
                     event_name = "thread_spawn_refused_worktree_claimed",
                     project = %project_key.as_str(),
                     label = %label,
                     tree = %root.display(),
-                    reason = %reason,
+                    reason = %refusal,
                     "the thread's worktree is in use, so the spawn is refused",
                 );
-                let _ = return_to.send(Err(format!(
-                    "this thread's worktree cannot be shared: {reason}; spawn under a different \
-                     label"
-                )));
+                let message = if refusal.is_transient() {
+                    refusal.to_string()
+                } else {
+                    format!(
+                        "this thread's worktree cannot be shared: {refusal}; spawn under a \
+                         different label"
+                    )
+                };
+                let _ = return_to.send(Err(message));
                 return;
             }
         },
@@ -1640,9 +1645,15 @@ pub(crate) fn handle_spawn_thread(
             reason = %collision,
             "the thread's worktree is shared with another project, so the spawn is refused",
         );
-        let _ = return_to.send(Err(format!(
-            "this thread's worktree cannot be shared: {collision}; spawn under a different label"
-        )));
+        let message = if collision.is_transient() {
+            collision.to_string()
+        } else {
+            format!(
+                "this thread's worktree cannot be shared: {collision}; spawn under a different \
+                 label"
+            )
+        };
+        let _ = return_to.send(Err(message));
         return;
     }
 
@@ -1681,13 +1692,19 @@ pub(crate) fn handle_spawn_thread(
     // The entry is keyed by the thread's slot, and carries the id it
     // runs under: a fresh one was minted above and recorded below, once
     // the guard admits the spawn, so the pool, the registry and the
-    // child's `--session-id` agree from the first instant and `Connected`
-    // has nothing to move.
+    // child's `--session-id` start in agreement. That agreement does not
+    // hold for the whole life: the CLI can adopt another id at `Connected`,
+    // or a `/clear` can replace the occupant, and `note_thread_session_id`
+    // rewrites `session_id` to mirror it. The agent's session id mirrors
+    // whatever the CLI adopted, so the spawn's stable identity is the nonce
+    // minted here, which no rewrite touches.
+    let spawn_nonce = workspace.next_spawn_nonce();
     let entry = crate::threads::ThreadEntry {
         label: label.to_owned(),
         charter: charter.clone(),
         slot: slot.clone(),
         session_id: Some(session_id.clone()),
+        spawn_nonce,
         status: forge_primitives::ThreadLiveness::Spawning,
         spawned_at: std::time::SystemTime::now(),
         spawned_by,
@@ -1712,57 +1729,62 @@ pub(crate) fn handle_spawn_thread(
             .and_then(|project| project.max_threads)
             .unwrap_or(crate::config::DEFAULT_MAX_THREADS_PER_PROJECT)
     });
-    if let Err(refusal) =
-        workspace.insert_live_thread_if_label_absent(&project_key, entry.clone(), cap)
-    {
-        match refusal {
-            LiveThreadRefusal::LabelLive(existing) => {
-                let existing_session = existing.display();
-                tracing::debug!(
-                    target: "forge_workspace::spawn",
-                    project = %project_key.as_str(),
-                    label = %label,
-                    %existing_session,
-                    "spawn_thread: label already live; skipping duplicate spawn",
-                );
-                let _ = return_to.send(Err(format!(
-                    "a thread labeled '{label}' is already live (session {existing_session}); message it with agents__send_message or close it first (one live thread per label)"
-                )));
+    let superseded = match workspace.insert_live_thread_if_label_absent(
+        &project_key,
+        entry.clone(),
+        cap,
+    ) {
+        Ok(superseded) => superseded,
+        Err(refusal) => {
+            match refusal {
+                LiveThreadRefusal::LabelLive(existing) => {
+                    let existing_session = existing.display();
+                    tracing::debug!(
+                        target: "forge_workspace::spawn",
+                        project = %project_key.as_str(),
+                        label = %label,
+                        %existing_session,
+                        "spawn_thread: label already live; skipping duplicate spawn",
+                    );
+                    let _ = return_to.send(Err(format!(
+                            "a thread labeled '{label}' is already live (session {existing_session}); message it with agents__send_message or close it first (one live thread per label)"
+                        )));
+                }
+                LiveThreadRefusal::CleanupPending => {
+                    tracing::info!(
+                        target: "forge_workspace::spawn",
+                        project = %project_key.as_str(),
+                        label = %label,
+                        "spawn_thread: refused, the label's previous despawn is still cleaning up",
+                    );
+                    // No "worktree" in this sentence, and no interpolated
+                    // label either (a label may carry the word): the facade's
+                    // failure classifier routes that word to a
+                    // worktree-creation failure, which is not what happened.
+                    let _ = return_to.send(Err(
+                            "this label's previous despawn is still cleaning up; retry once it finishes"
+                                .to_owned(),
+                        ));
+                }
+                LiveThreadRefusal::AtCap { live, cap } => {
+                    tracing::info!(
+                        target: "forge_workspace::spawn",
+                        project = %project_key.as_str(),
+                        label = %label,
+                        live,
+                        cap,
+                        "spawn_thread: refused, at the concurrent thread cap",
+                    );
+                    let _ = return_to.send(Err(thread_limit_reached_message(
+                        project_key.as_str(),
+                        live,
+                        cap,
+                    )));
+                }
             }
-            LiveThreadRefusal::CleanupPending => {
-                tracing::info!(
-                    target: "forge_workspace::spawn",
-                    project = %project_key.as_str(),
-                    label = %label,
-                    "spawn_thread: refused, the label's previous despawn is still cleaning up",
-                );
-                // No "worktree" in this sentence, and no interpolated
-                // label either (a label may carry the word): the facade's
-                // failure classifier routes that word to a
-                // worktree-creation failure, which is not what happened.
-                let _ = return_to.send(Err(
-                    "this label's previous despawn is still cleaning up; retry once it finishes"
-                        .to_owned(),
-                ));
-            }
-            LiveThreadRefusal::AtCap { live, cap } => {
-                tracing::info!(
-                    target: "forge_workspace::spawn",
-                    project = %project_key.as_str(),
-                    label = %label,
-                    live,
-                    cap,
-                    "spawn_thread: refused, at the concurrent thread cap",
-                );
-                let _ = return_to.send(Err(thread_limit_reached_message(
-                    project_key.as_str(),
-                    live,
-                    cap,
-                )));
-            }
+            return;
         }
-        return;
-    }
+    };
     // The thread's directory is not optional, and claude's `--worktree
     // <label>` creation is not a check: when it does nothing (measured:
     // the derived branch is already checked out in another worktree),
@@ -1798,10 +1820,11 @@ pub(crate) fn handle_spawn_thread(
                 workspace,
                 &project_key,
                 &slot,
+                entry.spawn_nonce,
                 Some(obstacle.clone()),
             );
         } else {
-            let _ = workspace.remove_latest_thread(&project_key, label);
+            let _ = workspace.roll_back_spawn(&project_key, label, &slot, spawn_nonce, superseded);
             // The refused entry is gone, so anything parked for its slot is
             // released for re-offer (#3284).
             workspace.expire_parked_for_slot(
@@ -2082,7 +2105,8 @@ pub(crate) fn handle_spawn_thread(
             // Roll back the live_threads entry we just inserted, and release
             // whatever was parked for its slot while it spawned - the
             // rolled-back entry is no drainer (#3284).
-            let removed = workspace.remove_latest_thread(&project_key, label);
+            let rolled =
+                workspace.roll_back_spawn(&project_key, label, &slot, spawn_nonce, superseded);
             workspace.expire_parked_for_slot(
                 &slot,
                 crate::peers::PeerFailureReason::TargetConnectionFailed,
@@ -2091,7 +2115,7 @@ pub(crate) fn handle_spawn_thread(
             // cached vault approvals clear here, fenced on a live
             // replacement being absent.
             workspace.clear_vault_seat_approvals_after_failed_attempt(&slot);
-            if let Some(mut rolled) = removed {
+            if let Some(mut rolled) = rolled {
                 // The last-known snapshot is carried for symmetry, so the
                 // reason rides it too: a view that renders the event's
                 // status has the cause even though the entry is gone.
@@ -2115,10 +2139,13 @@ pub(crate) fn handle_spawn_thread(
 
 /// Shared thread teardown used by both `handle_close_thread` (a view's
 /// X-button) and `handle_despawn_thread` (the `agents__despawn` MCP
-/// tool): remove the latest-spawned thread matching `label` from
+/// tool): remove the exact thread entry `expected` names from
 /// `live_threads[project_key]` and release its session (terminates the
-/// claude subprocess on drop). Returns
-/// the removed `ThreadEntry`, or `None` when no live thread matched.
+/// claude subprocess on drop). The entry is matched by slot and stable
+/// spawn identity, so a later occupant of the label is never torn down by
+/// a caller acting on the one it saw, and its tombstone record is retired
+/// in the same critical section that removes it. Returns the removed
+/// `ThreadEntry`, or `None` when that entry is already gone.
 /// JSONL on disk is NOT deleted - teardown only removes the in-memory
 /// live state.
 ///
@@ -2128,8 +2155,14 @@ fn teardown_thread(
     workspace: &Arc<Workspace>,
     project_key: &ProjectKey,
     label: &str,
+    expected: &crate::threads::ThreadEntry,
 ) -> Option<crate::threads::ThreadEntry> {
-    let entry = workspace.remove_latest_thread(project_key, label)?;
+    let entry = workspace.take_live_thread_by_identity(
+        project_key,
+        label,
+        &expected.slot,
+        expected.spawn_nonce,
+    )?;
     // Both entry points into this routine (the Projects-pane close and
     // the `agents__despawn` MCP tool) delete the persisted thread row so
     // it never re-spawns. Cancel and the orchestrator-close cascade go through
@@ -2172,6 +2205,24 @@ fn emit_thread_removed(
     });
 }
 
+/// The demoted record for a close whose peeked entry vanished before
+/// teardown. Its target is one the default log directives keep, because
+/// the race is read from a log a user reads without configuring anything.
+pub(crate) fn record_close_entry_vanished(
+    project_key: &ProjectKey,
+    label: &str,
+    slot: &SessionSlot,
+) {
+    tracing::debug!(
+        target: "forge_workspace::spawn",
+        event_name = "thread_close_entry_vanished",
+        project = %project_key.as_str(),
+        label = %label,
+        slot = %slot.display(),
+        "handle_close_thread: the peeked entry vanished before teardown"
+    );
+}
+
 /// Handle a `Command::CloseThread` (a view's per-row X-button): tear
 /// the thread down via [`teardown_thread`]. Does NOT touch the git
 /// worktree - that's the `agents__despawn` path's job; the X-button's
@@ -2184,9 +2235,9 @@ pub(crate) fn handle_close_thread(
     // Announced before the teardown, and only where a thread is really here:
     // other views' rows say where the seat is going for the seconds the close
     // takes, and a label with no live thread has no row to mark (#1930). The
-    // peek is the despawn handler's own shape, for the same reason - the
-    // single-threaded command loop means nothing moves between it and the
-    // teardown below.
+    // peek is the despawn handler's own shape; the teardown acts on the
+    // exact entry it names, so a spawn or close landing in between cannot
+    // redirect it to another occupant.
     let live = workspace
         .list_live_threads(project_key)
         .into_iter()
@@ -2203,10 +2254,7 @@ pub(crate) fn handle_close_thread(
         dismiss_failed_thread(workspace, project_key, label, live.as_ref());
         return;
     }
-    if let Some(entry) = live.as_ref() {
-        workspace.announce_release(&entry.slot);
-    }
-    let Some(entry) = teardown_thread(workspace, project_key, label) else {
+    let Some(expected) = live.as_ref() else {
         // No live entry: the seat may still be here as a persisted row with
         // a spawn failure that rolled its entry back. The close dismisses
         // that trace; with none, there is nothing to close.
@@ -2219,6 +2267,16 @@ pub(crate) fn handle_close_thread(
             label = %label,
             "handle_close_thread: no matching live thread"
         );
+        return;
+    };
+    workspace.announce_release(&expected.slot);
+    let Some(entry) = teardown_thread(workspace, project_key, label, expected) else {
+        // The entry vanished between the peek and the teardown; the close
+        // falls back to dismissing whatever failure trace is left.
+        if dismiss_failed_thread(workspace, project_key, label, None) {
+            return;
+        }
+        record_close_entry_vanished(project_key, label, &expected.slot);
         return;
     };
     emit_thread_removed(workspace, project_key, &entry);
@@ -2254,8 +2312,12 @@ fn dismiss_failed_thread(
     if entry.is_none() && workspace.spawn_failure(&slot).is_none() {
         return false;
     }
+    // The label is dismissed, so a superseded tombstone has no rollback
+    // left to come back into; the exact entry's record is retired in the
+    // same `live_threads` critical section that removes the entry, and a
+    // later occupant of the slot keeps its own.
     if let Some(entry) = entry {
-        let _ = workspace.remove_thread_by_session_key(&entry.slot);
+        let _ = workspace.remove_live_thread_by_identity(&entry.slot, entry.spawn_nonce);
     }
     workspace.announce_release(&slot);
     workspace
@@ -2424,21 +2486,37 @@ pub(crate) fn handle_despawn_thread_within(
             crate::workspace::WorktreeOp::Despawn,
         )
     {
-        tracing::warn!(
-            target: "forge_workspace::spawn",
-            event_name = "despawn_refused_shared_worktree",
-            project = %project_key.as_str(),
-            label = %label,
-            worktree = %path.display(),
-            reason = %collision,
-            "the thread's worktree is shared with another project, so the despawn is refused",
-        );
-        let _ = respond.send(DespawnResult::Failed {
-            reason: format!(
+        if collision.is_transient() {
+            tracing::warn!(
+                target: "forge_workspace::spawn",
+                event_name = "despawn_refused_worktree_claim",
+                project = %project_key.as_str(),
+                label = %label,
+                worktree = %path.display(),
+                reason = %collision,
+                "a refused-spawn rollback is still removing the thread's worktree, so the \
+                 despawn is refused; retry once it finishes",
+            );
+        } else {
+            tracing::warn!(
+                target: "forge_workspace::spawn",
+                event_name = "despawn_refused_shared_worktree",
+                project = %project_key.as_str(),
+                label = %label,
+                worktree = %path.display(),
+                reason = %collision,
+                "the thread's worktree is shared with another project, so the despawn is refused",
+            );
+        }
+        let reason = if collision.is_transient() {
+            format!("refusing to despawn '{label}': {collision}")
+        } else {
+            format!(
                 "refusing to despawn '{label}': {collision}; if it is not that project's tree, \
                  remove it by hand"
-            ),
-        });
+            )
+        };
+        let _ = respond.send(DespawnResult::Failed { reason });
         return;
     }
 
@@ -2479,12 +2557,13 @@ pub(crate) fn handle_despawn_thread_within(
         "despawn: starting",
     );
 
-    // A stranded row whose worktree is already gone is the shape the boot
-    // wave skips: nothing is on disk to remove and nothing in it to lose,
-    // so the checks that guard live work stand down for it. A live
-    // thread's worktree vanishing is the opposite case, and keeps them.
-    let worktree_already_gone =
-        live.is_none() && worktree_path.as_ref().is_some_and(|path| !path.exists());
+    // A stranded row - or a non-live thread's tombstone (`Failed` or
+    // `Restarting`) - whose worktree is already gone is the shape the boot
+    // wave skips: nothing is on disk to remove and nothing in it to lose, so
+    // the checks that guard live work stand down for it. A live thread's
+    // worktree vanishing is the opposite case, and keeps them.
+    let worktree_already_gone = live.as_ref().is_none_or(|entry| !entry.is_live())
+        && worktree_path.as_ref().is_some_and(|path| !path.exists());
 
     // Dirty-check BEFORE teardown: block (nothing torn down) when the
     // worktree is dirty and `force` is not set. `force` skips the probe
@@ -2544,6 +2623,22 @@ pub(crate) fn handle_despawn_thread_within(
     // returns before the mark, so a blocked or absent despawn frees
     // nothing it did not take.
     let cleanup_pending = workspace.mark_despawn_cleanup_pending(project_key, label);
+    // The peek, the claim and the cleanup mark run in sequence, so a spawn
+    // admitted between the peek and the mark is not the entry this despawn
+    // saw: the mark now keeps further spawns out, and re-reading under the
+    // registry's lock is definitive. When the occupant changed, give the
+    // mark back and ask the caller to retry rather than tear down a thread
+    // it never saw.
+    if workspace.label_occupant_changed(project_key, label, live.as_ref()) {
+        drop(cleanup_pending);
+        let _ = respond.send(DespawnResult::Blocked {
+            reason: format!(
+                "the thread for '{label}' changed while the despawn was starting; retry the \
+                 despawn"
+            ),
+        });
+        return;
+    }
 
     // Teardown. A live thread goes through `teardown_thread`, which kills
     // the subprocess on drop, removes the entry, deletes the row and
@@ -2553,19 +2648,19 @@ pub(crate) fn handle_despawn_thread_within(
     // it, so it goes here with the records and payloads its label still
     // owns. Without that, a despawn would report a thread gone while
     // leaving exactly what the live path exists to clear (#1142).
-    if live.is_some() {
+    if let Some(expected) = live.as_ref() {
         // Announced here rather than at the removal below: this despawn's
         // own frame only goes out once the worktree cleanup finishes, and
         // that can run for minutes - so other views' rows read the seat as
         // working for the whole cleanup without this (#1930). Every refusal
         // path returned above, so a blocked or absent despawn marks nothing.
-        if let Some(entry) = live.as_ref() {
-            workspace.announce_release(&entry.slot);
-        }
-        // The single-threaded command loop means nothing mutated
-        // `live_threads` between the peek above and here, but re-checking
-        // the removal is defensive.
-        if teardown_thread(workspace, project_key, label).is_none() {
+        workspace.announce_release(&expected.slot);
+        // Spawn and despawn handlers run inline from concurrent MCP
+        // dispatch tasks as well as the socket loop, so the registry can
+        // move between the peek and here; the re-read under the cleanup
+        // mark named the exact occupant, and it is removed by that
+        // identity rather than by label.
+        if teardown_thread(workspace, project_key, label, expected).is_none() {
             let _ = respond.send(DespawnResult::NotFound);
             return;
         }
@@ -2783,19 +2878,41 @@ impl DespawnCleanup {
         // the path still exists, so its persisted review state can be judged
         // once the worktree is gone. Keyed by the forge.toml project NAME to
         // match what the diff overlay saved under.
+        //
+        // A worktree that is already gone is the expected stranded-row
+        // shape and has no HEAD to read: the branch is the conventional
+        // `worktree-<label>` one `reap_thread_branch` targets. Only a
+        // present worktree whose branch cannot be read is a warning.
         let review_key = worktree_path.as_ref().and_then(|path| {
-            let Some(branch) = forge_env::worktree::worktree_branch(path) else {
-                tracing::warn!(
+            let branch = if worktree_already_gone || !path.exists() {
+                tracing::debug!(
                     target: "forge_workspace::spawn",
+                    event_name = "despawn_worktree_branch_from_convention",
                     project = %project_key.as_str(),
                     label = %label,
-                    "despawn: could not resolve the worktree branch (detached HEAD or git error); its review threads are not cleaned up and may resurrect on a later worktree reusing the branch",
+                    worktree = %path.display(),
+                    "despawn: the worktree directory is already gone, so the branch is the \
+                     conventional worktree-<label> one",
                 );
-                return None;
+                format!("worktree-{label}")
+            } else {
+                let Some(branch) = forge_env::worktree::worktree_branch(path) else {
+                    tracing::warn!(
+                        target: "forge_workspace::spawn",
+                        event_name = "despawn_worktree_branch_unreadable",
+                        project = %project_key.as_str(),
+                        label = %label,
+                        worktree = %path.display(),
+                        "despawn: could not resolve the worktree branch (detached HEAD or git error); its review threads are not cleaned up and may resurrect on a later worktree reusing the branch",
+                    );
+                    return None;
+                };
+                branch
             };
             let Some(name) = project_view.as_ref().map(|v| v.name.clone()) else {
                 tracing::warn!(
                     target: "forge_workspace::spawn",
+                    event_name = "despawn_project_name_unknown",
                     project = %project_key.as_str(),
                     label = %label,
                     branch = %branch,
@@ -3869,6 +3986,7 @@ provider = "anthropic"
             charter: "c".into(),
             slot: SessionSlot::from_str_for_test(key),
             session_id: None,
+            spawn_nonce: crate::threads::test_spawn_nonce(),
             status: forge_primitives::ThreadLiveness::Running,
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
             spawned_by: SessionSlot::from_str_for_test("orchestrator-uuid"),
@@ -7547,6 +7665,325 @@ heal_stable = "30s"
         assert!(held.is_empty(), "and is not left in flight");
     }
 
+    /// A spawn refused after admission (worktree obstacle) restores the
+    /// Failed tombstone D3 superseded, so the registry is unchanged.
+    #[tokio::test]
+    async fn a_refused_spawn_over_a_failed_tombstone_keeps_the_tombstone() {
+        let (workspace, key, _derived, repo, _config) = git_spawn_fixture("reviewer");
+        let elsewhere = tempdir().expect("elsewhere tempdir");
+        run_git(
+            repo.path(),
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "worktree-reviewer",
+                elsewhere.path().to_str().expect("utf8 path"),
+            ],
+        );
+        let mut failed = fake_thread_entry("reviewer", "reviewer-uuid");
+        failed.slot = SessionSlot::thread("Default", "forge", "reviewer");
+        failed.status = forge_primitives::ThreadLiveness::Failed;
+        failed.diagnostic = Some("earlier spawn failed".to_owned());
+        workspace.insert_live_thread(&key, failed);
+
+        let err = spawn_reply(&workspace, &key, "reviewer", false)
+            .await
+            .expect("reply channel")
+            .expect_err("the branch is held elsewhere, so the spawn is refused");
+        assert!(err.contains("already checked out"), "the obstacle refusal: {err}");
+        let entries = workspace.list_live_threads(&key);
+        assert_eq!(entries.len(), 1, "the superseded tombstone is restored");
+        assert_eq!(entries[0].status, forge_primitives::ThreadLiveness::Failed);
+        assert_eq!(entries[0].diagnostic.as_deref(), Some("earlier spawn failed"));
+    }
+
+    /// D3: a synchronous spawn refusal - the account walk failing before any
+    /// session task exists - restores the Failed tombstone it superseded, so
+    /// the label keeps the failure a boot or `agents__list` reads.
+    #[tokio::test]
+    async fn a_sync_spawn_failure_over_a_failed_tombstone_keeps_the_tombstone() {
+        let (workspace, key, _derived, _repo, _config) = git_spawn_fixture("reviewer");
+        let mut failed = fake_thread_entry("reviewer", "reviewer-uuid");
+        failed.slot = SessionSlot::thread("Default", "forge", "reviewer");
+        failed.status = forge_primitives::ThreadLiveness::Failed;
+        failed.diagnostic = Some("earlier spawn failed".to_owned());
+        workspace.insert_live_thread(&key, failed);
+
+        let err = spawn_reply(&workspace, &key, "reviewer", false)
+            .await
+            .expect("reply channel")
+            .expect_err("the project declares no model, so the spawn fails synchronously");
+        assert!(err.contains("declares no model"), "the synchronous refusal: {err}");
+        assert!(
+            err.contains("agent spawn failed"),
+            "the refusal carries the spawn handler's own message: {err}",
+        );
+        let entries = workspace.list_live_threads(&key);
+        assert_eq!(entries.len(), 1, "the superseded tombstone is restored");
+        assert_eq!(entries[0].status, forge_primitives::ThreadLiveness::Failed);
+        assert_eq!(entries[0].diagnostic.as_deref(), Some("earlier spawn failed"));
+    }
+
+    /// A Restarting tombstone superseded by an admitted spawn stays dropped
+    /// when the spawn is refused: restoring it could outlive its heal timer
+    /// and hold a cap slot with nothing bringing the seat back.
+    #[tokio::test]
+    async fn a_refused_spawn_over_a_restarting_tombstone_leaves_no_entry() {
+        let (workspace, key, _derived, repo, _config) = git_spawn_fixture("reviewer");
+        let elsewhere = tempdir().expect("elsewhere tempdir");
+        run_git(
+            repo.path(),
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "worktree-reviewer",
+                elsewhere.path().to_str().expect("utf8 path"),
+            ],
+        );
+        let mut tombstone = fake_thread_entry("reviewer", "reviewer-uuid");
+        tombstone.slot = SessionSlot::thread("Default", "forge", "reviewer");
+        tombstone.status = forge_primitives::ThreadLiveness::Restarting;
+        workspace.insert_live_thread(&key, tombstone);
+
+        let err = spawn_reply(&workspace, &key, "reviewer", false)
+            .await
+            .expect("reply channel")
+            .expect_err("the branch is held elsewhere, so the spawn is refused");
+        assert!(err.contains("already checked out"), "the obstacle refusal: {err}");
+        assert!(
+            workspace.list_live_threads(&key).is_empty(),
+            "a Restarting tombstone is dropped at admission and not restored on refusal",
+        );
+    }
+
+    /// Clear the process-wide mock SDK binary when the test leaves, however
+    /// it leaves: a failing assertion must not leave the override set for
+    /// the next test.
+    struct ResetTestSdkBinary;
+
+    impl Drop for ResetTestSdkBinary {
+        fn drop(&mut self) {
+            forge_agent::set_test_sdk_binary(None);
+        }
+    }
+
+    /// A mock child that exits before the initialize handshake: the engine
+    /// died before connecting, as the 27 Dec spawn failure did. The bridge
+    /// error for that is "transport closed stdout before initialize
+    /// control_response", which carries no "worktree" term, so the failure
+    /// classifies DispatchFailed (the Failed-tombstone shape) regardless of
+    /// what the mock writes to stderr.
+    fn exits_before_init_mock(dir: &std::path::Path) -> String {
+        use std::os::unix::fs::PermissionsExt as _;
+        let script = dir.join("exits-before-init-mock");
+        fs::write(
+            &script,
+            "#!/bin/sh\nprintf 'fatal: Unable to create index.lock: File exists\\n' >&2\nexit 1\n",
+        )
+        .expect("write the failing mock");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("+x");
+        script.to_string_lossy().into_owned()
+    }
+
+    /// Row 36551242: a fresh spawn that dies before initialize leaves a
+    /// Failed row; a resume on the same label with no transcript returns a
+    /// clear error and leaves no Spawning entry; the Failed label takes a
+    /// fresh spawn again and, with a transcript, a resume; agents__despawn
+    /// succeeds without a restart.
+    #[tokio::test]
+    async fn failed_spawn_resume_on_the_same_label_leaves_no_spawning_row() {
+        let _binary = MOCK_BINARY.lock().await;
+        let repo = tempdir().expect("repo tempdir");
+        run_git(repo.path(), &["init", "-q"]);
+        run_git(repo.path(), &["config", "user.email", "t@example.com"]);
+        run_git(repo.path(), &["config", "user.name", "Test"]);
+        run_git(repo.path(), &["config", "commit.gpgsign", "false"]);
+        fs::write(repo.path().join("README.md"), "seed").expect("write seed");
+        run_git(repo.path(), &["add", "."]);
+        run_git(repo.path(), &["commit", "-q", "-m", "init"]);
+        let repo_root = std::fs::canonicalize(repo.path()).expect("canonical repo");
+        let dir = tempdir().expect("config tempdir");
+        write_forge_toml(dir.path(), &repo_root.to_string_lossy());
+        let ws = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
+        let store = tempdir().expect("store tempdir");
+        ws.install_db_for_test(
+            crate::store::Db::open(&store.path().join("db.redb")).expect("open db"),
+        );
+        ws.seed_test_ready_account("Stargate");
+        ws.seed_test_gateway_ready(true);
+        let key = ws.list_projects().into_iter().next().expect("one project").key;
+        forge_agent::set_test_sdk_binary(Some(exits_before_init_mock(dir.path())));
+        let _reset = ResetTestSdkBinary;
+        let caller = SessionSlot::orchestrator("Default", "forge");
+        let facade = crate::mcp::threads::facade::ProdThreadFacade::from_arc(&ws);
+
+        // 1. A fresh spawn dies before initialize -> one Failed row, row keeps the id.
+        let first = facade
+            .spawn_thread(
+                &caller,
+                "repro".to_owned(),
+                "charter".to_owned(),
+                None,
+                None,
+                false,
+                false,
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("the fresh spawn is admitted");
+        let deadline = tokio::time::Instant::now() + spawn_wait();
+        loop {
+            if ws.list_live_threads(&key).iter().any(|entry| {
+                entry.label == "repro" && entry.status == forge_primitives::ThreadLiveness::Failed
+            }) {
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "the failed spawn reaches Failed");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(ws.list_live_threads(&key).len(), 1, "one entry for the label");
+        let row = ws.stored_thread_row(&key, "repro").expect("read").expect("durable row");
+        assert_eq!(row.session_id.as_deref(), Some(first.session_id.as_str()));
+
+        // 2. Resume with no transcript fails clearly; no dispatch, no Spawning row, no worktree.
+        ws.enable_test_dispatch_intercept();
+        let err = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            facade.spawn_thread(
+                &caller,
+                "repro".to_owned(),
+                "charter".to_owned(),
+                None,
+                None,
+                false,
+                true,
+                None,
+                None,
+                None,
+            ),
+        )
+        .await
+        .expect("a refusal returns instead of dispatching and waiting for a reply")
+        .expect_err("a resume whose recorded session has no transcript is refused");
+        assert!(
+            ws.drain_test_dispatch_buffer().is_empty(),
+            "the refused resume dispatched nothing"
+        );
+        ws.disable_test_dispatch_intercept();
+        assert!(
+            err.message().contains("no transcript"),
+            "the error names the missing transcript: {}",
+            err.message()
+        );
+        assert!(
+            err.message().contains("spawn without resume_session"),
+            "the error names the fresh-spawn route: {}",
+            err.message()
+        );
+        let rows: Vec<_> =
+            facade.list_threads(&caller).into_iter().filter(|r| r.label == "repro").collect();
+        assert_eq!(rows.len(), 1, "no second row for the label");
+        assert!(
+            rows.iter().all(|r| !matches!(r.status, forge_primitives::ThreadLiveness::Spawning)),
+            "no row stuck in Spawning: {:?}",
+            rows.iter().map(|r| r.status).collect::<Vec<_>>()
+        );
+        assert!(
+            !repo_root.join(".claude").join("worktrees").join("repro").exists(),
+            "no worktree left"
+        );
+
+        // 3. A Failed label takes a fresh spawn again; its entry owns the next failure.
+        let second = facade
+            .spawn_thread(
+                &caller,
+                "repro".to_owned(),
+                "charter".to_owned(),
+                None,
+                None,
+                false,
+                false,
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("a Failed label accepts a fresh spawn");
+        let deadline = tokio::time::Instant::now() + spawn_wait();
+        loop {
+            let entries = ws.list_live_threads(&key);
+            if entries.len() == 1
+                && entries[0].status == forge_primitives::ThreadLiveness::Failed
+                && entries[0].session_id.as_ref().is_some_and(|id| id.as_str() == second.session_id)
+            {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the re-spawn fails into the single entry"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        // 3b. With a transcript for that session, a resume over the Failed
+        // label is admitted and its own entry owns the failure.
+        let run_dir = repo_root.join(".claude").join("worktrees").join("repro");
+        let storage_key = forge_userdata::catalog::scan::project_key_for_directory(Some(
+            &run_dir.to_string_lossy(),
+        ));
+        let transcripts = forge_sdk::projects_dir_for(dir.path()).join(storage_key);
+        std::fs::create_dir_all(&transcripts).expect("transcript dir");
+        std::fs::write(transcripts.join(format!("{}.jsonl", second.session_id)), "{}\n")
+            .expect("write the session transcript");
+        let resumed = facade
+            .spawn_thread(
+                &caller,
+                "repro".to_owned(),
+                "charter".to_owned(),
+                None,
+                None,
+                false,
+                true,
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("a Failed label with a transcript accepts a resume");
+        assert_eq!(resumed.session_choice, crate::protocol::SessionChoice::Resumed);
+        let deadline = tokio::time::Instant::now() + spawn_wait();
+        loop {
+            let entries = ws.list_live_threads(&key);
+            if entries.len() == 1
+                && entries[0].status == forge_primitives::ThreadLiveness::Failed
+                && entries[0].session_id.as_ref().is_some_and(|id| id.as_str() == second.session_id)
+            {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the resume fails into the single entry"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        // 4. Despawn succeeds without force; nothing for the label remains.
+        let outcome = facade.despawn_thread(&caller, "repro", false).await.expect("despawn runs");
+        assert!(
+            matches!(outcome, crate::mcp::threads::facade::DespawnOutcome::Despawned { .. }),
+            "the failed label despawns: {outcome:?}"
+        );
+        assert!(ws.list_live_threads(&key).is_empty(), "no live entry for the label");
+        assert!(ws.thread_rows_for_project(&key).is_empty(), "the durable row is gone");
+        assert!(facade.list_threads(&caller).iter().all(|r| r.label != "repro"));
+    }
+
     /// A boot re-spawn's reply is dropped, so rolling the entry back would
     /// leave the row listed, nothing running, and the reason only in the
     /// log. The entry stays as the visible failure the async spawn
@@ -8024,7 +8461,7 @@ provider = "anthropic"
         let mut refused = 0;
         for handle in handles {
             match handle.await.expect("insert task joins") {
-                Ok(()) => admitted += 1,
+                Ok(_) => admitted += 1,
                 Err(LiveThreadRefusal::AtCap { live, cap }) => {
                     refused += 1;
                     assert_eq!((live, cap), (1, 1), "the refusal names the count and the cap");
@@ -8042,8 +8479,8 @@ provider = "anthropic"
     }
 
     /// The same gate through the full handler: eight concurrent
-    /// orchestrator-driven spawns at cap 1, and the live (non-`Failed`) count
-    /// never exceeds 1.
+    /// orchestrator-driven spawns at cap 1, and the live (`Spawning`/`Running`)
+    /// count never exceeds 1.
     ///
     /// Exactly one of the eight is admitted, which the stand-in is what
     /// makes assertable: with a real child the reply count is tolerant,
@@ -10782,6 +11219,62 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
         drop(held);
     }
 
+    /// **A second cleanup mark for one label does not shadow the first.**
+    /// Two concurrent despawns of one label share the key; dropping the
+    /// second's guard must leave the label reserved until the first's
+    /// cleanup also finishes.
+    #[test]
+    fn two_cleanup_marks_for_one_label_hold_it_until_both_drop() {
+        let (workspace, _rx) = Workspace::testing_stub();
+        let project_key = ProjectKey::new("forge");
+        let first = workspace.mark_despawn_cleanup_pending(&project_key, "shared");
+        let second = workspace.mark_despawn_cleanup_pending(&project_key, "shared");
+        assert!(
+            workspace.despawn_cleanup_pending(&project_key, "shared"),
+            "the label is reserved while both cleanups run",
+        );
+        drop(second);
+        assert!(
+            workspace.despawn_cleanup_pending(&project_key, "shared"),
+            "the first cleanup still holds the label after the second guard drops",
+        );
+        drop(first);
+        assert!(
+            !workspace.despawn_cleanup_pending(&project_key, "shared"),
+            "and the label frees once the first cleanup also drops",
+        );
+    }
+
+    /// A despawn refused by a refused-spawn rollback's discard claim gets
+    /// the transient retry reason, not the shared-worktree conflict, and
+    /// leaves the tree the rollback is removing alone.
+    #[tokio::test]
+    async fn a_despawn_reports_a_transient_discard_claim_as_a_retry() {
+        let (workspace, project_key, wt, _repo, _config) = git_despawn_fixture("shared");
+        let guard = workspace
+            .claim_worktree(&wt, &project_key, "shared", crate::workspace::WorktreeOp::Spawn)
+            .expect("the rollback claims the tree");
+        assert!(
+            workspace.begin_worktree_discard(Some(&guard), &project_key, "shared"),
+            "precondition: the spawn claim turns into the discard claim",
+        );
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project_key, "shared", false, tx);
+        let result = rx.await.expect("the despawn answers");
+        let crate::protocol::DespawnResult::Failed { reason } = result else {
+            panic!("the discard claim refuses the despawn: {result:?}");
+        };
+        assert!(
+            reason.contains("is being removed after a refused spawn"),
+            "the refusal names the rollback: {reason}",
+        );
+        assert!(reason.contains("retry once the rollback finishes"), "and the retry: {reason}");
+        assert!(!reason.contains("remove it by hand"), "not the permanent suffix: {reason}");
+        assert!(wt.exists(), "the tree the rollback is removing is untouched");
+        drop(guard);
+    }
+
     /// A git thread with a clean worktree despawns AND removes the
     /// worktree AND reaps the `worktree-<label>` branch behind it.
     #[tokio::test]
@@ -10943,6 +11436,7 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
         let (workspace, project_key, wt, repo, _config) = stranded_git_despawn_fixture("reviewer");
         run_git(repo.path(), &["worktree", "remove", wt.to_str().expect("utf8 path")]);
         assert!(!wt.exists(), "nothing on disk before the despawn");
+        workspace.upsert_review_thread("forge", "worktree-reviewer", review_thread("a"));
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
         handle_despawn_thread(&workspace, &project_key, "reviewer", false, tx);
@@ -10967,6 +11461,10 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
             "the branch outlives the worktree - `git worktree remove` never deletes one - so a \
              worktree that is already gone is still a branch to reap, and with the directory gone \
              it is not checked out",
+        );
+        assert!(
+            workspace.load_review_threads("forge", "worktree-reviewer").expect("load").is_empty(),
+            "the gone worktree's review state for its conventional branch is cleaned up too",
         );
         let record = std::fs::read_to_string(repo.path().join(".git").join("forge-worktrees"))
             .expect("the despawn recorded the gone worktree");
@@ -11015,6 +11513,113 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
         handle_close_thread(&workspace, &project_key, "reviewer");
 
         assert!(wt.exists(), "the x button does not touch the worktree");
+    }
+
+    /// A closed label's superseded tombstone cannot come back: the close
+    /// retires the spawn's record with the entry, so a late tag rollback
+    /// for the spawn it tore down restores nothing into the empty registry.
+    #[tokio::test]
+    async fn a_closed_spawns_late_tag_rollback_restores_no_tombstone() {
+        let (workspace, _rx) = Workspace::testing_stub();
+        workspace.seed_test_project("forge", "/tmp/close-then-tag-rollback");
+        let project = workspace.project_key_for_name("forge").expect("seeded project");
+        let slot = SessionSlot::thread("TestOrg", "forge", "reviewer");
+
+        let mut failed = fake_thread_entry("reviewer", "reviewer");
+        failed.slot = slot.clone();
+        failed.status = forge_primitives::ThreadLiveness::Failed;
+        failed.diagnostic = Some("earlier spawn failed".to_owned());
+        failed.session_id = Some(forge_primitives::SessionId::new("earlier-session"));
+        workspace.insert_live_thread(&project, failed);
+
+        let mut fresh = fake_thread_entry("reviewer", "reviewer");
+        fresh.slot = slot.clone();
+        fresh.session_id = Some(forge_primitives::SessionId::new("not-a-uuid"));
+        fresh.status = forge_primitives::ThreadLiveness::Spawning;
+        fresh.needs_tag = true;
+        let spawn_nonce = fresh.spawn_nonce;
+        workspace
+            .insert_live_thread_if_label_absent(&project, fresh, None)
+            .expect("the Failed tombstone does not hold the label");
+
+        handle_close_thread(&workspace, &project, "reviewer");
+        assert!(workspace.list_live_threads(&project).is_empty(), "the close removed the entry");
+        assert!(
+            workspace.take_superseded_tombstones(&slot, spawn_nonce).is_empty(),
+            "the close retired the spawn's tombstone record",
+        );
+
+        // A stub pooled handle makes the tag task's trailing release
+        // observable, so the assertion below runs after the rollback arm.
+        let (handle, _commands) = Workspace::testing_stub_handle();
+        let handle = Arc::new(handle);
+        workspace.pool.lock().insert(
+            slot.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::clone(&handle),
+                account: forge_gateway::AccountKey("Stargate".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "pooled-session".to_owned(),
+            },
+        );
+        let cfg = tempdir().expect("cfg");
+        let cwd = tempdir().expect("cwd");
+        workspace.apply_thread_tag_or_rollback_with_config_dir(
+            &slot,
+            "not-a-uuid",
+            spawn_nonce,
+            &project,
+            "reviewer",
+            &cwd.path().to_string_lossy(),
+            false,
+            crate::workspace::ThreadTagFacts { needs_tag: true, minted_row: false },
+            cfg.path(),
+            Some(handle),
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while workspace.pool.lock().contains_key(&slot) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the tag rollback arm releases the session");
+        assert!(
+            workspace.list_live_threads(&project).is_empty(),
+            "a closed spawn's late tag rollback restores no superseded tombstone",
+        );
+    }
+
+    /// Closing a Failed entry retires the spawn's superseded tombstone
+    /// record in the same critical section that removes the entry.
+    #[tokio::test]
+    async fn closing_a_failed_entry_retires_its_tombstone_record() {
+        let (workspace, _rx) = Workspace::testing_stub();
+        workspace.seed_test_project("forge", "/tmp/close-failed-retires-record");
+        let project = workspace.project_key_for_name("forge").expect("seeded project");
+        let slot = SessionSlot::thread("TestOrg", "forge", "reviewer");
+        let mut failed = fake_thread_entry("reviewer", "reviewer");
+        failed.slot = slot.clone();
+        failed.status = forge_primitives::ThreadLiveness::Failed;
+        failed.diagnostic = Some("earlier spawn failed".to_owned());
+        workspace.insert_live_thread(&project, failed);
+        let mut current = fake_thread_entry("reviewer", "reviewer");
+        current.slot = slot.clone();
+        current.status = forge_primitives::ThreadLiveness::Failed;
+        current.diagnostic = Some("current spawn failed".to_owned());
+        let spawn_nonce = current.spawn_nonce;
+        let superseded = workspace
+            .insert_live_thread_if_label_absent(&project, current, None)
+            .expect("admitted over the Failed tombstone");
+        assert_eq!(superseded.len(), 1, "precondition: the spawn superseded a Failed tombstone");
+
+        handle_close_thread(&workspace, &project, "reviewer");
+
+        assert!(workspace.list_live_threads(&project).is_empty(), "the Failed entry is dismissed");
+        assert!(
+            workspace.take_superseded_tombstones(&slot, spawn_nonce).is_empty(),
+            "the dismiss retired the spawn's tombstone record",
+        );
     }
 
     /// A despawn whose removal FAILED leaves something on disk, and the
@@ -11075,6 +11680,38 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
             ),
             "git still reports its own failure to the caller: {result:?}"
         );
+    }
+
+    /// A live thread whose worktree vanished is the anomalous shape, so
+    /// the missing directory does not exempt it from the dirty probe: an
+    /// unforced despawn blocks on the unreadable worktree, and `force`
+    /// still despawns it.
+    #[tokio::test]
+    async fn a_live_thread_whose_worktree_is_gone_still_takes_the_dirty_probe() {
+        let (workspace, project_key, wt, repo, _config) = git_despawn_fixture("reviewer");
+        run_git(repo.path(), &["worktree", "remove", wt.to_str().expect("utf8 path")]);
+        assert!(!wt.exists(), "fixture precondition: the worktree is gone");
+
+        let (tx, resp_rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project_key, "reviewer", false, tx);
+        let result = resp_rx.await.expect("result");
+        let crate::protocol::DespawnResult::Blocked { reason } = result else {
+            panic!("a live thread with a missing worktree blocks without force: {result:?}");
+        };
+        assert!(
+            reason.contains("could not determine the worktree's git status"),
+            "the dirty probe's verdict on the unreadable tree: {reason}"
+        );
+        assert_eq!(workspace.list_live_threads(&project_key).len(), 1, "the entry stays");
+
+        let (tx, resp_rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project_key, "reviewer", true, tx);
+        let result = resp_rx.await.expect("result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "force despawns: {result:?}"
+        );
+        assert!(workspace.list_live_threads(&project_key).is_empty(), "the entry is gone");
     }
 
     /// The sync spawn rollback rolls the live entry back and releases
@@ -11425,6 +12062,181 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
         assert!(!wt.exists(), "worktree discarded under force");
     }
 
+    /// D2: a Failed thread whose worktree directory is gone despawns without
+    /// force, clears its entry and durable row, and reaps its branch.
+    #[tokio::test]
+    async fn despawn_of_a_failed_thread_with_a_missing_worktree_succeeds() {
+        let (workspace, project, worktree, repo, _config) = git_despawn_fixture("reviewer");
+        let store = tempdir().expect("store tempdir");
+        workspace.install_db_for_test(
+            crate::store::Db::open(&store.path().join("db.redb")).expect("db"),
+        );
+        workspace
+            .record_thread_row(
+                &project,
+                "reviewer",
+                "thread-1",
+                "charter",
+                None,
+                None,
+                false,
+                crate::threads::ThreadTree { is_git_repo: true, cwd: None },
+                None,
+                None,
+            )
+            .expect("the thread's durable row");
+        let mut failed =
+            workspace.remove_latest_thread(&project, "reviewer").expect("fixture entry");
+        failed.status = forge_primitives::ThreadLiveness::Failed;
+        failed.diagnostic = Some("spawn failed".to_owned());
+        workspace.insert_live_thread(&project, failed);
+        run_git(repo.path(), &["worktree", "remove", "--force", worktree.to_str().expect("utf8")]);
+        assert!(!worktree.exists(), "fixture precondition: the worktree is gone");
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project, "reviewer", false, tx);
+        let result = rx.await.expect("despawn result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "a failed thread whose tree is gone despawns without force: {result:?}"
+        );
+        assert!(workspace.list_live_threads(&project).is_empty(), "the entry is gone");
+        assert!(workspace.thread_rows_for_project(&project).is_empty(), "the durable row is gone");
+        let branches = std::process::Command::new("git")
+            .args(["branch", "--list", "worktree-reviewer"])
+            .current_dir(repo.path())
+            .output()
+            .expect("git branch");
+        assert!(
+            String::from_utf8_lossy(&branches.stdout).trim().is_empty(),
+            "the branch is reaped"
+        );
+    }
+
+    /// D2 for the other non-live tombstone: a Restarting thread whose heal
+    /// cannot start (its worktree is gone) despawns without force too.
+    #[tokio::test]
+    async fn despawn_of_a_restarting_thread_with_a_missing_worktree_succeeds() {
+        let (workspace, project, worktree, repo, _config) = git_despawn_fixture("reviewer");
+        let store = tempdir().expect("store tempdir");
+        workspace.install_db_for_test(
+            crate::store::Db::open(&store.path().join("db.redb")).expect("db"),
+        );
+        workspace
+            .record_thread_row(
+                &project,
+                "reviewer",
+                "thread-1",
+                "charter",
+                None,
+                None,
+                false,
+                crate::threads::ThreadTree { is_git_repo: true, cwd: None },
+                None,
+                None,
+            )
+            .expect("the thread's durable row");
+        let mut restarting =
+            workspace.remove_latest_thread(&project, "reviewer").expect("fixture entry");
+        restarting.status = forge_primitives::ThreadLiveness::Restarting;
+        workspace.insert_live_thread(&project, restarting);
+        run_git(repo.path(), &["worktree", "remove", "--force", worktree.to_str().expect("utf8")]);
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project, "reviewer", false, tx);
+        let result = rx.await.expect("despawn result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "a Restarting thread whose tree is gone despawns without force: {result:?}"
+        );
+        assert!(workspace.list_live_threads(&project).is_empty(), "the entry is gone");
+        assert!(workspace.thread_rows_for_project(&project).is_empty(), "the durable row is gone");
+        let branches = std::process::Command::new("git")
+            .args(["branch", "--list", "worktree-reviewer"])
+            .current_dir(repo.path())
+            .output()
+            .expect("git branch");
+        assert!(
+            String::from_utf8_lossy(&branches.stdout).trim().is_empty(),
+            "the branch is reaped"
+        );
+    }
+
+    /// D2 control: a Failed thread with its worktree present and clean
+    /// despawns without force through the ordinary worktree removal.
+    #[tokio::test]
+    async fn despawn_of_a_failed_thread_with_a_clean_worktree_succeeds() {
+        let (workspace, project, worktree, _repo, _config) = git_despawn_fixture("reviewer");
+        let mut failed =
+            workspace.remove_latest_thread(&project, "reviewer").expect("fixture entry");
+        failed.status = forge_primitives::ThreadLiveness::Failed;
+        failed.diagnostic = Some("spawn failed".to_owned());
+        workspace.insert_live_thread(&project, failed);
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project, "reviewer", false, tx);
+        let result = rx.await.expect("despawn result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "a clean Failed worktree despawns without force: {result:?}"
+        );
+        assert!(!worktree.exists(), "the worktree is removed");
+        assert!(workspace.list_live_threads(&project).is_empty(), "the entry is gone");
+    }
+
+    /// D2 control: a Failed thread whose worktree still exists and is dirty
+    /// keeps blocking without force, and force still despawns it.
+    #[tokio::test]
+    async fn despawn_of_a_failed_thread_with_a_dirty_worktree_still_blocks() {
+        let (workspace, project, worktree, _repo, _config) = git_despawn_fixture("reviewer");
+        let store = tempdir().expect("store tempdir");
+        workspace.install_db_for_test(
+            crate::store::Db::open(&store.path().join("db.redb")).expect("db"),
+        );
+        workspace
+            .record_thread_row(
+                &project,
+                "reviewer",
+                "thread-1",
+                "charter",
+                None,
+                None,
+                false,
+                crate::threads::ThreadTree { is_git_repo: true, cwd: None },
+                None,
+                None,
+            )
+            .expect("the thread's durable row");
+        let mut failed =
+            workspace.remove_latest_thread(&project, "reviewer").expect("fixture entry");
+        failed.status = forge_primitives::ThreadLiveness::Failed;
+        failed.diagnostic = Some("spawn failed".to_owned());
+        workspace.insert_live_thread(&project, failed);
+        fs::write(worktree.join("dirty.txt"), "uncommitted").expect("write dirty file");
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project, "reviewer", false, tx);
+        let result = rx.await.expect("despawn result");
+        let crate::protocol::DespawnResult::Blocked { reason } = result else {
+            panic!("a dirty failed thread blocks without force: {result:?}");
+        };
+        assert!(
+            reason.contains("uncommitted or untracked changes"),
+            "the worktree's own verdict: {reason}"
+        );
+        assert_eq!(workspace.list_live_threads(&project).len(), 1, "the entry stays");
+        assert_eq!(workspace.thread_rows_for_project(&project).len(), 1, "the durable row stays");
+        assert!(worktree.exists(), "the dirty worktree stays on disk");
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project, "reviewer", true, tx);
+        let result = rx.await.expect("despawn result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "force despawns: {result:?}"
+        );
+    }
+
     /// A delivery that lands while the seat is mid-turn is written to the
     /// CLI at arrival, under its own id, exactly as the idle path does.
     ///
@@ -11691,6 +12503,7 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
                 charter: "c".into(),
                 slot: thread_key.clone(),
                 session_id: None,
+                spawn_nonce: crate::threads::test_spawn_nonce(),
                 status: forge_primitives::ThreadLiveness::Spawning,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
                 spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
@@ -11751,6 +12564,7 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
             charter: "c".into(),
             slot: slot.clone(),
             session_id: Some(forge_primitives::SessionId::new(session_id)),
+            spawn_nonce: crate::threads::test_spawn_nonce(),
             status: forge_primitives::ThreadLiveness::Running,
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
             spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
@@ -11911,6 +12725,7 @@ provider = "anthropic"
                 // The entry carries the id the thread runs under: the
                 // opportunistic tag retry reads it from here.
                 session_id: Some(forge_primitives::SessionId::new(&session_id)),
+                spawn_nonce: crate::threads::test_spawn_nonce(),
                 status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
                 spawned_by: SessionSlot::orchestrator(&project_view.org, &project_view.name),
@@ -12036,6 +12851,7 @@ provider = "anthropic"
                 charter: "c".into(),
                 slot: session_key.clone(),
                 session_id: Some(forge_primitives::SessionId::new(&session_id)),
+                spawn_nonce: crate::threads::test_spawn_nonce(),
                 status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
                 spawned_by: SessionSlot::orchestrator(&project_view.org, &project_view.name),
@@ -12587,6 +13403,7 @@ provider = "anthropic"
                 charter: "charter".to_owned(),
                 slot: resume_slot.clone(),
                 session_id: None,
+                spawn_nonce: crate::threads::test_spawn_nonce(),
                 status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
                 spawned_by: SessionSlot::orchestrator("TestOrg", "proj"),

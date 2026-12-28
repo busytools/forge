@@ -4022,6 +4022,7 @@ mod tests {
                 charter: "charter".to_owned(),
                 slot: SessionSlot::thread("TestOrg", project, label),
                 session_id: None,
+                spawn_nonce: crate::threads::test_spawn_nonce(),
                 status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
                 spawned_by: SessionSlot::orchestrator("TestOrg", project),

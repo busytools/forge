@@ -12,11 +12,13 @@ use std::time::SystemTime;
 #[derive(Debug, thiserror::Error)]
 pub enum TranscriptError {
     /// The directory, or a transcript in it, is there but could not be
-    /// read, so whether the label has a prior session is unknown. A
-    /// directory that is simply absent is `Ok(None)` instead - nothing
-    /// to resume is a fallback, while this is a failure: folded into the
-    /// fallback it would tell the caller there is nothing to resume,
-    /// which the lookup never answered.
+    /// read, so whether the label or session has a prior transcript is
+    /// unknown. An absent directory or transcript is `Ok(None)` or
+    /// `Ok(false)` instead: the tag scan's `Ok(None)` is a fresh fallback,
+    /// while a stored row's `Ok(false)` is the `NothingToResume` refusal.
+    /// This error is a failure the caller must not fold into either - it
+    /// would tell the caller there is nothing to resume, which the lookup
+    /// never answered.
     #[error("could not read {path}: {source}")]
     Unreadable { path: PathBuf, source: std::io::Error },
 }
@@ -93,6 +95,59 @@ pub fn newest_thread_session(
         newest = Some((modified, session_id.to_owned(), owner.is_none()));
     }
     Ok(newest.map(|(_, session_id, restamp)| (session_id, restamp)))
+}
+
+/// The transcript file `session_id` names in `run_dir`'s directory: the
+/// JSONL that `--resume <session_id>` opens.
+///
+/// `session_id` must be a single path component: an id carrying '/' or
+/// '\\', or a NUL byte, or an absolute id, could leave the directory
+/// `<projects dir>/<project key>` or fail metadata on an invalid path, so
+/// those return `None`. An empty, "." or ".." id would form a filename that
+/// stays inside the directory (`.jsonl`, `..jsonl`, `...jsonl`), but none is
+/// a session id, so those return `None` too.
+pub fn session_transcript_path(
+    config_dir: &Path,
+    run_dir: &Path,
+    session_id: &str,
+) -> Option<PathBuf> {
+    if session_id.is_empty()
+        || session_id == "."
+        || session_id == ".."
+        || session_id.contains('/')
+        || session_id.contains('\\')
+        || session_id.contains('\0')
+    {
+        return None;
+    }
+    let key = project_key_for_directory(Some(&run_dir.to_string_lossy()));
+    Some(projects_dir_for(config_dir).join(key).join(format!("{session_id}.jsonl")))
+}
+
+/// Whether a transcript exists for `session_id` in `run_dir`'s directory:
+/// the JSONL that `--resume <session_id>` opens.
+///
+/// `session_id` must be a single path component (see
+/// [`session_transcript_path`]); a session id that is not one answers
+/// `Ok(false)`. Also `Ok(false)` when the transcript or its directory is
+/// absent, or the path there is not a file - a session that never connected
+/// wrote none, and a session that connected but never ran a turn wrote no
+/// transcript either: in both cases there is nothing to resume. `Err` is a
+/// metadata call that failed (for example an unreadable parent directory),
+/// which is not "no transcript".
+pub fn session_transcript_exists(
+    config_dir: &Path,
+    run_dir: &Path,
+    session_id: &str,
+) -> Result<bool, TranscriptError> {
+    let Some(path) = session_transcript_path(config_dir, run_dir, session_id) else {
+        return Ok(false);
+    };
+    match std::fs::metadata(&path) {
+        Ok(metadata) => Ok(metadata.is_file()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(TranscriptError::Unreadable { path, source }),
+    }
 }
 
 /// The last tag the transcript at `path` carries, and the project its row
@@ -253,6 +308,102 @@ mod tests {
             None,
         );
         assert_eq!(found.expect("a missing directory is not a failure"), None);
+    }
+
+    /// A transcript present for the row's session id is the file
+    /// `--resume <session_id>` opens.
+    #[test]
+    fn a_present_transcript_is_found() {
+        let root = tempfile::tempdir().expect("config dir");
+        let run_dir = Path::new("/p/.claude/worktrees/w");
+        let dir = transcript_dir(root.path(), run_dir);
+        write_session(&dir, "mine", "steward", 1_700_000_000);
+        let found = session_transcript_exists(root.path(), run_dir, "mine").expect("lookup");
+        assert!(found, "the row's session wrote its transcript in this directory");
+    }
+
+    #[test]
+    fn a_missing_session_id_is_no_transcript() {
+        let root = tempfile::tempdir().expect("config dir");
+        let run_dir = Path::new("/p/.claude/worktrees/w");
+        let dir = transcript_dir(root.path(), run_dir);
+        write_session(&dir, "mine", "steward", 1_700_000_000);
+        let found = session_transcript_exists(root.path(), run_dir, "other").expect("lookup");
+        assert!(!found, "another session's transcript is not this session's");
+    }
+
+    /// A directory standing where the transcript file would be is not a
+    /// transcript to resume onto.
+    #[test]
+    fn a_directory_at_the_transcript_path_is_no_transcript() {
+        let root = tempfile::tempdir().expect("config dir");
+        let run_dir = Path::new("/p/.claude/worktrees/w");
+        let dir = transcript_dir(root.path(), run_dir);
+        std::fs::create_dir_all(dir.join("mine.jsonl")).expect("directory named like a transcript");
+        let found = session_transcript_exists(root.path(), run_dir, "mine").expect("lookup");
+        assert!(!found, "a non-file at the transcript path is nothing to resume");
+    }
+
+    /// An unreadable transcript directory is a lookup failure, not
+    /// "no transcript": folding it into absence would start a fresh
+    /// session on an answer the lookup never gave.
+    #[test]
+    fn an_unreadable_transcript_directory_is_an_error() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = tempfile::tempdir().expect("config dir");
+        let run_dir = Path::new("/p/.claude/worktrees/w");
+        let dir = transcript_dir(root.path(), run_dir);
+        write_session(&dir, "mine", "steward", 1_700_000_000);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        let result = session_transcript_exists(root.path(), run_dir, "mine");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("chmod back");
+        assert!(
+            matches!(result, Err(TranscriptError::Unreadable { .. })),
+            "an unreadable directory is a failure, not an absence: {result:?}",
+        );
+    }
+
+    /// A session id is interpolated into the transcript path as
+    /// `<id>.jsonl`, so only a single path component may become one: an id
+    /// that carries a separator or is absolute would leave
+    /// `projects/<key>`, and an empty or dot-only id is not a session id.
+    #[test]
+    fn a_path_like_session_id_is_rejected() {
+        let root = tempfile::tempdir().expect("config dir");
+        let run_dir = Path::new("/p/.claude/worktrees/w");
+        for session_id in ["", ".", "..", "../x", "/abs/x", "a/b", "a\\b"] {
+            assert_eq!(
+                session_transcript_path(root.path(), run_dir, session_id),
+                None,
+                "the id {session_id:?} is not a single path component",
+            );
+            assert!(
+                !session_transcript_exists(root.path(), run_dir, session_id)
+                    .expect("a rejected id is absence, not a lookup failure"),
+                "the id {session_id:?} names no transcript",
+            );
+        }
+    }
+
+    /// A NUL byte is not a valid path component either: metadata on a
+    /// path carrying one fails with InvalidInput, which would read as an
+    /// unreadable transcript rather than the absence the doc promises.
+    #[test]
+    fn a_nul_byte_in_a_session_id_is_rejected() {
+        let root = tempfile::tempdir().expect("config dir");
+        let run_dir = Path::new("/p/.claude/worktrees/w");
+        let session_id = "abc\0def";
+        assert_eq!(
+            session_transcript_path(root.path(), run_dir, session_id),
+            None,
+            "a NUL byte is not a single path component",
+        );
+        assert!(
+            !session_transcript_exists(root.path(), run_dir, session_id)
+                .expect("a rejected id is absence, not a lookup failure"),
+            "the id names no transcript",
+        );
     }
 
     /// The label's transcript directory, created.

@@ -95,8 +95,10 @@ pub enum ThreadSpawnError {
     /// the tools closure-bind a real key at spawn time, so this
     /// should never fire in practice).
     UnknownCallerProject,
-    /// Spawn was dispatched but the workspace returned an error
-    /// (e.g. tag-write failed). Forwarded as-is to the LLM.
+    /// The spawn did not complete. A pre-dispatch refusal on a transient
+    /// state (a refused spawn's worktree rollback still running) lands
+    /// here, as does a workspace error after dispatch (e.g. tag-write
+    /// failed). Forwarded as-is to the LLM.
     DispatchFailed { message: String },
     /// The thread's git worktree is missing or unusable, so nothing was
     /// spawned: claude could not create `--worktree <label>` (its reason
@@ -105,11 +107,18 @@ pub enum ThreadSpawnError {
     /// could touch it.
     WorktreeCreationFailed { reason: String },
     /// `resume_session` was set and the label's prior session could not
-    /// be looked up: the transcript directory, or a transcript in it, is
-    /// there and unreadable. Nothing was spawned. A lookup that found
-    /// nothing is not this - that one falls back to a fresh session and
-    /// reports it.
+    /// be looked up: the transcript directory, a transcript in it, or the
+    /// row is unreadable, so the lookup could not answer. Nothing was
+    /// spawned. A label with no prior session is not this - that one falls
+    /// back to a fresh session and reports it - and a row naming a session
+    /// with no transcript on disk is `NothingToResume`.
     ResumeLookupFailed { label: String, message: String },
+    /// `resume_session` was set and the label's row names a session with no
+    /// transcript on disk: the thread died before connecting, or never ran a
+    /// turn. Nothing was spawned; the caller is told the fresh-spawn
+    /// route. `transcript_path` is the file the check looked for, when the
+    /// session id names one.
+    NothingToResume { label: String, session_id: String, transcript_path: Option<String> },
 }
 
 /// Synchronous error from `update_thread`. Gating (orchestrator-only, non-empty
@@ -159,18 +168,35 @@ pub enum ThreadDespawnError {
     UnknownCallerProject,
     /// No live thread matched `label` in the caller's project.
     UnknownLabel { label: String, project_key: String },
-    /// The despawn did not happen: the workspace channel failed, the
+    /// The despawn did not happen. The workspace channel failed, the
     /// handler dropped the reply, or the store could not be read or
-    /// written, so whether a thread's row exists is unknown. Distinct
-    /// from [`Self::UnknownLabel`], which claims there is none.
+    /// written, so whether a thread's row exists is unknown; or the handler
+    /// refused it before any teardown - the thread's worktree collides with
+    /// another project's tree or a project's own checkout, another
+    /// project's thread rows are unreadable, a refused spawn's rollback
+    /// claim holds it, or another operation already holds the worktree
+    /// claim - leaving the row untouched. Distinct from
+    /// [`Self::UnknownLabel`], which claims there is none.
     DispatchFailed { message: String },
 }
 
-/// Heuristic mapping from a raw spawn-error message + the thread's
-/// `is_git_repo_at_spawn` flag to a typed [`ThreadSpawnError`].
+/// Heuristic mapping from a raw spawn-error message, the typed `kind` and
+/// the thread's `is_git_repo_at_spawn` flag to a typed [`ThreadSpawnError`].
 ///
 /// Routing rules:
 ///
+/// - A typed named spawn failure kind (anything but
+///   `SpawnFailureKind::Unclassified`) is the truth and routes to
+///   [`ThreadSpawnError::DispatchFailed`] before any message heuristic
+///   runs.
+/// - Forge's own fixed refusal phrases are checked next, before the
+///   worktree heuristic, and stay [`ThreadSpawnError::DispatchFailed`]
+///   whatever they interpolate: the cap, cleanup, live-label,
+///   known-project, removed-account and no-project refusals, and the
+///   transient discard-claim refusal (a refused spawn's worktree rollback
+///   still running). Their fixed phrases are the part no interpolated
+///   path, label or project name can split, so a name spelling "worktree"
+///   cannot turn them into a worktree-creation failure.
 /// - The message mentions "worktree" verbatim, OR matches a known
 ///   worktree-creation failure pattern ("failed to resolve base branch",
 ///   "already used by worktree") AND the thread was actually spawned
@@ -228,6 +254,19 @@ pub fn classify_thread_spawn_failure(
     // sentence can split - and whatever that label happens to spell cannot
     // turn it into a worktree-creation failure.
     if message.contains("is still cleaning up; retry once it finishes") {
+        return ThreadSpawnError::DispatchFailed { message: message.to_owned() };
+    }
+    // The transient discard-claim refusal is forge's own sentence and
+    // embeds the worktree path and the holder's label and project, any of
+    // which may spell "worktree", so it is recognised by the fixed tail no
+    // interpolation can split.
+    if message.contains("retry once the rollback finishes") {
+        return ThreadSpawnError::DispatchFailed { message: message.to_owned() };
+    }
+    // The live-label refusal is forge's own sentence and carries the label
+    // and the holder's slot, either of which may spell "worktree", so it is
+    // recognised by the phrase no label can split.
+    if message.contains("is already live (session ") {
         return ThreadSpawnError::DispatchFailed { message: message.to_owned() };
     }
     // The known-project refusal is forge's own sentence and carries a
@@ -310,10 +349,16 @@ pub trait ThreadFacade: Send + Sync {
     /// delivered. `interactive` keeps the built-in
     /// `AskUserQuestion` tool, which every other thread is denied.
     /// `resume_session` resumes the label's most recent prior session
-    /// instead of starting fresh. A label with none resolves to
-    /// `ResumeTarget::None`, which starts a fresh session and says so in
-    /// the reply's [`SessionChoice`]; only a lookup that failed is an
-    /// error.
+    /// instead of starting fresh. A label with no prior session resolves
+    /// to `ResumeTarget::None`, which starts a fresh session and says so
+    /// in the reply's [`SessionChoice`]; a row naming a session with no
+    /// transcript on disk returns `ThreadSpawnError::NothingToResume`; a
+    /// lookup that could not answer returns
+    /// `ThreadSpawnError::ResumeLookupFailed`. A live thread already
+    /// holding the label is refused as already live (`DispatchFailed`)
+    /// before the transcript check, so its stored no-transcript row never
+    /// turns that refusal into `NothingToResume`. `spawn_thread_for_heal`
+    /// skips the no-transcript refusal.
     ///
     /// `cwd` names the tree the thread should run in when it is not the
     /// project's own - an absolute or `~`-prefixed path, resolved to its
@@ -339,6 +384,40 @@ pub trait ThreadFacade: Send + Sync {
         cwd: Option<String>,
         engine: Option<forge_agent::client::Engine>,
     ) -> Result<ThreadSpawnReply, ThreadSpawnError>;
+
+    /// The heal's resume: the same spawn with the transcript check off, so
+    /// a dead seat comes back exactly as it did before that check existed -
+    /// its retry loop receives the engine's missing-transcript failure as
+    /// before. Ordinary spawns use [`Self::spawn_thread`]. The default
+    /// forwards to [`Self::spawn_thread`]; `ProdThreadFacade` overrides it
+    /// to skip the check.
+    async fn spawn_thread_for_heal(
+        &self,
+        caller: &SessionSlot,
+        label: String,
+        charter: String,
+        kick: Option<String>,
+        resume_kick: Option<String>,
+        interactive: bool,
+        resume_session: bool,
+        mcp_families: Option<Vec<String>>,
+        cwd: Option<String>,
+        engine: Option<forge_agent::client::Engine>,
+    ) -> Result<ThreadSpawnReply, ThreadSpawnError> {
+        self.spawn_thread(
+            caller,
+            label,
+            charter,
+            kick,
+            resume_kick,
+            interactive,
+            resume_session,
+            mcp_families,
+            cwd,
+            engine,
+        )
+        .await
+    }
 
     /// Merge the supplied fields onto the stored dynamic-thread row for
     /// `label` in the caller's project, leaving a `None` field at its
@@ -507,6 +586,26 @@ impl ThreadSpawnError {
                  because a failed lookup is not the same answer as no prior session; retry, or \
                  spawn without resume_session to start fresh"
             ),
+            Self::NothingToResume { label, session_id, transcript_path } => match transcript_path {
+                Some(path) => format!(
+                    "nothing to resume for '{label}': the session {session_id} named by the \
+                     label's row has no transcript at {path}, so there is nothing to continue; \
+                     spawn without resume_session to start a fresh session under this label, \
+                     restating cwd and engine: agents__list does not show a thread's cwd or \
+                     engine, so take both from the handoff note the session that handed you \
+                     this work wrote, if any, otherwise from the spawn request that created \
+                     the thread"
+                ),
+                None => format!(
+                    "nothing to resume for '{label}': the session {session_id} named by the \
+                     label's row has no transcript on disk, so there is nothing to continue; \
+                     spawn without resume_session to start a fresh session under this label, \
+                     restating cwd and engine: agents__list does not show a thread's cwd or \
+                     engine, so take both from the handoff note the session that handed you \
+                     this work wrote, if any, otherwise from the spawn request that created \
+                     the thread"
+                ),
+            },
         }
     }
 }
@@ -561,17 +660,34 @@ pub(super) fn validate_thread_spawn(
 /// created, so a refusal strands neither worktree nor branch. `ensured`
 /// is `None` when this spawn never touched a worktree.
 ///
-/// A concurrent spawn anywhere in the repository that won this tree holds
-/// it now - a claim, or a live seat, in ANY project - so the rollback
-/// leaves it alone.
+/// The exclusion is the Discard claim state, not a lock held across the
+/// removal: this spawn's own claim turns into the discard claim first,
+/// under `worktree_claims`, and that state refuses a re-entrant spawn of
+/// the same owner and label until the guard drops, so no spawn can be
+/// admitted in between and lose the tree it ensured. The claims mutex is
+/// released before the removal runs. A concurrent spawn anywhere in the
+/// repository that won this tree holds it now - a claim, or a live seat,
+/// in ANY project - so the rollback leaves it alone.
 fn discard_refused_worktree(
     ws: &Workspace,
     project_key: &crate::target::ProjectKey,
     repo: &std::path::Path,
     label: &str,
     ensured: Option<(std::path::PathBuf, forge_env::worktree::WorktreeEnsure)>,
+    claim: Option<&crate::workspace::WorktreeClaimGuard>,
 ) {
     let Some((worktree, outcome)) = ensured else { return };
+    if !ws.begin_worktree_discard(claim, project_key, label) {
+        tracing::debug!(
+            target: "forge_workspace::mcp::threads",
+            event_name = "spawn_refused_worktree_held_by_claim",
+            project = %project_key.as_str(),
+            %label,
+            worktree = %worktree.display(),
+            "a refused spawn's worktree is held by another claim; the rollback leaves it",
+        );
+        return;
+    }
     if let Some(holder) = ws.worktree_held_elsewhere(&worktree, project_key, label) {
         tracing::debug!(
             target: "forge_workspace::mcp::threads",
@@ -608,17 +724,12 @@ impl ProdThreadFacade {
     pub fn from_arc(workspace: &Arc<Workspace>) -> Arc<dyn ThreadFacade> {
         Arc::new(Self { workspace: Arc::downgrade(workspace) })
     }
-}
 
-#[async_trait::async_trait]
-impl ThreadFacade for ProdThreadFacade {
-    fn caller_project(&self, caller: &SessionSlot) -> Option<CallerProject> {
-        let ws = self.workspace.upgrade()?;
-        let cx = crate::mcp::caller_context::caller_context(&ws, caller)?;
-        Some(CallerProject { project_key: cx.project_key, is_orchestrator: cx.is_orchestrator })
-    }
-
-    async fn spawn_thread(
+    // The spawn seam's column list is pinned by the trait, and the heal's
+    // flag only selects the no-transcript refusal; bundling the arguments
+    // would sweep every call site without changing what a column means.
+    #[allow(clippy::too_many_arguments)]
+    async fn spawn_thread_inner(
         &self,
         caller: &SessionSlot,
         label: String,
@@ -630,6 +741,7 @@ impl ThreadFacade for ProdThreadFacade {
         mcp_families: Option<Vec<String>>,
         cwd: Option<String>,
         engine: Option<forge_agent::client::Engine>,
+        check_transcript: bool,
     ) -> Result<ThreadSpawnReply, ThreadSpawnError> {
         let cp = self.caller_project(caller).ok_or(ThreadSpawnError::UnknownCallerProject)?;
         validate_thread_spawn(cp.is_orchestrator, &label, &charter)?;
@@ -765,7 +877,7 @@ impl ThreadFacade for ProdThreadFacade {
         let base = forge_env::worktree::worktree_base(&root);
         // Held until this function returns, after the core has inserted
         // the thread or refused it.
-        let mut _worktree_claim: Option<crate::workspace::WorktreeClaimGuard> = None;
+        let mut worktree_claim: Option<crate::workspace::WorktreeClaimGuard> = None;
         let (resume_existing, session_choice) = if resume_session {
             // The directory the label's sessions ran in: its worktree, or
             // the project root for a thread spawned without one. The
@@ -786,8 +898,16 @@ impl ThreadFacade for ProdThreadFacade {
                         &label,
                         crate::workspace::WorktreeOp::Spawn,
                     )
-                    .map_err(|reason| ThreadSpawnError::WorktreeCreationFailed {
-                        reason: format!("this thread's worktree cannot be shared: {reason}"),
+                    .map_err(|refusal| {
+                        if refusal.is_transient() {
+                            ThreadSpawnError::DispatchFailed { message: refusal.to_string() }
+                        } else {
+                            ThreadSpawnError::WorktreeCreationFailed {
+                                reason: format!(
+                                    "this thread's worktree cannot be shared: {refusal}"
+                                ),
+                            }
+                        }
                     })?;
                 // Refuse before the ensure or the transcript lookup can
                 // touch a tree that belongs to another project (#2460):
@@ -802,13 +922,17 @@ impl ThreadFacade for ProdThreadFacade {
                     &label,
                     crate::workspace::WorktreeOp::Spawn,
                 ) {
-                    return Err(ThreadSpawnError::WorktreeCreationFailed {
-                        reason: format!("this thread's worktree cannot be shared: {collision}"),
+                    return Err(if collision.is_transient() {
+                        ThreadSpawnError::DispatchFailed { message: collision.to_string() }
+                    } else {
+                        ThreadSpawnError::WorktreeCreationFailed {
+                            reason: format!("this thread's worktree cannot be shared: {collision}"),
+                        }
                     });
                 }
                 // Released when this function returns, after the core has
                 // inserted the thread or refused it.
-                _worktree_claim = Some(claim);
+                worktree_claim = Some(claim);
                 match forge_env::worktree::ensure_worker_worktree(&base, &label, &run_dir) {
                     Ok(outcome) => ensured = Some((run_dir.clone(), outcome)),
                     Err(err) => {
@@ -818,7 +942,23 @@ impl ThreadFacade for ProdThreadFacade {
                     }
                 }
             }
-            match ws.resolve_thread_resume_session(&view.org, &view.name, &run_dir, &label) {
+            // A live label is refused by the shared core's label guard, as
+            // it always was: skip the transcript check when one holds the
+            // label, so a running thread that has not written its
+            // transcript yet cannot turn the refusal into "nothing to
+            // resume".
+            let label_live = crate::threads::live_thread_with_label(
+                &ws.list_live_threads(&cp.project_key),
+                &label,
+            )
+            .is_some();
+            match ws.resolve_thread_resume_session(
+                &view.org,
+                &view.name,
+                &run_dir,
+                &label,
+                check_transcript && !label_live,
+            ) {
                 Ok(ResumeTarget::Found { session_id, restamp }) => {
                     if restamp {
                         // A pre-upgrade tag row carries no project; stamp
@@ -839,6 +979,7 @@ impl ThreadFacade for ProdThreadFacade {
                                 &base,
                                 &label,
                                 ensured.take(),
+                                worktree_claim.as_ref(),
                             );
                             return Err(ThreadSpawnError::DispatchFailed {
                                 message: format!(
@@ -853,12 +994,49 @@ impl ThreadFacade for ProdThreadFacade {
                 // new session and the reply says so. The worktree the
                 // ensure minted stays - it is where the new session runs.
                 Ok(ResumeTarget::None) => (None, SessionChoice::FreshWithoutPrior),
+                // The row names a session that never wrote a transcript:
+                // there is nothing on disk to continue, and passing the id
+                // to `--resume` only dies "No conversation found". Refuse
+                // the orchestrator's spawn and name the fresh route.
+                Ok(ResumeTarget::NoTranscript { session_id, transcript_path }) => {
+                    let transcript_path = transcript_path.map(|path| path.display().to_string());
+                    tracing::debug!(
+                        target: "forge_workspace::mcp::threads",
+                        event_name = "thread_resume_no_transcript",
+                        project = %cp.project_key.as_str(),
+                        label = %label,
+                        session_id = %session_id,
+                        transcript_path = transcript_path.as_deref().unwrap_or("none"),
+                        "the label's row names a session with no transcript on disk; refusing \
+                         the resume",
+                    );
+                    discard_refused_worktree(
+                        &ws,
+                        &cp.project_key,
+                        &base,
+                        &label,
+                        ensured.take(),
+                        worktree_claim.as_ref(),
+                    );
+                    return Err(ThreadSpawnError::NothingToResume {
+                        label,
+                        session_id,
+                        transcript_path,
+                    });
+                }
                 // A lookup that failed is not an absence. Starting fresh
                 // on it would answer a question the lookup never
                 // answered, leaving the caller holding context it does
                 // not have.
                 Err(error) => {
-                    discard_refused_worktree(&ws, &cp.project_key, &base, &label, ensured.take());
+                    discard_refused_worktree(
+                        &ws,
+                        &cp.project_key,
+                        &base,
+                        &label,
+                        ensured.take(),
+                        worktree_claim.as_ref(),
+                    );
                     return Err(ThreadSpawnError::ResumeLookupFailed {
                         label,
                         message: error.to_string(),
@@ -900,7 +1078,14 @@ impl ThreadFacade for ProdThreadFacade {
             return_to: Some(tx),
         };
         if let Err(err) = ws.dispatch(cmd) {
-            discard_refused_worktree(&ws, &cp.project_key, &base, &spawn_label, ensured.take());
+            discard_refused_worktree(
+                &ws,
+                &cp.project_key,
+                &base,
+                &spawn_label,
+                ensured.take(),
+                worktree_claim.as_ref(),
+            );
             return Err(ThreadSpawnError::DispatchFailed {
                 message: format!("dispatch failed: {err:?}"),
             });
@@ -921,7 +1106,14 @@ impl ThreadFacade for ProdThreadFacade {
                 Ok(reply)
             }
             Ok(Err(message)) => {
-                discard_refused_worktree(&ws, &cp.project_key, &base, &spawn_label, ensured.take());
+                discard_refused_worktree(
+                    &ws,
+                    &cp.project_key,
+                    &base,
+                    &spawn_label,
+                    ensured.take(),
+                    worktree_claim.as_ref(),
+                );
                 // The sync path's reply is a string the spawn handler
                 // built, not an SDK error, so there is no variant to
                 // name and the heuristics answer.
@@ -937,6 +1129,73 @@ impl ThreadFacade for ProdThreadFacade {
                 message: "spawn handler dropped reply channel".into(),
             }),
         }
+    }
+}
+
+#[async_trait::async_trait]
+impl ThreadFacade for ProdThreadFacade {
+    fn caller_project(&self, caller: &SessionSlot) -> Option<CallerProject> {
+        let ws = self.workspace.upgrade()?;
+        let cx = crate::mcp::caller_context::caller_context(&ws, caller)?;
+        Some(CallerProject { project_key: cx.project_key, is_orchestrator: cx.is_orchestrator })
+    }
+
+    async fn spawn_thread(
+        &self,
+        caller: &SessionSlot,
+        label: String,
+        charter: String,
+        kick: Option<String>,
+        resume_kick: Option<String>,
+        interactive: bool,
+        resume_session: bool,
+        mcp_families: Option<Vec<String>>,
+        cwd: Option<String>,
+        engine: Option<forge_agent::client::Engine>,
+    ) -> Result<ThreadSpawnReply, ThreadSpawnError> {
+        self.spawn_thread_inner(
+            caller,
+            label,
+            charter,
+            kick,
+            resume_kick,
+            interactive,
+            resume_session,
+            mcp_families,
+            cwd,
+            engine,
+            true,
+        )
+        .await
+    }
+
+    async fn spawn_thread_for_heal(
+        &self,
+        caller: &SessionSlot,
+        label: String,
+        charter: String,
+        kick: Option<String>,
+        resume_kick: Option<String>,
+        interactive: bool,
+        resume_session: bool,
+        mcp_families: Option<Vec<String>>,
+        cwd: Option<String>,
+        engine: Option<forge_agent::client::Engine>,
+    ) -> Result<ThreadSpawnReply, ThreadSpawnError> {
+        self.spawn_thread_inner(
+            caller,
+            label,
+            charter,
+            kick,
+            resume_kick,
+            interactive,
+            resume_session,
+            mcp_families,
+            cwd,
+            engine,
+            false,
+        )
+        .await
     }
 
     fn update_thread(
@@ -1534,6 +1793,7 @@ mod mock_tests {
             charter: "c".into(),
             slot: SessionSlot::from_str_for_test("w-uuid"),
             session_id: None,
+            spawn_nonce: crate::threads::test_spawn_nonce(),
             status,
             spawned_at: SystemTime::UNIX_EPOCH,
             spawned_by: SessionSlot::from_str_for_test("orchestrator"),
@@ -1587,6 +1847,7 @@ mod prod_list_threads_tests {
                 charter: "test charter".into(),
                 slot: caller.clone(),
                 session_id: None,
+                spawn_nonce: crate::threads::test_spawn_nonce(),
                 status: ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
                 spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
@@ -1640,6 +1901,7 @@ mod prod_list_threads_tests {
                 charter: "test charter".into(),
                 slot: SessionSlot::thread("TestOrg", project_name, label),
                 session_id: None,
+                spawn_nonce: crate::threads::test_spawn_nonce(),
                 status,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
                 spawned_by: SessionSlot::orchestrator("TestOrg", project_name),
@@ -1706,6 +1968,7 @@ mod deliver_tests {
             charter: "test charter".into(),
             slot: SessionSlot::thread("TestOrg", "forge", label),
             session_id: session_id.map(forge_primitives::SessionId::new),
+            spawn_nonce: crate::threads::test_spawn_nonce(),
             status,
             spawned_at: SystemTime::UNIX_EPOCH,
             spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
@@ -1812,6 +2075,7 @@ mod capacity_tests {
             charter: "test charter".into(),
             slot: thread_slot(label),
             session_id: None,
+            spawn_nonce: crate::threads::test_spawn_nonce(),
             status: ThreadLiveness::Running,
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
             spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
@@ -2148,6 +2412,37 @@ mod worktree_creation_failed_tests {
             "the cleanup refusal stays DispatchFailed however its label reads",
         );
     }
+
+    /// The transient discard-claim refusal is forge's own sentence too,
+    /// and it embeds the worktree path, the holder's label and its
+    /// project name, any of which may spell "worktree" - so it stays a
+    /// dispatch failure rather than a worktree-creation failure.
+    #[test]
+    fn the_transient_discard_claim_refusal_stays_a_dispatch_failure() {
+        let message = "the worktree '/tmp/main/.claude/worktrees/worktree-fix' is being \
+                       removed after a refused spawn of the thread 'worktree-fix' of project \
+                       'worktree-lab'; retry once the rollback finishes";
+        assert_eq!(
+            classify_thread_spawn_failure(message, true, SpawnFailureKind::Unclassified),
+            ThreadSpawnError::DispatchFailed { message: message.to_owned() },
+            "the transient discard-claim refusal stays DispatchFailed even for a git thread",
+        );
+    }
+
+    /// The live-label refusal is recognised by its own phrase too, so a
+    /// label spelling "worktree" cannot route it to a worktree-creation
+    /// failure the spawn never suffered.
+    #[test]
+    fn the_live_label_refusal_stays_a_dispatch_failure_whatever_the_label_spells() {
+        let message = "a thread labeled 'worktree-fix' is already live (session \
+                       TestOrg/forge/worktree-fix); message it with agents__send_message or \
+                       close it first (one live thread per label)";
+        assert_eq!(
+            classify_thread_spawn_failure(message, true, SpawnFailureKind::Unclassified),
+            ThreadSpawnError::DispatchFailed { message: message.to_owned() },
+            "the live-label refusal stays DispatchFailed however its label reads",
+        );
+    }
 }
 
 #[cfg(test)]
@@ -2216,6 +2511,7 @@ mod discard_tests {
             charter: "test".to_owned(),
             slot: SessionSlot::thread("Default", project, label),
             session_id: None,
+            spawn_nonce: crate::threads::test_spawn_nonce(),
             status: forge_primitives::ThreadLiveness::Running,
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
             spawned_by: SessionSlot::orchestrator("Default", project),
@@ -2254,6 +2550,14 @@ mod discard_tests {
         let (ws, main, _keep) = linked_projects();
         let shared = shared_worktree(&main);
         ws.insert_live_thread(&key_of(&ws, "proj-a"), winner_entry("proj-a", "shared"));
+        let claim = ws
+            .claim_worktree(
+                &shared,
+                &key_of(&ws, "proj-b"),
+                "shared",
+                crate::workspace::WorktreeOp::Spawn,
+            )
+            .expect("the losing spawn's claim");
 
         discard_refused_worktree(
             &ws,
@@ -2261,6 +2565,7 @@ mod discard_tests {
             &main,
             "shared",
             Some((shared.clone(), forge_env::worktree::WorktreeEnsure::CreatedWithNewBranch)),
+            Some(&claim),
         );
 
         assert!(shared.exists(), "another project's live thread's tree must survive the rollback");
@@ -2278,6 +2583,14 @@ mod discard_tests {
         let (ws, main, _keep) = linked_projects();
         let shared = shared_worktree(&main);
         ws.insert_live_thread(&key_of(&ws, "proj-a"), winner_entry("proj-a", "shared"));
+        let claim = ws
+            .claim_worktree(
+                &shared,
+                &key_of(&ws, "proj-a"),
+                "shared",
+                crate::workspace::WorktreeOp::Spawn,
+            )
+            .expect("the losing spawn's claim");
 
         discard_refused_worktree(
             &ws,
@@ -2285,6 +2598,7 @@ mod discard_tests {
             &main,
             "shared",
             Some((shared.clone(), forge_env::worktree::WorktreeEnsure::CreatedWithNewBranch)),
+            Some(&claim),
         );
 
         assert!(shared.exists(), "the winner's tree survives the losing resume's rollback");

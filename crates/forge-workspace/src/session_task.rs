@@ -865,6 +865,7 @@ impl SessionTask {
                         &session_id,
                         &cwd_for_tag,
                         minted_row,
+                        Arc::clone(&self.handle),
                     );
                 }
                 // **After the occupant's own frame**: a replacement's waiting
