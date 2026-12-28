@@ -58,13 +58,19 @@ pub struct SkillHooks {
     /// The normalized hooks map, `None` when the frontmatter declares none or
     /// the hooks failed validation.
     pub hooks: Option<Value>,
-    /// The frontmatter carried an unloadable shape the validator rejects: a
-    /// non-object `hooks` value, a matcher object in the event slot, an
-    /// invalid guard-event shape, or a top-level
-    /// `PreToolUse`/`PermissionRequest` guard. Either way the hooks are
-    /// dropped and the skill's `allowed-tools` are cleared too, so a caller
-    /// carrying this flag must drop both. An empty top-level guard
-    /// (`PreToolUse: []`) is absent, not unloadable.
+    /// True when the validator rejects the hooks or guard: a truthy
+    /// non-object `hooks` value (including an array, even an empty one), a
+    /// matcher object in the event slot, an invalid
+    /// `PreToolUse`/`PermissionRequest` guard-event shape, or a
+    /// `PreToolUse`/`PermissionRequest` guard anywhere outside a valid
+    /// guard-event matcher list (including nested under another event or at
+    /// the top level as a non-empty top-level key). Under a listed
+    /// non-guard event, a malformed matcher entry carrying a guard is
+    /// dropped with the entry rather than setting this flag. Falsy `hooks`
+    /// values (`false`, `0`, `""`, null) and an empty top-level guard
+    /// (`PreToolUse: []`) are absent, not unloadable. When true the hooks
+    /// are dropped and the skill's `allowed-tools` are cleared too, so a
+    /// caller carrying this flag must drop both.
     pub unloadable: bool,
 }
 
@@ -78,12 +84,10 @@ impl SkillHooks {
     }
 }
 
-/// The reference's skill loader validation: returns the normalized hooks map
-/// (`None` when absent or dropped) and the `unloadable` flag, true for every
-/// unloadable shape the validator rejects (a non-object `hooks` value, a
-/// matcher object in the event slot, an invalid guard-event shape, or an
-/// unloadable top-level `PreToolUse`/`PermissionRequest` guard). When true
-/// the caller must drop both the hooks and `allowed-tools`.
+/// The reference's skill loader validation: returns the `SkillHooks` with
+/// the normalized hooks map (`None` when absent or dropped) and the
+/// `unloadable` flag; see `SkillHooks::unloadable` for what sets the flag
+/// and what a caller carrying it must drop.
 pub fn parse_skill_hooks_frontmatter(text: &str) -> SkillHooks {
     let Some(block) = super::frontmatter::frontmatter_block(text) else {
         return SkillHooks::absent();
