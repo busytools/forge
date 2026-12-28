@@ -155,3 +155,38 @@ fn result_persist_reaches_its_values_through_a_host() {
     );
     assert_eq!(result_persist::bash_read_window(&host, cwd), 2_500);
 }
+
+#[test]
+fn report_finding_and_result_persist_apply_are_reachable_through_the_root() {
+    let parsed = report_findings::report_finding(&json!({
+        "file": "src/lib.rs",
+        "short_summary": "short",
+        "unknown_field": true,
+    }));
+    assert_eq!(
+        serde_json::to_string(&parsed).expect("the parsed finding serializes"),
+        r#"{"file":"src/lib.rs","short_summary":"short"}"#
+    );
+
+    let host = TestResultPersistHost;
+    let mut block = json!({
+        "type": "tool_result",
+        "content": "short",
+        "tool_use_id": "toolu_1",
+    });
+    let original = block.clone();
+    assert!(
+        !result_persist::apply(
+            &host,
+            "ReportFindings",
+            false,
+            false,
+            None,
+            &mut block,
+            Path::new("/tmp"),
+            "session"
+        ),
+        "a short result stays inline"
+    );
+    assert_eq!(block, original);
+}

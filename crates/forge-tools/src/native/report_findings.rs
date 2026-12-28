@@ -474,4 +474,83 @@ mod tests {
         assert_eq!(issues.len(), 2);
         assert_eq!(issues[1]["keys"], json!(["0", "1"]));
     }
+
+    #[test]
+    fn report_findings_refuses_the_field_bounds_and_enums() {
+        let finding = |field: &str, value: Value| -> Value {
+            let mut item = json!({
+                "file": "a.rs",
+                "summary": "s",
+                "failure_scenario": "f",
+            });
+            item[field] = value;
+            json!({"findings": [item]})
+        };
+        let invalid = validate_input(&finding("short_summary", json!("x".repeat(61))))
+            .expect("a 61-unit short_summary is refused");
+        let issues = validation_issues(&invalid.tool_use_result).expect("the issue array");
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0]["origin"], json!("string"));
+        assert_eq!(issues[0]["code"], json!("too_big"));
+        assert_eq!(issues[0]["maximum"], json!(60));
+        assert_eq!(issues[0]["path"], json!(["findings", 0, "short_summary"]));
+        assert_eq!(
+            validate_input(&finding("short_summary", json!("x".repeat(60)))),
+            None,
+            "60 units is within the bound"
+        );
+
+        let invalid = validate_input(&finding("category", json!("x".repeat(41))))
+            .expect("a 41-unit category is refused");
+        let issues = validation_issues(&invalid.tool_use_result).expect("the issue array");
+        assert_eq!(issues[0]["code"], json!("too_big"));
+        assert_eq!(issues[0]["maximum"], json!(40));
+        assert_eq!(issues[0]["path"], json!(["findings", 0, "category"]));
+
+        let invalid = validate_input(&finding("verdict", json!("MAYBE")))
+            .expect("an unknown verdict is refused");
+        let issues = validation_issues(&invalid.tool_use_result).expect("the issue array");
+        assert_eq!(issues[0]["code"], json!("invalid_value"));
+        assert_eq!(issues[0]["values"], json!(["CONFIRMED", "PLAUSIBLE"]));
+        assert_eq!(issues[0]["path"], json!(["findings", 0, "verdict"]));
+
+        let invalid = validate_input(&finding("outcome", json!("done")))
+            .expect("an unknown outcome is refused");
+        let issues = validation_issues(&invalid.tool_use_result).expect("the issue array");
+        assert_eq!(issues[0]["code"], json!("invalid_value"));
+        assert_eq!(issues[0]["values"], json!(["fixed", "skipped", "no_change_needed"]));
+        assert_eq!(issues[0]["path"], json!(["findings", 0, "outcome"]));
+    }
+
+    #[test]
+    fn report_findings_refuses_a_non_object_finding_and_a_non_number_line() {
+        let invalid =
+            validate_input(&json!({"findings": ["x"]})).expect("a non-object finding is refused");
+        assert_eq!(
+            invalid.content,
+            "<tool_use_error>InputValidationError: ReportFindings failed due to the following issue:\nThe parameter `findings[0]` type is expected as `object` but provided as `unknown`</tool_use_error>"
+        );
+        let issues = validation_issues(&invalid.tool_use_result).expect("the issue array");
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0]["expected"], json!("object"));
+        assert_eq!(issues[0]["path"], json!(["findings", 0]));
+
+        let invalid = validate_input(&json!({
+            "findings": [{
+                "file": "a.rs",
+                "line": "abc",
+                "summary": "s",
+                "failure_scenario": "f",
+            }],
+        }))
+        .expect("a non-number line is refused");
+        assert_eq!(
+            invalid.content,
+            "<tool_use_error>InputValidationError: ReportFindings failed due to the following issue:\nThe parameter `findings[0].line` type is expected as `number` but provided as `unknown`</tool_use_error>"
+        );
+        let issues = validation_issues(&invalid.tool_use_result).expect("the issue array");
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0]["expected"], json!("number"));
+        assert_eq!(issues[0]["path"], json!(["findings", 0, "line"]));
+    }
 }

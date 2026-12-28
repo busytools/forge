@@ -934,6 +934,23 @@ mod tests {
         assert_eq!(spec(&["Read", "!Read"], false), Some(Vec::new()));
         assert_eq!(spec(&["!Bash"], false), Some(Vec::new()));
         assert_eq!(spec(&["!Bash"], true), Some(Vec::new()));
+        // A canonicalized exclusion of a preset tool drops it from the filter
+        // (`Task` canonicalises to `Agent`).
+        let without_task =
+            spec(&["preset:default", "!Task"], false).expect("the exclusion keeps a filter");
+        assert_eq!(without_task.len(), PRESET_DEFAULT_TOOLS.len() - 1);
+        assert!(!without_task.contains(&"Agent".to_owned()));
+        // Naming the file-search pair beside the preset enables it, while an
+        // exclusion of the other half removes that half.
+        let pair_minus_grep = spec(&["preset:default", "Glob", "!Grep"], false)
+            .expect("the pair and its exclusion keep the filter");
+        assert!(pair_minus_grep.contains(&"Glob".to_owned()));
+        assert!(!pair_minus_grep.contains(&"Grep".to_owned()));
+        assert_eq!(pair_minus_grep.len(), PRESET_DEFAULT_TOOLS.len() + 2);
+        // An exclusion-only spec keeps nothing.
+        assert_eq!(spec(&["!Glob"], false), Some(Vec::new()));
+        // Beside a real name, the lone-word `default` rule does not apply.
+        assert_eq!(spec(&["default", "!Bash"], false), Some(vec!["default".to_owned()]));
     }
 
     /// `Wp`: commas and spaces split raw tool values outside parentheses;
