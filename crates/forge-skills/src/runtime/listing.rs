@@ -286,6 +286,23 @@ mod tests {
             skill_listing_text(catalogue, &options()),
             "The following skills are available for use with the Skill tool:\n\n- visible: Visible description"
         );
+        // The model-disabled filter sits before `override_state`, so an
+        // explicit "on" or "name-only" override cannot bring it back.
+        for state in ["on", "name-only"] {
+            let merged = json!({"hidden": state});
+            let mut listing = options();
+            listing.overrides =
+                SkillOverrides { merged: Some(&merged), ..SkillOverrides::default() };
+            let lines = skill_listing_lines(catalogue, &listing);
+            assert_eq!(lines.len(), 1, "hidden stays out under {state}");
+            assert_eq!(lines[0].name, "visible");
+        }
+        let mut listing = options();
+        listing.disable_bundled = true;
+        assert!(
+            skill_listing_lines(catalogue, &listing).is_empty(),
+            "the model-disabled skill stays out under disable_bundled"
+        );
     }
 
     #[test]
