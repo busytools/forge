@@ -76,7 +76,7 @@ pub fn lsp_schema() -> Value {
 }
 
 /// The tool names `--permission-prompt-tool` enables.
-pub const INTERACTIVE_NAMES: &[&str] = &["AskUserQuestion", "EnterPlanMode", "ExitPlanMode"];
+const INTERACTIVE_NAMES: &[&str] = &["AskUserQuestion", "EnterPlanMode", "ExitPlanMode"];
 
 /// The file-search pair: the tools outside a model profile that a selection
 /// list can add.
@@ -93,7 +93,7 @@ pub const RESTRICTED_REMOVED: &[&str] = &["Bash", "REPL", "JavaScript", "WebFetc
 /// names tools this port does not implement, because the reference lists
 /// them all the same. `ToolSearch` sits between the resource tools and
 /// `WaitForMcpServers` (measured on 2.1.280, 2026-12-27).
-pub const BASE_TOOL_REGISTRY: &[&str] = &[
+const BASE_TOOL_REGISTRY: &[&str] = &[
     "Agent",
     "Bash",
     "ExitPlanMode",
@@ -175,7 +175,7 @@ pub const BASE_TOOL_REGISTRY: &[&str] = &[
 /// `ReadMcpResourceDirTool` and `WaitForMcpServers` (measured 2026-12-22 at
 /// 2.1.280: `--tools Read`'s narrowing list carries it only under the
 /// switch). Outside the switch it belongs to no registry list.
-pub fn base_tool_registry(refresh_mcp_tools: bool) -> Vec<&'static str> {
+fn base_tool_registry(refresh_mcp_tools: bool) -> Vec<&'static str> {
     let mut names: Vec<&'static str> = Vec::with_capacity(BASE_TOOL_REGISTRY.len() + 1);
     for &name in BASE_TOOL_REGISTRY {
         names.push(name);
@@ -188,7 +188,7 @@ pub fn base_tool_registry(refresh_mcp_tools: bool) -> Vec<&'static str> {
 
 /// The reference's `vle` set: removed tool names an exclusion may still name,
 /// which earn a warning but no `toolsNarrowing` deny row.
-pub const REMOVED_TOOL_NAMES: &[&str] = &[
+const REMOVED_TOOL_NAMES: &[&str] = &[
     "Frame",
     "FrameRead",
     "TeamCreate",
@@ -206,7 +206,7 @@ pub const REMOVED_TOOL_NAMES: &[&str] = &[
 /// `o().map(g => g.name)` over the port's advertiseable set). Glob and Grep
 /// stay out: they are not part of the default profile and join only when a
 /// selection list names them.
-pub const PRESET_DEFAULT_TOOLS: &[&str] = &[
+const PRESET_DEFAULT_TOOLS: &[&str] = &[
     "Agent",
     "AskUserQuestion",
     "Bash",
@@ -233,18 +233,6 @@ pub const PRESET_DEFAULT_TOOLS: &[&str] = &[
     "WebFetch",
     "WebSearch",
     "Write",
-];
-
-/// Built-ins the CLI knows but no profile advertises here: the reference
-/// answers their disabled clause rather than the bare no-such-tool line.
-pub const KNOWN_UNADVERTISED: &[&str] = &[
-    "Glob",
-    "Grep",
-    "LSP",
-    "Monitor",
-    "ListMcpResourcesTool",
-    "ReadMcpResourceTool",
-    "ReadMcpResourceDirTool",
 ];
 
 /// The reference's `Z6r`: splits the `--tools` token list into the kept
@@ -358,7 +346,7 @@ pub fn tools_filter_from_spec(entries: &[String], exclusion_gate: bool) -> Optio
 /// `l()`: the session's base tools in registry order, the file-search pair at
 /// its own slot after Bash when the session enabled it and absent otherwise
 /// (the same order `tools_narrowing_denies` lists rows in).
-pub fn base_tool_names(refresh_mcp_tools: bool, pair_enabled: bool) -> Vec<&'static str> {
+fn base_tool_names(refresh_mcp_tools: bool, pair_enabled: bool) -> Vec<&'static str> {
     let mut names: Vec<&'static str> = Vec::new();
     for name in base_tool_registry(refresh_mcp_tools) {
         if matches!(name, "Glob" | "Grep") {
@@ -534,10 +522,7 @@ pub fn known_registry_tool(name: &str, refresh_mcp_tools: bool) -> bool {
     // disabled-session clause when a call names it unadvertised (measured
     // 2026-12-16, hp-unavailable-tool-clause-probe: 33 registry names such as
     // memory_list and the connector/plugin suggestions were bare here).
-    if BASE_TOOL_REGISTRY.contains(&name) {
-        return true;
-    }
-    KNOWN_UNADVERTISED.contains(&name)
+    BASE_TOOL_REGISTRY.contains(&name)
 }
 
 /// Every tool name the reference knows across profiles, for the
@@ -631,6 +616,34 @@ mod tests {
             .expect("the override resource is JSON");
         assert!(raw.is_object(), "the override resource is a JSON object");
         assert_eq!(Value::Object(schema_overrides()), raw);
+    }
+
+    #[test]
+    fn parse_object_reads_an_object_and_falls_back_on_malformed_text() {
+        let parsed = parse_object(r#"{"Bash":{"description":"override"}}"#);
+        assert_eq!(
+            parsed.get("Bash").and_then(|value| value.get("description")).and_then(Value::as_str),
+            Some("override")
+        );
+        assert!(parse_object("[]").is_empty());
+        assert!(parse_object("not json").is_empty());
+    }
+
+    #[test]
+    fn the_former_known_unadvertised_names_are_known_through_the_base_registry() {
+        for name in [
+            "Glob",
+            "Grep",
+            "LSP",
+            "Monitor",
+            "ListMcpResourcesTool",
+            "ReadMcpResourceTool",
+            "ReadMcpResourceDirTool",
+        ] {
+            assert!(BASE_TOOL_REGISTRY.contains(&name), "{name}");
+            assert!(known_registry_tool(name, false), "{name}");
+        }
+        assert!(!known_registry_tool("NoSuchTool", false));
     }
 
     /// The reference's base-tool registry names tools this port trimmed too:

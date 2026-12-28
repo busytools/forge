@@ -216,7 +216,6 @@ fn the_root_export_keeps_the_messaging_helpers() {
     assert_eq!(edit_distance("main", "mian"), 2);
     assert_eq!(subagent_ref("a0123456789abcdef").len(), 6);
     assert_eq!(session_ref("/tmp/cc-socks/123.sock").len(), 6);
-    assert!(now_ms() > 0);
 
     let entry = AgentEntry {
         id: "a0123456789abcdef".to_owned(),
@@ -242,6 +241,4 @@ fn the_root_export_keeps_the_messaging_helpers() {
         outcome.display.as_deref(),
         Some("Not sent \u{2014} no agent named 'nope' is reachable.")
     );
-    let success = DeliverOutcome::success("queued");
-    assert!(success.success);
 }
