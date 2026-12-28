@@ -666,6 +666,7 @@ pub fn apply(
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
     use std::sync::Mutex;
 
     use serde_json::json;
@@ -749,7 +750,8 @@ mod tests {
                 match decoded {
                     Ok(character) => out.push(character),
                     Err(error) => {
-                        out.push_str(&format!("<unpaired:{:04x}>", error.unpaired_surrogate()));
+                        write!(out, "<unpaired:{:04x}>", error.unpaired_surrogate())
+                            .expect("the marker writes to a String");
                     }
                 }
             }
