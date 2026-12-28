@@ -4594,6 +4594,9 @@ mod tests {
         cwd: PathBuf,
         session_id: String,
         temp_root: PathBuf,
+        env: Vec<(String, String)>,
+        setting: BashEditDiffSetting,
+        mode: PermissionMode,
         resolve_git: bool,
     }
 
@@ -4603,6 +4606,9 @@ mod tests {
                 cwd,
                 session_id: format!("seam-{}", Uuid::new_v4().simple()),
                 temp_root,
+                env: Vec::new(),
+                setting: BashEditDiffSetting::default(),
+                mode: PermissionMode::Auto,
                 resolve_git: true,
             }
         }
@@ -4623,15 +4629,15 @@ mod tests {
         }
 
         fn mode(&self) -> PermissionMode {
-            PermissionMode::Auto
+            self.mode
         }
 
-        fn env_value(&self, _name: &str) -> Option<String> {
-            None
+        fn env_value(&self, name: &str) -> Option<String> {
+            self.env.iter().rev().find(|(key, _)| key == name).map(|(_, value)| value.clone())
         }
 
         fn bash_edit_diff_setting(&self, _cwd: &Path) -> BashEditDiffSetting {
-            BashEditDiffSetting::default()
+            self.setting.clone()
         }
 
         fn launch_session_cwd(&self, fallback: &Path) -> PathBuf {
@@ -4722,6 +4728,66 @@ mod tests {
         assert_eq!(entries, 0, "dropping the guard removes the shadow dir");
         let _ = std::fs::remove_dir_all(&temp_root);
         let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    /// `U2t`: the enablement gate's precedence: the tri-state environment
+    /// override, then the first policy/flag/user setting, then the merge
+    /// default and the mode gate.
+    #[test]
+    fn bash_edit_diff_enabled_follows_the_gate_precedence() {
+        let host = |env: &[(&str, &str)], setting: BashEditDiffSetting, mode: PermissionMode| {
+            let mut host = SeamEditDiffHost::new(PathBuf::from("/tmp"), PathBuf::from("/tmp"));
+            host.env =
+                env.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect();
+            host.setting = setting;
+            host.mode = mode;
+            host
+        };
+        let first_false = BashEditDiffSetting { first: Some(json!(false)), merged_false: false };
+        let first_true = BashEditDiffSetting { first: Some(json!(true)), merged_false: false };
+
+        assert!(bash_edit_diff_enabled(&host(
+            &[("CLAUDE_CODE_BASH_EDIT_DIFF", "1")],
+            first_false.clone(),
+            PermissionMode::Ask,
+        )));
+        assert!(!bash_edit_diff_enabled(&host(
+            &[("CLAUDE_CODE_BASH_EDIT_DIFF", "false")],
+            first_true.clone(),
+            PermissionMode::Auto,
+        )));
+        assert!(bash_edit_diff_enabled(&host(
+            &[("CLAUDE_CODE_BASH_EDIT_DIFF", "garbage")],
+            first_true.clone(),
+            PermissionMode::Ask,
+        )));
+        assert!(!bash_edit_diff_enabled(&host(
+            &[("CLAUDE_CODE_BASH_EDIT_DIFF", "garbage")],
+            first_false.clone(),
+            PermissionMode::Auto,
+        )));
+        assert!(!bash_edit_diff_enabled(&host(&[], first_false, PermissionMode::Auto)));
+        assert!(!bash_edit_diff_enabled(&host(
+            &[],
+            BashEditDiffSetting { first: Some(json!(true)), merged_false: true },
+            PermissionMode::Auto,
+        )));
+        assert!(bash_edit_diff_enabled(&host(&[], first_true, PermissionMode::Ask)));
+        assert!(!bash_edit_diff_enabled(&host(
+            &[],
+            BashEditDiffSetting::default(),
+            PermissionMode::Ask,
+        )));
+        assert!(bash_edit_diff_enabled(&host(
+            &[],
+            BashEditDiffSetting::default(),
+            PermissionMode::Auto,
+        )));
+        assert!(!bash_edit_diff_enabled(&host(
+            &[("CLAUDE_CODE_THRIFTY_SONIC", "0")],
+            BashEditDiffSetting::default(),
+            PermissionMode::Auto,
+        )));
     }
 
     /// `bAt`: `CLAUDE_CODE_THRIFTY_SONIC` is a tri-state override on the
