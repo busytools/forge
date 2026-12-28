@@ -105,6 +105,10 @@ pub fn skill_listing_lines(
     let mut name_only: HashSet<String> = HashSet::new();
     if !options.disable_bundled {
         for skill in catalogue {
+            // A model-disabled skill stays out of the model-visible listing.
+            if skill.disable_model_invocation {
+                continue;
+            }
             let subject = OverrideSubject { name: skill.name, aliases: &[] };
             let state = override_state(&options.overrides, &subject);
             if model_unavailable(state) {
@@ -261,6 +265,34 @@ mod tests {
         assert_eq!(
             text,
             "The following skills are available for use with the Skill tool:\n\n- alpha: Alpha description\n- beta: Beta description"
+        );
+    }
+
+    #[test]
+    fn a_model_disabled_skill_is_left_out_of_the_listing() {
+        let catalogue = &[
+            BuiltinSkill::new(
+                "visible",
+                &[(
+                    "SKILL.md",
+                    "---\nname: visible\ndescription: Visible description\n---\nBody\n",
+                )],
+            ),
+            BuiltinSkill::new(
+                "hidden",
+                &[(
+                    "SKILL.md",
+                    "---\nname: hidden\ndescription: Hidden description\ndisable-model-invocation: true\n---\nBody\n",
+                )],
+            ),
+        ];
+        let lines = skill_listing_lines(catalogue, &options());
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].name, "visible");
+        assert_eq!(lines[0].text, "- visible: Visible description");
+        assert_eq!(
+            skill_listing_text(catalogue, &options()),
+            "The following skills are available for use with the Skill tool:\n\n- visible: Visible description"
         );
     }
 
