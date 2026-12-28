@@ -4588,8 +4588,10 @@ mod tests {
         }
     }
 
-    /// The seam test's edit-diff host: fixed gate inputs that never read the
-    /// real process environment, and a temp root the test owns.
+    /// The seam test's edit-diff host: fixed gate inputs (`env_value`,
+    /// setting, mode) that never read the real process environment, and a
+    /// temp root the test owns; the shadow git child inherits the process
+    /// environment snapshot.
     struct SeamEditDiffHost {
         cwd: PathBuf,
         session_id: String,
