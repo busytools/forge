@@ -1008,6 +1008,7 @@ mod tests {
         let cwd = Path::new("/tmp");
         for (id, leaf) in [
             (json!([1, 2]), "1,2.txt"),
+            (json!(5), "5.txt"),
             (json!({"a": 1}), "[object Object].txt"),
             (json!(null), "null.txt"),
             (json!(true), "true.txt"),
@@ -1021,6 +1022,7 @@ mod tests {
             let content = block["content"].as_str().expect("string content");
             assert!(content.contains(&format!("/{leaf}")), "{id}: {content}");
         }
+        assert_eq!(tool_use_id(&json!({"tool_use_id": [1, [2]]})), "1,2");
         assert_eq!(tool_use_id(&json!({})), "undefined");
     }
 

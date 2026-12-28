@@ -1297,6 +1297,49 @@ mod tests {
         assert_eq!(edit_distance("main", "mian"), 2);
     }
 
+    #[test]
+    fn elapsed_text_switches_units_at_the_reference_boundaries() {
+        assert_eq!(elapsed_text(0, 3_599_000), "59m");
+        assert_eq!(elapsed_text(0, 3_600_000), "1h");
+        assert_eq!(elapsed_text(0, 86_399_000), "23h");
+        assert_eq!(elapsed_text(0, 86_400_000), "1d");
+        assert_eq!(elapsed_text(100, 99), "0s", "a future start saturates to zero");
+    }
+
+    #[test]
+    fn closest_suggestions_caps_dedupes_and_skips_unnamed_rows() {
+        let entry = |id: &str, name: Option<&str>, reference: &str| AgentEntry {
+            id: id.to_owned(),
+            name: name.map(str::to_owned),
+            reference: reference.to_owned(),
+            kind: "general-purpose".to_owned(),
+            status: "running".to_owned(),
+            started_at_ms: u64::MAX,
+        };
+        let entries = vec![
+            entry("a000000000000001", Some("aaaa"), "111111"),
+            entry("a000000000000002", Some("aaaa"), "111111"),
+            entry("a000000000000003", Some("aaab"), "222222"),
+            entry("a000000000000004", Some("aaac"), "333333"),
+            entry("a000000000000005", Some("aaad"), "444444"),
+            entry("a000000000000006", None, "555555"),
+        ];
+        let suggestions = closest_suggestions(&entries, "aaaa");
+        assert_eq!(
+            suggestions.iter().map(|suggestion| suggestion.display.as_str()).collect::<Vec<_>>(),
+            vec!["aaaa [111111]", "aaab [222222]", "aaac [333333]"],
+            "distance sorts, a repeated display suggests once and the list caps at three"
+        );
+        assert_eq!(suggestions[0].name, "aaaa");
+    }
+
+    #[test]
+    fn send_block_data_passes_a_non_object_through_unchanged() {
+        assert_eq!(send_block_data(&json!([1, 2])), json!([1, 2]));
+        assert_eq!(send_block_data(&json!("text")), json!("text"));
+        assert_eq!(send_block_data(&json!(null)), json!(null));
+    }
+
     /// A configurable host: each session-shaped answer the tools read is a
     /// field, and the queue and resume calls are recorded.
     struct MockMessagingHost {
@@ -1497,7 +1540,7 @@ mod tests {
             reference: subagent_ref(id),
             kind: "general-purpose".to_owned(),
             status: status.to_owned(),
-            started_at_ms: now_ms(),
+            started_at_ms: u64::MAX,
         }
     }
 
@@ -1587,6 +1630,34 @@ mod tests {
     }
 
     #[test]
+    fn send_message_refuses_an_empty_recipient() {
+        for to in ["", "   "] {
+            let host = MockMessagingHost::new();
+            let MessagingOutcome::Failed { message } =
+                send_message(&host, &json!({"to": to, "message": "hi"}))
+            else {
+                panic!("an empty recipient is refused");
+            };
+            assert_eq!(message, "<tool_use_error>to must not be empty</tool_use_error>", "{to:?}");
+        }
+    }
+
+    #[test]
+    fn send_message_treats_main_with_a_ref_as_a_name_not_the_main_refusal() {
+        let host = MockMessagingHost::new();
+        let MessagingOutcome::Sent { data } =
+            send_message(&host, &json!({"to": "main [abcdef]", "message": "hi"}))
+        else {
+            panic!("the not-found answer is a data result");
+        };
+        assert_eq!(data["success"], false);
+        assert_eq!(
+            data["message"],
+            "No agent named 'main [abcdef]' is reachable.\nUse ListAgents to see everyone you can message."
+        );
+    }
+
+    #[test]
     fn send_message_refuses_the_main_name() {
         let host = MockMessagingHost::new();
         let MessagingOutcome::Sent { data } =
@@ -1630,6 +1701,17 @@ mod tests {
         };
         assert!(listing.starts_with("This session is "));
         assert!(listing.ends_with(EMPTY_LISTING));
+        assert_eq!(listing, format!("{line}\n\n{EMPTY_LISTING}"));
+    }
+
+    #[test]
+    fn list_agents_with_an_empty_directory_and_a_self_line_prints_both() {
+        let line = self_line("project-ab", "123456");
+        let host =
+            MockMessagingHost::new().with_directory().with_session_self_line(Some(line.clone()));
+        let MessagingOutcome::Listed { listing } = list_agents(&host) else {
+            panic!("the listing is a data result");
+        };
         assert_eq!(listing, format!("{line}\n\n{EMPTY_LISTING}"));
     }
 
@@ -1744,7 +1826,33 @@ mod tests {
     }
 
     #[test]
-    fn send_message_auto_mode_asks_the_classifier_unless_an_allow_rule_covers_it() {
+    fn send_message_refuses_notify_when_idle_for_a_stopped_subagent() {
+        let id = "a0123456789abcdef";
+        let host = MockMessagingHost::new()
+            .with_directory()
+            .with_resolution(
+                "alpha",
+                Resolution::Stopped { id: id.to_owned(), display: "alpha".to_owned() },
+            )
+            .with_turn(true);
+        let MessagingOutcome::Sent { data } =
+            send_message(&host, &json!({"to": "alpha", "notify_when_idle": true}))
+        else {
+            panic!("the refusal is a data result");
+        };
+        assert_eq!(data["success"], false);
+        assert_eq!(data["message"], IDLE_UNSUPPORTED);
+        let MessagingOutcome::Sent { data } =
+            send_message(&host, &json!({"to": "alpha", "message": "x", "notify_when_idle": true}))
+        else {
+            panic!("the refusal is a data result");
+        };
+        assert_eq!(data["message"], format!("{IDLE_UNSUPPORTED}{IDLE_NOT_DELIVERED}"));
+        assert!(host.resumed().is_empty(), "no resume attempt is made");
+    }
+
+    #[test]
+    fn send_message_asks_the_classifier_when_the_host_requires_it() {
         // In the port the classifier gate combines the mode, the auto-allow
         // flag, the hook allow and a SendMessage allow rule; the connector
         // computes that condition in `send_message_needs_classifier`, so this
