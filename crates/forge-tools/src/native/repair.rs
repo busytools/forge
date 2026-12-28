@@ -269,6 +269,8 @@ fn number_matches(parsed: &Value, original: &str, integer: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
     use serde_json::json;
 
@@ -278,6 +280,27 @@ mod tests {
 
     impl RepairHost for TestRepairHost {
         fn parse_lenient_json(&self, text: &str) -> Option<Value> {
+            let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+            serde_json::from_str(text).ok()
+        }
+    }
+
+    /// A host that records the exact text it was asked to parse, so a test
+    /// can prove the repair hands over the original BOM-prefixed string.
+    #[derive(Default)]
+    struct RecordingRepairHost {
+        seen: Mutex<Vec<String>>,
+    }
+
+    impl RecordingRepairHost {
+        fn seen(&self) -> Vec<String> {
+            self.seen.lock().expect("the seen texts").clone()
+        }
+    }
+
+    impl RepairHost for RecordingRepairHost {
+        fn parse_lenient_json(&self, text: &str) -> Option<Value> {
+            self.seen.lock().expect("the seen texts").push(text.to_owned());
             let text = text.strip_prefix('\u{feff}').unwrap_or(text);
             serde_json::from_str(text).ok()
         }
@@ -305,8 +328,54 @@ mod tests {
     }
 
     #[test]
-    fn a_leading_bom_still_parses_before_the_type_checks() {
+    fn the_native_field_table_lists_the_repaired_top_level_fields() {
+        for (tool, key, expected) in [
+            ("Bash", "allowed_domains", FieldType::Array),
+            ("Agent", "run_in_background", FieldType::Boolean),
+            ("Task", "run_in_background", FieldType::Boolean),
+            ("WaitForMcpServers", "servers", FieldType::Array),
+            ("ToolSearch", "max_results", FieldType::Number),
+        ] {
+            assert!(native_fields(tool).contains(&(key, expected)), "{tool}.{key}");
+        }
+        assert!(native_fields("UnknownTool").is_empty());
+    }
+
+    #[test]
+    fn pipe_boolean_fields_stay_strings_in_the_streamed_repair() {
+        // The reference's `e6r` unwraps the `GA`/`Ni` pipe to `transform`, so
+        // `QYr` leaves these fields alone; only the schema parse's exact
+        // `"true"`/`"false"` coercion accepts them.
         let host = TestRepairHost;
+        let bash = json!({"command": "printf hi", "run_in_background": " true "});
+        assert_eq!(
+            repair_streamed_input(&host, "Bash", &bash)["run_in_background"],
+            json!(" true ")
+        );
+        let exact = json!({"command": "printf hi", "run_in_background": "true"});
+        assert_eq!(
+            repair_streamed_input(&host, "Bash", &exact)["run_in_background"],
+            json!("true")
+        );
+        let edit = json!({
+            "file_path": "a",
+            "old_string": "x",
+            "new_string": "y",
+            "replace_all": " true "
+        });
+        assert_eq!(repair_streamed_input(&host, "Edit", &edit)["replace_all"], json!(" true "));
+        let grep = json!({"pattern": "x", "-i": " true "});
+        assert_eq!(repair_streamed_input(&host, "Grep", &grep)["-i"], json!(" true "));
+        let send = json!({"to": "nobody", "message": "hi", "notify_when_idle": " true "});
+        assert_eq!(
+            repair_streamed_input(&host, "SendMessage", &send)["notify_when_idle"],
+            json!(" true ")
+        );
+    }
+
+    #[test]
+    fn a_bom_stripping_host_lets_the_type_checks_see_the_value() {
+        let host = RecordingRepairHost::default();
         for (text, expected) in [("\u{feff}true", true), ("\u{feff} true ", true)] {
             let repaired = repair_streamed_input(
                 &host,
@@ -332,6 +401,56 @@ mod tests {
             &json!({"operation": "hover", "filePath": "a.rs", "line": "\u{feff}10"}),
         );
         assert_eq!(kept["line"], json!("\u{feff}10"));
+        assert_eq!(
+            host.seen(),
+            vec![
+                "\u{feff}true".to_owned(),
+                "\u{feff} true ".to_owned(),
+                "\u{feff}[]".to_owned(),
+                "\u{feff}[1,2]".to_owned(),
+                "\u{feff}10".to_owned(),
+            ],
+            "the repair hands the host the original BOM-prefixed text"
+        );
+    }
+
+    #[test]
+    fn resolve_json_type_handles_depth_cycles_and_untyped_schemas() {
+        // A 60-level chain still resolves; the walk stops past its 64-level
+        // bound.
+        let mut shallow = json!({"type": "string"});
+        for _ in 0..60 {
+            shallow = json!({"anyOf": [shallow]});
+        }
+        assert_eq!(resolve_json_type(&shallow, None, &mut Vec::new()), Some("string".to_owned()));
+        let mut deep = json!({"type": "string"});
+        for _ in 0..70 {
+            deep = json!({"anyOf": [deep]});
+        }
+        assert_eq!(resolve_json_type(&deep, None, &mut Vec::new()), None);
+
+        // A self-referencing `$defs` chain resolves to nothing rather than
+        // recursing forever.
+        let defs = json!({"Loop": {"$ref": "#/$defs/Loop"}});
+        assert_eq!(
+            resolve_json_type(&json!({"$ref": "#/$defs/Loop"}), Some(&defs), &mut Vec::new()),
+            None
+        );
+
+        // An empty `type` array and a null-only one declare no repairable type.
+        assert_eq!(resolve_json_type(&json!({"type": []}), None, &mut Vec::new()), None);
+        assert_eq!(resolve_json_type(&json!({"type": ["null"]}), None, &mut Vec::new()), None);
+
+        // A null `$defs` falls back to `definitions`.
+        let host = TestRepairHost;
+        let schema = json!({
+            "type": "object",
+            "properties": {"flag": {"$ref": "#/definitions/Flag"}},
+            "$defs": null,
+            "definitions": {"Flag": {"type": "boolean"}}
+        });
+        let repaired = repair_json_schema_input(&host, Some(&schema), &json!({"flag": "true"}));
+        assert_eq!(repaired["flag"], json!(true));
     }
 
     #[test]
