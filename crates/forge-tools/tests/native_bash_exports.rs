@@ -13,22 +13,26 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime};
 
+use forge_primitives::permission::PermissionMode;
 use forge_primitives::permissions::{AllowRule, DecisionReason, RuleSource};
 use forge_tools::native::bash::{
-    BashBackgroundRequest, BashConvertedTask, BashEditDiffGuard, BashForegroundSpawn, BashHost,
-    BashOutcome, BashPermissionAsk, BashPermissionsHost, BashPromptShellFailure, BashSandboxed,
-    CMDSUB_OUTPUT, COMMAND_DIRECTIONS, CommandPart, Complexity, CwdChange, GitOperation, GuardAsk,
-    KILL_BACKSTOP, KILLED_EXIT_CODE, Node, Parser, PathAsk, PathDecision, PathOperation,
-    PathPolicy, PathRules, PolicyContext, PolicyNode, ReadBlockWalk, ShellInvocation,
-    SimpleCommand, TRACKED_VAR, assignment_allowed, awk_program_flag, awk_program_refusal,
-    cd_resolved_path, classify, command_verb, detect_git_operation, em_path_decision,
-    env_prefix_unsafe, execute, execute_prompt_shell, first_word, gap_has_newline,
-    has_compound_statement, has_directory_change, has_glob, has_subshell, home_dir,
-    is_standalone_assignment, is_write_command, mask_shell_text, per_command_policy, quote_word,
-    read_block_walk, read_paths_for_command, removal_guard, rule_behavior, run_skill_block,
-    screen_cwd_read_back, sed_reads_only, sed_script_is_read_only, select_shell, shape_output,
-    shell_exit_code, shell_invocation, shell_word_boundary, split_commands, split_guard_commands,
-    split_shell_parts, spot, suggestion_directory, system_event, variable_removal_guard,
+    BashBackgroundRequest, BashConvertedTask, BashEditDiffGuard, BashEditDiffHost,
+    BashEditDiffSetting, BashForegroundSpawn, BashHost, BashOutcome, BashPermissionAsk,
+    BashPermissionsHost, BashPromptShellFailure, BashSandboxed, CMDSUB_OUTPUT, COMMAND_DIRECTIONS,
+    CommandPart, Complexity, CwdChange, GitOperation, GuardAsk, KILL_BACKSTOP, KILLED_EXIT_CODE,
+    Node, Parser, PathAsk, PathDecision, PathOperation, PathPolicy, PathRules, PolicyContext,
+    PolicyNode, ReadBlockWalk, ShellInvocation, SimpleCommand, TRACKED_VAR, assignment_allowed,
+    awk_program_flag, awk_program_refusal, begin_edit_diff, cd_resolved_path, classify,
+    command_verb, detect_git_operation, em_path_decision, env_prefix_unsafe, execute,
+    execute_prompt_shell, first_word, gap_has_newline, has_compound_statement,
+    has_directory_change, has_glob, has_subshell, home_dir, is_standalone_assignment,
+    is_write_command, mask_shell_text, per_command_policy, quote_word, read_block_walk,
+    read_paths_for_command, reference_read_only_command, removal_guard, rule_behavior,
+    run_skill_block, screen_cwd_read_back, sed_reads_only, sed_script_is_read_only, select_shell,
+    shape_output, shell_exit_code, shell_invocation, shell_word_boundary, simple_command_is_cd,
+    simple_command_is_git, split_commands, split_guard_commands, split_shell_parts, spot,
+    stdbuf_prefix_end, strip_wrapper_argv, suggestion_directory, system_event, timeout_duration,
+    timeout_prefix_end, variable_removal_guard,
 };
 
 /// A host over one session cwd whose path gate admits every path.
@@ -495,6 +499,86 @@ fn the_root_export_keeps_the_tool_body_helpers() {
     assert_eq!(event["task_id"], "t1");
     assert_eq!(event["session_id"], "session");
     assert!(event["uuid"].is_string());
+}
+
+/// The edit-diff host the export test runs the engine over: the Bash edit
+/// diff environment off, so the guard answers no snapshot.
+struct TestEditDiffHost {
+    cwd: PathBuf,
+}
+
+impl BashEditDiffHost for TestEditDiffHost {
+    fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
+    fn session_id(&self) -> &'static str {
+        "session"
+    }
+
+    fn mode(&self) -> PermissionMode {
+        PermissionMode::Auto
+    }
+
+    fn env_value(&self, name: &str) -> Option<String> {
+        (name == "CLAUDE_CODE_BASH_EDIT_DIFF").then(|| "false".to_owned())
+    }
+
+    fn bash_edit_diff_setting(&self, _cwd: &Path) -> BashEditDiffSetting {
+        BashEditDiffSetting::default()
+    }
+
+    fn launch_session_cwd(&self, fallback: &Path) -> PathBuf {
+        fallback.to_path_buf()
+    }
+
+    fn temp_root_path(&self) -> PathBuf {
+        self.cwd.clone()
+    }
+
+    fn process_env_pairs(&self) -> Vec<(OsString, OsString)> {
+        Vec::new()
+    }
+
+    fn resolve_git(&self, _env: &[(OsString, OsString)], _cwd: &Path) -> Option<PathBuf> {
+        None
+    }
+}
+
+#[test]
+fn the_root_export_keeps_the_edit_diff_engine() {
+    let argv =
+        ["timeout".to_owned(), "-k".to_owned(), "1".to_owned(), "5".to_owned(), "ls".to_owned()];
+    assert_eq!(timeout_prefix_end(&argv), Some(3));
+    assert!(timeout_duration("5"));
+    assert!(timeout_duration("1.5s"));
+    assert!(!timeout_duration("s"));
+    let stdbuf = ["stdbuf".to_owned(), "-o0".to_owned(), "cat".to_owned()];
+    assert_eq!(stdbuf_prefix_end(&stdbuf), Some(2));
+    assert_eq!(strip_wrapper_argv(&argv, false), ["ls".to_owned()]);
+
+    assert!(reference_read_only_command("ls -la", None));
+    assert!(!reference_read_only_command("touch out.txt", None));
+    assert!(reference_read_only_command("git status", None));
+    assert!(!reference_read_only_command("cd /tmp && git status", None));
+
+    let verbs = |command: &str| {
+        let (classification, _) = classify(command);
+        match classification {
+            Complexity::Simple { commands, .. } => {
+                let first = commands.first().expect("a simple command");
+                (simple_command_is_git(first), simple_command_is_cd(first))
+            }
+            Complexity::TooComplex { .. } => (false, false),
+        }
+    };
+    assert_eq!(verbs("git status"), (true, false));
+    assert_eq!(verbs("cd /tmp"), (false, true));
+    assert_eq!(verbs("ls -la"), (false, false));
+
+    let host = TestEditDiffHost { cwd: PathBuf::from("/tmp") };
+    let guard: Box<dyn BashEditDiffGuard> = begin_edit_diff(&host, "touch out.txt", false);
+    assert!(guard.finish().is_none());
 }
 
 #[test]

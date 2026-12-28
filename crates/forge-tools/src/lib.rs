@@ -33,9 +33,12 @@
 //! families there today, beside `native::bash`, which carries the Bash
 //! gate's command-analysis seam (its parser, AST classifier and removal
 //! guard host-free and called directly by the connector's Bash gate, its
-//! path-gate answers arriving through a host port) and the Bash tool body
-//! behind its own host port; the port's sandbox, shell-task registry, and the
-//! Bash child's process spawn and child environment stay connector-side.
+//! path-gate answers arriving through a host port), the Bash tool body
+//! behind its own host port, and the `bashEditDiff` engine behind
+//! `BashEditDiffHost` (its `reference_read_only_command` helpers exposed
+//! for the connector's Bash permission analyzer); the port's sandbox,
+//! shell-task registry, and the Bash child's process spawn and child
+//! environment stay connector-side.
 //!
 //! Four integrations exist today, and there is still deliberately no generic
 //! connector trait: the ports differ because what each integration needs

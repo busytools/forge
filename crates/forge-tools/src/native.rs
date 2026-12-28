@@ -52,8 +52,13 @@
 //! [`bash::BashPermissionsHost`], and the Bash tool body - shell selection
 //! and snapshots, the foreground spawn and capture, output shaping and
 //! persistence, the git-operation detection and the entrypoints - behind
-//! [`bash::BashHost`]. The port's sandbox, shell-task registry, and the Bash
-//! child's process spawn and child environment stay connector-side.
+//! [`bash::BashHost`]. The bash module also carries the moved `bashEditDiff`
+//! engine (`bash/edit_diff.rs`): the enablement gates and the read-only
+//! snapshot gate, with `reference_read_only_command` and its wrapper and
+//! timeout helpers exposed for the connector's Bash permission analyzer, and
+//! the shadow-repository snapshot behind [`bash::BashEditDiffHost`]. The
+//! port's sandbox, shell-task registry, and the Bash child's process spawn
+//! and child environment stay connector-side.
 
 use serde_json::Value;
 
