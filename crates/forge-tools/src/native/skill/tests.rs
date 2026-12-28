@@ -262,7 +262,9 @@ fn a_plain_skill_launches_with_its_tree_and_args() {
     else {
         panic!("a plain skill launches");
     };
-    // Execute routes the shipped asset through launch_builtin_skill.
+    // Pins the shipped-asset launch shape through execute's launch_builtin_skill
+    // route; the flag-carrying gates are helper-level only because no shipped
+    // asset declares them.
     assert_eq!(launch.block_content, "Launching skill: forge-dataviz");
     assert_eq!(launch.tool_use_result["success"], true);
     assert_eq!(launch.tool_use_result["commandName"], "forge-dataviz");
@@ -290,8 +292,9 @@ fn a_leading_slash_names_the_same_skill() {
     }
 }
 
-// Helper-level: no shipped asset declares disable-model-invocation, so execute's
-// wiring is covered by a_plain_skill_launches_with_its_tree_and_args.
+// Helper-level: no shipped asset declares disable-model-invocation, so this gate
+// is exercised through launch_builtin_skill; the plain execute test covers only
+// the shipped-asset launch shape.
 #[test]
 fn a_builtin_skill_with_disable_model_invocation_is_refused_before_its_override() {
     let skill = leaked_skill(
@@ -354,8 +357,9 @@ fn a_builtin_skill_with_an_unloadable_guard_clears_its_allowed_tools() {
     let _ = std::fs::remove_dir_all(materialised_dir(&launch.follow_up));
 }
 
-// Helper-level: no shipped asset declares allowed-tools, so execute's wiring is
-// covered by a_plain_skill_launches_with_its_tree_and_args.
+// Helper-level: no shipped asset declares allowed-tools, so this grant is
+// exercised through launch_builtin_skill; the plain execute test covers only
+// the shipped-asset launch shape.
 #[test]
 fn a_builtin_skill_grants_its_allowed_tools_with_the_materialised_directory() {
     let name = format!("allowed-tools-probe-{}", Uuid::new_v4().simple());
@@ -385,17 +389,14 @@ fn a_builtin_skill_grants_its_allowed_tools_with_the_materialised_directory() {
 }
 
 #[test]
-fn a_plain_builtin_skill_omits_allowed_tools() {
-    let name = format!("plain-probe-{}", Uuid::new_v4().simple());
-    let skill = leaked_skill(&name, &format!("---\nname: {name}\ndescription: Probe\n---\nBody\n"));
+fn a_builtin_skill_without_a_skill_md_fails_in_builtin_prompt() {
+    let skill = BuiltinSkill::new("no-md", &[]);
     let host = MockHost::default();
-    let SkillOutcome::Launched(launch) =
-        launch_builtin_skill(&skill, skill.name, &json!({}), &host)
+    let SkillOutcome::Failed { message } = launch_builtin_skill(&skill, "no-md", &json!({}), &host)
     else {
-        panic!("a plain built-in launches");
+        panic!("a built-in without a SKILL.md fails");
     };
-    assert!(launch.tool_use_result.get("allowedTools").is_none());
-    let _ = std::fs::remove_dir_all(materialised_dir(&launch.follow_up));
+    assert_eq!(message, "Skill no-md has no SKILL.md");
 }
 
 #[test]
