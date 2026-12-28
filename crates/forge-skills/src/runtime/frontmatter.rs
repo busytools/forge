@@ -284,8 +284,8 @@ pub fn frontmatter_js_string(text: &str, key: &str) -> Option<String> {
 }
 
 /// A frontmatter list: a YAML sequence, or a scalar split on commas and
-/// newlines. Non-scalar elements are skipped. This is the command-listing
-/// reader the port's command loader uses.
+/// newlines. Non-scalar elements are skipped. Kept for the command-listing
+/// shape; test-only in the port today through its test wrapper.
 pub fn frontmatter_list(text: &str, key: &str) -> Vec<String> {
     let Some(document) = yaml::parse_frontmatter(text) else {
         return Vec::new();
