@@ -528,23 +528,41 @@ fn tool_use_id(block: &Value) -> String {
     }
 }
 
-/// JavaScript's `String(value)` for one JSON value.
+/// JavaScript's `String(value)` for one JSON value: a top-level null is
+/// `null`, an array element null is empty, nested arrays join with `,`, an
+/// object is `[object Object]`, and numbers, booleans and strings spell
+/// through [`number_text`] and their literal text. The walk is iterative, so a
+/// deeply nested array is spelled without growing the caller's stack.
 fn js_string_value(value: &Value) -> String {
-    match value {
-        Value::Null => "null".to_owned(),
-        Value::Bool(flag) => flag.to_string(),
-        Value::Number(number) => number_text(number.as_f64().unwrap_or(0.0)),
-        Value::String(text) => text.clone(),
-        Value::Array(items) => items
-            .iter()
-            .map(|item| match item {
-                Value::Null => String::new(),
-                other => js_string_value(other),
-            })
-            .collect::<Vec<_>>()
-            .join(","),
-        Value::Object(_) => "[object Object]".to_owned(),
+    enum Task<'a> {
+        Value(&'a Value, bool),
+        Text(&'static str),
     }
+    let mut out = String::new();
+    let mut stack = vec![Task::Value(value, false)];
+    while let Some(task) = stack.pop() {
+        match task {
+            Task::Text(text) => out.push_str(text),
+            Task::Value(value, in_array) => match value {
+                Value::Null => out.push_str(if in_array { "" } else { "null" }),
+                Value::Bool(flag) => out.push_str(if *flag { "true" } else { "false" }),
+                Value::Number(number) => {
+                    out.push_str(&number_text(number.as_f64().unwrap_or(0.0)));
+                }
+                Value::String(text) => out.push_str(text),
+                Value::Array(items) => {
+                    for (index, item) in items.iter().enumerate().rev() {
+                        stack.push(Task::Value(item, true));
+                        if index > 0 {
+                            stack.push(Task::Text(","));
+                        }
+                    }
+                }
+                Value::Object(_) => out.push_str("[object Object]"),
+            },
+        }
+    }
+    out
 }
 
 /// `R7e`/`UU`: joins the leaf under the session's `tool-results` directory
@@ -971,6 +989,49 @@ mod tests {
             assert!(content.contains(&format!("/{leaf}")), "{id}: {content}");
         }
         assert_eq!(tool_use_id(&json!({})), "undefined");
+    }
+
+    #[test]
+    fn js_string_value_formats_json_values_like_javascript() {
+        assert_eq!(js_string_value(&json!(null)), "null");
+        assert_eq!(js_string_value(&json!(true)), "true");
+        assert_eq!(js_string_value(&json!(false)), "false");
+        assert_eq!(js_string_value(&json!(42)), "42");
+        assert_eq!(js_string_value(&json!("text")), "text");
+        assert_eq!(js_string_value(&json!({"a": 1})), "[object Object]");
+        assert_eq!(js_string_value(&json!([null])), "");
+        assert_eq!(js_string_value(&json!([1, [2, 3]])), "1,2,3");
+        assert_eq!(
+            js_string_value(&json!([null, 1, "x", [2, null], {"a": 1}, []])),
+            ",1,x,2,,[object Object],"
+        );
+    }
+
+    #[test]
+    fn js_string_value_walks_a_deep_array_without_overflowing_the_stack() {
+        let mut deep = json!("leaf");
+        for _ in 0..20_000 {
+            deep = Value::Array(vec![deep]);
+        }
+        let text = std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .name("js-string-value-deep".to_owned())
+                .stack_size(512 * 1024)
+                .spawn_scoped(scope, || js_string_value(&deep))
+                .expect("the worker thread spawns")
+                .join()
+                .expect("the walk returns without overflowing the 512 KiB stack")
+        });
+        assert_eq!(text, "leaf");
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .name("js-string-value-drop".to_owned())
+                .stack_size(16 * 1024 * 1024)
+                .spawn_scoped(scope, move || drop(deep))
+                .expect("the drop thread spawns")
+                .join()
+                .expect("the deep value drops");
+        });
     }
 
     #[test]
