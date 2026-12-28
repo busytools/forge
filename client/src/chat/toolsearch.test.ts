@@ -7,6 +7,7 @@ import {
   keywordSuffix,
   loadedNames,
   queryHeadline,
+  selectTitle,
   shortName,
   type ToolSearchBody,
 } from './toolsearch';
@@ -125,96 +126,96 @@ describe('the row title a tool-search query gives', () => {
     {
       why: 'one select tool is singular',
       query: 'select:mcp__forge__vault__get',
-      title: 'loaded 1 tool \u{b7} vault get',
+      title: 'select 1 tool \u{b7} vault get',
     },
     {
       why: 'two vault tools group under one family in query order',
       query: 'select:mcp__forge__vault__get,mcp__forge__vault__search',
-      title: 'loaded 2 tools \u{b7} vault get, search',
+      title: 'select 2 tools \u{b7} vault get, search',
     },
     {
       why: 'an agents pair groups under its family',
       query: 'select:mcp__forge__agents__send_message,mcp__forge__agents__whoami',
-      title: 'loaded 2 tools \u{b7} agents send_message, whoami',
+      title: 'select 2 tools \u{b7} agents send_message, whoami',
     },
     {
       why: 'three tasks verbs stay in query order',
       query: 'select:mcp__forge__tasks__list,mcp__forge__tasks__get,mcp__forge__tasks__update',
-      title: 'loaded 3 tools \u{b7} tasks list, get, update',
+      title: 'select 3 tools \u{b7} tasks list, get, update',
     },
     {
       why: 'bare tools join as one comma group',
       query: 'select:SendMessage,WebSearch',
-      title: 'loaded 2 tools \u{b7} SendMessage, WebSearch',
+      title: 'select 2 tools \u{b7} SendMessage, WebSearch',
     },
     {
       why: 'two groups join with a middle dot',
       query: 'select:mcp__busymail__search,mcp__forge__vault__get',
-      title: 'loaded 2 tools \u{b7} busymail search \u{b7} vault get',
+      title: 'select 2 tools \u{b7} busymail search \u{b7} vault get',
     },
     {
       why: 'six tools across two families show both groups by name',
       query:
         'select:mcp__forge__vault__search,mcp__forge__vault__get,mcp__forge__vault__fill,mcp__forge__browser_navigate,mcp__forge__browser__snapshot,mcp__forge__browser_hand_off',
       title:
-        'loaded 6 tools \u{b7} vault search, get, fill \u{b7} browser navigate, snapshot, hand_off',
+        'select 6 tools \u{b7} vault search, get, fill \u{b7} browser navigate, snapshot, hand_off',
     },
     {
       why: 'a family that reappears merges into its first group',
       query: 'select:mcp__forge__tasks__list,mcp__forge__vault__get,mcp__forge__tasks__get',
-      title: 'loaded 3 tools \u{b7} tasks list, get \u{b7} vault get',
+      title: 'select 3 tools \u{b7} tasks list, get \u{b7} vault get',
     },
     {
       why: 'a bare group before a family stays in first-appearance order',
       query: 'select:SendMessage,mcp__forge__vault__get,WebSearch',
-      title: 'loaded 3 tools \u{b7} SendMessage, WebSearch \u{b7} vault get',
+      title: 'select 3 tools \u{b7} SendMessage, WebSearch \u{b7} vault get',
     },
     {
       why: 'six tools is still the name list',
       query:
         'select:mcp__forge__vault__get,mcp__forge__vault__search,mcp__forge__vault__fill,mcp__forge__tasks__list,mcp__forge__tasks__get,mcp__forge__tasks__update',
-      title: 'loaded 6 tools \u{b7} vault get, search, fill \u{b7} tasks list, get, update',
+      title: 'select 6 tools \u{b7} vault get, search, fill \u{b7} tasks list, get, update',
     },
     {
       why: 'seven tools crosses to bucket counts',
       query:
         'select:mcp__forge__vault__get,mcp__forge__vault__search,mcp__forge__vault__fill,mcp__forge__tasks__list,mcp__forge__tasks__get,mcp__forge__tasks__update,mcp__forge__tasks__approve',
-      title: 'loaded 7 tools \u{b7} vault 3, tasks 4',
+      title: 'select 7 tools \u{b7} vault 3, tasks 4',
     },
     {
       why: 'the seven-tool mock row counts tasks, cron and agents in first-appearance order',
       query:
         'select:mcp__forge__tasks__list,mcp__forge__tasks__get,mcp__forge__tasks__update,mcp__forge__cron__list,mcp__forge__agents__list,mcp__forge__agents__send_message,mcp__forge__agents__despawn',
-      title: 'loaded 7 tools \u{b7} tasks 3, cron 1, agents 3',
+      title: 'select 7 tools \u{b7} tasks 3, cron 1, agents 3',
     },
     {
       why: 'the eight-tool mock row counts tasks, agents and cron',
       query:
         'select:mcp__forge__tasks__list,mcp__forge__tasks__get,mcp__forge__tasks__update,mcp__forge__tasks__approve,mcp__forge__agents__list,mcp__forge__agents__send_message,mcp__forge__agents__despawn,mcp__forge__cron__list',
-      title: 'loaded 8 tools \u{b7} tasks 4, agents 3, cron 1',
+      title: 'select 8 tools \u{b7} tasks 4, agents 3, cron 1',
     },
     {
       why: 'the thirteen-tool mock row counts cron, tasks, agents and systemone',
       query:
         'select:mcp__forge__cron__create,mcp__forge__cron__list,mcp__forge__tasks__list,mcp__forge__tasks__get,mcp__forge__tasks__update,mcp__forge__tasks__approve,mcp__forge__agents__list,mcp__forge__agents__send_message,mcp__forge__agents__despawn,mcp__forge__agents__whoami,mcp__forge__systemone__ask_noul,mcp__forge__systemone__ask_choice,mcp__forge__systemone__ask_score',
-      title: 'loaded 13 tools \u{b7} cron 2, tasks 4, agents 4, systemone 3',
+      title: 'select 13 tools \u{b7} cron 2, tasks 4, agents 4, systemone 3',
     },
     {
       why: 'the fourteen-tool mock row counts systemone, browser and vault',
       query:
         'select:mcp__forge__systemone__ask_noul,mcp__forge__systemone__ask_choice,mcp__forge__systemone__ask_score,mcp__forge__browser_navigate,mcp__forge__browser__snapshot,mcp__forge__browser_hand_off,mcp__forge__browser_click,mcp__forge__browser_type,mcp__forge__browser_scroll,mcp__forge__browser_tabs,mcp__forge__browser_screenshot,mcp__forge__browser__wait,mcp__forge__vault__get,mcp__forge__vault__search',
-      title: 'loaded 14 tools \u{b7} systemone 3, browser 9, vault 2',
+      title: 'select 14 tools \u{b7} systemone 3, browser 9, vault 2',
     },
     {
       why: 'a long list counts bare and other-server buckets by their own names',
       query:
         'select:mcp__forge__vault__get,mcp__forge__vault__search,SendMessage,mcp__busymail__search,WebFetch,Read,Bash',
-      title: 'loaded 7 tools \u{b7} vault 2, SendMessage 1, busymail 1, WebFetch 1, Read 1, Bash 1',
+      title: 'select 7 tools \u{b7} vault 2, SendMessage 1, busymail 1, WebFetch 1, Read 1, Bash 1',
     },
     {
       why: 'a padded select query trims its edges',
       query: '  select:mcp__forge__vault__get,mcp__forge__vault__search  ',
-      title: 'loaded 2 tools \u{b7} vault get, search',
+      title: 'select 2 tools \u{b7} vault get, search',
     },
     {
       why: 'a keyword search quotes the query as typed',
@@ -265,6 +266,158 @@ describe('the row title a tool-search query gives', () => {
 
   it.each(cases)('$why', ({ why, query, title }) => {
     expect(queryHeadline(query), why).toBe(title);
+  });
+});
+
+describe('the row title a settled select call gives', () => {
+  const cases: { why: string; asked: string[]; loaded: string[]; title: string }[] = [
+    {
+      why: 'all loaded reads the loaded names in result order',
+      asked: ['mcp__forge__vault__get', 'mcp__forge__vault__search'],
+      loaded: ['mcp__forge__vault__search', 'mcp__forge__vault__get'],
+      title: 'loaded 2 tools \u{b7} vault search, get',
+    },
+    {
+      why: 'one loaded is singular',
+      asked: ['mcp__forge__vault__get'],
+      loaded: ['mcp__forge__vault__get'],
+      title: 'loaded 1 tool \u{b7} vault get',
+    },
+    {
+      why: 'a partial load reads loaded of asked',
+      asked: ['mcp__forge__tasks__approve', 'mcp__forge__tasks__list'],
+      loaded: ['mcp__forge__tasks__list'],
+      title: 'loaded 1 of 2 tools \u{b7} tasks list',
+    },
+    {
+      why: 'two of three loaded counts both sides',
+      asked: ['mcp__forge__tasks__list', 'mcp__forge__tasks__get', 'mcp__forge__tasks__update'],
+      loaded: ['mcp__forge__tasks__list', 'mcp__forge__tasks__get'],
+      title: 'loaded 2 of 3 tools \u{b7} tasks list, get',
+    },
+    {
+      why: 'none loaded names what was asked',
+      asked: ['mcp__forge__tasks__approve', 'mcp__forge__tasks__list'],
+      loaded: [],
+      title: 'nothing loaded \u{b7} asked tasks approve, list',
+    },
+    {
+      why: 'none loaded for one asked names it',
+      asked: ['mcp__forge__vault__get'],
+      loaded: [],
+      title: 'nothing loaded \u{b7} asked vault get',
+    },
+    {
+      why: 'loaded more than asked reads the loaded names',
+      asked: ['mcp__forge__vault__get'],
+      loaded: ['mcp__forge__vault__get', 'mcp__forge__vault__search'],
+      title: 'loaded 2 tools \u{b7} vault get, search',
+    },
+    {
+      why: 'a partial past six counts loaded buckets against the asked total',
+      asked: [
+        'mcp__forge__vault__get',
+        'mcp__forge__vault__search',
+        'mcp__forge__vault__fill',
+        'mcp__forge__tasks__list',
+        'mcp__forge__tasks__get',
+        'mcp__forge__tasks__update',
+        'mcp__forge__tasks__approve',
+      ],
+      loaded: [
+        'mcp__forge__vault__get',
+        'mcp__forge__vault__search',
+        'mcp__forge__tasks__list',
+        'mcp__forge__tasks__get',
+        'mcp__forge__tasks__update',
+      ],
+      title: 'loaded 5 of 7 tools \u{b7} vault 2, tasks 3',
+    },
+    {
+      why: 'none loaded past six counts asked buckets',
+      asked: [
+        'mcp__forge__vault__get',
+        'mcp__forge__vault__search',
+        'mcp__forge__vault__fill',
+        'mcp__forge__vault__create',
+        'mcp__forge__agents__list',
+        'mcp__forge__agents__whoami',
+        'mcp__forge__agents__spawn',
+      ],
+      loaded: [],
+      title: 'nothing loaded \u{b7} asked vault 4, agents 3',
+    },
+    {
+      why: 'six loaded stays a name list',
+      asked: [
+        'mcp__forge__vault__search',
+        'mcp__forge__vault__get',
+        'mcp__forge__vault__fill',
+        'mcp__forge__browser_navigate',
+        'mcp__forge__browser__snapshot',
+        'mcp__forge__browser_hand_off',
+      ],
+      loaded: [
+        'mcp__forge__vault__search',
+        'mcp__forge__vault__get',
+        'mcp__forge__vault__fill',
+        'mcp__forge__browser_navigate',
+        'mcp__forge__browser__snapshot',
+        'mcp__forge__browser_hand_off',
+      ],
+      title:
+        'loaded 6 tools \u{b7} vault search, get, fill \u{b7} browser navigate, snapshot, hand_off',
+    },
+    {
+      why: 'seven loaded counts buckets',
+      asked: [
+        'mcp__forge__vault__get',
+        'mcp__forge__vault__search',
+        'mcp__forge__vault__fill',
+        'mcp__forge__tasks__list',
+        'mcp__forge__tasks__get',
+        'mcp__forge__tasks__update',
+        'mcp__forge__tasks__approve',
+      ],
+      loaded: [
+        'mcp__forge__vault__get',
+        'mcp__forge__vault__search',
+        'mcp__forge__vault__fill',
+        'mcp__forge__tasks__list',
+        'mcp__forge__tasks__get',
+        'mcp__forge__tasks__update',
+        'mcp__forge__tasks__approve',
+      ],
+      title: 'loaded 7 tools \u{b7} vault 3, tasks 4',
+    },
+    {
+      why: 'eight loaded counts buckets in first-appearance order',
+      asked: [
+        'mcp__forge__tasks__list',
+        'mcp__forge__tasks__get',
+        'mcp__forge__tasks__update',
+        'mcp__forge__tasks__approve',
+        'mcp__forge__agents__list',
+        'mcp__forge__agents__send_message',
+        'mcp__forge__agents__despawn',
+        'mcp__forge__cron__list',
+      ],
+      loaded: [
+        'mcp__forge__tasks__list',
+        'mcp__forge__tasks__get',
+        'mcp__forge__tasks__update',
+        'mcp__forge__tasks__approve',
+        'mcp__forge__agents__list',
+        'mcp__forge__agents__send_message',
+        'mcp__forge__agents__despawn',
+        'mcp__forge__cron__list',
+      ],
+      title: 'loaded 8 tools \u{b7} tasks 4, agents 3, cron 1',
+    },
+  ];
+
+  it.each(cases)('$why', ({ why, asked, loaded, title }) => {
+    expect(selectTitle(asked, loaded), why).toBe(title);
   });
 });
 

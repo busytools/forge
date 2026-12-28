@@ -122,14 +122,33 @@ function countedNames(names: string[]): string {
 /** How many tools a select list spells out before it collapses to counts. */
 const NAMES_LIMIT = 6;
 
-/** The row title a tool-search query gives, before a settled keyword suffix. */
+/** A list of wire names as a row's tail: short names up to six, family counts past six. */
+function listNames(names: string[], total: number): string {
+  return total <= NAMES_LIMIT ? groupedNames(names) : countedNames(names);
+}
+
+/** The row title a tool-search query gives without a settled result: what it asked for. */
 export function queryHeadline(query: string): string {
   const typed = query.trim();
   if (typed === '') return 'ToolSearch';
   const names = selectNames(typed);
   if (names === null) return `tool search \u{b7} '${typed}'`;
-  const body = names.length <= NAMES_LIMIT ? groupedNames(names) : countedNames(names);
-  return `loaded ${names.length} ${names.length === 1 ? 'tool' : 'tools'} \u{b7} ${body}`;
+  return `select ${names.length} ${names.length === 1 ? 'tool' : 'tools'} \u{b7} ${listNames(names, names.length)}`;
+}
+
+/**
+ * The row title a clean settled select: call gives: what loaded, how many of
+ * the asked total it was when it fell short, or that nothing loaded and what
+ * was asked. Both arguments are wire names in their wire order; the collapse
+ * to family counts follows the longer of the asked and loaded lists.
+ */
+export function selectTitle(asked: string[], loaded: string[]): string {
+  const total = Math.max(asked.length, loaded.length);
+  if (loaded.length === 0) return `nothing loaded \u{b7} asked ${listNames(asked, total)}`;
+  const body = listNames(loaded, total);
+  return loaded.length < asked.length
+    ? `loaded ${loaded.length} of ${asked.length} tools \u{b7} ${body}`
+    : `loaded ${loaded.length} ${loaded.length === 1 ? 'tool' : 'tools'} \u{b7} ${body}`;
 }
 
 /** What a settled completed keyword search adds to its title. */

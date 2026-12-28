@@ -886,7 +886,7 @@ describe('a tool-search call on its row', () => {
     content: names.map((tool_name) => ({ type: 'tool_reference', tool_name })),
   });
 
-  it('names a select call by the query and lists the loaded tools in result order', () => {
+  it('names a select call by what loaded, in result order', () => {
     const leaf = leafOf(
       't1',
       'ToolSearch',
@@ -894,8 +894,8 @@ describe('a tool-search call on its row', () => {
       refs('mcp__forge__vault__search', 'mcp__forge__vault__get'),
     );
     expect(leaf.status).toBe('completed');
-    expect(leaf.title, 'the row names what the query asked for, in query order').toBe(
-      'loaded 2 tools \u{b7} vault get, search',
+    expect(leaf.title, 'the row names what loaded, in result order').toBe(
+      'loaded 2 tools \u{b7} vault search, get',
     );
     expect(leaf.body, 'the open body lists what loaded, in result order').toEqual([
       {
@@ -1033,15 +1033,15 @@ describe('a tool-search call on its row', () => {
     ]);
   });
 
-  it('keeps the asked names on the row while the body lists only what loaded', () => {
+  it('names a partial select load by the loaded tools and the asked total', () => {
     const leaf = leafOf(
       't7',
       'ToolSearch',
       { query: 'select:mcp__forge__tasks__approve,mcp__forge__tasks__list' },
       refs('mcp__forge__tasks__list'),
     );
-    expect(leaf.title, 'the row counts the query names').toBe(
-      'loaded 2 tools \u{b7} tasks approve, list',
+    expect(leaf.title, 'the row counts what loaded against what was asked').toBe(
+      'loaded 1 of 2 tools \u{b7} tasks list',
     );
     expect(leaf.body).toEqual([
       {
@@ -1051,6 +1051,211 @@ describe('a tool-search call on its row', () => {
         note: null,
       },
     ]);
+  });
+
+  const twoAsk = 'select:mcp__forge__tasks__approve,mcp__forge__tasks__list';
+  const neutralTwo = 'select 2 tools \u{b7} tasks approve, list';
+
+  it('names a pending select call by what it asked, claiming no load', () => {
+    const leaf = leafOf('t-pending-select', 'ToolSearch', { query: twoAsk }, undefined);
+    expect(leaf.status).toBe('pending');
+    expect(leaf.title).toBe(neutralTwo);
+  });
+
+  it('names an in-progress select call by what it asked even when backgrounded', () => {
+    const leaf = leafOf(
+      't-progress-select',
+      'ToolSearch',
+      { query: twoAsk },
+      undefined,
+      undefined,
+      {
+        status: 'in_progress',
+        backgrounded: true,
+        note: null,
+      },
+    );
+    expect(leaf.status).toBe('in_progress');
+    expect(leaf.title).toBe(neutralTwo);
+  });
+
+  it('names a failed select call by what it asked even when the result names refs', () => {
+    const leaf = leafOf(
+      't-failed-select',
+      'ToolSearch',
+      { query: twoAsk },
+      {
+        type: 'tool_result',
+        content: [
+          { type: 'tool_reference', tool_name: 'mcp__forge__tasks__list' },
+          { type: 'tool_reference', tool_name: 'mcp__forge__tasks__approve' },
+        ],
+        is_error: true,
+      },
+    );
+    expect(leaf.status).toBe('failed');
+    expect(leaf.title).toBe(neutralTwo);
+  });
+
+  it('names a killed select call by what it asked and still lists the loaded tools', () => {
+    const leaf = leafOf(
+      't-killed-select',
+      'ToolSearch',
+      { query: twoAsk },
+      refs('mcp__forge__tasks__list'),
+      undefined,
+      { status: 'killed', backgrounded: false, note: null },
+    );
+    expect(leaf.status).toBe('killed');
+    expect(leaf.title).toBe(neutralTwo);
+    expect(leaf.body, 'the loaded tools still draw in the open body').toEqual([
+      {
+        kind: 'tools',
+        query: twoAsk,
+        loaded: [{ short: 'tasks list', wire: 'mcp__forge__tasks__list' }],
+        note: null,
+      },
+    ]);
+  });
+
+  it('names a denied select call by what it asked and keeps the refusal', () => {
+    const denied = { mark: 'permission_denied', reason: 'denied by policy' };
+    const leaf = leafOf(
+      't-denied-select',
+      'ToolSearch',
+      { query: twoAsk },
+      undefined,
+      undefined,
+      undefined,
+      true,
+      null,
+      denied,
+    );
+    expect(leaf.status).toBe('failed');
+    expect(leaf.title).toBe(neutralTwo);
+    expect(leaf.denied, 'the refusal stays on the row').toEqual(denied);
+    expect(leaf.body, 'the refusal reason is the body').toContainEqual({
+      kind: 'text',
+      text: 'denied by policy',
+    });
+  });
+
+  it('names a denied select call neutrally beside a clean result and still lists the loaded tools', () => {
+    const leaf = leafOf(
+      't-denied-clean-select',
+      'ToolSearch',
+      { query: twoAsk },
+      refs('mcp__forge__tasks__list'),
+      undefined,
+      undefined,
+      false,
+      null,
+      { mark: 'permission_denied', reason: 'denied by policy' },
+    );
+    expect(leaf.status).toBe('completed');
+    expect(leaf.title).toBe(neutralTwo);
+    expect(leaf.body).toEqual([
+      {
+        kind: 'tools',
+        query: twoAsk,
+        loaded: [{ short: 'tasks list', wire: 'mcp__forge__tasks__list' }],
+        note: null,
+      },
+    ]);
+  });
+
+  const noneLoaded: { why: string; content: unknown; note: string | null }[] = [
+    {
+      why: 'a no-match string says so in the note',
+      content: 'No matching deferred tools found',
+      note: 'No matching deferred tools found',
+    },
+    {
+      why: 'a plain string without references stays the note',
+      content: 'Deferred tools loaded.',
+      note: 'Deferred tools loaded.',
+    },
+    {
+      why: 'an empty content array loads nothing and has no note',
+      content: [],
+      note: null,
+    },
+    {
+      why: 'a text block without references stays the note',
+      content: [{ type: 'text', text: 'Deferred tools loaded.' }],
+      note: 'Deferred tools loaded.',
+    },
+  ];
+
+  it.each(noneLoaded)(
+    'reads a settled select that loaded nothing: $why',
+    ({ why, content, note }) => {
+      const leaf = leafOf(
+        't-none-select',
+        'ToolSearch',
+        { query: twoAsk },
+        {
+          type: 'tool_result',
+          content,
+        },
+      );
+      expect(leaf.status, why).toBe('completed');
+      expect(leaf.title, why).toBe('nothing loaded \u{b7} asked tasks approve, list');
+      expect(leaf.body, why).toEqual([{ kind: 'tools', query: twoAsk, loaded: [], note }]);
+    },
+  );
+
+  it('names a select that loaded more than it asked by the loaded tools', () => {
+    const leaf = leafOf(
+      't-more-select',
+      'ToolSearch',
+      { query: 'select:mcp__forge__vault__get' },
+      refs('mcp__forge__vault__get', 'mcp__forge__vault__search'),
+    );
+    expect(leaf.title).toBe('loaded 2 tools \u{b7} vault get, search');
+    expect(leaf.body).toEqual([
+      {
+        kind: 'tools',
+        query: 'select:mcp__forge__vault__get',
+        loaded: [
+          { short: 'vault get', wire: 'mcp__forge__vault__get' },
+          { short: 'vault search', wire: 'mcp__forge__vault__search' },
+        ],
+        note: null,
+      },
+    ]);
+  });
+
+  it('names a select call on the regex wire name the same way', () => {
+    const leaf = leafOf(
+      't-regex-select',
+      'tool_search_tool_regex',
+      { query: twoAsk },
+      refs('mcp__forge__tasks__list'),
+    );
+    expect(leaf.status).toBe('completed');
+    expect(leaf.title).toBe('loaded 1 of 2 tools \u{b7} tasks list');
+  });
+
+  const longAsk =
+    'select:mcp__forge__vault__get,mcp__forge__vault__search,mcp__forge__vault__fill,mcp__forge__tasks__list,mcp__forge__tasks__get,mcp__forge__tasks__update,mcp__forge__tasks__approve';
+  const longLoaded = [
+    'mcp__forge__vault__get',
+    'mcp__forge__vault__search',
+    'mcp__forge__tasks__list',
+    'mcp__forge__tasks__get',
+    'mcp__forge__tasks__update',
+  ];
+
+  it('counts buckets for a long select that loaded some of what it asked', () => {
+    const leaf = leafOf('t-long-partial', 'ToolSearch', { query: longAsk }, refs(...longLoaded));
+    expect(leaf.title).toBe('loaded 5 of 7 tools \u{b7} vault 2, tasks 3');
+  });
+
+  it('names a pending long select by the asked buckets', () => {
+    const leaf = leafOf('t-long-pending', 'ToolSearch', { query: longAsk }, undefined);
+    expect(leaf.status).toBe('pending');
+    expect(leaf.title).toBe('select 7 tools \u{b7} vault 3, tasks 4');
   });
 
   it('reads loaded tools from content first, then the record, content winning when both exist', () => {

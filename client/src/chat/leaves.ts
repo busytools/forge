@@ -31,6 +31,7 @@ import {
   loadedNames,
   queryOf,
   selectNames,
+  selectTitle,
   type LoadedTool,
 } from './toolsearch';
 
@@ -716,7 +717,7 @@ function titleOf(
   name: string,
   input: unknown,
   record: unknown,
-  searchLoaded: number | null = null,
+  searchLoaded: string[] | null = null,
 ): string {
   // A decision's row IS the question it asked: the tool word reads as plumbing
   // a reader scans past, and the question is the one thing they scan for
@@ -743,9 +744,11 @@ function titleOf(
 
   if (isToolSearch(name)) {
     const query = queryOf(input);
-    return query !== '' && selectNames(query) === null && searchLoaded !== null
-      ? `${named}${keywordSuffix(searchLoaded)}`
-      : named;
+    if (query === '' || searchLoaded === null) return named;
+    const asked = selectNames(query);
+    return asked === null
+      ? `${named}${keywordSuffix(searchLoaded.length)}`
+      : selectTitle(asked, searchLoaded);
   }
   // **A browser call says `browser`, not the driver's server name.** These
   // come over the wire under `playwright`, which is plumbing: the browser is
@@ -813,11 +816,15 @@ export function leafOf(
       : task !== undefined && (task.backgrounded || task.status !== 'in_progress')
         ? task.status
         : settledBy(result, abandoned);
-  // The match suffix belongs to a call that completed: running, failed and
-  // killed rows carry no suffix even when a result frame named tools.
+  // The loaded title and match suffix belong to a clean settled call: pending,
+  // in_progress, failed, denied and killed rows name the query, not a load.
   const searchLoaded =
-    search && settled === 'completed' && result !== undefined && result.is_error !== true
-      ? loadedNames(result.content, record).length
+    search &&
+    settled === 'completed' &&
+    result !== undefined &&
+    result.is_error !== true &&
+    denied === null
+      ? loadedNames(result.content, record)
       : null;
   // **A settled call with no result draws no card**: its input describes work
   // that never answered, so a pending card would put "waiting for your
