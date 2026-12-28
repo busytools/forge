@@ -681,8 +681,8 @@ pub trait BashHost: Send + Sync {
     fn outstanding_completions_add(&self);
 
     /// Port `BashEditDiffStart::begin(context, command, prompt_shell)`:
-    /// the connector's edit-diff handshake. The port's own implementation
-    /// calls [`begin_edit_diff`] over its [`BashEditDiffHost`], which runs
+    /// the connector's edit-diff handshake. The connector answers it by
+    /// calling [`begin_edit_diff`] over its [`BashEditDiffHost`], which runs
     /// the moved engine against the host.
     fn begin_edit_diff(&self, command: &str, prompt_shell: bool) -> Box<dyn BashEditDiffGuard>;
 }
