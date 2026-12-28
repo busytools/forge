@@ -601,9 +601,12 @@ fn git_dir_trust(dir: &Path, cwd: &Path) -> GitDirTrust {
 /// read-only auto-allow. A trusted `.git` at the directory answers no; a
 /// plantable redirect or bare-repo indicators answer yes.
 fn git_bare_repo_gate(cwd: &Path) -> bool {
-    // The session cwd is already the anchor here; a relative spelling
-    // normalises as written rather than resolving against the process
-    // working directory (hard rule 14).
+    // A relative cwd fails closed rather than anchoring the ancestor walk at
+    // `""`; an absolute cwd normalises as written rather than resolving
+    // against the process working directory (hard rule 14).
+    if cwd.is_relative() {
+        return true;
+    }
     let current =
         std::fs::canonicalize(cwd).unwrap_or_else(|_| lexical_absolute(cwd, Path::new("")));
     let boundary = current.clone();
@@ -4788,6 +4791,9 @@ mod tests {
     /// that walk, and a trusted `.git` redirect target stays trusted.
     #[test]
     fn git_bare_indicator_gate_matches_the_reference_states() {
+        assert!(git_bare_repo_gate(Path::new("relative/path")));
+        assert!(!reference_read_only_command("git status", Some(Path::new("relative/path"))));
+
         let bare = unique_test_dir("gate-bare");
         std::fs::write(bare.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
         std::fs::create_dir_all(bare.join("objects")).expect("objects");
