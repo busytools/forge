@@ -627,6 +627,7 @@ impl Workspace {
             swap_epochs: std::sync::atomic::AtomicU64::new(0),
             gotify_subs: Mutex::new(Vec::new()),
             db,
+            seat_state_write_failures: Mutex::new(std::collections::HashSet::new()),
             catalog_loaded: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             catalog_scan_started: std::sync::atomic::AtomicBool::new(false),
             service_status: Arc::new(Mutex::new(None)),

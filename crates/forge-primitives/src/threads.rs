@@ -79,7 +79,8 @@ pub struct ThreadStatus {
     pub heal_next_at: Option<SystemTime>,
     /// What the thread's session is doing right now, on the axis
     /// `status` does not answer: `status` is the spawn outcome and does
-    /// not track turn activity, so a thread idle for an hour still reads
+    /// not track the seat's work - a turn in flight, a prompt queued, or
+    /// background work - so a thread idle for an hour still reads
     /// `Running` there; it moves only on a death, a heal or a failure.
     ///
     /// `None` means **this path does not derive activity**, not that
@@ -100,10 +101,15 @@ pub struct ThreadStatus {
     /// derivation: `Running` does not tell a live turn apart from a
     /// thread that died mid-turn, because subprocess death reaches no
     /// terminal path and so never clears `turn_pending`
-    /// (busytools/forge#643). And a turn queued behind another reads
-    /// `Idle` until its first token, because `turn_pending` is a bool
-    /// that the first `Result` clears (busytools/forge#671). Treat this
-    /// as "what forge last observed", never as proof of life.
+    /// (busytools/forge#643); and a prompt queued behind another reads
+    /// `Idle` from the turn's `Result` until its first output frame on a
+    /// CLI that reports no lifecycle frames, because only those frames
+    /// open the queued turn (busytools/forge#671). Barring those two
+    /// limits, `Running` describes work - a chat turn in flight, a prompt
+    /// queued for the CLI, or background work the CLI reported - as
+    /// `SessionLifecycleState::Running` does for every seat, with
+    /// `Attention` outranking it while the seat is blocked on a person.
+    /// Treat this as "what forge last observed", never as proof of life.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<SessionLifecycleState>,
 }

@@ -226,7 +226,6 @@ describe('the session shell as it draws', () => {
       lifecycle: 'Idle',
       heal_attempt: null,
       heal_attempts: null,
-      has_background_work: false,
       pending: 'permission',
       pending_depth: 1,
       pending_seq: 1,

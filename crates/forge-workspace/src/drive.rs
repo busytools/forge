@@ -1020,8 +1020,9 @@ impl Workspace {
         for slot in &slots {
             let rows: Vec<&ThreadReachOut> =
                 reach_outs.iter().filter(|reach_out| &reach_out.slot == slot).collect();
-            // A thread mid-turn is working, not sitting idle; a sleeping one
-            // is never woken. A registry row that will not run its row (a
+            // A thread that is working - a turn in flight, a queued prompt
+            // or background work - is not sitting idle; a sleeping one is
+            // never woken. A registry row that will not run its row (a
             // failed entry) is not nudged either, and neither is a registry
             // row with no session behind it: only a seat a prompt can reach.
             if !will_run.contains(slot)
@@ -1029,7 +1030,7 @@ impl Workspace {
             {
                 continue;
             }
-            if self.domain_session_for(slot).is_some_and(|domain| domain.lock().turn_in_flight()) {
+            if self.domain_session_for(slot).is_some_and(|domain| domain.lock().working()) {
                 continue;
             }
             let occupant = self.occupant(slot);
@@ -1472,10 +1473,8 @@ impl Workspace {
                 self.drive_clocks.lock().remove(&orchestrator);
                 continue;
             }
-            // A turn in flight is the orchestrator working, not stopping.
-            if self
-                .domain_session_for(&orchestrator)
-                .is_some_and(|domain| domain.lock().turn_in_flight())
+            // A working seat is the orchestrator working, not stopping.
+            if self.domain_session_for(&orchestrator).is_some_and(|domain| domain.lock().working())
             {
                 continue;
             }
@@ -2004,6 +2003,20 @@ mod tests {
             !text.contains("in flight and not moving"),
             "the orchestrator's own row is not one nobody will move: {text}",
         );
+    }
+
+    /// An orchestrator whose only work is background work is working: the
+    /// nudge skips it like a turn in flight.
+    #[test]
+    fn a_background_working_orchestrator_is_not_nudged() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        ws.seed_test_task(task("t-1", TaskStatus::InProgress, Some(orchestrator())));
+        ws.domain_session_for(&orchestrator()).expect("domain").lock().background_work = true;
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 0, "a background-working orchestrator is working");
     }
 
     /// A ready unowned row is the second cause: dispatch is the orchestrator's.
@@ -3982,6 +3995,40 @@ mod tests {
         let deliver = Recording::default();
 
         assert_eq!(pass(&ws, &deliver, 1_000), 0, "a running thread is not idle");
+    }
+
+    /// A thread whose only work is background work is working too: the one
+    /// live predicate counts it, so the nudge stays its hand.
+    #[test]
+    fn a_thread_with_background_work_is_not_nudged() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        let mut row = task("t-1", TaskStatus::Waiting, Some(thread.clone()));
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Orchestrator),
+            detail: None,
+            question: Some("ship it?".to_owned()),
+            on: Vec::new(),
+            verification: false,
+            parked: false,
+            replan: false,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+            raised_at: None,
+        });
+        ws.seed_test_task(row);
+        ws.domain_session_for(&thread).expect("domain").lock().background_work = true;
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 0, "a background-working thread is not idle");
     }
 
     /// One outstanding reach-out per claim: a held wait is not re-sent.

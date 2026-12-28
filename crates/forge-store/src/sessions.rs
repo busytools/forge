@@ -19,8 +19,14 @@ const SESSIONS: TableDefinition<(&str, &str, &str), &[u8]> = TableDefinition::ne
 pub const ORCHESTRATOR_LABEL: &str = "orchestrator";
 
 /// What a seat was doing when forge last had a say: whether it is open at
-/// all, and whether a turn was in flight. The boot wave reads it to reopen
-/// the seats that were open and kick only the ones whose turn was cut off.
+/// all, and whether it was working. The boot wave reads it to reopen the
+/// seats that were open and kick only the ones that were working.
+///
+/// `Working` is the row's snapshot of the domain's own `working()`
+/// predicate - a chat turn in flight, a prompt queued for the CLI, or
+/// background work the CLI reported (subagents, background bash) - and
+/// `forge-workspace` writes it from that predicate on every live event; a
+/// death leaves the last state standing for the heal to read.
 ///
 /// A thread is never `closed` by this model; its row reading `closed` or
 /// absent is treated as `idle`.
@@ -30,17 +36,27 @@ pub enum SeatState {
     /// The seat is not open: the close door took it, and a bare boot
     /// leaves it shut. Naming the project opens it again.
     Closed,
-    /// Open with a turn in flight. A boot resumes this seat and hands it
-    /// the restart note.
-    InTurn,
-    /// Open with no turn in flight. A boot resumes it and hands it nothing.
+    /// Open and working when forge last had a say. A boot or heal
+    /// resumes this seat and hands it the restart note or its stored
+    /// `resume_kick`.
+    Working,
+    /// Open with nothing working. A boot resumes it and hands it nothing.
     Idle,
 }
 
 impl SeatState {
     /// Whether a bare boot reopens this seat.
     pub fn is_open(self) -> bool {
-        matches!(self, Self::Idle | Self::InTurn)
+        matches!(self, Self::Idle | Self::Working)
+    }
+}
+
+impl SessionRecord {
+    /// Whether the seat was working when forge last wrote its row:
+    /// [`SeatState::Working`]. A closed seat is never working; a row
+    /// written before the field existed reads as parked.
+    pub fn was_working(&self) -> bool {
+        self.seat_state == Some(SeatState::Working)
     }
 }
 
@@ -71,9 +87,12 @@ pub struct SessionRecord {
     pub resume_kick: Option<String>,
     #[serde(default)]
     pub interactive: Option<bool>,
-    /// Whether the seat is open and whether a turn was in flight. `None`
-    /// is a row written before the field existed; the boot migration seeds
-    /// those `Idle` once, so from then on the state is explicit.
+    /// Whether the seat is open and whether it was working. `Working` is
+    /// the row's snapshot of the domain's `working()` predicate: a chat
+    /// turn in flight, a prompt queued for the CLI, or background work
+    /// the CLI reported. `None` is a row written before the field
+    /// existed; the boot migration seeds those `Idle` once, so from then
+    /// on the state is explicit.
     #[serde(default)]
     pub seat_state: Option<SeatState>,
     /// Whether the thread runs in a worktree, which fixes the directory
@@ -216,10 +235,13 @@ pub fn migrate_engine_spelling(db: &Db) -> anyhow::Result<usize> {
             if engine.as_str() != Some("default") {
                 continue;
             }
-            *engine = serde_json::Value::String("cli".to_owned());
-            let bytes = serde_json::to_vec(&body).context("encode the migrated session record")?;
             let (org, project, label) = key.value();
-            stale.push(((org.to_owned(), project.to_owned(), label.to_owned()), bytes));
+            let (org, project, label) = (org.to_owned(), project.to_owned(), label.to_owned());
+            *engine = serde_json::Value::String("cli".to_owned());
+            let bytes = serde_json::to_vec(&body).with_context(|| {
+                format!("encode the migrated session row {org}/{project}/{label}")
+            })?;
+            stale.push(((org, project, label), bytes));
         }
         stale
     };
@@ -230,7 +252,65 @@ pub fn migrate_engine_spelling(db: &Db) -> anyhow::Result<usize> {
     {
         let mut table = txn.open_table(SESSIONS)?;
         for ((org, project, label), bytes) in &stale {
-            table.insert((org.as_str(), project.as_str(), label.as_str()), bytes.as_slice())?;
+            table
+                .insert((org.as_str(), project.as_str(), label.as_str()), bytes.as_slice())
+                .with_context(|| format!("rewrite the session row {org}/{project}/{label}"))?;
+        }
+    }
+    txn.commit()?;
+    Ok(stale.len())
+}
+
+/// Rewrite the seat-state spelling a row written before the working
+/// rename carries: `"in_turn"` was the state of a turn in flight and is
+/// now the wider `"working"` state.
+///
+/// **A durable-store rewrite, not a decode shim.** Without it an old
+/// body fails to decode: `list_all` skips the row with a warning, so the
+/// boot wave never re-spawns that thread, and `get` errors on its seat.
+/// The enum's own serde stays strict, so the migration is the one place
+/// the old word is understood. Every other row keeps its exact bytes.
+///
+/// Non-fatal at the call site, like the engine spelling pass: a failure
+/// leaves the old rows unread for this boot and the next one tries again.
+pub fn migrate_seat_state_spelling(db: &Db) -> anyhow::Result<usize> {
+    let stale = {
+        let txn = db.database().begin_read()?;
+        let table = match txn.open_table(SESSIONS) {
+            Ok(t) => t,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(0),
+            Err(e) => return Err(e.into()),
+        };
+        let mut stale: Vec<((String, String, String), Vec<u8>)> = Vec::new();
+        for entry in table.iter()? {
+            let (key, value) = entry?;
+            let Ok(mut body) = serde_json::from_slice::<serde_json::Value>(value.value()) else {
+                continue;
+            };
+            let Some(seat_state) = body.get_mut("seat_state") else { continue };
+            if seat_state.as_str() != Some("in_turn") {
+                continue;
+            }
+            let (org, project, label) = key.value();
+            let (org, project, label) = (org.to_owned(), project.to_owned(), label.to_owned());
+            *seat_state = serde_json::Value::String("working".to_owned());
+            let bytes = serde_json::to_vec(&body).with_context(|| {
+                format!("encode the migrated session row {org}/{project}/{label}")
+            })?;
+            stale.push(((org, project, label), bytes));
+        }
+        stale
+    };
+    if stale.is_empty() {
+        return Ok(0);
+    }
+    let txn = db.database().begin_write()?;
+    {
+        let mut table = txn.open_table(SESSIONS)?;
+        for ((org, project, label), bytes) in &stale {
+            table
+                .insert((org.as_str(), project.as_str(), label.as_str()), bytes.as_slice())
+                .with_context(|| format!("rewrite the session row {org}/{project}/{label}"))?;
         }
     }
     txn.commit()?;
@@ -397,6 +477,26 @@ pub fn update(db: &Db, fields: &SessionRecord) -> anyhow::Result<bool> {
     Ok(true)
 }
 
+/// The one field `set_seat_state` compares before it pays for a full row
+/// decode; every other field is skipped without being materialised.
+#[derive(Deserialize)]
+struct RowSeatState {
+    #[serde(default)]
+    seat_state: Option<SeatState>,
+}
+
+fn get_raw(db: &Db, org: &str, project: &str, label: &str) -> anyhow::Result<Option<Vec<u8>>> {
+    let txn = db.database().begin_read()?;
+    let table = match txn.open_table(SESSIONS) {
+        Ok(table) => table,
+        // A fresh database has no table until the first write; an absent
+        // table is an empty store, not an error.
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    Ok(table.get((org, project, label))?.map(|value| value.value().to_vec()))
+}
+
 /// Move the row at `(org, project, label)` to `state`, keeping every other
 /// field.
 ///
@@ -406,6 +506,11 @@ pub fn update(db: &Db, fields: &SessionRecord) -> anyhow::Result<bool> {
 /// `Result`, and one of those writes landing would reopen a project the
 /// user shut. Returns whether a row existed; a row that is not there is
 /// not created, because the state describes an occupant the row names.
+///
+/// **The caller holds the workspace `db` mutex across the compare and the
+/// write.** The compare reads the row once and the write reads it again, so
+/// a future caller without that lock could replace a row that changed
+/// between the two reads.
 pub fn set_seat_state(
     db: &Db,
     org: &str,
@@ -414,13 +519,16 @@ pub fn set_seat_state(
     state: SeatState,
     reopen: bool,
 ) -> anyhow::Result<bool> {
+    let Some(raw) = get_raw(db, org, project, label)? else { return Ok(false) };
+    let current: RowSeatState =
+        serde_json::from_slice(&raw).context("decode the session row's seat state")?;
+    if current.seat_state == Some(state) {
+        return Ok(true);
+    }
+    if !reopen && current.seat_state == Some(SeatState::Closed) {
+        return Ok(true);
+    }
     let Some(mut record) = get(db, org, project, label)? else { return Ok(false) };
-    if record.seat_state == Some(state) {
-        return Ok(true);
-    }
-    if !reopen && record.seat_state == Some(SeatState::Closed) {
-        return Ok(true);
-    }
     record.seat_state = Some(state);
     put(db, &record)?;
     Ok(true)
@@ -770,19 +878,19 @@ mod tests {
         let db = Db::open(&dir.path().join("db.redb")).expect("open db");
 
         let mut row = record("Personal", "forge", "orchestrator", Some("id-1"));
-        row.seat_state = Some(SeatState::InTurn);
+        row.seat_state = Some(SeatState::Working);
         put(&db, &row).expect("write");
 
         let read = get(&db, "Personal", "forge", "orchestrator").expect("read").expect("row");
-        assert_eq!(read.seat_state, Some(SeatState::InTurn), "the stored state reads back whole");
+        assert_eq!(read.seat_state, Some(SeatState::Working), "the stored state reads back whole");
         let body: serde_json::Value = serde_json::from_slice(
             &raw_for_test(&db, "Personal", "forge", "orchestrator").expect("raw"),
         )
         .expect("the body is json");
         assert_eq!(
             body.get("seat_state").and_then(serde_json::Value::as_str),
-            Some("in_turn"),
-            "the wire spelling is the state's own name: {body}",
+            Some("working"),
+            "the wire spelling is the state's own name, `working`: {body}",
         );
 
         let legacy = br#"{"session_id":null}"#;
@@ -836,7 +944,7 @@ mod tests {
         row.seat_state = Some(SeatState::Closed);
         put(&db, &row).expect("write");
 
-        for state in [SeatState::Idle, SeatState::InTurn, SeatState::Closed] {
+        for state in [SeatState::Idle, SeatState::Working, SeatState::Closed] {
             assert!(
                 set_seat_state(&db, "Personal", "forge", "orchestrator", state, false)
                     .expect("write"),
@@ -864,6 +972,41 @@ mod tests {
         );
     }
 
+    /// **A write for the state the row already holds leaves the stored bytes
+    /// alone.** The unchanged early return skips the rewrite, so a
+    /// non-canonical body is not re-serialised; a different state rewrites it.
+    #[test]
+    fn set_seat_state_leaves_an_unchanged_row_byte_identical() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        let planted = br#"{"seat_state" : "working"}"#;
+        put_raw_for_test(&db, "Personal", "forge", "steward", planted).expect("plant the row");
+
+        assert!(
+            set_seat_state(&db, "Personal", "forge", "steward", SeatState::Working, false)
+                .expect("set"),
+            "the row is there to write",
+        );
+        assert_eq!(
+            raw_for_test(&db, "Personal", "forge", "steward").expect("raw"),
+            planted.to_vec(),
+            "an unchanged state does not re-serialise the row",
+        );
+
+        assert!(
+            set_seat_state(&db, "Personal", "forge", "steward", SeatState::Idle, false)
+                .expect("set"),
+            "the row is there to write",
+        );
+        assert_ne!(
+            raw_for_test(&db, "Personal", "forge", "steward").expect("raw"),
+            planted.to_vec(),
+            "a new state rewrites the bytes",
+        );
+        let read = get(&db, "Personal", "forge", "steward").expect("read").expect("row");
+        assert_eq!(read.seat_state, Some(SeatState::Idle), "and decodes to the new state");
+    }
+
     /// The first boot on this build seeds every row written before the
     /// field existed with `idle`, so the boot wave opens every project
     /// whose orchestrator ever spawned, once; explicit states are left alone and a
@@ -875,7 +1018,7 @@ mod tests {
         put_raw_for_test(&db, "Personal", "forge", "orchestrator", br#"{"session_id":"id-1"}"#)
             .expect("plant a row of the shape the previous build wrote");
         let mut explicit = record("Personal", "forge", "steward", Some("id-2"));
-        explicit.seat_state = Some(SeatState::InTurn);
+        explicit.seat_state = Some(SeatState::Working);
         put(&db, &explicit).expect("write");
 
         assert_eq!(
@@ -890,10 +1033,83 @@ mod tests {
         );
         assert_eq!(
             get(&db, "Personal", "forge", "steward").expect("read").expect("row").seat_state,
-            Some(SeatState::InTurn),
+            Some(SeatState::Working),
             "an explicit state is left alone",
         );
         assert_eq!(seed_seat_state(&db).expect("second boot"), 0, "the migration is idempotent");
+    }
+
+    /// The seat was working exactly when its row says so: a closed seat
+    /// never is, an idle seat never is, and a row written before the
+    /// field existed reads as parked.
+    #[test]
+    fn was_working_is_the_stored_working_state() {
+        for (seat_state, expected) in [
+            (None, false),
+            (Some(SeatState::Idle), false),
+            (Some(SeatState::Working), true),
+            (Some(SeatState::Closed), false),
+        ] {
+            let mut row = record("Personal", "forge", "seat", None);
+            row.seat_state = seat_state;
+            assert_eq!(row.was_working(), expected, "seat_state {seat_state:?}");
+        }
+    }
+
+    /// A row written before the working rename is rewritten once, so the
+    /// strict enum reads it as Working and a later boot leaves it alone.
+    #[test]
+    fn the_seat_state_migration_rewrites_in_turn_to_working() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        put_raw_for_test(
+            &db,
+            "Personal",
+            "forge",
+            "orchestrator",
+            br#"{"session_id":"id-1","seat_state":"in_turn"}"#,
+        )
+        .expect("plant a row of the shape the previous build wrote");
+        put_raw_for_test(
+            &db,
+            "Personal",
+            "forge",
+            "untouched",
+            br#"{"session_id":"id-2","seat_state":"idle"}"#,
+        )
+        .expect("plant a row the pass must leave alone");
+        let untouched_before = raw_for_test(&db, "Personal", "forge", "untouched").expect("raw");
+        assert!(
+            get(&db, "Personal", "forge", "orchestrator").is_err(),
+            "an old `in_turn` body must not decode, which is why the migration exists",
+        );
+
+        assert_eq!(
+            migrate_seat_state_spelling(&db).expect("migrate"),
+            1,
+            "the old spelling is rewritten",
+        );
+        let migrated = get(&db, "Personal", "forge", "orchestrator").expect("read").expect("row");
+        assert_eq!(
+            migrated.seat_state,
+            Some(SeatState::Working),
+            "an old in-flight row reads as Working"
+        );
+        assert_eq!(
+            migrated.session_id.as_deref(),
+            Some("id-1"),
+            "the migration keeps the row's other fields",
+        );
+        assert_eq!(
+            raw_for_test(&db, "Personal", "forge", "untouched").expect("raw"),
+            untouched_before,
+            "a row that needs no rewrite keeps its exact bytes",
+        );
+        assert_eq!(
+            migrate_seat_state_spelling(&db).expect("second boot"),
+            0,
+            "the migration is idempotent",
+        );
     }
 
     /// The three additions the thread registry needs: a project's rows

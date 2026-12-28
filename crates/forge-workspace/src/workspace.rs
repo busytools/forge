@@ -563,7 +563,7 @@ with `tasks__answer`, and messages you the outcome with `agents__send_message`."
 /// `resume_kick` of its own. On a resuming re-spawn forge delivers this
 /// constant as the thread's first turn - telling it to continue rather
 /// than start the task over.
-pub(crate) const DYNAMIC_THREAD_RESTART_NOTE: &str = "This session was restarted by forge. Your prior conversation and progress are in the history above. Continue where you left off; do not restart the task. If the history's timestamps disagree with the clock and the live schedules, believe the clock and the schedules, and still do the concrete asks.";
+pub(crate) const DYNAMIC_THREAD_RESTART_NOTE: &str = "This session was restarted by forge. Your prior conversation and progress are in the history above. Whatever was in progress when the session restarted may have been interrupted and is no longer tracked here; check its state and output before relying on it. Continue where you left off; do not restart the task. If the history's timestamps disagree with the clock and the live schedules, believe the clock and the schedules, and still do the concrete asks.";
 
 /// The first turn a boot spawn delivers to an orchestrator it hands a
 /// stored session id to. An orchestrator has no kick of its own, so this
@@ -572,10 +572,35 @@ pub(crate) const DYNAMIC_THREAD_RESTART_NOTE: &str = "This session was restarted
 /// of what was in flight: a `--resume` that the CLI refuses falls back to
 /// a fresh session, so the history is named conditionally rather than
 /// relied on.
-pub const ORCHESTRATOR_RESTART_NOTE: &str = "forge restarted. Read the project handoff (`handoff.md` in the project's memory directory) and the task board before acting; they say what was in flight. Continue that work and do not restart what is finished. If a prior conversation is in the history above, treat it as the record of this seat's last run. The last turn was interrupted, so its final tool call may not have completed - check the state before continuing. Anything you sent before the restart may not have arrived; confirm it did before relying on it. If the history's timestamps disagree with the clock and the live schedules, believe the clock and the schedules.";
+pub const ORCHESTRATOR_RESTART_NOTE: &str = "forge restarted. Read the project handoff (`handoff.md` in the project's memory directory) and the task board before acting; they say what was in flight. Continue that work and do not restart what is finished. If a prior conversation is in the history above, treat it as the record of this seat's last run. Whatever was in progress when the session restarted may have been interrupted and is no longer tracked here; check its state and output before relying on it. Anything you sent before the restart may not have arrived; confirm it did before relying on it. If the history's timestamps disagree with the clock and the live schedules, believe the clock and the schedules.";
+
+/// The kick a resumed or healed thread carries: the row's own `resume_kick`
+/// when it has one, else the generic note.
+///
+/// **Only a thread whose row was working gets one.** A thread that was
+/// working when its subprocess died - a turn in flight, a prompt queued, or
+/// background work reported - is told to continue; a thread that was idle is
+/// resumed parked, the same as at a boot re-spawn, and a crash must not put
+/// a seat back to work that was not working.
+pub(crate) fn thread_resume_kick(row: &crate::store::sessions::SessionRecord) -> Option<String> {
+    if row.was_working() {
+        row.resume_kick.clone().or_else(|| Some(DYNAMIC_THREAD_RESTART_NOTE.to_owned()))
+    } else {
+        None
+    }
+}
+
+/// The kick an orchestrator restart carries: the restart note for a row
+/// that was working, nothing for an idle, absent or unreadable one.
+pub(crate) fn orchestrator_resume_kick(
+    state: Option<crate::store::sessions::SeatState>,
+) -> Option<String> {
+    matches!(state, Some(crate::store::sessions::SeatState::Working))
+        .then(|| ORCHESTRATOR_RESTART_NOTE.to_owned())
+}
 
 /// One project a boot opens, and the kick its last state earns: the
-/// restart note when a turn was cut off, nothing when the seat was parked.
+/// restart note when the seat was working, nothing when it was parked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BootWaveTarget {
     pub project_name: String,
@@ -989,12 +1014,21 @@ pub struct Workspace {
     ///
     /// **Lock order.** `settings_write` before `pool`; `pool` before
     /// `session_teardowns`, `failed_pre_connect_attempts`, the vault
-    /// approval cache, `command_senders`, `domain_handles` and a seat's
-    /// `domain`; `command_senders` before `domain_handles` and a seat's
-    /// `domain` (dispatch). The teardown map, the failed-attempt set, the
-    /// vault approval cache and a seat's `domain` are leaves: a seat's
-    /// `domain` guard is never held across a call that takes `pool`,
-    /// `command_senders` or `settings_write`. Holding it across
+    /// approval cache, `command_senders`, `domain_handles`, a seat's
+    /// `domain`, `db` and `seat_state_write_failures`; `command_senders`
+    /// before `domain_handles` and a seat's `domain` (dispatch). A seat's
+    /// `domain` is taken before `db`, never `db` before `domain`:
+    /// `sync_seat_working`, the route's commit and the handoff abort hold
+    /// the domain guard across `record_seat_working`, which takes `db`
+    /// and then `seat_state_write_failures` (`domain -> db ->
+    /// seat_state_write_failures`); `sync_seat_working` and every
+    /// `abort_handoff_state` hold `domain_handles` across the domain guard
+    /// and `record_seat_working` (`domain_handles -> domain -> db ->
+    /// seat_state_write_failures`). The teardown map, the
+    /// failed-attempt set and the vault approval cache are leaves. A
+    /// seat's `domain` is not a leaf: the invariant that keeps the cycle
+    /// shut is that its guard is never held across a call that takes
+    /// `pool`, `command_senders` or `settings_write`. Holding it across
     /// `note_seat_death` let the unhealed-death clear reach `pool` from
     /// `clear_vault_seat_approvals_on_death` and closed the cycle
     /// domain -> pool -> command_senders -> domain.
@@ -1375,6 +1409,10 @@ pub struct Workspace {
     /// `testing_stub`. `pub(crate)` so the impl block in
     /// [`crate::review`] can reach it.
     pub(crate) db: Arc<Mutex<Option<crate::store::Db>>>,
+    /// Seats whose last seat-state write failed, so the per-event sync
+    /// warns once per seat instead of once per streamed frame; a
+    /// successful write clears the mark.
+    seat_state_write_failures: Mutex<std::collections::HashSet<SessionSlot>>,
     /// Whether the boot catalog scan has populated `catalog`. The scan
     /// runs in the background off the boot path; the Projects pane and
     /// the session lookups read the catalog it fills.
@@ -2708,6 +2746,30 @@ impl Workspace {
                 ),
             }
         }
+        // The seat-state rename stores `"working"` where older rows say
+        // `"in_turn"`, and the enum's serde is strict: rewrite the old
+        // spelling before any typed read, like the engine spelling above.
+        // Non-fatal: a failure leaves those rows unread for this boot and
+        // the next one tries again.
+        if let Some(db) = &db {
+            match crate::store::sessions::migrate_seat_state_spelling(db) {
+                Ok(0) => {}
+                Ok(rewritten) => tracing::info!(
+                    target: "forge_workspace::sessions",
+                    event_name = "seat_state_spelling_migrated",
+                    rows = rewritten,
+                    "rewrote the old `in_turn` seat state to `working`",
+                ),
+                Err(error) => tracing::warn!(
+                    target: "forge_workspace::sessions",
+                    event_name = "seat_state_spelling_migration_failed",
+                    store = %store_location(app_support.as_deref(), &config_dir),
+                    %error,
+                    "migrating the stored seat-state spelling failed; a row that says `in_turn` \
+                     cannot be read this boot, and the pass retries on the next boot",
+                ),
+            }
+        }
         // The boot wave derives the open set from `seat_state`, so a row
         // written before the field existed is seeded `idle` here: the first
         // boot on this build opens every project whose orchestrator ever spawned,
@@ -3127,6 +3189,7 @@ impl Workspace {
             swap_epochs: std::sync::atomic::AtomicU64::new(0),
             gotify_subs: Mutex::new(gotify_subs),
             db,
+            seat_state_write_failures: Mutex::new(std::collections::HashSet::new()),
             catalog_loaded,
             catalog_scan_started,
             service_status,
@@ -3764,10 +3827,11 @@ impl Workspace {
     /// The projects a boot opens, in forge.toml order.
     ///
     /// With no project named, that is every configured project whose orchestrator
-    /// row is open (`idle` or `in_turn`) - the seats the user last had
+    /// row is open (`idle` or `working`) - the seats the user last had
     /// open. A closed orchestrator is left shut, and a project whose orchestrator never
-    /// spawned has no row to open. A seat whose turn was cut off carries
-    /// the restart note; a parked one is resumed with nothing.
+    /// spawned has no row to open. A seat that was working - a turn in flight, a
+    /// prompt queued, or background work the CLI reported - carries the restart
+    /// note; a parked one is resumed with nothing.
     ///
     /// `only` names one project explicitly, which opens whether its row is
     /// open or closed: naming it is the user's own act, and closing is not
@@ -3790,15 +3854,10 @@ impl Workspace {
             // so an absent state after it means the row itself is absent:
             // this orchestrator has never spawned. A seat left open reopens; a
             // closed one does so only when named, and neither has an
-            // interrupted turn to report unless the row says `in_turn`.
+            // interrupted turn to report unless the row says `working`.
             let state = self.stored_seat_state(&slot);
             if only.is_some() || state.is_some_and(crate::store::sessions::SeatState::is_open) {
-                let resume_kick = match state {
-                    Some(crate::store::sessions::SeatState::InTurn) => {
-                        Some(ORCHESTRATOR_RESTART_NOTE.to_owned())
-                    }
-                    _ => None,
-                };
+                let resume_kick = orchestrator_resume_kick(state);
                 targets.push(BootWaveTarget { project_name: project.name.clone(), resume_kick });
             }
         }
@@ -6381,6 +6440,26 @@ impl Workspace {
         self.write_seat_state(slot, state, false);
     }
 
+    /// Record whether `slot`'s seat is working on its row: `Working` while
+    /// the domain's own predicate says so, `Idle` when it does not. The one
+    /// writer of the working state; the door transitions (spawn,
+    /// replacement, close) write `Idle`/`Closed` directly.
+    pub(crate) fn record_seat_working(&self, slot: &SessionSlot, working: bool) {
+        let state = if working {
+            crate::store::sessions::SeatState::Working
+        } else {
+            crate::store::sessions::SeatState::Idle
+        };
+        self.record_seat_state(slot, state);
+    }
+
+    /// Whether `slot`'s seat is working: the domain's own predicate
+    /// (`DomainSession::working`), and nothing else. A slot with no domain
+    /// is not working.
+    pub fn seat_working(&self, slot: &SessionSlot) -> bool {
+        self.domain_session_for(slot).is_some_and(|domain| domain.lock().working())
+    }
+
     /// The one write behind [`Self::record_seat_state`] and the spawn's
     /// reopen. `reopen` is the opening door's word, not a turn's: a spawn
     /// the user or the boot wave asked for may open a closed seat, while a
@@ -6393,7 +6472,7 @@ impl Workspace {
     ) {
         let db = self.db.lock();
         let Some(db) = db.as_ref() else { return };
-        if let Err(error) = crate::store::sessions::set_seat_state(
+        match crate::store::sessions::set_seat_state(
             db,
             slot.org(),
             slot.project(),
@@ -6401,14 +6480,31 @@ impl Workspace {
             state,
             reopen,
         ) {
-            tracing::warn!(
-                target: "forge_workspace::sessions",
-                event_name = "seat_state_write_failed",
-                slot = %slot.display(),
-                state = ?state,
-                %error,
-                "recording the seat's state failed; the next boot reads the state it held before",
-            );
+            Ok(_) => {
+                self.seat_state_write_failures.lock().remove(slot);
+            }
+            Err(error) => {
+                let first = self.seat_state_write_failures.lock().insert(slot.clone());
+                if first {
+                    tracing::warn!(
+                        target: "forge_workspace::sessions",
+                        event_name = "seat_state_write_failed",
+                        slot = %slot.display(),
+                        state = ?state,
+                        %error,
+                        "recording the seat's state failed; the next boot reads the state it held before",
+                    );
+                } else {
+                    tracing::debug!(
+                        target: "forge_workspace::sessions",
+                        event_name = "seat_state_write_failed_repeat",
+                        slot = %slot.display(),
+                        state = ?state,
+                        %error,
+                        "recording the seat's state failed again for this seat",
+                    );
+                }
+            }
         }
     }
 
@@ -8497,14 +8593,10 @@ impl Workspace {
                         guard.failed_turn_at = None;
                     }
                     committed = guard.commit_turn();
-                }
-                // **The turn starts here, before the CLI hears of it.** A
-                // boot that finds the row mid-turn hands the seat the
-                // restart note, so the write is the spawn's turn marker and
-                // not the CLI's echo: a crash between this send and the
-                // Result leaves the interrupted turn on the row.
-                if committed {
-                    self.record_seat_state(&key, crate::store::sessions::SeatState::InTurn);
+                    // **The row follows the working predicate, written while
+                    // the domain guard is still held** so a concurrent
+                    // event-end sync cannot land an older read over it.
+                    self.record_seat_working(&key, guard.working());
                 }
                 // A prompt the reader's own hands sent moves the seat on: a
                 // death trace still standing is taken with it, whether the
@@ -8534,12 +8626,19 @@ impl Workspace {
                 if let Err(unsent) = sender.send(cmd) {
                     let _ = unsent;
                     if committed {
-                        if let Some(domain) = self.domain_session_for(&key) {
-                            domain.lock().uncommit_turn();
-                        }
                         // No turn is running for a prompt the task never
-                        // saw, so the row must not say one is.
-                        self.record_seat_state(&key, crate::store::sessions::SeatState::Idle);
+                        // saw, so the row follows the predicate: Idle
+                        // unless something else (background work) still is
+                        // working. The uncommit and the write happen under
+                        // one guard so a concurrent event sync cannot land
+                        // between them.
+                        if let Some(domain) = self.domain_session_for(&key) {
+                            let mut guard = domain.lock();
+                            guard.uncommit_turn();
+                            self.record_seat_working(&key, guard.working());
+                        } else {
+                            self.record_seat_working(&key, false);
+                        }
                     }
                     return Err(DispatchError::SessionClosed(key));
                 }
@@ -9751,12 +9850,13 @@ impl Workspace {
     /// Charter and kick come from the DB row.
     ///
     /// Since this holds the thread set, it decides the kick directly:
-    /// a resume of a thread whose row says `in_turn` takes the row's own
-    /// `resume_kick` and falls back to the forge restart note, telling it
-    /// to continue rather than restart; a resume of a parked thread gets
-    /// nothing, and a fresh re-spawn (never prompted, so no store row)
-    /// re-delivers the stored kick. `maybe_kick_thread_on_connected` then
-    /// just delivers whatever this put on the `ThreadEntry`.
+    /// a resume of a thread whose row says `working` (it was working when
+    /// forge stopped) takes the row's own `resume_kick` and falls back to
+    /// the forge restart note, telling it to continue rather than restart;
+    /// a resume of a parked thread gets nothing, and a fresh re-spawn
+    /// (never prompted, so no store row) re-delivers the stored kick.
+    /// `maybe_kick_thread_on_connected` then just delivers whatever this
+    /// put on the `ThreadEntry`.
     pub(crate) fn dispatch_thread_respawns(
         self: &Arc<Self>,
         orchestrator: &SessionSlot,
@@ -9828,22 +9928,14 @@ impl Workspace {
                 );
                 continue;
             }
-            // **Only a thread that was mid-turn resumes with a kick.** A
-            // thread that was idle when forge stopped is resumed parked;
-            // its kick stays on the row for a future fresh spawn, and a
-            // crash does not put an idle seat back to work. The state is
-            // read from the row before this spawn overwrites it.
-            let was_mid_turn =
-                matches!(thread.seat_state, Some(crate::store::sessions::SeatState::InTurn));
+            // **Only a thread that was working resumes with a kick.** The
+            // row's `Working` state says the seat had a turn in flight, a
+            // prompt queued or background work when forge stopped; a thread
+            // that was idle is resumed parked, its kick stays on the row
+            // for a future fresh spawn, and a crash does not put an idle
+            // seat back to work.
             let kick = if resume_existing.is_some() {
-                if was_mid_turn {
-                    thread
-                        .resume_kick
-                        .clone()
-                        .or_else(|| Some(DYNAMIC_THREAD_RESTART_NOTE.to_owned()))
-                } else {
-                    None
-                }
+                thread_resume_kick(thread)
             } else {
                 thread.kick.clone()
             };
@@ -10381,7 +10473,15 @@ impl Workspace {
             session_key,
             crate::peers::PeerFailureReason::TargetConnectionFailed,
         );
-        self.domain_handles.lock().remove(session_key);
+        // **A released seat is dead to any reader holding its domain.** The
+        // domain handle leaves the map here, but a task or a deadline may
+        // still hold the `Arc`; clearing its `session_id` is what makes those
+        // readers see the occupant gone rather than a stale live id (#3225,
+        // D).
+        let retired = self.domain_handles.lock().remove(session_key);
+        if let Some(domain) = retired {
+            domain.lock().session_id = None;
+        }
         let mut pool = self.pool.lock();
         let removed = pool.remove(session_key);
         if let Some(registration) = removed.as_ref().and_then(|entry| entry.registration.as_ref()) {
@@ -10694,13 +10794,6 @@ impl Workspace {
                 (project.clone(), states)
             })
             .collect()
-    }
-
-    /// Whether `slot`'s session has live background work. A fact about the
-    /// session rather than about a viewer, so the core holds one answer for
-    /// every view.
-    pub fn has_background_work(&self, slot: &SessionSlot) -> bool {
-        self.domain_session_for(slot).is_some_and(|domain| domain.lock().background_work)
     }
 
     /// When `slot`'s newest turn ended in failure, for the rail's mark.
@@ -11093,6 +11186,11 @@ impl Workspace {
     /// blocked thread as `Running` is what let the deadlock stay
     /// invisible.
     ///
+    /// The gate is the one working predicate (`DomainSession::working`): a
+    /// chat turn in flight, a prompt queued for the CLI, or background work
+    /// the CLI reported. Attention outranks Running for a seat blocked on a
+    /// person.
+    ///
     /// Call this with no thread lock held - it reaches for
     /// `domain_handles` and then the `DomainSession`.
     pub fn session_activity(&self, slot: &SessionSlot) -> forge_primitives::SessionLifecycleState {
@@ -11119,21 +11217,24 @@ impl Workspace {
         }
         let requires_action = {
             let guard = domain.lock();
-            // A held interaction only matters while a turn can advance on
-            // it, and this gate is what decides that for every ask kind too:
-            // one parked on a slot with no turn (busytools/forge#672 - a slot
-            // outliving its turn is incoherent state) reads `Idle` here
-            // rather than as a person's to answer.
-            if !guard.turn_in_flight() {
+            // The seat reads Idle only when the one working predicate is
+            // false; a held interaction matters while the seat is working,
+            // and a seat with nothing working that still holds an ask reads
+            // Idle here rather than as a person's to answer (#672). A
+            // working seat blocked on a person reads Attention below:
+            // background work alone is Running, and a pending ask over it
+            // stays needs-you.
+            if !guard.working() {
                 return L::Idle;
             }
             // `RequiresAction` is the CLI naming its own block; a held ask
             // is forge naming it, through the predicate below. Either way a
             // human has to move first, and calling that `Running` is what
             // makes a blocked thread invisible. This arm is reachable only
-            // because `turn_in_flight()` counts `RequiresAction` as
-            // in-flight: drop it from that OR and a `RequiresAction` session
-            // falls through the gate above to `Idle` instead.
+            // because `working()` includes `turn_in_flight()`, which counts
+            // `RequiresAction` as in-flight: drop it from that OR and a
+            // `RequiresAction` session falls through the gate above to
+            // `Idle` instead.
             matches!(
                 guard.runtime_state,
                 Some(forge_primitives::RuntimeSessionState::RequiresAction)
@@ -11259,7 +11360,7 @@ impl Workspace {
         };
         // A boot re-spawn or a heal passes no re-orient message of its
         // own - it hands the row's `resume_kick` to the child as the kick
-        // only when the row says a turn was cut off, and nothing when the
+        // only when the row says it was working, and nothing when the
         // thread was parked - so a `None` here carries the stored value
         // forward rather than erasing the field its caller just read. Same
         // for `kick`: only a first spawn states one, and a resume that

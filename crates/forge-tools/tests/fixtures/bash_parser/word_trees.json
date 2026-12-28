@@ -1,0 +1,1244 @@
+[
+ {
+  "word": "simple",
+  "tree": {
+   "type": "word",
+   "text": "simple",
+   "startIndex": 0,
+   "endIndex": 6,
+   "children": []
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": "a-b_c.d/e",
+  "tree": {
+   "type": "word",
+   "text": "a-b_c.d/e",
+   "startIndex": 0,
+   "endIndex": 9,
+   "children": []
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": "a\\ b",
+  "tree": {
+   "type": "word",
+   "text": "a\\ b",
+   "startIndex": 0,
+   "endIndex": 4,
+   "children": []
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": "'raw string'",
+  "tree": {
+   "type": "raw_string",
+   "text": "'raw string'",
+   "startIndex": 0,
+   "endIndex": 12,
+   "children": []
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": "\"double string\"",
+  "tree": {
+   "type": "string",
+   "text": "\"double string\"",
+   "startIndex": 0,
+   "endIndex": 15,
+   "children": [
+    {
+     "type": "\"",
+     "text": "\"",
+     "startIndex": 0,
+     "endIndex": 1,
+     "children": []
+    },
+    {
+     "type": "string_content",
+     "text": "double string",
+     "startIndex": 1,
+     "endIndex": 14,
+     "children": []
+    },
+    {
+     "type": "\"",
+     "text": "\"",
+     "startIndex": 14,
+     "endIndex": 15,
+     "children": []
+    }
+   ]
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": "\"a $(date) b\"",
+  "tree": {
+   "type": "string",
+   "text": "\"a $(date) b\"",
+   "startIndex": 0,
+   "endIndex": 13,
+   "children": [
+    {
+     "type": "\"",
+     "text": "\"",
+     "startIndex": 0,
+     "endIndex": 1,
+     "children": []
+    },
+    {
+     "type": "string_content",
+     "text": "a ",
+     "startIndex": 1,
+     "endIndex": 3,
+     "children": []
+    },
+    {
+     "type": "command_substitution",
+     "text": "$(date)",
+     "startIndex": 3,
+     "endIndex": 10,
+     "children": [
+      {
+       "type": "$(",
+       "text": "$(",
+       "startIndex": 3,
+       "endIndex": 5,
+       "children": []
+      },
+      {
+       "type": "command",
+       "text": "date",
+       "startIndex": 5,
+       "endIndex": 9,
+       "children": [
+        {
+         "type": "command_name",
+         "text": "date",
+         "startIndex": 5,
+         "endIndex": 9,
+         "children": [
+          {
+           "type": "word",
+           "text": "date",
+           "startIndex": 5,
+           "endIndex": 9,
+           "children": []
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": ")",
+       "text": ")",
+       "startIndex": 9,
+       "endIndex": 10,
+       "children": []
+      }
+     ]
+    },
+    {
+     "type": "string_content",
+     "text": " b",
+     "startIndex": 10,
+     "endIndex": 12,
+     "children": []
+    },
+    {
+     "type": "\"",
+     "text": "\"",
+     "startIndex": 12,
+     "endIndex": 13,
+     "children": []
+    }
+   ]
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": "\"$x\"",
+  "tree": {
+   "type": "string",
+   "text": "\"$x\"",
+   "startIndex": 0,
+   "endIndex": 4,
+   "children": [
+    {
+     "type": "\"",
+     "text": "\"",
+     "startIndex": 0,
+     "endIndex": 1,
+     "children": []
+    },
+    {
+     "type": "simple_expansion",
+     "text": "$x",
+     "startIndex": 1,
+     "endIndex": 3,
+     "children": [
+      {
+       "type": "$",
+       "text": "$",
+       "startIndex": 1,
+       "endIndex": 2,
+       "children": []
+      },
+      {
+       "type": "variable_name",
+       "text": "x",
+       "startIndex": 2,
+       "endIndex": 3,
+       "children": []
+      }
+     ]
+    },
+    {
+     "type": "\"",
+     "text": "\"",
+     "startIndex": 3,
+     "endIndex": 4,
+     "children": []
+    }
+   ]
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": "\"${x:-y}\"",
+  "tree": {
+   "type": "string",
+   "text": "\"${x:-y}\"",
+   "startIndex": 0,
+   "endIndex": 9,
+   "children": [
+    {
+     "type": "\"",
+     "text": "\"",
+     "startIndex": 0,
+     "endIndex": 1,
+     "children": []
+    },
+    {
+     "type": "expansion",
+     "text": "${x:-y}",
+     "startIndex": 1,
+     "endIndex": 8,
+     "children": [
+      {
+       "type": "${",
+       "text": "${",
+       "startIndex": 1,
+       "endIndex": 3,
+       "children": []
+      },
+      {
+       "type": "variable_name",
+       "text": "x",
+       "startIndex": 3,
+       "endIndex": 4,
+       "children": []
+      },
+      {
+       "type": ":-",
+       "text": ":-",
+       "startIndex": 4,
+       "endIndex": 6,
+       "children": []
+      },
+      {
+       "type": "word",
+       "text": "y",
+       "startIndex": 6,
+       "endIndex": 7,
+       "children": []
+      },
+      {
+       "type": "}",
+       "text": "}",
+       "startIndex": 7,
+       "endIndex": 8,
+       "children": []
+      }
+     ]
+    },
+    {
+     "type": "\"",
+     "text": "\"",
+     "startIndex": 8,
+     "endIndex": 9,
+     "children": []
+    }
+   ]
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": "`date`",
+  "tree": {
+   "type": "command_substitution",
+   "text": "`date`",
+   "startIndex": 0,
+   "endIndex": 6,
+   "children": [
+    {
+     "type": "`",
+     "text": "`",
+     "startIndex": 0,
+     "endIndex": 1,
+     "children": []
+    },
+    {
+     "type": "command",
+     "text": "date",
+     "startIndex": 1,
+     "endIndex": 5,
+     "children": [
+      {
+       "type": "command_name",
+       "text": "date",
+       "startIndex": 1,
+       "endIndex": 5,
+       "children": [
+        {
+         "type": "word",
+         "text": "date",
+         "startIndex": 1,
+         "endIndex": 5,
+         "children": []
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "type": "`",
+     "text": "`",
+     "startIndex": 5,
+     "endIndex": 6,
+     "children": []
+    }
+   ]
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": "$x",
+  "tree": {
+   "type": "simple_expansion",
+   "text": "$x",
+   "startIndex": 0,
+   "endIndex": 2,
+   "children": [
+    {
+     "type": "$",
+     "text": "$",
+     "startIndex": 0,
+     "endIndex": 1,
+     "children": []
+    },
+    {
+     "type": "variable_name",
+     "text": "x",
+     "startIndex": 1,
+     "endIndex": 2,
+     "children": []
+    }
+   ]
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": "${x}",
+  "tree": {
+   "type": "expansion",
+   "text": "${x}",
+   "startIndex": 0,
+   "endIndex": 4,
+   "children": [
+    {
+     "type": "${",
+     "text": "${",
+     "startIndex": 0,
+     "endIndex": 2,
+     "children": []
+    },
+    {
+     "type": "variable_name",
+     "text": "x",
+     "startIndex": 2,
+     "endIndex": 3,
+     "children": []
+    },
+    {
+     "type": "}",
+     "text": "}",
+     "startIndex": 3,
+     "endIndex": 4,
+     "children": []
+    }
+   ]
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": "${x:-word}",
+  "tree": {
+   "type": "expansion",
+   "text": "${x:-word}",
+   "startIndex": 0,
+   "endIndex": 10,
+   "children": [
+    {
+     "type": "${",
+     "text": "${",
+     "startIndex": 0,
+     "endIndex": 2,
+     "children": []
+    },
+    {
+     "type": "variable_name",
+     "text": "x",
+     "startIndex": 2,
+     "endIndex": 3,
+     "children": []
+    },
+    {
+     "type": ":-",
+     "text": ":-",
+     "startIndex": 3,
+     "endIndex": 5,
+     "children": []
+    },
+    {
+     "type": "word",
+     "text": "word",
+     "startIndex": 5,
+     "endIndex": 9,
+     "children": []
+    },
+    {
+     "type": "}",
+     "text": "}",
+     "startIndex": 9,
+     "endIndex": 10,
+     "children": []
+    }
+   ]
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": "${x#pat}",
+  "tree": {
+   "type": "expansion",
+   "text": "${x#pat}",
+   "startIndex": 0,
+   "endIndex": 8,
+   "children": [
+    {
+     "type": "${",
+     "text": "${",
+     "startIndex": 0,
+     "endIndex": 2,
+     "children": []
+    },
+    {
+     "type": "variable_name",
+     "text": "x",
+     "startIndex": 2,
+     "endIndex": 3,
+     "children": []
+    },
+    {
+     "type": "#",
+     "text": "#",
+     "startIndex": 3,
+     "endIndex": 4,
+     "children": []
+    },
+    {
+     "type": "regex",
+     "text": "pat",
+     "startIndex": 4,
+     "endIndex": 7,
+     "children": []
+    },
+    {
+     "type": "}",
+     "text": "}",
+     "startIndex": 7,
+     "endIndex": 8,
+     "children": []
+    }
+   ]
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": "${x/pat/repl}",
+  "tree": {
+   "type": "expansion",
+   "text": "${x/pat/repl}",
+   "startIndex": 0,
+   "endIndex": 13,
+   "children": [
+    {
+     "type": "${",
+     "text": "${",
+     "startIndex": 0,
+     "endIndex": 2,
+     "children": []
+    },
+    {
+     "type": "variable_name",
+     "text": "x",
+     "startIndex": 2,
+     "endIndex": 3,
+     "children": []
+    },
+    {
+     "type": "/",
+     "text": "/",
+     "startIndex": 3,
+     "endIndex": 4,
+     "children": []
+    },
+    {
+     "type": "regex",
+     "text": "pat",
+     "startIndex": 4,
+     "endIndex": 7,
+     "children": []
+    },
+    {
+     "type": "/",
+     "text": "/",
+     "startIndex": 7,
+     "endIndex": 8,
+     "children": []
+    },
+    {
+     "type": "word",
+     "text": "repl",
+     "startIndex": 8,
+     "endIndex": 12,
+     "children": []
+    },
+    {
+     "type": "}",
+     "text": "}",
+     "startIndex": 12,
+     "endIndex": 13,
+     "children": []
+    }
+   ]
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": "${#x}",
+  "tree": {
+   "type": "expansion",
+   "text": "${#x}",
+   "startIndex": 0,
+   "endIndex": 5,
+   "children": [
+    {
+     "type": "${",
+     "text": "${",
+     "startIndex": 0,
+     "endIndex": 2,
+     "children": []
+    },
+    {
+     "type": "#",
+     "text": "#",
+     "startIndex": 2,
+     "endIndex": 3,
+     "children": []
+    },
+    {
+     "type": "variable_name",
+     "text": "x",
+     "startIndex": 3,
+     "endIndex": 4,
+     "children": []
+    },
+    {
+     "type": "}",
+     "text": "}",
+     "startIndex": 4,
+     "endIndex": 5,
+     "children": []
+    }
+   ]
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": "${x[@]}",
+  "tree": {
+   "type": "expansion",
+   "text": "${x[@]}",
+   "startIndex": 0,
+   "endIndex": 7,
+   "children": [
+    {
+     "type": "${",
+     "text": "${",
+     "startIndex": 0,
+     "endIndex": 2,
+     "children": []
+    },
+    {
+     "type": "subscript",
+     "text": "x[@]",
+     "startIndex": 2,
+     "endIndex": 6,
+     "children": [
+      {
+       "type": "variable_name",
+       "text": "x",
+       "startIndex": 2,
+       "endIndex": 3,
+       "children": []
+      },
+      {
+       "type": "[",
+       "text": "[",
+       "startIndex": 3,
+       "endIndex": 4,
+       "children": []
+      },
+      {
+       "type": "word",
+       "text": "@",
+       "startIndex": 4,
+       "endIndex": 5,
+       "children": []
+      },
+      {
+       "type": "]",
+       "text": "]",
+       "startIndex": 5,
+       "endIndex": 6,
+       "children": []
+      }
+     ]
+    },
+    {
+     "type": "}",
+     "text": "}",
+     "startIndex": 6,
+     "endIndex": 7,
+     "children": []
+    }
+   ]
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": "${x[0]:-y}",
+  "tree": {
+   "type": "expansion",
+   "text": "${x[0]:-y}",
+   "startIndex": 0,
+   "endIndex": 10,
+   "children": [
+    {
+     "type": "${",
+     "text": "${",
+     "startIndex": 0,
+     "endIndex": 2,
+     "children": []
+    },
+    {
+     "type": "subscript",
+     "text": "x[0]",
+     "startIndex": 2,
+     "endIndex": 6,
+     "children": [
+      {
+       "type": "variable_name",
+       "text": "x",
+       "startIndex": 2,
+       "endIndex": 3,
+       "children": []
+      },
+      {
+       "type": "[",
+       "text": "[",
+       "startIndex": 3,
+       "endIndex": 4,
+       "children": []
+      },
+      {
+       "type": "number",
+       "text": "0",
+       "startIndex": 4,
+       "endIndex": 5,
+       "children": []
+      },
+      {
+       "type": "]",
+       "text": "]",
+       "startIndex": 5,
+       "endIndex": 6,
+       "children": []
+      }
+     ]
+    },
+    {
+     "type": ":-",
+     "text": ":-",
+     "startIndex": 6,
+     "endIndex": 8,
+     "children": []
+    },
+    {
+     "type": "word",
+     "text": "y",
+     "startIndex": 8,
+     "endIndex": 9,
+     "children": []
+    },
+    {
+     "type": "}",
+     "text": "}",
+     "startIndex": 9,
+     "endIndex": 10,
+     "children": []
+    }
+   ]
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": "$(echo hi)",
+  "tree": {
+   "type": "command_substitution",
+   "text": "$(echo hi)",
+   "startIndex": 0,
+   "endIndex": 10,
+   "children": [
+    {
+     "type": "$(",
+     "text": "$(",
+     "startIndex": 0,
+     "endIndex": 2,
+     "children": []
+    },
+    {
+     "type": "command",
+     "text": "echo hi",
+     "startIndex": 2,
+     "endIndex": 9,
+     "children": [
+      {
+       "type": "command_name",
+       "text": "echo",
+       "startIndex": 2,
+       "endIndex": 6,
+       "children": [
+        {
+         "type": "word",
+         "text": "echo",
+         "startIndex": 2,
+         "endIndex": 6,
+         "children": []
+        }
+       ]
+      },
+      {
+       "type": "word",
+       "text": "hi",
+       "startIndex": 7,
+       "endIndex": 9,
+       "children": []
+      }
+     ]
+    },
+    {
+     "type": ")",
+     "text": ")",
+     "startIndex": 9,
+     "endIndex": 10,
+     "children": []
+    }
+   ]
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": "$((1+2))",
+  "tree": {
+   "type": "arithmetic_expansion",
+   "text": "$((1+2))",
+   "startIndex": 0,
+   "endIndex": 8,
+   "children": [
+    {
+     "type": "$((",
+     "text": "$((",
+     "startIndex": 0,
+     "endIndex": 3,
+     "children": []
+    },
+    {
+     "type": "binary_expression",
+     "text": "1+2",
+     "startIndex": 3,
+     "endIndex": 6,
+     "children": [
+      {
+       "type": "number",
+       "text": "1",
+       "startIndex": 3,
+       "endIndex": 4,
+       "children": []
+      },
+      {
+       "type": "+",
+       "text": "+",
+       "startIndex": 4,
+       "endIndex": 5,
+       "children": []
+      },
+      {
+       "type": "number",
+       "text": "2",
+       "startIndex": 5,
+       "endIndex": 6,
+       "children": []
+      }
+     ]
+    },
+    {
+     "type": "))",
+     "text": "))",
+     "startIndex": 6,
+     "endIndex": 8,
+     "children": []
+    }
+   ]
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": "$[1+2]",
+  "tree": {
+   "type": "arithmetic_expansion",
+   "text": "$[1+2]",
+   "startIndex": 0,
+   "endIndex": 6,
+   "children": [
+    {
+     "type": "$[",
+     "text": "$[",
+     "startIndex": 0,
+     "endIndex": 2,
+     "children": []
+    },
+    {
+     "type": "binary_expression",
+     "text": "1+2",
+     "startIndex": 2,
+     "endIndex": 5,
+     "children": [
+      {
+       "type": "number",
+       "text": "1",
+       "startIndex": 2,
+       "endIndex": 3,
+       "children": []
+      },
+      {
+       "type": "+",
+       "text": "+",
+       "startIndex": 3,
+       "endIndex": 4,
+       "children": []
+      },
+      {
+       "type": "number",
+       "text": "2",
+       "startIndex": 4,
+       "endIndex": 5,
+       "children": []
+      }
+     ]
+    },
+    {
+     "type": "]",
+     "text": "]",
+     "startIndex": 5,
+     "endIndex": 6,
+     "children": []
+    }
+   ]
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": "pre$(date)post",
+  "tree": {
+   "type": "concatenation",
+   "text": "pre$(date)post",
+   "startIndex": 0,
+   "endIndex": 14,
+   "children": [
+    {
+     "type": "word",
+     "text": "pre",
+     "startIndex": 0,
+     "endIndex": 3,
+     "children": []
+    },
+    {
+     "type": "command_substitution",
+     "text": "$(date)",
+     "startIndex": 3,
+     "endIndex": 10,
+     "children": [
+      {
+       "type": "$(",
+       "text": "$(",
+       "startIndex": 3,
+       "endIndex": 5,
+       "children": []
+      },
+      {
+       "type": "command",
+       "text": "date",
+       "startIndex": 5,
+       "endIndex": 9,
+       "children": [
+        {
+         "type": "command_name",
+         "text": "date",
+         "startIndex": 5,
+         "endIndex": 9,
+         "children": [
+          {
+           "type": "word",
+           "text": "date",
+           "startIndex": 5,
+           "endIndex": 9,
+           "children": []
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": ")",
+       "text": ")",
+       "startIndex": 9,
+       "endIndex": 10,
+       "children": []
+      }
+     ]
+    },
+    {
+     "type": "word",
+     "text": "post",
+     "startIndex": 10,
+     "endIndex": 14,
+     "children": []
+    }
+   ]
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": "a'b'c",
+  "tree": {
+   "type": "concatenation",
+   "text": "a'b'c",
+   "startIndex": 0,
+   "endIndex": 5,
+   "children": [
+    {
+     "type": "word",
+     "text": "a",
+     "startIndex": 0,
+     "endIndex": 1,
+     "children": []
+    },
+    {
+     "type": "raw_string",
+     "text": "'b'",
+     "startIndex": 1,
+     "endIndex": 4,
+     "children": []
+    },
+    {
+     "type": "word",
+     "text": "c",
+     "startIndex": 4,
+     "endIndex": 5,
+     "children": []
+    }
+   ]
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": "<(echo x)",
+  "tree": {
+   "type": "process_substitution",
+   "text": "<(echo x)",
+   "startIndex": 0,
+   "endIndex": 9,
+   "children": [
+    {
+     "type": "<(",
+     "text": "<(",
+     "startIndex": 0,
+     "endIndex": 2,
+     "children": []
+    },
+    {
+     "type": "command",
+     "text": "echo x",
+     "startIndex": 2,
+     "endIndex": 8,
+     "children": [
+      {
+       "type": "command_name",
+       "text": "echo",
+       "startIndex": 2,
+       "endIndex": 6,
+       "children": [
+        {
+         "type": "word",
+         "text": "echo",
+         "startIndex": 2,
+         "endIndex": 6,
+         "children": []
+        }
+       ]
+      },
+      {
+       "type": "word",
+       "text": "x",
+       "startIndex": 7,
+       "endIndex": 8,
+       "children": []
+      }
+     ]
+    },
+    {
+     "type": ")",
+     "text": ")",
+     "startIndex": 8,
+     "endIndex": 9,
+     "children": []
+    }
+   ]
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": ">(cat)",
+  "tree": {
+   "type": "process_substitution",
+   "text": ">(cat)",
+   "startIndex": 0,
+   "endIndex": 6,
+   "children": [
+    {
+     "type": ">(",
+     "text": ">(",
+     "startIndex": 0,
+     "endIndex": 2,
+     "children": []
+    },
+    {
+     "type": "command",
+     "text": "cat",
+     "startIndex": 2,
+     "endIndex": 5,
+     "children": [
+      {
+       "type": "command_name",
+       "text": "cat",
+       "startIndex": 2,
+       "endIndex": 5,
+       "children": [
+        {
+         "type": "word",
+         "text": "cat",
+         "startIndex": 2,
+         "endIndex": 5,
+         "children": []
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "type": ")",
+     "text": ")",
+     "startIndex": 5,
+     "endIndex": 6,
+     "children": []
+    }
+   ]
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": "$'ansi\\n'",
+  "tree": {
+   "type": "ansi_c_string",
+   "text": "$'ansi\\n'",
+   "startIndex": 0,
+   "endIndex": 9,
+   "children": []
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": "abc#def",
+  "tree": {
+   "type": "word",
+   "text": "abc#def",
+   "startIndex": 0,
+   "endIndex": 7,
+   "children": []
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": "{a,b}",
+  "tree": {
+   "type": "concatenation",
+   "text": "{a,b}",
+   "startIndex": 0,
+   "endIndex": 5,
+   "children": [
+    {
+     "type": "word",
+     "text": "{",
+     "startIndex": 0,
+     "endIndex": 1,
+     "children": []
+    },
+    {
+     "type": "word",
+     "text": "a,b",
+     "startIndex": 1,
+     "endIndex": 4,
+     "children": []
+    },
+    {
+     "type": "word",
+     "text": "}",
+     "startIndex": 4,
+     "endIndex": 5,
+     "children": []
+    }
+   ]
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": "x[0]",
+  "tree": {
+   "type": "concatenation",
+   "text": "x[0]",
+   "startIndex": 0,
+   "endIndex": 4,
+   "children": [
+    {
+     "type": "word",
+     "text": "x",
+     "startIndex": 0,
+     "endIndex": 1,
+     "children": []
+    },
+    {
+     "type": "word",
+     "text": "[",
+     "startIndex": 1,
+     "endIndex": 2,
+     "children": []
+    },
+    {
+     "type": "number",
+     "text": "0",
+     "startIndex": 2,
+     "endIndex": 3,
+     "children": []
+    },
+    {
+     "type": "word",
+     "text": "]",
+     "startIndex": 3,
+     "endIndex": 4,
+     "children": []
+    }
+   ]
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": "--flag=value",
+  "tree": {
+   "type": "word",
+   "text": "--flag=value",
+   "startIndex": 0,
+   "endIndex": 12,
+   "children": []
+  },
+  "error": null,
+  "zshBraceDiff": false
+ },
+ {
+  "word": "a&&b",
+  "tree": {
+   "type": "word",
+   "text": "a",
+   "startIndex": 0,
+   "endIndex": 1,
+   "children": []
+  },
+  "error": null,
+  "zshBraceDiff": false
+ }
+]

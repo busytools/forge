@@ -297,10 +297,11 @@ impl Tool for List {
          while a heal has attempts left and to Failed when it does not, \
          and a failed resume moves it to Failed once no attempt remains; \
          `activity` is the live field - what forge last observed, not proof \
-         of life: Running (mid-turn or streaming), Idle (no turn in \
-         progress) or Attention (blocked on a human) while the session is \
-         up, and Spawning, Restarting, Failed, Sleeping or AuthRequired \
-         when it is not. `agents__list` derives it, and the \
+         of life: Running (a turn in flight, a prompt queued for the CLI, or background \
+         work live), Idle (nothing working) or Attention (a working seat \
+         blocked on a human) while the session is up, and Spawning, Restarting, Failed, \
+         Sleeping or AuthRequired when it is not. `agents__list` derives it, \
+         and the \
          `agents__spawn` reply's `worker` row carries the same field. \
          `spawned_at` is the spawn \
          time, so it tells a respawn from the original spawn, and \
@@ -739,10 +740,12 @@ impl Tool for Spawn {
          shape agents__list draws for it), and the worktree it landed in \
          when the project is a git repo. A spawned thread is \
          DURABLE: it survives forge restarts and is automatically \
-         re-spawned, resuming where it left off. A thread whose turn was \
-         cut off by the restart is told to continue; one that was idle \
-         when forge stopped is resumed parked, with nothing delivered, so \
-         a job you did not want restarted does not restart itself. It \
+         re-spawned, resuming where it left off. A thread that was \
+         working when forge stopped - a turn in flight, a prompt queued for the CLI, \
+         or background work (subagents or background bash) - is told to \
+         continue; one that was idle is resumed parked, with nothing \
+         delivered, so a job you did not want restarted does not restart \
+         itself. It \
          comes back this way until you explicitly despawn it with \
          agents__despawn (or close its row in the Projects pane). A thread whose worktree has gone is not re-spawned \
          automatically - its resume would have nowhere to start - so it \
@@ -781,8 +784,9 @@ impl Tool for Spawn {
          PASS `resume_kick` FOR A LONG-LIVED THREAD whose restart \
          needs specific steps - re-read a file, catch up a queue, check \
          what was mid-run - rather than that generic continue; it \
-         replaces the restart note for a thread whose turn was cut off. \
-         Omit it and the generic note is what an interrupted thread gets; \
+         replaces the restart note for a thread that was working when \
+         forge stopped. \
+         Omit it and the generic note is what a working thread gets; \
          a thread that was idle resumes with neither on an automatic \
          restart. `interactive` \
          defaults to true; a thread talks to the user for its own work. \
@@ -952,7 +956,7 @@ impl Tool for Spawn {
                 },
                 "resume_kick": {
                     "type": "string",
-                    "description": "Optional re-orient message delivered when this thread is RESUMED after an interrupted turn - a forge restart or a heal after a death - in place of the generic 'continue where you left off' note. A thread that was idle when forge stopped resumes with nothing delivered. An explicit `/resume` or `/new` of a seat whose task has exited delivers the stored kick, whatever the row's recorded turn state. For a LONG-LIVED thread whose restart needs specific steps - re-read a file, catch up a queue, check whether something was mid-run before re-running it - rather than a generic continue. Stored at spawn rather than delivered now - kept on the thread's durable row and re-delivered on every interrupted respawn, and it never expires, so write it evergreen: a dated or one-time instruction ('do X, then we are done') becomes a delivery loop. The first turn of a fresh spawn is `kick`. Non-empty after trim when provided - to keep the generic restart note, OMIT the argument rather than passing an empty string, which is rejected.",
+                    "description": "Optional re-orient message delivered when this thread is RESUMED while it was working - a forge restart, or a heal after a death that found it with a turn in flight, a prompt queued for the CLI, or background work - in place of the generic 'continue where you left off' note. A thread that was idle resumes with nothing delivered. An explicit `/resume` or `/new` of a seat whose task has exited delivers the stored kick, whatever the row's recorded turn state. For a LONG-LIVED thread whose restart needs specific steps - re-read a file, catch up a queue, check whether something was mid-run before re-running it - rather than a generic continue. Stored at spawn rather than delivered now - kept on the thread's durable row and re-delivered on every interrupted respawn, and it never expires, so write it evergreen: a dated or one-time instruction ('do X, then we are done') becomes a delivery loop. The first turn of a fresh spawn is `kick`. Non-empty after trim when provided - to keep the generic restart note, OMIT the argument rather than passing an empty string, which is rejected.",
                 },
                 "interactive": {
                     "type": "boolean",
@@ -1362,7 +1366,7 @@ impl Tool for Update {
                 },
                 "resume_kick": {
                     "type": "string",
-                    "description": "Replacement re-orient message delivered when this thread is resumed after an interrupted turn - a forge restart or a heal after a death - in place of the generic restart note. A thread that was idle when forge stopped resumes with nothing delivered. An explicit `/resume` or `/new` of a seat whose task has exited delivers the stored kick, whatever the row's recorded turn state. Kept on the thread's durable row and re-delivered on every interrupted respawn; it never expires, so write it evergreen. Omit to leave the stored value unchanged. Non-empty after trim when provided.",
+                    "description": "Replacement re-orient message delivered when this thread is resumed while it was working - a forge restart, or a heal after a death that found it with a turn in flight, a prompt queued for the CLI, or background work - in place of the generic restart note. A thread that was idle resumes with nothing delivered. An explicit `/resume` or `/new` of a seat whose task has exited delivers the stored kick, whatever the row's recorded turn state. Kept on the thread's durable row and re-delivered on every interrupted respawn; it never expires, so write it evergreen. Omit to leave the stored value unchanged. Non-empty after trim when provided.",
                 },
                 "mcp_families": {
                     "type": "array",
@@ -2016,8 +2020,9 @@ mod tests {
             .expect("resume_kick carries a description")
             .to_owned();
         for clause in [
-            "delivered when this thread is RESUMED after an interrupted turn - a forge restart \
-             or a heal after a death",
+            "delivered when this thread is RESUMED while it was working - a forge restart, or a \
+             heal after a death that found it with a turn in flight, a prompt queued for the \
+             CLI, or background work",
             "An explicit `/resume` or `/new` of a seat whose task has exited delivers the \
              stored kick, whatever the row's recorded turn state",
             "kept on the thread's durable row and re-delivered on every interrupted respawn",
@@ -2063,6 +2068,26 @@ mod tests {
             ),
         ] {
             assert!(text.contains(clause), "{surface} drops the no-transcript refusal: {text}");
+        }
+    }
+
+    /// The spawn prose states the widened restart trigger and the parked idle
+    /// seat, not only the resume_kick schema text.
+    #[test]
+    fn spawn_description_states_the_working_trigger_and_the_idle_park() {
+        let host = host();
+        let tool =
+            Spawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
+        let text = tool.description();
+        for clause in [
+            "A thread that was working when forge stopped - a turn in flight, a prompt queued for \
+             the CLI, or background work (subagents or background bash) - is told to continue; \
+             one that was idle is resumed parked, with nothing delivered",
+            "it replaces the restart note for a thread that was working when forge stopped. Omit \
+             it and the generic note is what a working thread gets; a thread that was idle resumes \
+             with neither on an automatic restart",
+        ] {
+            assert!(text.contains(clause), "the spawn description states {clause}: {text}");
         }
     }
 
@@ -2691,9 +2716,9 @@ mod tests {
              heal has attempts left and to Failed when it does not, and a failed resume moves \
              it to Failed once no attempt remains",
             "`activity` is the live field - what forge last observed, not proof of life: \
-             Running (mid-turn or streaming), Idle (no turn in progress) or Attention (blocked \
-             on a human) while the session is up, and Spawning, Restarting, Failed, Sleeping or \
-             AuthRequired when it is not",
+             Running (a turn in flight, a prompt queued for the CLI, or background work live), Idle \
+             (nothing working) or Attention (a working seat blocked on a human) while the session \
+             is up, and Spawning, Restarting, Failed, Sleeping or AuthRequired when it is not",
             "`agents__list` derives it, and the `agents__spawn` reply's `worker` row carries the \
              same field",
             "`spawned_at` is the spawn time, so it tells a respawn from the original spawn",
@@ -3195,8 +3220,9 @@ mod tests {
             .expect("resume_kick carries a description")
             .to_owned();
         for clause in [
-            "delivered when this thread is resumed after an interrupted turn - a forge restart \
-             or a heal after a death",
+            "delivered when this thread is resumed while it was working - a forge restart, or a \
+             heal after a death that found it with a turn in flight, a prompt queued for the \
+             CLI, or background work",
             "An explicit `/resume` or `/new` of a seat whose task has exited delivers the \
              stored kick, whatever the row's recorded turn state",
             "Kept on the thread's durable row and re-delivered on every interrupted respawn",

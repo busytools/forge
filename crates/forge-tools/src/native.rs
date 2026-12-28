@@ -8,6 +8,11 @@
 //! [`file::FileState`], [`lsp::LspHost`], [`monitor::MonitorHost`],
 //! [`skill::SkillHost`], [`task_stop::TaskStopHost`], [`web::WebHost`],
 //! [`worktree::WorktreeHost`]).
+//! The bash module carries the Bash gate's command-analysis seam and the
+//! Bash tool body: its parser, AST classifier and removal guard are
+//! host-free and called directly, its path-gate answers arrive through
+//! [`bash::BashPermissionsHost`], and the tool body runs behind
+//! [`bash::BashHost`].
 //! The family builders ([`file::read::tool`], [`file::write::tool`],
 //! [`file::edit::tool`], [`file::notebook::tool`],
 //! [`file::search::glob_tool`], [`file::search::grep_tool`], [`lsp::tool`],
@@ -40,10 +45,19 @@
 //! Grep; [`mod@file`] carries the seam and all six moved tools. The worktree
 //! family (`EnterWorktree` and `ExitWorktree`) shares [`mod@worktree`] with
 //! the git worktree engine the connector's launch and agent-isolation paths
-//! call.
+//! call. The bash module ([`mod@bash`]) carries the pure shell
+//! command-analysis modules the connector's Bash gate calls directly (the
+//! parser, the AST classifier, the removal guard and the permission
+//! analyzer), with the path-gate answers arriving through
+//! [`bash::BashPermissionsHost`], and the Bash tool body - shell selection
+//! and snapshots, the foreground spawn and capture, output shaping and
+//! persistence, the git-operation detection and the entrypoints - behind
+//! [`bash::BashHost`]. The port's sandbox, shell-task registry, and the Bash
+//! child's process spawn and child environment stay connector-side.
 
 use serde_json::Value;
 
+pub mod bash;
 pub mod file;
 pub mod lsp;
 pub mod monitor;

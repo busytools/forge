@@ -141,9 +141,11 @@ impl LoggingRuntime {
 /// `debug` and would otherwise land nowhere: without the directive the
 /// subsystem reports nothing at all between a failure and its recovery.
 ///
-/// `forge_workspace::handoff` carries one `debug` line per handoff naming
-/// the brief's size and its two part counts, which is how the brief's shape
-/// is observed rather than asserted.
+/// `forge_workspace::handoff` carries the handoff's `debug` records,
+/// including the per-handoff brief build naming the brief's size and its two
+/// part counts, which is how the brief's shape is observed rather than
+/// asserted, and `handoff_abort_dropped_held_prompt`, a held prompt dropped
+/// when the abort's seat moved or was released.
 ///
 /// `forge_workspace::spawn` carries the spawn and despawn bookkeeping a
 /// reader needs when a thread row misbehaves: the close whose peeked entry

@@ -694,19 +694,32 @@ pub mod wire;
 /// fields again, so a home subscriber is sent the patch when either moves.
 /// `baselines/socket/65/` is the record a v65 server emits.
 ///
+/// **v66 changes two shapes: the agent row drops `has_background_work`, and
+/// the settings write ask marks a removed account entry.** The home
+/// snapshot's `agents[]` rows no longer carry the field: the lifecycle now
+/// reports `Running` for a working seat that is not blocked on a person (a
+/// chat turn in flight, a prompt queued for the CLI, or background work the
+/// CLI last reported), with `Attention` still outranking it while a pending
+/// ask is held, and the client no longer promotes background work over the
+/// lifecycle. A v65 client reading a v66 row sees no field (its promotion
+/// reads it as false) and draws the server's `Running`; a v66 client against
+/// a v65 server draws the lifecycle the v65 server states, and the protocol
+/// skew notice names the mismatch. `SettingsWriteChange` gains
+/// `removed: bool` (false on every set or clear row): a `settings__unset`
+/// of a declared account's whole `accounts.<display_name>` entry sends
+/// `removed: true` with `unset: true` and `proposed: null`, so the dock
+/// draws that row removed from the configuration rather than cleared to its
+/// default. A v65 client ignores the field and draws the entry row as
+/// cleared; a v66 client reading a v65 server never sees a removed row. The
+/// additive `removed` field bumps the number because `SettingsWritePending`
+/// is a sampled shape in the recorded contract, so the record moves with
+/// it, and a v65 client would draw a removal as a cleared leaf, which
+/// misnames the action. `baselines/socket/66/` is the record a v66 server
+/// emits.
+///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-///
-/// **v66 marks a removed account entry on the settings write ask.** `SettingsWriteChange`
-/// gains `removed: bool` (false on every set or clear row): a `settings__unset` of a declared
-/// account's whole `accounts.<display_name>` entry sends `removed: true` with `unset: true` and
-/// `proposed: null`, so the dock draws that row removed from the configuration rather than
-/// cleared to its default. A v65 client ignores the field and draws the entry row as cleared;
-/// a v66 client reading a v65 server never sees a removed row. This additive field bumps the
-/// number because `SettingsWritePending` is a sampled shape in the recorded contract, so the
-/// record moves with it, and a v65 client would draw a removal as a cleared leaf, which
-/// misnames the action. `baselines/socket/66/` is the record a v66 server emits.
 pub const PROTOCOL_VERSION: u32 = 66;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
@@ -1448,6 +1461,10 @@ mod tests {
         assert!(
             book.contains(&format!("this revision is v{PROTOCOL_VERSION}.")),
             "the revision sentence states the shipped protocol version {PROTOCOL_VERSION}",
+        );
+        assert!(
+            book.contains(&format!("around this v{PROTOCOL_VERSION}")),
+            "the skew paragraph states the shipped protocol revision {PROTOCOL_VERSION}",
         );
     }
 
