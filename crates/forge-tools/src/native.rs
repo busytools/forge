@@ -4,11 +4,12 @@
 //!
 //! A native tool family owns its description, input schema, validation,
 //! execution and result formatting, and reads everything session-shaped
-//! through a host port that the connector implements ([`file::FileHost`],
-//! [`file::FileState`], [`lsp::LspHost`], [`messaging::MessagingHost`],
-//! [`monitor::MonitorHost`], [`skill::SkillHost`],
-//! [`task_stop::TaskStopHost`], [`web::WebHost`],
-//! [`worktree::WorktreeHost`]).
+//! through a port that the connector implements: the host ports
+//! [`file::FileHost`], [`lsp::LspHost`], [`messaging::MessagingHost`],
+//! [`monitor::MonitorHost`], [`repair::RepairHost`],
+//! [`result_persist::ResultPersistHost`], [`skill::SkillHost`],
+//! [`task_stop::TaskStopHost`], [`web::WebHost`], [`worktree::WorktreeHost`]
+//! and the state port [`file::FileState`].
 //! The bash module carries the Bash gate's command-analysis seam and the
 //! Bash tool body: its parser, AST classifier and removal guard are
 //! host-free and called directly, its path-gate answers arrive through
@@ -36,8 +37,9 @@
 //! The [`mod@registry`] module carries the built-in tool definitions data
 //! (the base, override, Glob/Grep, Monitor and LSP schema resources), the
 //! built-in name tables and the `--tools` registry grammar, exposed for the
-//! connector's advertising, gating and refusal sentences, with its gating,
-//! ordering, schema rewrites and coercions staying connector-side.
+//! connector's advertising, gating and refusal sentences: the connector
+//! keeps the gate, the schema rewrites and coercions and the advertised wire
+//! order, and this module owns the registry name order.
 //!
 //! The seam's shapes come from what the moved families actually return:
 //! [`NativeTool`] is a tool's name, description and input schema,

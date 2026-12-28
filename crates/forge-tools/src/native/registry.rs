@@ -13,8 +13,8 @@ use serde_json::{Map, Value};
 
 const BASE: &str = include_str!("registry/schemas.json");
 const OVERRIDES: &str = include_str!("registry/schemas-overrides.json");
-/// Glob and Grep: advertised only when Bash is not (the reference's
-/// alternative for a session that cannot run shell commands).
+/// Glob and Grep: advertised when Bash is not, or when the tool selection
+/// names them.
 const GLOB_GREP: &str = include_str!("registry/schemas-glob-grep.json");
 /// Monitor: always advertised (round 10 removed its `tengu_amber_sentinel`
 /// gate).
@@ -345,7 +345,7 @@ pub fn tools_filter_from_spec(entries: &[String], exclusion_gate: bool) -> Optio
 
 /// `l()`: the session's base tools in registry order, the file-search pair at
 /// its own slot after Bash when the session enabled it and absent otherwise
-/// (the same order `tools_narrowing_denies` lists rows in).
+/// (the same order `tools_narrowing_denies_with_gate` lists rows in).
 fn base_tool_names(refresh_mcp_tools: bool, pair_enabled: bool) -> Vec<&'static str> {
     let mut names: Vec<&'static str> = Vec::new();
     for name in base_tool_registry(refresh_mcp_tools) {

@@ -7,9 +7,11 @@
 //!
 //! What the persist cannot answer alone arrives through [`ResultPersistHost`]:
 //! the environment and `bashOutputMaxChars` setting reads the Bash limits
-//! use, the session's `tool-results` directory, and the JavaScript string
-//! answers (`JSON.stringify` and UTF-16 encoding) the preview and array
-//! content use. The cap table, coercion and preview walk stay host-free.
+//! use, the session's `tool-results` directory, the JavaScript
+//! `JSON.stringify` answer the array content uses, and the final UTF-16
+//! encoding of the preview cut. The cap table, the number coercion and the
+//! preview cut stay host-free; only the cut's encoding comes from
+//! [`ResultPersistHost::encode_units`].
 
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::MetadataExt;
@@ -24,8 +26,8 @@ use crate::native::js::{js_join, js_trim, number_text};
 /// directory, and the JavaScript string answers the preview and array content
 /// use. Implemented by the connector.
 pub trait ResultPersistHost: Send + Sync {
-    /// Port `settings::env_value`: the named environment value for the
-    /// session's child environment (used for `BASH_MAX_OUTPUT_LENGTH`).
+    /// Port `settings::env_value`: the published child-environment value
+    /// first, else the process environment (used for `BASH_MAX_OUTPUT_LENGTH`).
     fn env_value(&self, name: &str) -> Option<String>;
 
     /// The raw numeric `bashOutputMaxChars` setting for `cwd`, when the
