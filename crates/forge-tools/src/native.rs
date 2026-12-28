@@ -71,11 +71,14 @@
 //!
 //! [`repair`] carries the streamed tool-input repair behind
 //! [`repair::RepairHost`], [`report_findings`] carries the ReportFindings body
-//! and its schema validation, [`result_persist`] carries the result
-//! persistence behind [`result_persist::ResultPersistHost`], and
-//! [`mod@messaging`] carries `SendMessage` and `ListAgents` behind
-//! [`messaging::MessagingHost`]. These modules and [`mod@registry`] are
-//! exposed for the connector, which has not adopted them yet.
+//! and its schema validation, and [`result_persist`] carries the result
+//! persistence behind [`result_persist::ResultPersistHost`], which supplies
+//! the environment and configured Bash-limit reads, the session's
+//! tool-results directory and the array content's pretty JSON; the cap table,
+//! the number coercion and the preview cut are host-free. [`mod@messaging`]
+//! carries `SendMessage` and `ListAgents` behind [`messaging::MessagingHost`].
+//! These modules and [`mod@registry`] are exposed for the connector, which
+//! has not adopted them yet.
 
 use serde_json::Value;
 
