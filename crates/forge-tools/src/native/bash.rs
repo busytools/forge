@@ -436,13 +436,11 @@ pub trait BashEditDiffHost: Send + Sync {
     fn launch_session_cwd(&self, fallback: &Path) -> PathBuf;
 
     /// Port `sandbox::temp_root_path(sandbox::process_env)`: the
-    /// canonicalised temp root the edit-diff root sits under. Distinct from
-    /// [`BashHost::temp_root`], which keeps the non-canonical spelling.
+    /// canonicalised temp root the edit-diff root sits under, resolved
+    /// through the port's `sandbox::process_env` (`settings::effective_env`).
+    /// Distinct from [`BashHost::temp_root`], which keeps the non-canonical
+    /// spelling.
     fn temp_root_path(&self) -> PathBuf;
-
-    /// Port `sandbox::process_env` (`settings::effective_env`): the lookup
-    /// port `bash_edit_diff_root_for` resolves the temp root through.
-    fn process_env(&self, name: &str) -> Option<String>;
 
     /// Port `std::env::vars_os()`: the snapshot the shadow git child's
     /// environment is built from (the engine filters `blocked_git_env`).

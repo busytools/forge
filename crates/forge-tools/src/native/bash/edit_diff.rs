@@ -4543,10 +4543,6 @@ mod tests {
             std::env::temp_dir()
         }
 
-        fn process_env(&self, name: &str) -> Option<String> {
-            std::env::var(name).ok()
-        }
-
         fn process_env_pairs(&self) -> Vec<(OsString, OsString)> {
             std::env::vars_os().collect()
         }

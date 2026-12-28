@@ -537,10 +537,6 @@ impl BashEditDiffHost for TestEditDiffHost {
         self.cwd.clone()
     }
 
-    fn process_env(&self, _name: &str) -> Option<String> {
-        None
-    }
-
     fn process_env_pairs(&self) -> Vec<(OsString, OsString)> {
         Vec::new()
     }
