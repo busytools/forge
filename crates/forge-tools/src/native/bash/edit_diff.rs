@@ -3,11 +3,11 @@
 //! round skips the snapshot and the shadow-repository snapshot with the
 //! diff shape a successful Bash result attaches.
 //!
-//! The connector's Bash permission analyzer calls
+//! The connector's Bash permission analyzer's
 //! [`reference_read_only_command`] and the wrapper and timeout helpers it is
 //! built from (`strip_wrapper_argv`, `timeout_prefix_end`,
 //! `timeout_duration`, `stdbuf_prefix_end`, `simple_command_is_git`,
-//! `simple_command_is_cd`), exported at the module root for that call.
+//! `simple_command_is_cd`) are exported at the module root for that call.
 //! Everything session-shaped arrives through [`BashEditDiffHost`]: the
 //! connector keeps the settings read, the temp root, the child git
 //! resolution and the session and permission-mode values, and
@@ -35,8 +35,8 @@ use super::{
     has_directory_change, has_subshell,
 };
 
-/// The `bashEditDiff` object the reference attaches to a successful Bash
-/// result: its enablement gates, shadow-repo snapshots and diff shape.
+// The `bashEditDiff` object the reference attaches to a successful Bash
+// result: its enablement gates, shadow-repo snapshots and diff shape.
 const BASH_EDIT_DIFF_MAX_FILES: usize = 5;
 const BASH_EDIT_DIFF_MAX_CHANGED: usize = 200;
 const BASH_EDIT_DIFF_MAX_HUNK_LINES: usize = 400;

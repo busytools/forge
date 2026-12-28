@@ -12,17 +12,17 @@
 //! snapshots, the foreground spawn and capture, output shaping and
 //! persistence, the git-operation detection and the entrypoints - which
 //! reads everything session-shaped through [`BashHost`]. `edit_diff` carries
-//! the `bashEditDiff` engine moved from the port: the enablement gates, the
-//! read-only command analysis that decides when a round skips the snapshot,
-//! and the shadow-repository snapshot with its diff shape, behind
-//! [`BashEditDiffHost`]. The connector's Bash permission analyzer calls
-//! [`reference_read_only_command`] and the wrapper and timeout helpers it is
-//! built from directly; the settings read, canonicalised temp root and child
-//! git resolution arrive through [`BashEditDiffHost`]. The port's permission
-//! engine and gate, sandbox, shell-task registry, the Bash child's process
-//! spawn and child environment, and hooks stay connector-side, so only the
-//! path-gate answers arrive through [`BashPermissionsHost`], the rest
-//! through [`BashHost`], and the edit-diff host values through
+//! the `bashEditDiff` engine moved from the port: the enablement gates and
+//! the shadow-repository snapshot with its diff shape behind
+//! [`BashEditDiffHost`], with [`reference_read_only_command`] and the
+//! wrapper and timeout helpers it is built from exposed at the module root
+//! for the connector's Bash permission analyzer. The settings read,
+//! canonicalised temp root and child git resolution arrive through
+//! [`BashEditDiffHost`]. The port's permission engine and gate, sandbox,
+//! shell-task registry, the Bash child's process spawn and child
+//! environment, and hooks stay connector-side, so only the path-gate
+//! answers arrive through [`BashPermissionsHost`], the rest through
+//! [`BashHost`], and the edit-diff host values through
 //! [`BashEditDiffHost`].
 
 use std::ffi::OsString;
@@ -443,6 +443,7 @@ pub trait BashEditDiffHost: Send + Sync {
 
     /// Port `std::env::vars_os()`: the snapshot the shadow git child's
     /// environment is built from (the engine filters `blocked_git_env`).
+    /// The environment is read during shadow setup, not per git call.
     fn process_env_pairs(&self) -> Vec<(OsString, OsString)>;
 
     /// Port `child_env::env_path(env)` +
