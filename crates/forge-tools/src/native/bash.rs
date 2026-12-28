@@ -11,11 +11,19 @@
 //! tool body moved from the claude-headless port - shell selection and
 //! snapshots, the foreground spawn and capture, output shaping and
 //! persistence, the git-operation detection and the entrypoints - which
-//! reads everything session-shaped through [`BashHost`]. The port's
-//! permission engine and gate, sandbox, shell-task registry, the Bash
-//! child's process spawn and child environment, and hooks stay
-//! connector-side, so only the path-gate answers arrive through
-//! [`BashPermissionsHost`] and the rest through [`BashHost`].
+//! reads everything session-shaped through [`BashHost`]. `edit_diff` carries
+//! the `bashEditDiff` engine moved from the port: the enablement gates, the
+//! read-only command analysis that decides when a round skips the snapshot,
+//! and the shadow-repository snapshot with its diff shape, behind
+//! [`BashEditDiffHost`]. The connector's Bash permission analyzer calls
+//! [`reference_read_only_command`] and the wrapper and timeout helpers it is
+//! built from directly; the settings read, canonicalised temp root and child
+//! git resolution arrive through [`BashEditDiffHost`]. The port's permission
+//! engine and gate, sandbox, shell-task registry, the Bash child's process
+//! spawn and child environment, and hooks stay connector-side, so only the
+//! path-gate answers arrive through [`BashPermissionsHost`], the rest
+//! through [`BashHost`], and the edit-diff host values through
+//! [`BashEditDiffHost`].
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
