@@ -6,11 +6,11 @@
 
 use std::path::{Path, PathBuf};
 
-use serde_json::{Value, json};
+use serde_json::json;
 
 use forge_tools::native::messaging::{
     AgentEntry, DeliverOutcome, DiskResumeError, EMPTY_LISTING, IDLE_NOT_DELIVERED,
-    IDLE_UNSUPPORTED, MessagingHost, MessagingOutcome, Resolution, Suggestion, USE_LIST_AGENTS,
+    IDLE_UNSUPPORTED, MessagingHost, MessagingOutcome, Resolution, USE_LIST_AGENTS,
     addressable_session_name, closest_suggestions, coerce_send_input, cut, edit_distance,
     elapsed_text, empty_message_refusal, is_agent_id, list_agents, normalize_name,
     normalize_session_name, not_found, notify_when_idle, now_ms, row, self_line, send_block_data,
@@ -61,14 +61,6 @@ impl MessagingHost for TestHost {
 
     fn self_line(&self) -> Option<String> {
         self.session_self_line.clone()
-    }
-
-    fn pin(&self, id: &str, display: &str) -> Value {
-        json!({"id": id, "name": display, "ref": subagent_ref(id)})
-    }
-
-    fn not_found_outcome(&self, to: &str, suggestions: Vec<Suggestion>) -> DeliverOutcome {
-        not_found(to, &suggestions)
     }
 
     fn directory_groups(&self) -> Vec<(&'static str, Vec<AgentEntry>)> {

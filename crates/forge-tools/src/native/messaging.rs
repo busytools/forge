@@ -10,9 +10,9 @@
 //!
 //! What the host supplies comes through [`MessagingHost`]: the session's
 //! working directory, the auto-mode classifier gate, the session's in-process
-//! subagent directory (resolution, queueing, entries, the self line, the pin
-//! object and the not-found answer) or the registered probe directory seam
-//! when there is none, and the executing turn's resume hooks. The module
+//! subagent directory (resolution, queueing, entries, the self line) or the
+//! registered probe directory seam when there is none, and the executing
+//! turn's resume hooks. The module
 //! supplies the tool bodies ([`send_message`], [`list_agents`]), the
 //! normalised-input and validation helpers ([`coerce_send_input`],
 //! [`notify_when_idle`], [`empty_message_refusal`]), the messaging types and
@@ -233,14 +233,6 @@ pub trait MessagingHost: Send + Sync {
     /// the session name is not addressable.
     fn self_line(&self) -> Option<String>;
 
-    /// The pin object a queued send or resume reports (port
-    /// `SessionAgents::pin(id, display)`).
-    fn pin(&self, id: &str, display: &str) -> Value;
-
-    /// The not-found answer for a recipient no directory owns (port
-    /// `SessionAgents::not_found_outcome(to, suggestions)`).
-    fn not_found_outcome(&self, to: &str, suggestions: Vec<Suggestion>) -> DeliverOutcome;
-
     /// The registered probe directories' section titles and entry groups,
     /// one pair per directory in registration order (port
     /// `crate::messaging::directory_titles()` zipped with
@@ -341,6 +333,13 @@ pub fn is_agent_id(value: &str) -> bool {
 /// The 6-hex ref `sha256("subagent:" + agent id)[:6]`.
 pub fn subagent_ref(agent_id: &str) -> String {
     sha256_hex(&format!("subagent:{agent_id}"))[..6].to_owned()
+}
+
+/// The pin object a queued send or resume reports (port
+/// `SessionAgents::pin(id, display)`): the agent id, its display address and
+/// its six-hex subagent ref, in that key order.
+pub fn pin(id: &str, display: &str) -> Value {
+    json!({"id": id, "name": display, "ref": subagent_ref(id)})
 }
 
 /// The 6-hex session ref `sha256("session:" + socket)[:6]`.
@@ -868,7 +867,7 @@ fn resume_from_disk(
             let mut outcome =
                 DeliverOutcome::success(format!("Resuming agent {}", resume_display(agent_id)));
             outcome.resumed_agent_id = Some(agent_id.to_owned());
-            outcome.pin = Some(host.pin(agent_id, agent_id));
+            outcome.pin = Some(pin(agent_id, agent_id));
             Some(outcome)
         }
         Err(DiskResumeError::NoTranscript) => Some(no_transcript_failure(agent_id)),
@@ -896,7 +895,7 @@ fn resume(
             let mut outcome =
                 DeliverOutcome::success(format!("Resuming agent {}", resume_display(display)));
             outcome.resumed_agent_id = Some(agent_id.to_owned());
-            outcome.pin = Some(host.pin(agent_id, display));
+            outcome.pin = Some(pin(agent_id, display));
             outcome
         }
         Err(error) => {
@@ -982,7 +981,7 @@ pub fn send_message(host: &dyn MessagingHost, input: &Value) -> MessagingOutcome
                 let mut outcome = DeliverOutcome::success(format!(
                     "Message queued for delivery to {display} at its next tool round."
                 ));
-                outcome.pin = Some(host.pin(&id, &display));
+                outcome.pin = Some(pin(&id, &display));
                 return send_result(outcome_data(outcome));
             }
             // The agent settled between the resolution and the queue: resume it.
@@ -1000,7 +999,7 @@ pub fn send_message(host: &dyn MessagingHost, input: &Value) -> MessagingOutcome
             if let Some(outcome) = resume_from_disk(host, to.trim(), &message) {
                 return send_result(outcome_data(outcome));
             }
-            let outcome = host.not_found_outcome(to, suggestions);
+            let outcome = not_found(to, &suggestions);
             send_result(outcome_data(outcome))
         }
     }
@@ -1116,6 +1115,16 @@ mod tests {
         assert_eq!(
             subagent_ref("a0123456789abcdef"),
             &sha256_hex("subagent:a0123456789abcdef")[..6]
+        );
+    }
+
+    #[test]
+    fn the_pin_object_keeps_the_reference_key_order() {
+        let id = "a0123456789abcdef";
+        let reference = subagent_ref(id);
+        assert_eq!(
+            serde_json::to_string(&pin(id, "alpha")).expect("the pin serialises"),
+            format!("{{\"id\":\"{id}\",\"name\":\"alpha\",\"ref\":\"{reference}\"}}")
         );
     }
 
@@ -1298,14 +1307,6 @@ mod tests {
 
         fn self_line(&self) -> Option<String> {
             self.session_self_line.clone()
-        }
-
-        fn pin(&self, id: &str, display: &str) -> Value {
-            json!({"id": id, "name": display, "ref": subagent_ref(id)})
-        }
-
-        fn not_found_outcome(&self, to: &str, suggestions: Vec<Suggestion>) -> DeliverOutcome {
-            not_found(to, &suggestions)
         }
 
         fn directory_groups(&self) -> Vec<(&'static str, Vec<AgentEntry>)> {
