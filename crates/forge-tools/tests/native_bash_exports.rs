@@ -20,19 +20,19 @@ use forge_tools::native::bash::{
     BashEditDiffSetting, BashForegroundSpawn, BashHost, BashOutcome, BashPermissionAsk,
     BashPermissionsHost, BashPromptShellFailure, BashSandboxed, CMDSUB_OUTPUT, COMMAND_DIRECTIONS,
     CommandPart, Complexity, CwdChange, GitOperation, GuardAsk, KILL_BACKSTOP, KILLED_EXIT_CODE,
-    Node, Parser, PathAsk, PathDecision, PathOperation, PathPolicy, PathRules, PolicyContext,
-    PolicyNode, ReadBlockWalk, ShellInvocation, SimpleCommand, TRACKED_VAR, assignment_allowed,
-    awk_program_flag, awk_program_refusal, begin_edit_diff, cd_resolved_path, classify,
-    command_verb, detect_git_operation, em_path_decision, env_prefix_unsafe, execute,
+    Node, Parser, ParserUnavailable, PathAsk, PathDecision, PathOperation, PathPolicy, PathRules,
+    PolicyContext, PolicyNode, ReadBlockWalk, ShellInvocation, SimpleCommand, TRACKED_VAR,
+    assignment_allowed, awk_program_flag, awk_program_refusal, begin_edit_diff, cd_resolved_path,
+    classify, command_verb, detect_git_operation, em_path_decision, env_prefix_unsafe, execute,
     execute_prompt_shell, first_word, gap_has_newline, has_compound_statement,
     has_directory_change, has_glob, has_subshell, home_dir, is_standalone_assignment,
     is_write_command, mask_shell_text, per_command_policy, quote_word, read_block_walk,
-    read_paths_for_command, reference_read_only_command, removal_guard, rule_behavior,
-    run_skill_block, screen_cwd_read_back, sed_reads_only, sed_script_is_read_only, select_shell,
-    shape_output, shell_exit_code, shell_invocation, shell_word_boundary, simple_command_is_cd,
-    simple_command_is_git, split_commands, split_guard_commands, split_shell_parts, spot,
-    stdbuf_prefix_end, strip_wrapper_argv, suggestion_directory, system_event, timeout_duration,
-    timeout_prefix_end, variable_removal_guard,
+    read_paths_for_command, reference_read_only_command, removal_guard, removal_guard_for_command,
+    rule_behavior, run_skill_block, screen_cwd_read_back, sed_reads_only, sed_script_is_read_only,
+    select_shell, shape_output, shell_exit_code, shell_invocation, shell_word_boundary,
+    simple_command_is_cd, simple_command_is_git, split_commands, split_guard_commands,
+    split_shell_parts, spot, stdbuf_prefix_end, strip_wrapper_argv, suggestion_directory,
+    system_event, timeout_duration, timeout_prefix_end, variable_removal_guard,
 };
 
 /// A host over one session cwd whose path gate admits every path.
@@ -134,6 +134,11 @@ fn the_root_export_keeps_the_guard_helpers() {
     assert!(removal.is_some(), "rm -rf / asks the guard");
     let ask: GuardAsk = removal.expect("the guard asks");
     assert_eq!(ask.behavior, "ask");
+    let parsed: Result<Option<Node>, ParserUnavailable> = Parser::try_parse("rm -rf /");
+    assert!(parsed.expect("the parser worker runs").is_some());
+    let removal = removal_guard_for_command("rm -rf /", "/tmp", &[]);
+    assert!(removal.is_some(), "the fail-closed entry asks the guard");
+    assert!(removal_guard_for_command("echo hi", "/tmp", &[]).is_none());
 }
 
 #[test]

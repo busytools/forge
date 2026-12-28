@@ -586,25 +586,98 @@ pub struct Node {
 /// 1,000 nested subshells is still found); the default Rust stack does not.
 const PARSER_STACK_SIZE: usize = 1024 * 1024 * 1024;
 
-/// Runs a recursive parse or tree walk on a thread with the reference's depth
-/// budget. A panic inside the worker is the reference's caught parser throw
-/// (`$e` returns null), so it yields `fallback` instead of escaping the
-/// parser thread.
-pub(crate) fn with_parser_stack<T: Send>(fallback: T, f: impl FnOnce() -> T + Send) -> T {
-    std::thread::scope(|scope| {
-        let Ok(worker) = std::thread::Builder::new()
-            .stack_size(PARSER_STACK_SIZE)
-            .spawn_scoped(scope, move || {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok()
-            })
-        else {
-            return fallback;
-        };
-        match worker.join() {
-            Ok(Some(value)) => value,
-            Ok(None) | Err(_) => fallback,
+/// The parser worker could not be started, or a parse job could not be
+/// delivered to it or read back. A safety gate must fail closed on this
+/// rather than treating the command as unparsable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the bash parser worker is unavailable")]
+pub struct ParserUnavailable;
+
+/// One job the persistent parser worker runs: a closure that owns its input
+/// and sends its result back to the caller on its own channel.
+type ParserJob = Box<dyn FnOnce() + Send>;
+
+/// The persistent parser worker's job sender. The worker thread is spawned on
+/// the first job and reused for every later parse or classify; when the
+/// thread dies the cached sender's send fails and the next caller respawns
+/// it once.
+static PARSER_WORKER: std::sync::LazyLock<
+    std::sync::Mutex<Option<std::sync::mpsc::Sender<ParserJob>>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+
+/// Spawns the persistent parser worker thread and returns its job sender.
+fn spawn_parser_worker() -> Option<std::sync::mpsc::Sender<ParserJob>> {
+    let (sender, receiver) = std::sync::mpsc::channel::<ParserJob>();
+    let spawned = std::thread::Builder::new()
+        .name("forge-bash-parser".to_owned())
+        .stack_size(PARSER_STACK_SIZE)
+        .spawn(move || {
+            for job in receiver {
+                job();
+            }
+        });
+    match spawned {
+        Ok(_handle) => Some(sender),
+        Err(_) => None,
+    }
+}
+
+/// Sends one job to the worker in `slot`, spawning it when absent and
+/// respawning it once when the cached worker thread has died. A spawn or
+/// second send failure is [`ParserUnavailable`].
+fn dispatch_parser_job(
+    slot: &std::sync::Mutex<Option<std::sync::mpsc::Sender<ParserJob>>>,
+    spawn: fn() -> Option<std::sync::mpsc::Sender<ParserJob>>,
+    mut job: ParserJob,
+) -> Result<(), ParserUnavailable> {
+    let mut cached = match slot.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    for attempt in 0..2 {
+        if cached.is_none() {
+            *cached = spawn();
         }
-    })
+        let Some(sender) = cached.as_ref() else {
+            return Err(ParserUnavailable);
+        };
+        match sender.send(job) {
+            Ok(()) => return Ok(()),
+            Err(std::sync::mpsc::SendError(returned)) => {
+                // The worker thread is gone: forget the dead sender and give
+                // a fresh worker one chance.
+                job = returned;
+                *cached = None;
+                if attempt == 1 {
+                    return Err(ParserUnavailable);
+                }
+            }
+        }
+    }
+    Err(ParserUnavailable)
+}
+
+/// Runs a recursive parse or tree walk on the persistent parser worker
+/// thread, which carries the reference's depth budget. A panic inside the
+/// job is the reference's caught parser throw (`$e` returns null), so it
+/// yields `fallback` instead of escaping the worker. `Err(ParserUnavailable)`
+/// means no worker could run the job.
+pub(crate) fn with_parser_stack<T: Send + 'static>(
+    fallback: T,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, ParserUnavailable> {
+    let (result_sender, result_receiver) =
+        std::sync::mpsc::sync_channel::<std::thread::Result<T>>(1);
+    let job: ParserJob = Box::new(move || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        let _ = result_sender.send(result);
+    });
+    dispatch_parser_job(&PARSER_WORKER, spawn_parser_worker, job)?;
+    match result_receiver.recv() {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(_)) => Ok(fallback),
+        Err(_) => Err(ParserUnavailable),
+    }
 }
 
 /// The parser state (`$e`'s object).
@@ -761,18 +834,31 @@ impl Parser {
         parser.word(Mode::Arg).ok().flatten()
     }
 
-    /// `$e`: parse the source.
+    /// `$e`: parse the source, failing closed when the parser worker cannot
+    /// run the job.
     ///
     /// The reference's JS stack handles thousands of nested constructs; the
-    /// default Rust stack does not. The recursive parser runs on a thread
-    /// with a large stack so the supported depth matches the reference. The
-    /// parser is deterministic: its only abort is the node budget, like the
-    /// reference's resource limit. A wall-clock deadline is not in the
-    /// reference (its `parseCommandRaw` has no timer), and a load-induced
-    /// deadline abort silently dropped the removal guard (measured
-    /// 2026-11-16), so there is none here.
+    /// default Rust stack does not. Parsing runs on the persistent parser
+    /// worker thread with a large stack so the supported depth matches the
+    /// reference. The parser is deterministic: its only abort is the node
+    /// budget, like the reference's resource limit. A wall-clock deadline is
+    /// not in the reference (its `parseCommandRaw` has no timer), and a
+    /// load-induced deadline abort silently dropped the removal guard
+    /// (measured 2026-11-16), so there is none here.
+    ///
+    /// `Ok(None)` is the parse abort; `Err(ParserUnavailable)` means the
+    /// worker could not be started or reached, which a safety gate must treat
+    /// as "the command could not be analyzed" rather than as a parse abort.
+    pub fn try_parse(source: &str) -> Result<Option<Node>, ParserUnavailable> {
+        let source = source.to_owned();
+        with_parser_stack(None, move || Self::parse_inner(&source))
+    }
+
+    /// `$e`: parse the source, treating an unavailable parser as a parse
+    /// abort. Textual callers use this; a safety gate must use
+    /// [`Self::try_parse`].
     pub fn parse(source: &str) -> Option<Node> {
-        with_parser_stack(None, || Self::parse_inner(source))
+        Self::try_parse(source).unwrap_or(None)
     }
 
     /// The parser proper, on the caller's stack.
@@ -5734,9 +5820,99 @@ mod tests {
     fn a_panic_in_the_parser_thread_becomes_the_fallback() {
         assert_eq!(
             with_parser_stack(7, || panic!("parser probe panic")),
-            7,
+            Ok(7),
             "a worker panic yields the caller's fallback instead of escaping"
         );
+        // The persistent worker survives the caught panic and serves the
+        // next job on the same thread.
+        assert_eq!(
+            Parser::parse("echo hi").map(|node| node.kind),
+            Some("program".to_owned()),
+            "the parser worker keeps serving after a caught panic"
+        );
+    }
+
+    #[test]
+    fn the_parser_worker_is_reused_across_jobs() {
+        let caller = std::thread::current().id();
+        let first = with_parser_stack((caller, None), || {
+            (std::thread::current().id(), std::thread::current().name().map(str::to_owned))
+        })
+        .expect("the parser worker runs the first job");
+        let second = with_parser_stack((caller, None), || {
+            (std::thread::current().id(), std::thread::current().name().map(str::to_owned))
+        })
+        .expect("the parser worker runs the second job");
+        assert_ne!(first.0, caller, "the job runs on the parser worker, not the caller");
+        assert_eq!(first, second, "both jobs reuse the same persistent worker");
+        assert_eq!(first.1.as_deref(), Some("forge-bash-parser"));
+    }
+
+    fn no_parser_worker() -> Option<std::sync::mpsc::Sender<ParserJob>> {
+        None
+    }
+
+    #[test]
+    fn an_unavailable_parser_worker_is_an_error() {
+        // No worker can be spawned.
+        let slot = std::sync::Mutex::new(None);
+        assert_eq!(
+            dispatch_parser_job(&slot, no_parser_worker, Box::new(|| {})),
+            Err(ParserUnavailable)
+        );
+        // A cached sender whose worker thread is gone, and no fresh worker.
+        let (sender, receiver) = std::sync::mpsc::channel::<ParserJob>();
+        drop(receiver);
+        let dead = std::sync::Mutex::new(Some(sender));
+        assert_eq!(
+            dispatch_parser_job(&dead, no_parser_worker, Box::new(|| {})),
+            Err(ParserUnavailable)
+        );
+        // With the real spawner a dead cached sender is respawned once and
+        // the job runs on the fresh worker.
+        let (sender, receiver) = std::sync::mpsc::channel::<ParserJob>();
+        drop(receiver);
+        {
+            let mut slot = PARSER_WORKER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            *slot = Some(sender);
+        }
+        let (done_sender, done_receiver) = std::sync::mpsc::channel::<()>();
+        dispatch_parser_job(
+            &PARSER_WORKER,
+            spawn_parser_worker,
+            Box::new(move || {
+                let _ = done_sender.send(());
+            }),
+        )
+        .expect("a dead cached worker is respawned once");
+        assert_eq!(done_receiver.recv(), Ok(()), "the respawned worker runs the job");
+    }
+
+    /// Deep nesting still parses and classifies: both run on the persistent
+    /// parser worker's large stack, so a depth that would overflow a 2 MiB
+    /// caller stack completes. The returned trees are dropped on a larger
+    /// stack until the node's drop is iterative.
+    #[test]
+    fn deep_nesting_parses_and_classifies_on_the_parser_worker() {
+        let command = format!("{}echo hi{}", "(".repeat(4_000), ")".repeat(4_000));
+        let tree = Parser::try_parse(&command)
+            .expect("the parser worker runs")
+            .expect("the deep command parses");
+        let (classification, classified) = super::super::ast::classify(&command);
+        assert!(classified.is_some(), "the deep command classifies");
+        drop(classification);
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .name("deep-tree-drop".to_owned())
+                .stack_size(16 * 1024 * 1024)
+                .spawn_scoped(scope, move || {
+                    drop(tree);
+                    drop(classified);
+                })
+                .expect("the drop thread spawns")
+                .join()
+                .expect("the deep trees drop");
+        });
     }
 
     fn shape(node: &Node) -> String {

@@ -796,9 +796,16 @@ pub fn classify(source: &str) -> (Complexity, Option<Node>) {
         return (parse_aborted(), None);
     }
     // The parse and the tree walk are both recursive; they run on the
-    // parser's depth budget so deeply nested commands classify the way the
-    // reference classifies them.
-    super::parser::with_parser_stack((parse_aborted(), None), || classify_inner(source))
+    // persistent parser worker's depth budget so deeply nested commands
+    // classify the way the reference classifies them. A parser worker that
+    // cannot run the job answers the same parse-abort classification as a
+    // reference parser throw.
+    let source = source.to_owned();
+    match super::parser::with_parser_stack((parse_aborted(), None), move || classify_inner(&source))
+    {
+        Ok(result) => result,
+        Err(_) => (parse_aborted(), None),
+    }
 }
 
 fn classify_inner(source: &str) -> (Complexity, Option<Node>) {

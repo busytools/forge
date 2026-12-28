@@ -53,9 +53,10 @@ pub use edit_diff::{
     stdbuf_prefix_end, strip_wrapper_argv, timeout_duration, timeout_prefix_end,
 };
 pub use guard::{
-    GuardAsk, assignment_allowed, removal_guard, split_guard_commands, variable_removal_guard,
+    GuardAsk, assignment_allowed, removal_guard, removal_guard_for_command, split_guard_commands,
+    variable_removal_guard,
 };
-pub use parser::{Node, Parser};
+pub use parser::{Node, Parser, ParserUnavailable};
 pub use permissions::{
     COMMAND_DIRECTIONS, PathAsk, PathPolicy, PolicyContext, PolicyNode, ReadBlockWalk,
     cd_resolved_path, command_verb, em_path_decision, env_prefix_unsafe, home_dir, mask_shell_text,
