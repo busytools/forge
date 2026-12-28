@@ -820,7 +820,7 @@ pub fn notify_when_idle(input: &Value) -> bool {
 /// Shared by the pre-hook check and the tool body.
 pub fn empty_message_refusal(input: &Value) -> Option<&'static str> {
     let message = input.get("message").and_then(Value::as_str).unwrap_or_default();
-    (message.trim().is_empty() && !notify_when_idle(input)).then_some("message must not be empty")
+    (js_trim(message).is_empty() && !notify_when_idle(input)).then_some("message must not be empty")
 }
 
 fn tool_error(message: &str) -> MessagingOutcome {
@@ -945,7 +945,7 @@ fn main_refusal(to: &str) -> Option<Value> {
 /// unavailable sentence, plus the not-delivered sentence when a message rode
 /// the call.
 fn idle_refusal(message: &str) -> String {
-    if message.trim().is_empty() {
+    if js_trim(message).is_empty() {
         IDLE_UNSUPPORTED.to_owned()
     } else {
         format!("{IDLE_UNSUPPORTED}{IDLE_NOT_DELIVERED}")
@@ -958,7 +958,7 @@ fn idle_refusal(message: &str) -> String {
 pub fn send_message(host: &dyn MessagingHost, input: &Value) -> MessagingOutcome {
     let input = coerce_send_input(input);
     let to = input["to"].as_str().unwrap_or_default();
-    if to.trim().is_empty() {
+    if js_trim(to).is_empty() {
         return tool_error("to must not be empty");
     }
     if to == "*" {
@@ -1020,7 +1020,7 @@ pub fn send_message(host: &dyn MessagingHost, input: &Value) -> MessagingOutcome
             send_result(outcome_data(outcome))
         }
         Resolution::NotFound { suggestions } => {
-            if let Some(outcome) = resume_from_disk(host, to.trim(), &message) {
+            if let Some(outcome) = resume_from_disk(host, js_trim(to), &message) {
                 return send_result(outcome_data(outcome));
             }
             let outcome = not_found(to, &suggestions);
@@ -1077,6 +1077,59 @@ mod tests {
     #[test]
     fn names_normalise_the_way_the_registry_does() {
         assert_eq!(normalize_name("  My  Worker "), "my-worker");
+    }
+
+    #[test]
+    fn the_send_message_checks_use_the_javascript_trim() {
+        let host = MockMessagingHost::new();
+        // U+FEFF is JavaScript whitespace, so a BOM-only recipient is empty.
+        let MessagingOutcome::Failed { message } =
+            send_message(&host, &json!({"to": "\u{feff}", "message": "hi"}))
+        else {
+            panic!("an empty recipient is refused");
+        };
+        assert_eq!(message, "<tool_use_error>to must not be empty</tool_use_error>");
+        // NEL (U+0085) is not JavaScript whitespace: a NEL message is not
+        // empty and a NEL recipient is not refused.
+        assert_eq!(empty_message_refusal(&json!({"message": "\u{0085}"})), None);
+        assert_eq!(
+            empty_message_refusal(&json!({"message": "\u{feff}"})),
+            Some("message must not be empty")
+        );
+        let MessagingOutcome::Sent { data } =
+            send_message(&host, &json!({"to": "\u{0085}", "message": "hi"}))
+        else {
+            panic!("a NEL recipient reaches the probe seam");
+        };
+        assert_eq!(data["success"], false);
+        assert!(
+            data["message"]
+                .as_str()
+                .expect("a string message")
+                .starts_with("No agent named '\u{0085}'"),
+            "{}",
+            data["message"]
+        );
+        // The notify refusal treats a BOM-only message as empty and a NEL
+        // message as delivered content.
+        let live = MockMessagingHost::new().with_directory().with_resolution(
+            "alpha",
+            Resolution::Live { id: "a0123456789abcdef".to_owned(), display: "alpha".to_owned() },
+        );
+        let MessagingOutcome::Sent { data } = send_message(
+            &live,
+            &json!({"to": "alpha", "message": "\u{feff}", "notify_when_idle": true}),
+        ) else {
+            panic!("the refusal is a data result");
+        };
+        assert_eq!(data["message"], IDLE_UNSUPPORTED);
+        let MessagingOutcome::Sent { data } = send_message(
+            &live,
+            &json!({"to": "alpha", "message": "\u{0085}", "notify_when_idle": true}),
+        ) else {
+            panic!("the refusal is a data result");
+        };
+        assert_eq!(data["message"], format!("{IDLE_UNSUPPORTED}{IDLE_NOT_DELIVERED}"));
     }
 
     #[test]
