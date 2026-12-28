@@ -52,59 +52,81 @@ const TOP_LEVEL_UNSCANNED: &[&str] = &["metadata", "mcpServers", "lspServers"];
 const HOOK_TYPES: &[&str] = &["command", "prompt", "agent", "http", "mcp_tool"];
 const SHELLS: &[&str] = &["bash", "powershell"];
 
+/// The validated hooks a skill frontmatter declares.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SkillHooks {
+    /// The normalized hooks map, `None` when the frontmatter declares none or
+    /// the hooks failed validation.
+    pub hooks: Option<Value>,
+    /// The frontmatter carried the top-level `PreToolUse`/`PermissionRequest`
+    /// guard, which drops the skill's hooks and also clears its
+    /// `allowed-tools`: a caller carrying this flag must drop both.
+    pub unloadable: bool,
+}
+
+impl SkillHooks {
+    fn absent() -> Self {
+        Self { hooks: None, unloadable: false }
+    }
+
+    fn unloadable() -> Self {
+        Self { hooks: None, unloadable: true }
+    }
+}
+
 /// The reference's skill loader validation: returns the normalized hooks map
 /// (`None` when absent or dropped), and whether the frontmatter carried the
 /// unloadable guard that also drops `allowed-tools`.
-pub fn parse_skill_hooks_frontmatter(text: &str) -> (Option<Value>, bool) {
+pub fn parse_skill_hooks_frontmatter(text: &str) -> SkillHooks {
     let Some(block) = super::frontmatter::frontmatter_block(text) else {
-        return (None, false);
+        return SkillHooks::absent();
     };
     let Some(root) = parse_document_with_rewrite(&block) else {
-        return (None, false);
+        return SkillHooks::absent();
     };
     let Some(map) = root.as_object() else {
-        return (None, false);
+        return SkillHooks::absent();
     };
     validate_skill_hooks(map)
 }
 
 /// `sAr`: validates a frontmatter map's `hooks` value.
-fn validate_skill_hooks(frontmatter: &Map<String, Value>) -> (Option<Value>, bool) {
+fn validate_skill_hooks(frontmatter: &Map<String, Value>) -> SkillHooks {
     if top_level_guard(frontmatter) {
-        return (None, true);
+        return SkillHooks::unloadable();
     }
     let Some(hooks_value) = frontmatter.get("hooks") else {
-        return (None, false);
+        return SkillHooks::absent();
     };
     // The reference tests `!e.hooks` first: false, 0, "", null are absent.
     if !js_truthy(hooks_value) {
-        return (None, false);
+        return SkillHooks::absent();
     }
     // `YJ`: a matcher object in the event slot is an unloadable guard.
     if is_matcher_object(hooks_value)
         || hooks_value.as_array().is_some_and(|entries| entries.iter().any(is_matcher_object))
     {
-        return (None, true);
+        return SkillHooks::unloadable();
     }
     let Some(events) = hooks_value.as_object() else {
         // H3 rejects a non-object hooks value.
-        return (None, true);
+        return SkillHooks::unloadable();
     };
     let mut normalized = Map::new();
     for (event, entries_value) in events {
         let guard_event = GUARD_EVENTS.contains(&event.as_str());
         if !HOOK_EVENTS.contains(&event.as_str()) {
             if spe_has_guard(entries_value, 3, entries_value.as_array().is_none(), false) {
-                return (None, true);
+                return SkillHooks::unloadable();
             }
             continue;
         }
         let Some(entries) = entries_value.as_array() else {
             if guard_event && !entries_value.is_null() {
-                return (None, true);
+                return SkillHooks::unloadable();
             }
             if spe_has_guard(entries_value, 3, false, false) {
-                return (None, true);
+                return SkillHooks::unloadable();
             }
             continue;
         };
@@ -112,25 +134,25 @@ fn validate_skill_hooks(frontmatter: &Map<String, Value>) -> (Option<Value>, boo
         for entry in entries {
             if spe_has_guard(entry, 3, false, false) {
                 if guard_event {
-                    return (None, true);
+                    return SkillHooks::unloadable();
                 }
                 continue;
             }
             let Some(matcher) = entry.as_object() else {
                 if guard_event {
-                    return (None, true);
+                    return SkillHooks::unloadable();
                 }
                 continue;
             };
             if matcher.get("matcher").is_some_and(|value| !value.is_string()) {
                 if guard_event {
-                    return (None, true);
+                    return SkillHooks::unloadable();
                 }
                 continue;
             }
             let Some(hooks) = matcher.get("hooks").and_then(Value::as_array) else {
                 if guard_event {
-                    return (None, true);
+                    return SkillHooks::unloadable();
                 }
                 continue;
             };
@@ -140,7 +162,7 @@ fn validate_skill_hooks(frontmatter: &Map<String, Value>) -> (Option<Value>, boo
                     Ok(entry) => normalized_hooks.push(entry),
                     Err(()) => {
                         if guard_event {
-                            return (None, true);
+                            return SkillHooks::unloadable();
                         }
                     }
                 }
@@ -154,7 +176,7 @@ fn validate_skill_hooks(frontmatter: &Map<String, Value>) -> (Option<Value>, boo
         }
         normalized.insert(event.clone(), Value::Array(matchers));
     }
-    (Some(Value::Object(normalized)), false)
+    SkillHooks { hooks: Some(Value::Object(normalized)), unloadable: false }
 }
 
 /// `k6`: a `PreToolUse`/`PermissionRequest` hook declared outside `hooks` (or
@@ -2302,15 +2324,19 @@ mod tests {
         format!("---\nname: hooked\ndescription: Hooked skill\n{body}\n---\nBody\n")
     }
 
+    fn hooks_result(hooks: Option<Value>, unloadable: bool) -> SkillHooks {
+        SkillHooks { hooks, unloadable }
+    }
+
     #[test]
     fn a_valid_hooks_map_is_normalized() {
         let text = frontmatter(
             "hooks:\n  PreToolUse:\n    - matcher: \"Bash\"\n      hooks:\n        - type: command\n          command: \"/tmp/hook.sh\"\n          once: true\n  UserPromptSubmit:\n    - hooks:\n        - type: command\n          command: \"cat\"\n",
         );
-        let (hooks, unloadable) = parse_skill_hooks_frontmatter(&text);
-        assert!(!unloadable);
+        let result = parse_skill_hooks_frontmatter(&text);
+        assert!(!result.unloadable);
         assert_eq!(
-            hooks,
+            result.hooks,
             Some(json!({
                 "PreToolUse": [{
                     "matcher": "Bash",
@@ -2335,9 +2361,9 @@ mod tests {
         let text = frontmatter(
             "hooks:\n  BogusEvent:\n    - hooks:\n        - type: command\n          command: \"cat\"\n",
         );
-        assert_eq!(parse_skill_hooks_frontmatter(&text), (Some(json!({})), false));
+        assert_eq!(parse_skill_hooks_frontmatter(&text), hooks_result(Some(json!({})), false));
         let text = frontmatter("hooks: not-a-map\n");
-        assert_eq!(parse_skill_hooks_frontmatter(&text), (None, true));
+        assert_eq!(parse_skill_hooks_frontmatter(&text), hooks_result(None, true));
     }
 
     #[test]
@@ -2345,7 +2371,7 @@ mod tests {
         let text = frontmatter(
             "hooks:\n  PreToolUse:\n    - matcher: \"Bash\"\n      hooks:\n        - type: command\n          command: \"cat\"\nPreToolUse:\n  - matcher: \"Bash\"\n    hooks:\n      - type: command\n        command: \"cat\"\n",
         );
-        assert_eq!(parse_skill_hooks_frontmatter(&text), (None, true));
+        assert_eq!(parse_skill_hooks_frontmatter(&text), hooks_result(None, true));
     }
 
     #[test]
@@ -2365,10 +2391,10 @@ mod tests {
                 }
             }))
         );
-        let (hooks, unloadable) = parse_skill_hooks_frontmatter(text);
-        assert!(!unloadable);
+        let result = parse_skill_hooks_frontmatter(text);
+        assert!(!result.unloadable);
         assert_eq!(
-            hooks,
+            result.hooks,
             Some(json!({
                 "UserPromptSubmit": [{
                     "hooks": [{"type": "command", "command": "echo hi"}]
@@ -2414,7 +2440,7 @@ mod tests {
             );
             assert_eq!(
                 parse_skill_hooks_frontmatter(&text),
-                (hooks.clone(), false),
+                hooks_result(hooks.clone(), false),
                 "quoted scalar {quoted:?}"
             );
         }
@@ -2435,9 +2461,9 @@ mod tests {
     #[test]
     fn a_top_level_guard_after_a_wrapped_description_is_unloadable() {
         let text = "---\nname: hooked\ndescription: First line\n  second line\nPreToolUse:\n  - matcher: \"Bash\"\n    hooks:\n      - type: command\n        command: \"echo hi\"\n---\nBody\n";
-        assert_eq!(parse_skill_hooks_frontmatter(text), (None, true));
+        assert_eq!(parse_skill_hooks_frontmatter(text), hooks_result(None, true));
         let text = "---\nname: hooked\ndescription: \"First line\n  second line\"\nPreToolUse:\n  - matcher: \"Bash\"\n    hooks:\n      - type: command\n        command: \"echo hi\"\n---\nBody\n";
-        assert_eq!(parse_skill_hooks_frontmatter(text), (None, true));
+        assert_eq!(parse_skill_hooks_frontmatter(text), hooks_result(None, true));
     }
 
     #[test]

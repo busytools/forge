@@ -42,8 +42,8 @@ pub use overrides::{
 };
 pub use prompt::{PromptContext, ShellBlockRunner, file_prompt, is_git_repository};
 pub use yaml::{
-    js_scalar_string, js_string, map_get, parse_frontmatter, parse_skill_hooks_frontmatter,
-    yaml_bool_value,
+    SkillHooks, js_scalar_string, js_string, map_get, parse_frontmatter,
+    parse_skill_hooks_frontmatter, yaml_bool_value,
 };
 
 /// One built-in skill: its shipped name and the files it carries. The
