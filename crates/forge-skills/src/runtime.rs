@@ -305,6 +305,12 @@ mod tests {
         }
         assert_eq!(find("forge-handoff").map(|skill| skill.name), Some("forge-handoff"));
         assert!(find("not-a-skill").is_none());
+        assert!(!find("forge-handoff").expect("forge-handoff is shipped").disable_model_invocation);
+        assert!(!find("forge-wizard").expect("forge-wizard is shipped").disable_model_invocation);
+        assert!(
+            skills().iter().all(|skill| !skill.disable_model_invocation),
+            "the shipped skills declare disable-model-invocation: false"
+        );
     }
 
     #[test]

@@ -244,6 +244,7 @@ fn a_plain_skill_launches_with_its_tree_and_args() {
     else {
         panic!("a plain skill launches");
     };
+    // Execute routes the shipped asset through launch_builtin_skill.
     assert_eq!(launch.block_content, "Launching skill: forge-dataviz");
     assert_eq!(launch.tool_use_result["success"], true);
     assert_eq!(launch.tool_use_result["commandName"], "forge-dataviz");
@@ -252,6 +253,10 @@ fn a_plain_skill_launches_with_its_tree_and_args() {
     assert!(launch.follow_up.contains("ARGUMENTS: my app"), "{:.120}", launch.follow_up);
     assert_eq!(launch.canonical_name, "forge-dataviz");
     assert!(launch.hooks.is_none());
+    assert!(
+        launch.tool_use_result.get("allowedTools").is_none(),
+        "the shipped asset declares no allowed-tools"
+    );
     assert!(launch.skill_root.is_none());
 }
 
@@ -267,6 +272,8 @@ fn a_leading_slash_names_the_same_skill() {
     }
 }
 
+// Helper-level: no shipped asset declares disable-model-invocation, so execute's
+// wiring is covered by a_plain_skill_launches_with_its_tree_and_args.
 #[test]
 fn a_builtin_skill_with_disable_model_invocation_is_refused_before_its_override() {
     let skill = BuiltinSkill {
@@ -331,6 +338,8 @@ fn a_builtin_skill_with_an_unloadable_guard_clears_its_allowed_tools() {
     assert!(launch.hooks.is_none());
 }
 
+// Helper-level: no shipped asset declares allowed-tools, so execute's wiring is
+// covered by a_plain_skill_launches_with_its_tree_and_args.
 #[test]
 fn a_builtin_skill_grants_its_allowed_tools_with_the_materialised_directory() {
     // A shipped name lets the prompt resolve through the catalogue; the
