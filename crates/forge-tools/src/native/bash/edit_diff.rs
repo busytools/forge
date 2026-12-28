@@ -5461,8 +5461,8 @@ mod tests {
             .env_remove("GIT_WORK_TREE")
             .env_remove("GIT_COMMON_DIR")
             .env_remove("GIT_INDEX_FILE")
-            .env_remove("GIT_CONFIG_GLOBAL")
-            .env_remove("GIT_CONFIG_SYSTEM");
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1");
         command.output().expect("run git")
     }
 
@@ -5486,7 +5486,18 @@ mod tests {
 
     fn commit_file(repo: &Path, name: &str, contents: &str, message: &str) {
         std::fs::write(repo.join(name), contents).expect("write file");
-        for args in [vec!["add", name], vec!["commit", "-qm", message]] {
+        for args in [
+            vec!["add", name],
+            vec![
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "commit",
+                "-qm",
+                message,
+            ],
+        ] {
             let output = run_test_git(repo, &args);
             assert!(output.status.success(), "git {args:?} failed");
         }
