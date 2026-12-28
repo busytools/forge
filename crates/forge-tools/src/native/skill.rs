@@ -36,7 +36,7 @@ use forge_skills::runtime::{
     BuiltinSkill, DISABLED, OverrideState, OverrideSubject, PromptContext, ShellBlockRunner,
     closest, declared_fork_agent, declared_fork_context, declared_fork_effort, disabled_sentence,
     file_prompt, find, materialise, model_unavailable, non_skill_command_sentence,
-    override_sentence, prompt_for, skills,
+    override_sentence, skills,
 };
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -1073,8 +1073,10 @@ fn builtin_prompt(
         shell_disabled: false,
         runner: runner_ref,
     };
-    prompt_for(asset.name, args, &context)
-        .unwrap_or_else(|| Err(format!("Unknown skill: {}", asset.name)))
+    let Some(text) = asset.skill_md() else {
+        return Err(format!("Skill {} has no SKILL.md", asset.name));
+    };
+    file_prompt(text, None, args, &context)
 }
 
 #[cfg(test)]
