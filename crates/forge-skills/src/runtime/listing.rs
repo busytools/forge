@@ -232,6 +232,7 @@ mod tests {
             allowed_tools: Vec::new(),
             disable_model_invocation: false,
             when_to_use: None,
+            hooks: None,
         },
         BuiltinSkill {
             name: "beta",
@@ -239,6 +240,7 @@ mod tests {
             allowed_tools: Vec::new(),
             disable_model_invocation: false,
             when_to_use: None,
+            hooks: None,
         },
     ];
 
@@ -318,6 +320,7 @@ mod tests {
             allowed_tools: Vec::new(),
             disable_model_invocation: false,
             when_to_use: None,
+            hooks: None,
         }];
         let mut listing = options();
         listing.cap = 5;
@@ -333,6 +336,7 @@ mod tests {
             allowed_tools: Vec::new(),
             disable_model_invocation: false,
             when_to_use: Some("Use when reviewing a change".to_owned()),
+            hooks: None,
         };
         assert_eq!(
             listing_description(&with_when),

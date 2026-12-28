@@ -557,7 +557,7 @@ fn launch_builtin_skill(
         block_content: format!("Launching skill: {name}"),
         tool_use_result: Value::Object(data),
         follow_up: prompt,
-        hooks: None,
+        hooks: asset.hooks.clone(),
         skill_root: None,
         canonical_name: name.to_owned(),
     })

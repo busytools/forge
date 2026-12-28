@@ -71,6 +71,7 @@ mod tests {
             allowed_tools: Vec::new(),
             disable_model_invocation: false,
             when_to_use: None,
+            hooks: None,
         },
         BuiltinSkill {
             name: "forge-tool",
@@ -81,6 +82,7 @@ mod tests {
             allowed_tools: Vec::new(),
             disable_model_invocation: false,
             when_to_use: None,
+            hooks: None,
         },
     ];
 

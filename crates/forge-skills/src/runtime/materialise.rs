@@ -256,6 +256,7 @@ mod tests {
             allowed_tools: Vec::new(),
             disable_model_invocation: false,
             when_to_use: None,
+            hooks: None,
         }
     }
 
@@ -315,6 +316,7 @@ mod tests {
             allowed_tools: Vec::new(),
             disable_model_invocation: false,
             when_to_use: None,
+            hooks: None,
         };
         let (_temp, result) = in_tempdir(&skill);
         let message = result.expect_err("a traversal entry cannot materialise");
@@ -337,6 +339,7 @@ mod tests {
                 allowed_tools: Vec::new(),
                 disable_model_invocation: false,
                 when_to_use: None,
+                hooks: None,
             };
             let (_temp, result) = in_tempdir(&skill);
             let message = result.expect_err("an absolute or dot entry cannot materialise");
@@ -359,6 +362,7 @@ mod tests {
                 allowed_tools: Vec::new(),
                 disable_model_invocation: false,
                 when_to_use: None,
+                hooks: None,
             };
             let (_temp, result) = in_tempdir(&skill);
             let message = result.expect_err("an unsafe skill name cannot materialise");
@@ -380,6 +384,7 @@ mod tests {
             allowed_tools: Vec::new(),
             disable_model_invocation: false,
             when_to_use: None,
+            hooks: None,
         };
         let (_temp, result) = in_tempdir(&skill);
         assert!(result.expect("no files is not a failure").is_none());

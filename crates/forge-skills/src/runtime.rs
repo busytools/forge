@@ -21,6 +21,8 @@ mod yaml;
 
 use std::sync::OnceLock;
 
+use serde_json::Value;
+
 pub use commands::{SkillCommandRow, skill_command_rows, skill_command_rows_for};
 pub use frontmatter::{
     Typed, allowed_tools, body_after_frontmatter, declared_description, declared_fork_agent,
@@ -48,19 +50,48 @@ pub use yaml::{
 
 /// One built-in skill: its shipped name and the files it carries. The
 /// SKILL.md is the entry whose relative path is `SKILL.md`.
+///
+/// Its frontmatter-derived fields are read from the SKILL.md by
+/// [`Self::new`]; a struct literal that sets them by hand is a test override.
 #[derive(Clone, Debug)]
 pub struct BuiltinSkill {
     pub name: &'static str,
     pub files: &'static [(&'static str, &'static str)],
-    /// The frontmatter `allowed-tools`, split into specifiers.
+    /// The frontmatter `allowed-tools`, split into specifiers; cleared when
+    /// the frontmatter's hooks are unloadable.
     pub allowed_tools: Vec<String>,
     /// `disable-model-invocation: true`: the Skill tool refuses a model call.
     pub disable_model_invocation: bool,
     /// The frontmatter `when_to_use`, typed: the listing carries it.
     pub when_to_use: Option<String>,
+    /// The validated frontmatter `hooks` map, registered when the skill
+    /// launches.
+    pub hooks: Option<Value>,
 }
 
 impl BuiltinSkill {
+    /// One built-in skill whose frontmatter-derived fields are read from its
+    /// SKILL.md.
+    pub fn new(name: &'static str, files: &'static [(&'static str, &'static str)]) -> Self {
+        let mut skill = Self {
+            name,
+            files,
+            allowed_tools: Vec::new(),
+            disable_model_invocation: false,
+            when_to_use: None,
+            hooks: None,
+        };
+        let text = skill.skill_md().unwrap_or("");
+        let parsed_hooks = parse_skill_hooks_frontmatter(text);
+        if !parsed_hooks.unloadable {
+            skill.allowed_tools = allowed_tools(text);
+        }
+        skill.disable_model_invocation = frontmatter_bool(text, "disable-model-invocation");
+        skill.when_to_use = typed_when_to_use(text);
+        skill.hooks = parsed_hooks.hooks;
+        skill
+    }
+
     /// The SKILL.md text: the entry at `SKILL.md`, else the first file.
     pub fn skill_md(&self) -> Option<&'static str> {
         self.files
@@ -84,18 +115,7 @@ pub fn skills() -> &'static [BuiltinSkill] {
 
 /// One catalogue entry with its frontmatter fields read from its SKILL.md.
 fn builtin_skill(skill: &crate::ShippedSkill) -> BuiltinSkill {
-    let mut builtin = BuiltinSkill {
-        name: skill.name,
-        files: skill.files,
-        allowed_tools: Vec::new(),
-        disable_model_invocation: false,
-        when_to_use: None,
-    };
-    let text = builtin.skill_md().unwrap_or("");
-    builtin.allowed_tools = allowed_tools(text);
-    builtin.disable_model_invocation = frontmatter_bool(text, "disable-model-invocation");
-    builtin.when_to_use = typed_when_to_use(text);
-    builtin
+    BuiltinSkill::new(skill.name, skill.files)
 }
 
 /// The built-in skill with this exact registry name.
@@ -321,6 +341,7 @@ mod tests {
             allowed_tools: Vec::new(),
             disable_model_invocation: false,
             when_to_use: None,
+            hooks: None,
         };
         let prompt = file_prompt(
             unshipped.skill_md().expect("SKILL.md"),

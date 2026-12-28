@@ -275,6 +275,7 @@ fn a_builtin_skill_with_disable_model_invocation_is_refused_before_its_override(
         allowed_tools: Vec::new(),
         disable_model_invocation: true,
         when_to_use: None,
+        hooks: None,
     };
     let host =
         MockHost { overrides: Some(json!({"disabled-probe": "off"})), ..MockHost::default() };
@@ -284,6 +285,50 @@ fn a_builtin_skill_with_disable_model_invocation_is_refused_before_its_override(
         panic!("a model-disabled built-in is refused");
     };
     assert_eq!(message, wrap_tool_error(&disabled_sentence("disabled-probe")));
+}
+
+#[test]
+fn a_builtin_skill_with_hooks_launches_with_its_normalized_hooks() {
+    let skill = BuiltinSkill::new(
+        "forge-spec",
+        &[(
+            "SKILL.md",
+            "---\nname: forge-spec\ndescription: Probe\nhooks:\n  UserPromptSubmit:\n    - hooks:\n        - type: command\n          command: \"echo hi\"\n---\nBody\n",
+        )],
+    );
+    let host = MockHost::default();
+    let SkillOutcome::Launched(launch) =
+        launch_builtin_skill(&skill, "forge-spec", &json!({}), &host)
+    else {
+        panic!("a built-in skill with hooks launches");
+    };
+    assert_eq!(
+        launch.hooks,
+        Some(json!({
+            "UserPromptSubmit": [{
+                "hooks": [{"type": "command", "command": "echo hi"}]
+            }]
+        }))
+    );
+}
+
+#[test]
+fn a_builtin_skill_with_an_unloadable_guard_clears_its_allowed_tools() {
+    let skill = BuiltinSkill::new(
+        "forge-spec",
+        &[(
+            "SKILL.md",
+            "---\nname: forge-spec\ndescription: Probe\nallowed-tools: Read, Bash\nPreToolUse:\n  - matcher: \"Bash\"\n    hooks:\n      - type: command\n        command: \"echo hi\"\n---\nBody\n",
+        )],
+    );
+    let host = MockHost::default();
+    let SkillOutcome::Launched(launch) =
+        launch_builtin_skill(&skill, "forge-spec", &json!({}), &host)
+    else {
+        panic!("a guarded built-in launches");
+    };
+    assert!(launch.tool_use_result.get("allowedTools").is_none());
+    assert!(launch.hooks.is_none());
 }
 
 #[test]
@@ -300,6 +345,7 @@ fn a_builtin_skill_grants_its_allowed_tools_with_the_materialised_directory() {
         ],
         disable_model_invocation: false,
         when_to_use: None,
+        hooks: None,
     };
     let host = MockHost::default();
     let SkillOutcome::Launched(launch) =
@@ -331,6 +377,7 @@ fn a_builtin_skill_without_a_materialised_directory_keeps_the_skill_dir_variable
         allowed_tools: vec!["Bash(${CLAUDE_SKILL_DIR}/run.sh)".to_owned()],
         disable_model_invocation: false,
         when_to_use: None,
+        hooks: None,
     };
     let SkillOutcome::Launched(launch) =
         launch_builtin_skill(&skill, "forge-spec", &json!({}), &host)
@@ -344,6 +391,7 @@ fn a_builtin_skill_without_a_materialised_directory_keeps_the_skill_dir_variable
         allowed_tools: Vec::new(),
         disable_model_invocation: false,
         when_to_use: None,
+        hooks: None,
     };
     let SkillOutcome::Launched(launch) =
         launch_builtin_skill(&plain, "forge-spec", &json!({}), &host)
