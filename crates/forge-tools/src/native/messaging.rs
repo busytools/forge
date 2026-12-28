@@ -241,13 +241,11 @@ pub trait MessagingHost: Send + Sync {
     /// `SessionAgents::not_found_outcome(to, suggestions)`).
     fn not_found_outcome(&self, to: &str, suggestions: Vec<Suggestion>) -> DeliverOutcome;
 
-    /// The registered probe directories' section titles in registration
-    /// order (port `crate::messaging::directory_titles()`).
-    fn directory_titles(&self) -> Vec<&'static str>;
-
-    /// The registered probe directories' entry groups, one per directory
-    /// (port `crate::messaging::directory_entries()`).
-    fn directory_entries(&self) -> Vec<Vec<AgentEntry>>;
+    /// The registered probe directories' section titles and entry groups,
+    /// one pair per directory in registration order (port
+    /// `crate::messaging::directory_titles()` zipped with
+    /// `crate::messaging::directory_entries()`).
+    fn directory_groups(&self) -> Vec<(&'static str, Vec<AgentEntry>)>;
 
     /// Delivers to the registered probe directories (port
     /// `crate::messaging::deliver(to, message)`): the unit-test seam used
@@ -1019,13 +1017,12 @@ pub fn list_agents(host: &dyn MessagingHost) -> MessagingOutcome {
             groups.push(("Subagents".to_owned(), entries));
         }
     }
-    let directory_titles = host.directory_titles();
-    let directory_groups = host.directory_entries();
-    for (title, entries) in directory_titles.iter().zip(directory_groups.iter()) {
+    let directory_groups = host.directory_groups();
+    for (title, entries) in directory_groups {
         if entries.is_empty() {
             continue;
         }
-        groups.push(((*title).to_owned(), entries.clone()));
+        groups.push((title.to_owned(), entries));
     }
     let sections: Vec<String> = groups
         .iter()
@@ -1167,8 +1164,7 @@ mod tests {
         session_entries: Vec<AgentEntry>,
         queue_accepts: bool,
         session_self_line: Option<String>,
-        directory_titles: Vec<&'static str>,
-        directory_entries: Vec<Vec<AgentEntry>>,
+        directory_groups: Vec<(&'static str, Vec<AgentEntry>)>,
         probe_delivery: Option<DeliverOutcome>,
         probe_subscription: Option<DeliverOutcome>,
         no_directory_self_line: Option<String>,
@@ -1190,8 +1186,7 @@ mod tests {
                 session_entries: Vec::new(),
                 queue_accepts: true,
                 session_self_line: None,
-                directory_titles: Vec::new(),
-                directory_entries: Vec::new(),
+                directory_groups: Vec::new(),
                 probe_delivery: None,
                 probe_subscription: None,
                 no_directory_self_line: None,
@@ -1238,12 +1233,8 @@ mod tests {
             Self { has_turn, ..self }
         }
 
-        fn with_probe_groups(
-            self,
-            titles: Vec<&'static str>,
-            groups: Vec<Vec<AgentEntry>>,
-        ) -> Self {
-            Self { directory_titles: titles, directory_entries: groups, ..self }
+        fn with_probe_groups(self, groups: Vec<(&'static str, Vec<AgentEntry>)>) -> Self {
+            Self { directory_groups: groups, ..self }
         }
 
         fn with_probe_subscription(self, outcome: DeliverOutcome) -> Self {
@@ -1317,12 +1308,8 @@ mod tests {
             not_found(to, &suggestions)
         }
 
-        fn directory_titles(&self) -> Vec<&'static str> {
-            self.directory_titles.clone()
-        }
-
-        fn directory_entries(&self) -> Vec<Vec<AgentEntry>> {
-            self.directory_entries.clone()
+        fn directory_groups(&self) -> Vec<(&'static str, Vec<AgentEntry>)> {
+            self.directory_groups.clone()
         }
 
         fn deliver_probe(&self, to: &str, _message: &str) -> DeliverOutcome {
@@ -1547,10 +1534,10 @@ mod tests {
             .with_directory()
             .with_entries(vec![agent_entry("a0123456789abcdef", None, "running")])
             .with_session_self_line(Some(self_line("project-ab", "123456")))
-            .with_probe_groups(
-                vec!["Peers", "Empty"],
-                vec![vec![agent_entry("worker-1", Some("worker"), "idle")], Vec::new()],
-            );
+            .with_probe_groups(vec![
+                ("Peers", vec![agent_entry("worker-1", Some("worker"), "idle")]),
+                ("Empty", Vec::new()),
+            ]);
         let MessagingOutcome::Listed { listing } = list_agents(&host) else {
             panic!("the listing is a data result");
         };

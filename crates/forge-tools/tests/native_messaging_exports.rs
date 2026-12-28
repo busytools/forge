@@ -71,11 +71,7 @@ impl MessagingHost for TestHost {
         not_found(to, &suggestions)
     }
 
-    fn directory_titles(&self) -> Vec<&'static str> {
-        Vec::new()
-    }
-
-    fn directory_entries(&self) -> Vec<Vec<AgentEntry>> {
+    fn directory_groups(&self) -> Vec<(&'static str, Vec<AgentEntry>)> {
         Vec::new()
     }
 
