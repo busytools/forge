@@ -3,7 +3,7 @@
 If you need to fill out a PDF form, first check to see if the PDF has fillable form fields. Run this script from this file's directory:
  `python3 scripts/check_fillable_fields.py <file.pdf>`, and depending on the result go to either the "Fillable fields" or "Non-fillable fields" and follow those instructions.
 
-Run script commands in this file from the skill's own directory (installed at `<config_dir>/skills/forge-pdf/`), or prefix the path, since the session's working directories are the user's project.
+Run script commands in this file from the skill's own directory (the `Base directory for this skill` path shown at the top of the skill), or prefix the path, since the session's working directories are the user's project.
 
 # Fillable fields
 If the PDF has fillable form fields:

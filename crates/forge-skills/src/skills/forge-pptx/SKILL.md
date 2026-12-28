@@ -19,7 +19,7 @@ A `.pptx` is a ZIP archive of XML files. Choose your approach by task:
 
 ## Scripts
 
-Paths are relative to this skill's directory. Run script commands from this skill's own directory (installed at `<config_dir>/skills/forge-pptx/`), or prefix the path, since the session's working directories are the user's project. Everything else is plain Python, `node`, or shell.
+Paths are relative to this skill's directory. Run script commands from this skill's own directory (the `Base directory for this skill` path shown at the top of the skill), or prefix the path, since the session's working directories are the user's project. Everything else is plain Python, `node`, or shell.
 
 | Script | What it does |
 |---|---|
