@@ -4588,12 +4588,147 @@ mod tests {
         }
     }
 
+    /// The seam test's edit-diff host: fixed gate inputs that never read the
+    /// real process environment, and a temp root the test owns.
+    struct SeamEditDiffHost {
+        cwd: PathBuf,
+        session_id: String,
+        temp_root: PathBuf,
+        resolve_git: bool,
+    }
+
+    impl SeamEditDiffHost {
+        fn new(cwd: PathBuf, temp_root: PathBuf) -> Self {
+            Self {
+                cwd,
+                session_id: format!("seam-{}", Uuid::new_v4().simple()),
+                temp_root,
+                resolve_git: true,
+            }
+        }
+
+        fn without_git(mut self) -> Self {
+            self.resolve_git = false;
+            self
+        }
+    }
+
+    impl BashEditDiffHost for SeamEditDiffHost {
+        fn cwd(&self) -> &Path {
+            &self.cwd
+        }
+
+        fn session_id(&self) -> &str {
+            &self.session_id
+        }
+
+        fn mode(&self) -> PermissionMode {
+            PermissionMode::Auto
+        }
+
+        fn env_value(&self, _name: &str) -> Option<String> {
+            None
+        }
+
+        fn bash_edit_diff_setting(&self, _cwd: &Path) -> BashEditDiffSetting {
+            BashEditDiffSetting::default()
+        }
+
+        fn launch_session_cwd(&self, fallback: &Path) -> PathBuf {
+            fallback.to_path_buf()
+        }
+
+        fn temp_root_path(&self) -> PathBuf {
+            self.temp_root.clone()
+        }
+
+        fn process_env_pairs(&self) -> Vec<(OsString, OsString)> {
+            std::env::vars_os().collect()
+        }
+
+        fn resolve_git(&self, env: &[(OsString, OsString)], _cwd: &Path) -> Option<PathBuf> {
+            if !self.resolve_git {
+                return None;
+            }
+            let path = env
+                .iter()
+                .rev()
+                .find(|(name, _)| name == "PATH")
+                .map_or_else(|| OsString::from("/usr/bin:/bin"), |(_, value)| value.clone());
+            std::env::split_paths(&path)
+                .map(|directory| directory.join("git"))
+                .find(|candidate| candidate.is_file())
+        }
+    }
+
+    /// The `begin_edit_diff` seam through an enabled host: an active round
+    /// diffs the committed file it changed, a destructive git command skips
+    /// the snapshot, an unreachable git or loose shadow root reports
+    /// unavailable, and dropping an active guard removes its shadow directory.
+    #[test]
+    fn begin_edit_diff_seam_through_an_enabled_host() {
+        let repo = git_test_repo("seam-repo");
+        commit_file(&repo, "note.txt", "base\n", "base");
+
+        let temp_root = unique_test_dir("seam-active-root");
+        let host = SeamEditDiffHost::new(repo.clone(), temp_root.clone());
+        let guard = begin_edit_diff(&host, "touch out.txt", false);
+        std::fs::write(repo.join("note.txt"), "changed\n").expect("modify note.txt");
+        let diff = guard.finish().expect("an active round returns its diff");
+        assert!(
+            diff["files"][0]["filePath"].as_str().is_some_and(|path| path.ends_with("note.txt")),
+            "the committed file is the diff's first entry: {diff}"
+        );
+        let _ = std::fs::remove_dir_all(&temp_root);
+
+        let temp_root = unique_test_dir("seam-skip-root");
+        let host = SeamEditDiffHost::new(repo.clone(), temp_root.clone());
+        let diff = begin_edit_diff(&host, "git stash", false)
+            .finish()
+            .expect("a skipped round returns its diff");
+        assert_eq!(diff["skipped"], json!(true));
+        let _ = std::fs::remove_dir_all(&temp_root);
+
+        let temp_root = unique_test_dir("seam-unavailable-root");
+        let host = SeamEditDiffHost::new(repo.clone(), temp_root.clone()).without_git();
+        let diff = begin_edit_diff(&host, "touch out.txt", false)
+            .finish()
+            .expect("an unavailable round returns its diff");
+        assert_eq!(diff["unavailable"], json!(true));
+        let loose_root = bash_edit_diff_root_for(&temp_root);
+        std::fs::create_dir_all(&loose_root).expect("loose root");
+        let mut permissions =
+            std::fs::metadata(&loose_root).expect("loose root metadata").permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+        std::fs::set_permissions(&loose_root, permissions).expect("loosen root");
+        let host = SeamEditDiffHost::new(repo.clone(), temp_root.clone());
+        let diff = begin_edit_diff(&host, "touch out.txt", false)
+            .finish()
+            .expect("an unavailable round returns its diff");
+        assert_eq!(diff["unavailable"], json!(true));
+        let _ = std::fs::remove_dir_all(&temp_root);
+
+        let temp_root = unique_test_dir("seam-drop-root");
+        let host = SeamEditDiffHost::new(repo.clone(), temp_root.clone());
+        let guard = begin_edit_diff(&host, "touch out.txt", false);
+        let entries = std::fs::read_dir(bash_edit_diff_root_for(&temp_root))
+            .expect("shadow root entries")
+            .count();
+        assert_eq!(entries, 1, "an active round holds one shadow dir under the root");
+        drop(guard);
+        let entries = std::fs::read_dir(bash_edit_diff_root_for(&temp_root))
+            .expect("shadow root entries after drop")
+            .count();
+        assert_eq!(entries, 0, "dropping the guard removes the shadow dir");
+        let _ = std::fs::remove_dir_all(&temp_root);
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
     /// `bAt`: `CLAUDE_CODE_THRIFTY_SONIC` is a tri-state override on the
     /// model/cohort default; the generic default stays on, so only an explicit
     /// false spelling switches auto/bypass snapshots off.
     #[test]
     fn thrifty_sonic_is_a_tri_state_gate_on_auto_and_bypass_snapshots() {
-        use forge_primitives::permission::PermissionMode;
         assert!(thrifty_sonic_enabled_from(None));
         assert!(thrifty_sonic_enabled_from(Some("")));
         assert!(thrifty_sonic_enabled_from(Some("garbage")));
