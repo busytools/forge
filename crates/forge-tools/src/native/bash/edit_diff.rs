@@ -3,11 +3,11 @@
 //! round skips the snapshot and the shadow-repository snapshot with the
 //! diff shape a successful Bash result attaches.
 //!
-//! The connector's Bash permission analyzer's
+//! For the connector's Bash permission analyzer,
 //! [`reference_read_only_command`] and the wrapper and timeout helpers it is
 //! built from (`strip_wrapper_argv`, `timeout_prefix_end`,
 //! `timeout_duration`, `stdbuf_prefix_end`, `simple_command_is_git`,
-//! `simple_command_is_cd`) are exported at the module root for that call.
+//! `simple_command_is_cd`) are exported at the `native::bash` module root.
 //! Everything session-shaped arrives through [`BashEditDiffHost`]: the
 //! connector keeps the settings read, the temp root, the child git
 //! resolution and the session and permission-mode values, and
