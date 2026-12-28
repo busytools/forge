@@ -2480,8 +2480,17 @@ mod tests {
             "hooks:\n  matcher: \"Bash\"\n  hooks:\n    - type: command\n      command: \"x\"\n",
         );
         assert_eq!(parse_skill_hooks_frontmatter(&text), hooks_result(None, true));
+        // A hooks value that is an object with `matcher` and a `hooks` object
+        // is a matcher object in the event slot too.
+        let text = frontmatter(
+            "hooks:\n  matcher: \"x\"\n  hooks:\n    type: command\n    command: \"y\"\n",
+        );
+        assert_eq!(parse_skill_hooks_frontmatter(&text), hooks_result(None, true));
         // A guard event carrying a non-array value.
         let text = frontmatter("hooks:\n  PreToolUse:\n    hooks: []\n");
+        assert_eq!(parse_skill_hooks_frontmatter(&text), hooks_result(None, true));
+        // `PermissionRequest` is a guard event as well as `PreToolUse`.
+        let text = frontmatter("hooks:\n  PermissionRequest: {hooks: []}\n");
         assert_eq!(parse_skill_hooks_frontmatter(&text), hooks_result(None, true));
         // A guard event whose matcher is not a string.
         let text = frontmatter("hooks:\n  PreToolUse:\n    - matcher: 1\n      hooks: []\n");
@@ -2493,6 +2502,14 @@ mod tests {
         let text = frontmatter(
             "hooks:\n  Bogus:\n    PreToolUse:\n      - matcher: \"x\"\n        hooks: []\n",
         );
+        assert_eq!(parse_skill_hooks_frontmatter(&text), hooks_result(None, true));
+    }
+
+    #[test]
+    fn an_empty_hooks_array_is_unloadable() {
+        // `js_truthy` treats an empty array as present, and a non-object hooks
+        // value is unloadable rather than absent.
+        let text = frontmatter("hooks: []\n");
         assert_eq!(parse_skill_hooks_frontmatter(&text), hooks_result(None, true));
     }
 
@@ -2545,6 +2562,24 @@ mod tests {
                                 "input": {"a": 1}
                             }
                         ]
+                    }]
+                })),
+                false
+            )
+        );
+    }
+
+    #[test]
+    fn an_agent_hook_keeps_its_prompt_and_drops_continue_on_block() {
+        let text = frontmatter(
+            "hooks:\n  UserPromptSubmit:\n    - hooks:\n        - type: agent\n          prompt: \"p\"\n          continueOnBlock: true\n",
+        );
+        assert_eq!(
+            parse_skill_hooks_frontmatter(&text),
+            hooks_result(
+                Some(json!({
+                    "UserPromptSubmit": [{
+                        "hooks": [{"type": "agent", "prompt": "p"}]
                     }]
                 })),
                 false
