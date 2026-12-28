@@ -49,10 +49,16 @@ fn the_schema_accessors_return_the_resource_definitions() {
 
 #[test]
 fn the_name_tables_keep_the_registry_contents() {
-    assert_eq!(BASE_TOOL_REGISTRY.len(), 72);
+    assert_eq!(BASE_TOOL_REGISTRY.len(), 73);
     assert_eq!(&BASE_TOOL_REGISTRY[..2], ["Agent", "Bash"].as_slice());
     let tail: Vec<&str> = BASE_TOOL_REGISTRY.iter().rev().take(2).copied().collect();
     assert_eq!(tail, vec!["Grep", "Glob"]);
+    let search = BASE_TOOL_REGISTRY
+        .iter()
+        .position(|name| *name == "ToolSearch")
+        .expect("ToolSearch is a registry row");
+    assert_eq!(BASE_TOOL_REGISTRY[search - 1], "ReadMcpResourceDirTool");
+    assert_eq!(BASE_TOOL_REGISTRY[search + 1], "WaitForMcpServers");
     for name in [
         "TodoWrite",
         "ScheduleWakeup",
@@ -89,8 +95,13 @@ fn base_tool_registry_adds_refresh_after_the_resource_dir_tool() {
         .iter()
         .position(|name| *name == "RefreshMcpTools")
         .expect("RefreshMcpTools is inserted under the switch");
-    assert_eq!(at, dir + 1);
-    assert_eq!(with.get(dir + 2), Some(&"WaitForMcpServers"));
+    let wait = with
+        .iter()
+        .position(|name| *name == "WaitForMcpServers")
+        .expect("WaitForMcpServers is in the registry");
+    let search =
+        with.iter().position(|name| *name == "ToolSearch").expect("ToolSearch is in the registry");
+    assert_eq!((dir + 1, at + 1, search + 1), (at, search, wait));
 }
 
 #[test]
@@ -161,7 +172,8 @@ fn tools_narrowing_denies_with_gate_lists_registry_order_rows() {
         .position(|name| name == "RefreshMcpTools")
         .expect("RefreshMcpTools is withheld under the refresh switch");
     assert_eq!(refresh.get(at - 1).map(String::as_str), Some("ReadMcpResourceDirTool"));
-    assert_eq!(refresh.get(at + 1).map(String::as_str), Some("WaitForMcpServers"));
+    assert_eq!(refresh.get(at + 1).map(String::as_str), Some("ToolSearch"));
+    assert_eq!(refresh.get(at + 2).map(String::as_str), Some("WaitForMcpServers"));
     assert_eq!(
         denies("Read", true, false, false).get(2..4),
         Some(["Glob".to_owned(), "Grep".to_owned()].as_slice())
@@ -178,7 +190,7 @@ fn known_registry_tool_and_known_outside_coordinator_cover_the_tables() {
     assert!(known_registry_tool("RefreshMcpTools", true));
     assert!(known_registry_tool("Monitor", false), "a known unadvertised built-in");
     assert!(!known_registry_tool("JavaScript", false));
-    assert!(!known_registry_tool("ToolSearch", false));
+    assert!(known_registry_tool("ToolSearch", false), "a base-tool registry member");
     assert!(!known_registry_tool("NoSuchTool", false));
 
     for name in ["Monitor", "LSP", "ToolSearch", "Glob", "Grep", "AskUserQuestion", "Task"] {

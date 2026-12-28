@@ -91,7 +91,8 @@ pub const RESTRICTED_REMOVED: &[&str] = &["Bash", "REPL", "JavaScript", "WebFetc
 /// 2.1.280 with `--tools Foo`, which withholds every entry). It is not the
 /// advertised catalogue: it is fixed across models and profiles, and it
 /// names tools this port does not implement, because the reference lists
-/// them all the same.
+/// them all the same. `ToolSearch` sits between the resource tools and
+/// `WaitForMcpServers` (measured on 2.1.280, 2026-12-27).
 pub const BASE_TOOL_REGISTRY: &[&str] = &[
     "Agent",
     "Bash",
@@ -162,6 +163,7 @@ pub const BASE_TOOL_REGISTRY: &[&str] = &[
     "ListMcpResourcesTool",
     "ReadMcpResourceTool",
     "ReadMcpResourceDirTool",
+    "ToolSearch",
     "WaitForMcpServers",
     "Glob",
     "Grep",
@@ -547,7 +549,7 @@ pub fn known_outside_coordinator(name: &str) -> bool {
     let canonical = canonical_tool_name(name);
     // Tools the port inserts by code rather than reading from the profile JSON
     // arrays: Monitor (always advertised), LSP (plugin language servers),
-    // ToolSearch (`ENABLE_TOOL_SEARCH`), Glob/Grep (when Bash is disabled or a
+    // ToolSearch, Glob/Grep (when Bash is disabled or a
     // selection names them), and the interactive trio
     // (`--permission-prompt-tool`). Coordinator mode narrows to its five before
     // any of them are inserted, so a call to one still takes the coordinator
@@ -809,21 +811,24 @@ mod tests {
             .iter()
             .position(|name| name == "ReadMcpResourceDirTool")
             .expect("ReadMcpResourceDirTool is registered");
-        assert_eq!((dir + 1, at + 1), (at, wait));
+        let search =
+            with.iter().position(|name| name == "ToolSearch").expect("ToolSearch is registered");
+        assert_eq!((dir + 1, at + 1, search + 1), (at, search, wait));
         let registry = base_tool_registry(true);
         let dir = registry
             .iter()
             .position(|name| *name == "ReadMcpResourceDirTool")
             .expect("ReadMcpResourceDirTool is registered");
         assert_eq!(registry.get(dir + 1), Some(&"RefreshMcpTools"));
-        assert_eq!(registry.get(dir + 2), Some(&"WaitForMcpServers"));
+        assert_eq!(registry.get(dir + 2), Some(&"ToolSearch"));
+        assert_eq!(registry.get(dir + 3), Some(&"WaitForMcpServers"));
         assert!(!known_registry_tool("RefreshMcpTools", false));
     }
 
     /// The registry-only half of the port's known-tool assertions: a base
     /// registry name or an interactive name is known unadvertised, the three
-    /// names the reference refuses bare stay unknown, and ToolSearch is
-    /// outside the clause table.
+    /// names the reference refuses bare stay unknown, and ToolSearch is known
+    /// through the base-tool registry.
     #[test]
     fn the_registry_knows_the_listed_and_interactive_names() {
         assert!(known_registry_tool("Bash", false), "a disabled tool stays known");
@@ -834,11 +839,12 @@ mod tests {
         assert!(!known_registry_tool("PowerShell", false));
         assert!(known_registry_tool("ReadMcpResourceTool", false));
         // The reference's base-tool registry names all earn the disabled
-        // clause; ToolSearch stays outside its clause table (measured
-        // 2026-12-16, hp-unavailable-tool-clause-probe).
+        // clause (measured 2026-12-16, hp-unavailable-tool-clause-probe).
         assert!(known_registry_tool("memory_list", false));
         assert!(known_registry_tool("SendFeedback", false));
-        assert!(!known_registry_tool("ToolSearch", false));
+        // ToolSearch is a base-tool registry member, so the registry half
+        // knows it (measured on 2.1.280, 2026-12-27).
+        assert!(known_registry_tool("ToolSearch", false));
         // The LSP tool is known even when no plugin registers a server, so a
         // call takes the disabled-session sentence (measured 2026-12-04).
         assert!(known_registry_tool("LSP", false));
