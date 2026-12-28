@@ -6,12 +6,12 @@
   "type": "object",
   "properties": {
    "description": {
-    "description": "Short human-readable description of what you are monitoring (shown in notifications).",
-    "type": "string"
+    "type": "string",
+    "description": "Short human-readable description of what you are monitoring (shown in notifications)."
    },
    "timeout_ms": {
-    "description": "Kill the monitor after this deadline. Default 300000ms. Deadlines above 600000ms are capped to 600000ms. You are notified at expiry and can re-arm.",
     "default": 300000,
+    "description": "Kill the monitor after this deadline. Default 300000ms. Deadlines above 600000ms are capped to 600000ms. You are notified at expiry and can re-arm.",
     "type": "number",
     "minimum": 1000,
     "maximum": 3600000
@@ -21,7 +21,6 @@
     "type": "string"
    },
    "ws": {
-    "description": "WebSocket to open. Each text frame is an event; binary frames are reported as a placeholder line. Socket close ends the watch. Cannot be combined with command.",
     "type": "object",
     "properties": {
      "url": {
@@ -38,7 +37,8 @@
     "required": [
      "url"
     ],
-    "additionalProperties": false
+    "additionalProperties": false,
+    "description": "WebSocket to open. Each text frame is an event; binary frames are reported as a placeholder line. Socket close ends the watch. Cannot be combined with command."
    }
   },
   "required": [

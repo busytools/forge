@@ -534,7 +534,6 @@ pub fn known_registry_tool(name: &str, refresh_mcp_tools: bool) -> bool {
     // disabled-session clause when a call names it unadvertised (measured
     // 2026-12-16, hp-unavailable-tool-clause-probe: 33 registry names such as
     // memory_list and the connector/plugin suggestions were bare here).
-    // ToolSearch is outside the reference's clause table and stays bare.
     if BASE_TOOL_REGISTRY.contains(&name) {
         return true;
     }

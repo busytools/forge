@@ -142,12 +142,12 @@
       "type": "object",
       "properties": {
         "action": {
-          "description": "\"keep\" leaves the worktree and branch on disk; \"remove\" deletes both.",
           "type": "string",
           "enum": [
             "keep",
             "remove"
-          ]
+          ],
+          "description": "\"keep\" leaves the worktree and branch on disk; \"remove\" deletes both."
         },
         "discard_changes": {
           "description": "Required true when action is \"remove\" and the worktree has uncommitted files or unmerged commits. The tool will refuse and list them otherwise.",
@@ -189,16 +189,16 @@
       "type": "object",
       "properties": {
         "notebook_path": {
-          "description": "The absolute path to the Jupyter notebook file to edit (must be absolute, not relative)",
-          "type": "string"
+          "type": "string",
+          "description": "The absolute path to the Jupyter notebook file to edit (must be absolute, not relative)"
         },
         "cell_id": {
           "description": "The ID of the cell to edit. When inserting a new cell, the new cell will be inserted after the cell with this ID, or at the beginning if not specified.",
           "type": "string"
         },
         "new_source": {
-          "description": "The new source for the cell",
-          "type": "string"
+          "type": "string",
+          "description": "The new source for the cell"
         },
         "cell_type": {
           "description": "The type of the cell (code or markdown). If not specified, it defaults to the current cell type. If using edit_mode=insert, this is required.",
@@ -353,7 +353,6 @@
       "type": "object",
       "properties": {
         "to": {
-          "description": "Recipient: a name from ListAgents (append its \" [ref]\" only when a listing or an error shows one), a teammate name, \"main\", or a background agent's agentId",
           "type": "string",
           "allOf": [
             {
@@ -362,7 +361,8 @@
             {
               "pattern": "^[\\s\\S]{0,300}$"
             }
-          ]
+          ],
+          "description": "Recipient: a name from ListAgents (append its \" [ref]\" only when a listing or an error shows one), a teammate name, \"main\", or a background agent's agentId"
         },
         "summary": {
           "description": "A 5-10 word label for your own transcript row (not transmitted — the recipient previews the first line of `message`). Truncated to 200 characters rather than rejected.",
@@ -371,8 +371,8 @@
         },
         "message": {
           "default": "",
-          "description": "Plain text message content. The recipient's human sees only the FIRST LINE as a one-line preview until they expand it, so make the first line a clear, self-contained sentence saying what this is about — not a greeting, preamble, or bare @-mention.",
-          "type": "string"
+          "type": "string",
+          "description": "Plain text message content. The recipient's human sees only the FIRST LINE as a one-line preview until they expand it, so make the first line a clear, self-contained sentence saying what this is about — not a greeting, preamble, or bare @-mention."
         },
         "notify_when_idle": {
           "description": "Ask a session ON THIS MACHINE to send you ONE notice when it next goes idle (finishes its turn with nothing queued) or exits — opt-in, one-shot, no polling. With a message: deliver it now AND subscribe. Without a message (omit it): a pure subscription that costs the other session nothing.",
@@ -435,13 +435,13 @@
       "type": "object",
       "properties": {
         "url": {
-          "description": "The URL to fetch content from",
           "type": "string",
-          "format": "uri"
+          "format": "uri",
+          "description": "The URL to fetch content from"
         },
         "prompt": {
-          "description": "The prompt to run on the fetched content",
-          "type": "string"
+          "type": "string",
+          "description": "The prompt to run on the fetched content"
         }
       },
       "required": [
@@ -459,9 +459,9 @@
       "type": "object",
       "properties": {
         "query": {
-          "description": "The search query to use",
           "type": "string",
-          "minLength": 2
+          "minLength": 2,
+          "description": "The search query to use"
         },
         "allowed_domains": {
           "description": "Only include search results from these domains",
