@@ -19,11 +19,11 @@ use forge_tools::native::bash::{
     BashBackgroundRequest, BashConvertedTask, BashEditDiffGuard, BashEditDiffHost,
     BashEditDiffSetting, BashForegroundSpawn, BashHost, BashOutcome, BashPermissionAsk,
     BashPermissionsHost, BashPromptShellFailure, BashSandboxed, CMDSUB_OUTPUT, COMMAND_DIRECTIONS,
-    CommandPart, Complexity, CwdChange, EditDiffGuard, GitOperation, GuardAsk, KILL_BACKSTOP,
-    KILLED_EXIT_CODE, Node, Parser, PathAsk, PathDecision, PathOperation, PathPolicy, PathRules,
-    PolicyContext, PolicyNode, ReadBlockWalk, ShellInvocation, SimpleCommand, TRACKED_VAR,
-    assignment_allowed, awk_program_flag, awk_program_refusal, begin_edit_diff, cd_resolved_path,
-    classify, command_verb, detect_git_operation, em_path_decision, env_prefix_unsafe, execute,
+    CommandPart, Complexity, CwdChange, GitOperation, GuardAsk, KILL_BACKSTOP, KILLED_EXIT_CODE,
+    Node, Parser, PathAsk, PathDecision, PathOperation, PathPolicy, PathRules, PolicyContext,
+    PolicyNode, ReadBlockWalk, ShellInvocation, SimpleCommand, TRACKED_VAR, assignment_allowed,
+    awk_program_flag, awk_program_refusal, begin_edit_diff, cd_resolved_path, classify,
+    command_verb, detect_git_operation, em_path_decision, env_prefix_unsafe, execute,
     execute_prompt_shell, first_word, gap_has_newline, has_compound_statement,
     has_directory_change, has_glob, has_subshell, home_dir, is_standalone_assignment,
     is_write_command, mask_shell_text, per_command_policy, quote_word, read_block_walk,
@@ -505,7 +505,6 @@ fn the_root_export_keeps_the_tool_body_helpers() {
 /// diff environment off, so the guard answers no snapshot.
 struct TestEditDiffHost {
     cwd: PathBuf,
-    setting: BashEditDiffSetting,
 }
 
 impl BashEditDiffHost for TestEditDiffHost {
@@ -526,7 +525,7 @@ impl BashEditDiffHost for TestEditDiffHost {
     }
 
     fn bash_edit_diff_setting(&self, _cwd: &Path) -> BashEditDiffSetting {
-        self.setting.clone()
+        BashEditDiffSetting::default()
     }
 
     fn launch_session_cwd(&self, fallback: &Path) -> PathBuf {
@@ -575,12 +574,9 @@ fn the_root_export_keeps_the_edit_diff_engine() {
     assert_eq!(verbs("cd /tmp"), (false, true));
     assert_eq!(verbs("ls -la"), (false, false));
 
-    let setting = BashEditDiffSetting { first: Some(serde_json::json!(true)), merged_false: false };
-    let host = TestEditDiffHost { cwd: PathBuf::from("/tmp"), setting };
+    let host = TestEditDiffHost { cwd: PathBuf::from("/tmp") };
     let guard: Box<dyn BashEditDiffGuard> = begin_edit_diff(&host, "touch out.txt", false);
     assert!(guard.finish().is_none());
-    let direct: EditDiffGuard = EditDiffGuard::begin(&host, "touch out.txt", false);
-    assert!(direct.finish().is_none());
 }
 
 #[test]

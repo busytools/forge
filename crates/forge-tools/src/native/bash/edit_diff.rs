@@ -2588,25 +2588,19 @@ impl BashEditDiffStart {
     }
 }
 
-/// One call's `bashEditDiff` snapshot handle: the connector holds it across
-/// the foreground run and calls `finish` on success; dropping it without
-/// `finish` drops the active `BashEditDiffShadow`, whose `Drop` removes the
-/// shadow directory.
-pub struct EditDiffGuard {
+/// One call's `bashEditDiff` snapshot handle: the moved Bash tool body
+/// (`execute_with`) holds it across the foreground run and calls `finish` on
+/// success; dropping it without `finish` drops the active
+/// `BashEditDiffShadow`, whose `Drop` removes the shadow directory.
+struct EditDiffGuard {
     start: BashEditDiffStart,
 }
 
 impl EditDiffGuard {
     /// Port `BashEditDiffStart::begin(context, command, prompt_shell)` over
     /// the connector's host.
-    pub fn begin(host: &dyn BashEditDiffHost, command: &str, prompt_shell: bool) -> Self {
+    fn begin(host: &dyn BashEditDiffHost, command: &str, prompt_shell: bool) -> Self {
         Self { start: BashEditDiffStart::begin(host, command, prompt_shell) }
-    }
-
-    /// Port `BashEditDiffStart::finish`: the `bashEditDiff` object the
-    /// result attaches, or `None` when the gate kept the snapshot off.
-    pub fn finish(self) -> Option<Value> {
-        self.start.finish()
     }
 }
 
