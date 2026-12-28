@@ -35,9 +35,9 @@
 //!
 //! The [`mod@registry`] module carries the built-in tool definitions data
 //! (the base, override, Glob/Grep, Monitor and LSP schema resources), the
-//! built-in name tables and the `--tools` registry grammar: what the
-//! connector's advertising, gating and refusal sentences read, with its
-//! gating, ordering, schema rewrites and coercions staying connector-side.
+//! built-in name tables and the `--tools` registry grammar, exposed for the
+//! connector's advertising, gating and refusal sentences, with its gating,
+//! ordering, schema rewrites and coercions staying connector-side.
 //!
 //! The seam's shapes come from what the moved families actually return:
 //! [`NativeTool`] is a tool's name, description and input schema,
@@ -60,14 +60,15 @@
 //! and snapshots, the foreground spawn and capture, output shaping and
 //! persistence, the git-operation detection and the entrypoints - behind
 //! [`bash::BashHost`]. The port's sandbox, shell-task registry, and the Bash
-//! child's process spawn and child environment stay connector-side. The
-//! messaging module ([`mod@messaging`]) carries `SendMessage` and `ListAgents`
-//! behind [`messaging::MessagingHost`].
+//! child's process spawn and child environment stay connector-side.
 //!
 //! [`repair`] carries the streamed tool-input repair behind
 //! [`repair::RepairHost`], [`report_findings`] carries the ReportFindings body
-//! and its schema validation, and [`result_persist`] carries the result
-//! persistence behind [`result_persist::ResultPersistHost`].
+//! and its schema validation, [`result_persist`] carries the result
+//! persistence behind [`result_persist::ResultPersistHost`], and
+//! [`mod@messaging`] carries `SendMessage` and `ListAgents` behind
+//! [`messaging::MessagingHost`]. These modules and [`mod@registry`] are
+//! exposed for the connector, which has not adopted them yet.
 
 use serde_json::Value;
 

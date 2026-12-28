@@ -35,7 +35,14 @@
 //! guard host-free and called directly by the connector's Bash gate, its
 //! path-gate answers arriving through a host port) and the Bash tool body
 //! behind its own host port; the port's sandbox, shell-task registry, and the
-//! Bash child's process spawn and child environment stay connector-side.
+//! Bash child's process spawn and child environment stay connector-side. The
+//! small tools `native::report_findings` (ReportFindings), `native::repair`
+//! (the streamed tool-input repair behind `RepairHost`),
+//! `native::result_persist` (the result persistence behind `ResultPersistHost`)
+//! and `native::messaging` (SendMessage and ListAgents behind
+//! `MessagingHost`) are exposed there for the connector, along with
+//! `native::registry` (the built-in tool definitions data, the name tables
+//! and the `--tools` grammar); the connector has not adopted them yet.
 //!
 //! Four integrations exist today, and there is still deliberately no generic
 //! connector trait: the ports differ because what each integration needs
