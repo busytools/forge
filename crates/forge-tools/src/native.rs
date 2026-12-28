@@ -32,6 +32,12 @@
 //! engine dispatch; a permission decision is therefore the host's, and
 //! nothing here builds a second permission engine.
 //!
+//! The [`mod@registry`] module carries the built-in tool definitions data
+//! (the base, override, Glob/Grep, Monitor and LSP schema resources), the
+//! built-in name tables and the `--tools` registry grammar: what the
+//! connector's advertising, gating and refusal sentences read, with its
+//! gating, ordering, schema rewrites and coercions staying connector-side.
+//!
 //! The seam's shapes come from what the moved families actually return:
 //! [`NativeTool`] is a tool's name, description and input schema,
 //! [`NativeResult`] is its content blocks, error flag, structured
@@ -61,6 +67,7 @@ pub mod bash;
 pub mod file;
 pub mod lsp;
 pub mod monitor;
+pub mod registry;
 pub mod skill;
 pub mod task_stop;
 pub mod web;
