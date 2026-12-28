@@ -979,10 +979,17 @@ mod tests {
         );
         assert_eq!(frontmatter_list("---\ntools:\n  - a\n  - b\n---\n", "tools"), vec!["a", "b"]);
         assert_eq!(frontmatter_list("---\ntools: [a, b]\n---\n", "tools"), vec!["a", "b"]);
+        assert_eq!(
+            frontmatter_list("---\ntools: 42\n---\n", "tools"),
+            vec!["42"],
+            "a numeric scalar goes through the Bool/Number arm"
+        );
         assert!(frontmatter_list("---\ntools:\n---\n", "tools").is_empty());
         assert!(frontmatter_list("---\ntools:\n  a: b\n---\n", "tools").is_empty());
 
-        // `has_authored_description` accepts a non-empty when_to_use alone.
+        // `has_authored_description` accepts a non-empty description or
+        // when_to_use.
+        assert!(has_authored_description("---\ndescription: Some description\n---\n"));
         assert!(has_authored_description("---\nwhen_to_use: Use it\n---\n"));
         assert!(!has_authored_description("---\ndescription: null\n---\n"));
         assert!(!has_authored_description("---\ndescription: \"\"\n---\n"));
@@ -996,6 +1003,8 @@ mod tests {
         assert_eq!(yaml_bool_value(&json!(false)), Some(false));
         assert_eq!(yaml_bool_value(&json!(1)), Some(true));
         assert_eq!(yaml_bool_value(&json!(0)), Some(false));
+        assert_eq!(yaml_bool_value(&json!(1.0)), Some(true));
+        assert_eq!(yaml_bool_value(&json!(0.0)), Some(false));
         assert_eq!(yaml_bool_value(&json!(2)), None);
         assert_eq!(yaml_bool_value(&json!("yes")), Some(true));
         assert_eq!(yaml_bool_value(&json!("off")), Some(false));
