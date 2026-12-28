@@ -18,7 +18,7 @@ Board: the document deliverable and its verification on the row.
 
 > `openpyxl`, `pandas`, and `markitdown` are Python dependencies. Check each import with `python3` (and that `markitdown` is on PATH); if a package is missing, install it in a virtual environment or an isolated directory outside the user's repository (never in the target project's cwd), or ask the user - never `pip install` into the target project silently.
 
-> Script paths below are relative to this skill's directory. Run script commands from this skill's own directory (installed at `<config_dir>/skills/forge-xlsx/`), or prefix the path, since the session's working directories are the user's project.
+> Script paths below are relative to this skill's directory. Run script commands from this skill's own directory (the `Base directory for this skill` path shown at the top of the skill), or prefix the path, since the session's working directories are the user's project.
 
 ## Requirements for every output
 
