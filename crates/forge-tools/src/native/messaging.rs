@@ -23,7 +23,6 @@
 //! condition, the hooks, the `ToolContext` and the engine dispatch.
 
 use std::path::Path;
-use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
@@ -389,11 +388,36 @@ fn session_name_separator(character: char) -> bool {
 }
 
 fn control_or_format(character: char) -> bool {
-    static CONTROL_OR_FORMAT: OnceLock<Option<regex::Regex>> = OnceLock::new();
-    match CONTROL_OR_FORMAT.get_or_init(|| regex::Regex::new(r"[\p{Cc}\p{Cf}]").ok()) {
-        Some(pattern) => pattern.is_match(character.encode_utf8(&mut [0_u8; 4])),
-        None => character.is_control(),
-    }
+    character.is_control() || is_format_character(character)
+}
+
+/// The Unicode `Cf` (format) characters: the 21 ranges the reference's
+/// `\p{Cf}` class matches.
+fn is_format_character(character: char) -> bool {
+    matches!(
+        character,
+        '\u{00ad}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061c}'
+            | '\u{06dd}'
+            | '\u{070f}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08e2}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{110bd}'
+            | '\u{110cd}'
+            | '\u{13430}'..='\u{1343f}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0001}'
+            | '\u{e0020}'..='\u{e007f}'
+    )
 }
 
 /// The text both display formatters start from: Cc/Cf characters removed
@@ -1053,6 +1077,63 @@ mod tests {
     #[test]
     fn names_normalise_the_way_the_registry_does() {
         assert_eq!(normalize_name("  My  Worker "), "my-worker");
+    }
+
+    #[test]
+    fn name_normalisation_strips_cc_and_cf_after_nfkc() {
+        // NFKC folds compatibility forms before the control/format strip.
+        assert_eq!(normalize_name("\u{ff21}\u{ff22}\u{fb01}"), "abfi");
+        // Every Cf range the reference's `\p{Cf}` class matches is dropped.
+        for (first, last) in [
+            ('\u{00ad}', '\u{00ad}'),
+            ('\u{0600}', '\u{0605}'),
+            ('\u{061c}', '\u{061c}'),
+            ('\u{06dd}', '\u{06dd}'),
+            ('\u{070f}', '\u{070f}'),
+            ('\u{0890}', '\u{0891}'),
+            ('\u{08e2}', '\u{08e2}'),
+            ('\u{180e}', '\u{180e}'),
+            ('\u{200b}', '\u{200f}'),
+            ('\u{202a}', '\u{202e}'),
+            ('\u{2060}', '\u{2064}'),
+            ('\u{2066}', '\u{206f}'),
+            ('\u{fff9}', '\u{fffb}'),
+            ('\u{110bd}', '\u{110bd}'),
+            ('\u{110cd}', '\u{110cd}'),
+            ('\u{13430}', '\u{1343f}'),
+            ('\u{1bca0}', '\u{1bca3}'),
+            ('\u{1d173}', '\u{1d17a}'),
+            ('\u{e0001}', '\u{e0001}'),
+            ('\u{e0020}', '\u{e007f}'),
+        ] {
+            for character in [first, last] {
+                assert_eq!(
+                    normalize_name(&format!("a{character}b")),
+                    "ab",
+                    "U+{:04X}",
+                    u32::from(character)
+                );
+            }
+        }
+        // U+FEFF is a Cf format character, but it is also JavaScript
+        // whitespace, so the strip keeps it and the whitespace collapse turns
+        // it into a separator.
+        assert!(is_format_character('\u{feff}'));
+        assert_eq!(normalize_name("a\u{feff}b"), "a-b");
+        // Cc controls (C0, DEL and C1) drop as well.
+        for control in ['\u{0000}', '\u{0007}', '\u{001f}', '\u{007f}', '\u{0085}', '\u{009f}'] {
+            assert_eq!(
+                normalize_name(&format!("a{control}b")),
+                "ab",
+                "U+{:04X}",
+                u32::from(control)
+            );
+        }
+        // A line separator (Zl) is neither Cc nor Cf and stays out of the
+        // control/format class.
+        assert!(is_format_character('\u{200b}'));
+        assert!(!is_format_character('\u{2028}'));
+        assert!(!control_or_format('\u{2028}'));
     }
 
     #[test]
