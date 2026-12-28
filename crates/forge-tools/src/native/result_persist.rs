@@ -28,9 +28,9 @@ pub trait ResultPersistHost: Send + Sync {
     /// session's child environment (used for `BASH_MAX_OUTPUT_LENGTH`).
     fn env_value(&self, name: &str) -> Option<String>;
 
-    /// Port `configured_bash_chars(cwd)`: the `bashOutputMaxChars` setting
-    /// when it clears the settings schema's `.int().positive().optional()
-    /// .catch(void 0)` check (a finite positive integer), else `None`.
+    /// The raw numeric `bashOutputMaxChars` setting for `cwd`, when the
+    /// settings file sets one; the settings schema's validation is applied
+    /// here.
     fn configured_bash_chars(&self, cwd: &Path) -> Option<f64>;
 
     /// Port `tools::bash::tool_results_dir`: the session's `tool-results`
@@ -183,6 +183,15 @@ fn cap_threshold(cap: Option<Cap>) -> f64 {
         return max;
     }
     max.min(cap.ceiling.unwrap_or(DEFAULT_CEILING))
+}
+
+/// `configured_bash_chars(cwd)`: the settings schema's
+/// `.int().positive().optional().catch(void 0)` check over the host's raw
+/// numeric `bashOutputMaxChars` value: a finite positive integer, else the
+/// schema's catch drops it to `None`.
+fn configured_bash_chars(host: &dyn ResultPersistHost, cwd: &Path) -> Option<f64> {
+    let value = host.configured_bash_chars(cwd)?;
+    (value.is_finite() && value.fract() == 0.0 && value > 0.0).then_some(value)
 }
 
 /// `g(vje().bashOutputMaxChars)`: the configured Bash output cap clamped to
@@ -364,7 +373,7 @@ fn integer_prefix(text: &str) -> f64 {
     reason = "the reference's clamped Bash character caps are positive integer counts"
 )]
 pub fn bash_read_window(host: &dyn ResultPersistHost, cwd: &Path) -> usize {
-    if let Some(configured) = host.configured_bash_chars(cwd) {
+    if let Some(configured) = configured_bash_chars(host, cwd) {
         return clamp_bash_chars(Some(configured)) as usize;
     }
     let Some(raw) = host.env_value("BASH_MAX_OUTPUT_LENGTH") else {
@@ -392,7 +401,7 @@ pub fn threshold(
 ) -> f64 {
     let canonical = forge_primitives::permissions::canonical_tool_name(name);
     if matches!(canonical, "Bash" | "PowerShell") {
-        return clamp_bash_chars(host.configured_bash_chars(cwd));
+        return clamp_bash_chars(configured_bash_chars(host, cwd));
     }
     // An MCP tool without a meta cap is `ige`'s 100000 max clamped by the
     // default 50000 ceiling; one carrying a meta cap takes
@@ -845,6 +854,16 @@ mod tests {
                 f64::from(u32::try_from(expected).expect("fixture count")),
                 "{setting} {env:?}"
             );
+        }
+    }
+
+    #[test]
+    fn invalid_configured_bash_chars_falls_back_to_the_default() {
+        let cwd = Path::new("/tmp");
+        for invalid in [0.0, -1.0, 1.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let host = MockResultPersistHost::new().with_bash_output_max_chars(invalid);
+            assert_eq!(bash_read_window(&host, cwd), 30_000, "{invalid}");
+            assert_eq!(threshold(&host, "Bash", false, cwd, None), 30_000.0, "{invalid}");
         }
     }
 
