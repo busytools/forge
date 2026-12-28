@@ -60,6 +60,7 @@ use serde_json::Value;
 pub mod bash;
 pub mod file;
 pub mod lsp;
+pub mod messaging;
 pub mod monitor;
 pub mod skill;
 pub mod task_stop;
