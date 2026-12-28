@@ -860,6 +860,14 @@ mod tests {
         let (head, has_more) = preview(&split, PREVIEW_UNITS);
         assert!(has_more);
         assert_eq!(head, "a".repeat(PREVIEW_UNITS - 1));
+
+        // A newline after an astral character sits past the half-limit offset
+        // (1001 UTF-16 units), so the preview cuts there and keeps the astral
+        // character before it.
+        let newline_after_astral = format!("{}\u{1f600}\n{}", "a".repeat(999), "b".repeat(2_000));
+        let (cut, has_more) = preview(&newline_after_astral, PREVIEW_UNITS);
+        assert!(has_more);
+        assert_eq!(cut, format!("{}\u{1f600}", "a".repeat(999)));
     }
 
     #[test]

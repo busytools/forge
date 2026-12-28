@@ -375,6 +375,7 @@ mod tests {
             serde_json::to_string(&parsed).expect("the parsed finding serializes"),
             r#"{"summary":"s","file":"f","short_summary":"x"}"#
         );
+        assert_eq!(report_finding(&json!(5)), json!({}));
     }
 
     /// ReportFindings' issue order follows the reference's zod parse: the
