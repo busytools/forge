@@ -18,7 +18,6 @@ function row(slot: SessionSlot, over: Partial<AgentRow> = {}): AgentRow {
     lifecycle: 'Running',
     heal_attempt: null,
     heal_attempts: null,
-    has_background_work: false,
     pending: null,
     pending_depth: 0,
     pending_seq: 0,

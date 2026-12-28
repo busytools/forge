@@ -423,19 +423,20 @@ export function orgOf(wire: HomeWire, project: string): string {
 /**
  * The state a row draws from what the snapshot carries.
  *
- * Five promotions the core does not make, all about what the mark means: a
- * backgrounded task is work even after the turn that started it settled, a
+ * Four promotions the core does not make, all about what the mark means: a
  * turn that finished while this view was not showing the seat answers "what
- * changed while I was away", a failed turn the view has not been shown
- * since is the one state the reader has to act on, a session that ENDED
- * rides its own mark until the seat is shown, and an ASK is the state's own
- * name whether or not the CLI's lifecycle has caught up - the view this
- * client replaced drew its triangle from the prompt queue rather than from a
- * lifecycle it had to trust. The facts cross on the snapshot -
- * `has_background_work`, `unseen`, `failed_turn`, `died` and `pending` - and
- * this function ranks the promotions over the lifecycle, except a heal in
- * progress (`Restarting`), which outranks them; `has_background_work` and
- * `unseen` promote only on `Idle`.
+ * changed while I was away", a failed turn the view has not been shown since
+ * is the one state the reader has to act on, a session that ENDED rides its
+ * own mark until the seat is shown, and an ASK is the state's own name
+ * whether or not the CLI's lifecycle has caught up - the view this client
+ * replaced drew its triangle from the prompt queue rather than from a
+ * lifecycle it had to trust. The facts cross on the snapshot - `unseen`,
+ * `failed_turn`, `died` and `pending` - and this function ranks the
+ * promotions over the lifecycle, except a heal in progress (`Restarting`),
+ * which outranks them; `unseen` promotes only on `Idle`. A working seat
+ * arrives as `Running` from the server's lifecycle (a turn in flight, a
+ * prompt queued, or background work), so the client no longer promotes
+ * background work itself.
  */
 export function stateOf(row: AgentRow, unseen: SessionSlot[]): RowState {
   // **A heal in progress outranks the death it is healing.** The death stays
@@ -457,9 +458,6 @@ export function stateOf(row: AgentRow, unseen: SessionSlot[]): RowState {
   // this way, and a mark read from the lifecycle alone drew idle on a seat
   // whose ask was up (#1885).
   if (row.pending !== null) return { kind: 'lifecycle', lifecycle: 'Attention' };
-  if (row.lifecycle === 'Idle' && row.has_background_work) {
-    return { kind: 'lifecycle', lifecycle: 'Running' };
-  }
   if (row.lifecycle === 'Idle' && unseen.some((slot) => sameSlot(slot, row.slot))) {
     return { kind: 'unseen' };
   }

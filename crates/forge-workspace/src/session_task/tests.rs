@@ -1512,6 +1512,7 @@ async fn an_aborted_handoffs_hand_back_releases_a_failed_claims_route() {
     {
         let mut domain = task.domain.lock();
         domain.handoff.awaiting = true;
+        domain.handoff.judgment_uuid = Some("judgment-1".to_owned());
         domain.handoff.swap_token = Some(handoff);
     }
     let (message, claimed) = hello_claim(&workspace, Some("claim-abort-handback"));
@@ -1532,7 +1533,10 @@ async fn an_aborted_handoffs_hand_back_releases_a_failed_claims_route() {
     // fails: the delivery must go back to its sweep.
     task.domain.lock().conn = None;
     workspace.disable_test_dispatch_intercept();
-    task.abort_handoff("the handoff's brief never started");
+    task.abort_handoff(
+        "the handoff's brief never started",
+        HandoffSettlement::Unstarted { judgment_uuid: "judgment-1" },
+    );
     assert!(!workspace.window_in_progress(&slot), "premise: the abort closed the window");
 
     let (pending, held) =
@@ -4313,15 +4317,15 @@ async fn a_connected_crash_exit_keeps_the_seats_cached_vault_approvals() {
 }
 
 /// **A handoff abort after the occupant's death settles the hold
-/// locally.** The seat's release clears the domain's `session_id` (the
-/// path `ConnectionFailed` calls), so the abort's liveness test is false
-/// and a prompt the failed replacement held ends with the dead-seat
-/// reason rather than being routed into a session that is already gone
-/// (#3225, D). The release is driven directly rather than through the
-/// `ConnectionFailed` event: that event gives the handoff its own ending
-/// (it closes the adopted window and settles the hold) and clears the
-/// session id, so an abort after it has nothing left to settle; the
-/// release is the death path the branch reads.
+/// locally.** The seat's release retires the domain (clearing its
+/// `session_id`), so the abort sees a slot that is no longer its own: a
+/// prompt the failed replacement held ends locally rather than being
+/// routed into a session that is already gone (#3225, D). The release is
+/// driven directly rather than through the `ConnectionFailed` event: that
+/// event gives the handoff its own ending (it closes the adopted window
+/// and settles the hold) and clears the session id, so an abort after it
+/// has nothing left to settle; the release is the death path the branch
+/// reads.
 #[tokio::test]
 async fn a_handoff_abort_after_the_occupants_death_settles_the_hold_locally() {
     let (_dir, workspace, _rx) = config_workspace();
@@ -4336,6 +4340,7 @@ async fn a_handoff_abort_after_the_occupants_death_settles_the_hold_locally() {
     {
         let mut domain = task.domain.lock();
         domain.handoff.awaiting = true;
+        domain.handoff.judgment_uuid = Some("judgment-1".to_owned());
         domain.handoff.swap_token = Some(handoff);
     }
     let (message, claimed) = hello_claim(&workspace, Some("dead-abort"));
@@ -4354,8 +4359,9 @@ async fn a_handoff_abort_after_the_occupants_death_settles_the_hold_locally() {
         .then_some(())
         .expect("the handoff window holds the prompt");
 
-    // The occupant dies: the seat's release clears the domain's session
-    // id, leaving the handoff window and its hold for this abort to end.
+    // The occupant dies: the seat's release retires the domain and clears
+    // its session id, leaving the handoff window and its hold for this
+    // abort to end.
     pool_seat(&workspace, &slot, &task.handle, "Acct", "old-session-id");
     workspace.release_session_if_current(&slot, &task.handle);
     assert!(
@@ -4376,25 +4382,22 @@ async fn a_handoff_abort_after_the_occupants_death_settles_the_hold_locally() {
         &task.update_tx,
         &task.key,
         "the handoff's brief never started",
+        HandoffSettlement::Unstarted { judgment_uuid: "judgment-1" },
     );
 
-    let mut settled: Vec<(String, crate::protocol::PromptState)> = Vec::new();
-    while let Ok(frame) = update_rx.try_recv() {
-        if let SessionUpdate::PromptLifecycle { uuid, state, .. } =
-            std::sync::Arc::unwrap_or_clone(frame.update)
-        {
-            settled.push((uuid, state));
-        }
-    }
-    assert!(
-        settled.iter().any(|(uuid, state)| uuid == "slack-1"
-            && matches!(
-                state,
-                crate::protocol::PromptState::NotSent { reason }
-                    if reason == "the handoff ended with no live session to take this prompt"
-            )),
-        "the hold ends with the dead-seat reason: {settled:?}",
+    assert!(!task.domain.lock().handoff.awaiting, "the handoff is settled locally");
+    assert_only_held_prompt_not_sent(
+        &mut update_rx,
+        "slack-1",
+        "the handoff ended after its seat was released",
+        "the slot has no occupant",
     );
+    assert_eq!(
+        task.domain.lock().queue_ending.as_ref().map(|ending| ending.text.as_str()),
+        Some("a slack delivery"),
+        "and the held prompt ends on the old domain",
+    );
+    assert!(!workspace.window_in_progress(&slot), "its window closes");
     assert!(
         !captured_prompt_commands(&workspace).iter().any(|command| matches!(
             command,
@@ -4406,6 +4409,122 @@ async fn a_handoff_abort_after_the_occupants_death_settles_the_hold_locally() {
         workspace.slack.slack_delivery_claim("forge", Some("dead-abort"), vec![message]);
     assert_eq!(pending.len(), 1, "the claim goes back to its sweep");
     assert!(held.is_empty(), "and is not left in flight");
+}
+
+/// **An abort with no live occupant on its own slot ends the hold unsent.**
+/// The slot still maps to the task's domain while `session_id` is absent -
+/// the window a `ConnectionFailed` clears the occupant in, entered by the
+/// deadline timer racing that loop - so the abort takes the dead-seat
+/// branch: the hold settles locally, its press sees a NotSent naming the
+/// dead seat, and nothing is routed into the gone session (#3225, W4).
+#[tokio::test]
+async fn a_handoff_abort_with_no_live_session_ends_the_hold_unsent() {
+    use crate::store::sessions::SeatState;
+
+    let (dir, workspace, _rx) = config_workspace();
+    install_db(&workspace, dir.path());
+    let slot = SessionSlot::thread("TestOrg", "forge", "abort-no-live");
+    workspace.record_session_id(slot.org(), slot.project(), slot.label(), "old-session-id");
+    workspace.record_seat_state(&slot, SeatState::Idle);
+    let (task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+    let handoff = open_handoff(&workspace, &slot);
+    {
+        let mut guard = task.domain.lock();
+        guard.handoff.awaiting = true;
+        guard.handoff.judgment_uuid = Some("judgment-1".to_owned());
+        guard.handoff.swap_token = Some(handoff);
+    }
+    let (message, claimed) = hello_claim(&workspace, Some("abort-no-live"));
+    assert!(
+        workspace.hold_prompt(
+            &slot,
+            crate::handoff::HeldPrompt {
+                text: "a slack delivery".to_owned(),
+                attachments: Vec::new(),
+                source: PromptSource::Slack,
+                uuid: "held-1".to_owned(),
+                sender: None,
+                slack_delivery: Some(held_delivery(Some("abort-no-live"), claimed)),
+            },
+        ),
+        "premise: the handoff window holds the prompt",
+    );
+    assert!(task.domain.lock().session_id.is_none(), "premise: the slot has no live occupant");
+    assert!(
+        workspace
+            .domain_handles
+            .lock()
+            .get(&slot)
+            .is_some_and(|held| Arc::ptr_eq(held, &task.domain)),
+        "premise: the slot still maps to this task's domain",
+    );
+    while update_rx.try_recv().is_ok() {}
+
+    SessionTask::abort_handoff_state(
+        &workspace,
+        &task.domain,
+        &task.update_tx,
+        &task.key,
+        "the handoff's brief never started; this session continues",
+        HandoffSettlement::Deadline { judgment_uuid: "judgment-1" },
+    );
+
+    assert!(!task.domain.lock().handoff.awaiting, "the handoff is settled locally");
+    let frames = drain_updates(&mut update_rx);
+    let lifecycle: Vec<_> = frames
+        .iter()
+        .filter_map(|frame| match frame {
+            SessionUpdate::PromptLifecycle { uuid, state, source, .. } => {
+                Some((uuid.as_str(), state, source))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lifecycle.len(), 1, "one lifecycle frame for the dropped hold");
+    let (uuid, state, source) = lifecycle[0];
+    assert_eq!(uuid, "held-1", "the frame names the held prompt's own id");
+    assert_eq!(
+        state,
+        &crate::protocol::PromptState::NotSent {
+            reason: "the handoff ended with no live session to take this prompt".to_owned(),
+        },
+        "the prompt never reaches the gone seat",
+    );
+    assert_eq!(
+        source,
+        &crate::protocol::LifecycleSource::Forge { note: "no occupant took it".to_owned() },
+        "the ending says no occupant took it",
+    );
+    assert_eq!(
+        task.domain.lock().queue_ending.as_ref().map(|ending| (
+            ending.text.as_str(),
+            ending.reason.as_str(),
+            ending.source,
+        )),
+        Some((
+            "a slack delivery",
+            "the handoff ended with no live session to take this prompt",
+            PromptSource::Slack,
+        )),
+        "the hold ends on the old domain with the dead-seat reason",
+    );
+    assert!(!workspace.window_in_progress(&slot), "the window closes");
+    assert!(
+        !captured_prompt_commands(&workspace).iter().any(|command| matches!(
+            command,
+            Command::PromptUnder { uuid, .. } if uuid == "held-1"
+        )),
+        "and it is not routed into the gone seat",
+    );
+    let (pending, held) =
+        workspace.slack.slack_delivery_claim("forge", Some("abort-no-live"), vec![message]);
+    assert_eq!(pending.len(), 1, "the claim goes back to its sweep");
+    assert!(held.is_empty(), "and is not left in flight");
+    assert_eq!(
+        workspace.stored_seat_state(&slot),
+        Some(SeatState::Idle),
+        "the slot row is left Idle",
+    );
 }
 
 /// **An aborted handoff's own judgment prompt does not become a
@@ -4437,7 +4556,10 @@ async fn an_aborted_handoffs_judgment_prompt_is_not_carried() {
     });
     while update_rx.try_recv().is_ok() {}
 
-    task.abort_handoff("the handoff's brief never started");
+    task.abort_handoff(
+        "the handoff's brief never started",
+        HandoffSettlement::Unstarted { judgment_uuid: "judgment-1" },
+    );
 
     assert!(
         task.domain.lock().queued_prompt("judgment-1").is_none(),
@@ -4802,7 +4924,7 @@ async fn a_failed_handoff_answers_a_held_peers_sender() {
 /// **Every Result settles the seat, not only a clean one.** A success, a
 /// failure and the reader's cancel all end the turn the row names; a
 /// settle narrowed to the success arm would leave a failed seat looking
-/// mid-turn until the next boot kicked it.
+/// working until the next boot kicked it.
 #[tokio::test]
 async fn every_result_settles_the_seat_to_idle() {
     use crate::store::sessions::SeatState;
@@ -4812,13 +4934,14 @@ async fn every_result_settles_the_seat_to_idle() {
     let key = SessionSlot::thread("TestOrg", "forge", "settling");
     workspace.record_session_id("TestOrg", "forge", "settling", "id-1");
     let (mut task, _agent_rx) = command_task_for(&workspace, &key);
+    workspace.domain_handles.lock().insert(key.clone(), Arc::clone(&task.domain));
 
     for (label, subtype, cancelled, is_error) in [
         ("a success", "success", false, false),
         ("a failure", "error_during_execution", false, true),
         ("a cancel", "error_during_execution", true, true),
     ] {
-        workspace.record_seat_state(&key, SeatState::InTurn);
+        workspace.record_seat_state(&key, SeatState::Working);
         {
             let mut domain = task.domain.lock();
             domain.reset_turns();
@@ -4833,6 +4956,8 @@ async fn every_result_settles_the_seat_to_idle() {
             msg: result_message(subtype, is_error),
         });
 
+        assert!(!task.domain.lock().turn_in_flight(), "{label} settles the turn");
+        assert!(!workspace.seat_working(&key), "{label} leaves the seat not working");
         assert_eq!(
             workspace.stored_seat_state(&key),
             Some(SeatState::Idle),
@@ -4841,9 +4966,362 @@ async fn every_result_settles_the_seat_to_idle() {
     }
 }
 
+/// **The CLI's background snapshot reaches the row and the rail.** A live
+/// set writes Working, a settled turn does not erase it, and an empty set
+/// parks the seat again.
+#[tokio::test]
+async fn background_work_and_a_settled_turn_leave_the_row_working() {
+    use crate::store::sessions::SeatState;
+
+    let (dir, workspace, _rx) = config_workspace();
+    install_db(&workspace, dir.path());
+    let key = SessionSlot::thread("TestOrg", "forge", "bg-settle");
+    workspace.record_session_id(key.org(), key.project(), key.label(), "id-1");
+    let (mut task, _agent_rx) = command_task_for(&workspace, &key);
+    workspace.domain_handles.lock().insert(key.clone(), Arc::clone(&task.domain));
+
+    task.translate_event(AgentEvent::SdkMessage {
+        session_id: "id-1".to_owned(),
+        msg: background_tasks(one_live_task()),
+    });
+    assert_eq!(
+        workspace.stored_seat_state(&key),
+        Some(SeatState::Working),
+        "a live background set writes Working",
+    );
+    assert_eq!(
+        workspace.session_activity(&key),
+        forge_primitives::SessionLifecycleState::Running,
+        "and the rail reads running",
+    );
+
+    task.domain.lock().commit_turn();
+    task.translate_event(AgentEvent::SdkMessage {
+        session_id: "id-1".to_owned(),
+        msg: result_message("success", false),
+    });
+    assert!(!task.domain.lock().turn_in_flight(), "the chat turn settled");
+    assert!(workspace.seat_working(&key), "but the seat is still working");
+    assert_eq!(
+        workspace.stored_seat_state(&key),
+        Some(SeatState::Working),
+        "so the row stays Working: a settled turn does not park a seat with live background work",
+    );
+
+    task.translate_event(AgentEvent::SdkMessage {
+        session_id: "id-1".to_owned(),
+        msg: background_tasks(Vec::new()),
+    });
+    assert!(!workspace.seat_working(&key), "an empty set parks the seat");
+    assert_eq!(workspace.stored_seat_state(&key), Some(SeatState::Idle), "and the row follows");
+}
+
+/// **A fatal transport error settles the turn in memory without erasing
+/// the row the heal reads.** `Message::Error` is the CLI's last-gasp
+/// frame before the agent bridge emits `ConnectionFailed`: the committed
+/// turn serves, the seat stops reporting working, and the row keeps
+/// whatever the last live event wrote (Working for an interrupted turn).
+#[tokio::test]
+async fn a_transport_error_settles_the_turn_and_leaves_the_row_standing() {
+    use crate::store::sessions::SeatState;
+
+    let (dir, workspace, _rx) = config_workspace();
+    install_db(&workspace, dir.path());
+    let key = SessionSlot::thread("TestOrg", "forge", "transport-error");
+    workspace.record_session_id(key.org(), key.project(), key.label(), "id-1");
+    let (mut task, _agent_rx) = command_task_for(&workspace, &key);
+    workspace.domain_handles.lock().insert(key.clone(), Arc::clone(&task.domain));
+
+    task.domain.lock().commit_turn();
+    workspace.record_seat_state(&key, SeatState::Working);
+    task.translate_event(AgentEvent::SdkMessage {
+        session_id: "id-1".to_owned(),
+        msg: forge_primitives::Message::Error {
+            error: "stream closed".to_owned(),
+            extras: serde_json::Map::new(),
+        },
+    });
+    assert!(!task.domain.lock().turn_in_flight(), "the fatal error settles the turn");
+    assert!(!workspace.seat_working(&key), "the domain no longer reports working");
+    assert_eq!(
+        workspace.stored_seat_state(&key),
+        Some(SeatState::Working),
+        "but the row keeps the last-known working state for the heal",
+    );
+}
+
+/// **A queued prompt keeps the seat working** from the first turn's Result
+/// through its own started frame to its own Result.
+#[tokio::test]
+async fn a_queued_prompt_keeps_the_seat_working_until_its_result() {
+    use crate::store::sessions::SeatState;
+
+    let (dir, workspace, _rx) = config_workspace();
+    install_db(&workspace, dir.path());
+    let key = SessionSlot::thread("TestOrg", "forge", "queued");
+    workspace.record_session_id(key.org(), key.project(), key.label(), "id-1");
+    let (mut task, _agent_rx) = command_task_for(&workspace, &key);
+    workspace.domain_handles.lock().insert(key.clone(), Arc::clone(&task.domain));
+    task.domain.lock().commit_turn();
+    task.domain.lock().record_queued_prompt(
+        "p2",
+        crate::protocol::PromptSource::You,
+        "next",
+        Vec::new(),
+    );
+
+    task.translate_event(AgentEvent::SdkMessage {
+        session_id: "id-1".to_owned(),
+        msg: result_message("success", false),
+    });
+    assert!(!task.domain.lock().turn_in_flight(), "the first turn ended");
+    assert!(workspace.seat_working(&key), "the queued prompt is still work");
+    assert_eq!(
+        workspace.stored_seat_state(&key),
+        Some(SeatState::Working),
+        "so the row says Working",
+    );
+    assert_eq!(
+        workspace.session_activity(&key),
+        forge_primitives::SessionLifecycleState::Running,
+        "a queued prompt alone reads running on the rail",
+    );
+
+    task.translate_event(lifecycle_frame("id-1", "p2", "started"));
+    assert!(
+        task.domain.lock().turn_in_flight(),
+        "the started prompt opens its turn before its first token",
+    );
+
+    task.translate_event(AgentEvent::SdkMessage {
+        session_id: "id-1".to_owned(),
+        msg: result_message("success", false),
+    });
+    assert!(!workspace.seat_working(&key));
+    assert_eq!(workspace.stored_seat_state(&key), Some(SeatState::Idle));
+}
+
+/// **A death writes nothing: the last-known Working state is what the
+/// heal reads**, while the dead domain reports nothing working.
+#[tokio::test]
+async fn a_death_leaves_the_last_working_state_on_the_row() {
+    use crate::store::sessions::SeatState;
+
+    let (dir, workspace, _rx) = config_workspace();
+    install_db(&workspace, dir.path());
+    let key = SessionSlot::thread("TestOrg", "forge", "bg-death");
+    workspace.record_session_id(key.org(), key.project(), key.label(), "id-1");
+    let (mut task, _agent_rx) = command_task_for(&workspace, &key);
+    workspace.domain_handles.lock().insert(key.clone(), Arc::clone(&task.domain));
+    task.translate_event(AgentEvent::SdkMessage {
+        session_id: "id-1".to_owned(),
+        msg: background_tasks(one_live_task()),
+    });
+    assert_eq!(
+        workspace.stored_seat_state(&key),
+        Some(SeatState::Working),
+        "precondition: the report is on the row",
+    );
+
+    task.translate_event(AgentEvent::ConnectionFailed {
+        message: "the child exited".to_owned(),
+        kind: forge_agent::client::SpawnFailureKind::Unclassified,
+    });
+
+    assert_eq!(
+        workspace.stored_seat_state(&key),
+        Some(SeatState::Working),
+        "a death writes nothing: the heal decides from the last-known state",
+    );
+    assert!(!workspace.seat_working(&key), "while the dead domain reports nothing working");
+}
+
+/// **A new occupant's connect clears the row.** Its registry starts
+/// empty and the CLI re-sends only on change, so the row follows the
+/// reset domain.
+#[tokio::test]
+async fn a_new_occupant_connect_writes_the_row_idle() {
+    use crate::store::sessions::SeatState;
+
+    let (dir, workspace, _rx) = config_workspace();
+    install_db(&workspace, dir.path());
+    let key = SessionSlot::thread("TestOrg", "forge", "bg-connect");
+    workspace.record_session_id(key.org(), key.project(), key.label(), "id-1");
+    let (mut task, _agent_rx) = command_task_for(&workspace, &key);
+    workspace.domain_handles.lock().insert(key.clone(), Arc::clone(&task.domain));
+    task.translate_event(AgentEvent::SdkMessage {
+        session_id: "id-1".to_owned(),
+        msg: background_tasks(one_live_task()),
+    });
+    assert_eq!(
+        workspace.stored_seat_state(&key),
+        Some(SeatState::Working),
+        "precondition: the report is on the row",
+    );
+
+    task.translate_event(connected_event("id-1", "/tmp/bg-connect"));
+
+    assert_eq!(
+        workspace.stored_seat_state(&key),
+        Some(SeatState::Idle),
+        "a new occupant starts with no work",
+    );
+    assert!(!workspace.seat_working(&key));
+}
+
+/// **A git thread whose worktree is gone at connect parks its row.** The
+/// connect resets the domain, `fail_thread_without_worktree` refuses the
+/// seat, and the early-return sync writes the reset state before the task
+/// ends on the missing worktree.
+#[tokio::test]
+async fn a_missing_worktree_at_connect_parks_the_row() {
+    use crate::store::sessions::SeatState;
+
+    let root = tempfile::tempdir().expect("root");
+    let (workspace, _rx) = crate::Workspace::testing_stub();
+    let db_dir = tempfile::tempdir().expect("db tempdir");
+    install_db(&workspace, db_dir.path());
+    workspace.seed_test_project("proj-x", "/tmp/proj-x");
+    let project_key = crate::ProjectKey::new(
+        forge_userdata::catalog::scan::project_key_for_directory(Some("/tmp/proj-x")),
+    );
+    let slot = SessionSlot::thread("TestOrg", "proj-x", "builder");
+    workspace.insert_live_thread(
+        &project_key,
+        crate::threads::ThreadEntry {
+            label: "builder".to_owned(),
+            charter: "charter".to_owned(),
+            slot: slot.clone(),
+            session_id: None,
+            status: forge_primitives::ThreadLiveness::Spawning,
+            spawned_at: std::time::SystemTime::UNIX_EPOCH,
+            spawned_by: SessionSlot::orchestrator("TestOrg", "proj-x"),
+            needs_tag: true,
+            is_git_repo_at_spawn: true,
+            cwd: Some(root.path().to_path_buf()),
+            diagnostic: None,
+            kick: None,
+        },
+    );
+    workspace.record_session_id(slot.org(), slot.project(), slot.label(), "builder-session");
+    workspace.record_seat_state(&slot, SeatState::Working);
+    let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
+    workspace.domain_handles.lock().insert(slot.clone(), Arc::clone(&task.domain));
+    let cwd = root.path().to_string_lossy().into_owned();
+
+    let keep_running = task.translate_event(connected_event("builder-session", &cwd));
+
+    assert!(!keep_running, "the missing worktree ends the task");
+    assert_eq!(
+        workspace.stored_seat_state(&slot),
+        Some(SeatState::Idle),
+        "the connect reset the domain and the early-return sync parked the row",
+    );
+}
+
+/// **A replacement is a door write.** The old occupant's live state is
+/// abandoned with it and the successor starts parked; its connect keeps
+/// the row Idle, and a live background report after the connect syncs the
+/// row again.
+#[tokio::test]
+async fn a_replacement_leaves_the_seat_idle_even_with_live_background_work() {
+    use crate::store::sessions::SeatState;
+
+    let (dir, workspace, _rx) = config_workspace();
+    install_db(&workspace, dir.path());
+    let key = SessionSlot::orchestrator("TestOrg", "forge");
+    workspace.record_session_id("TestOrg", "forge", "orchestrator", "old-id");
+    workspace.record_seat_state(&key, SeatState::Working);
+    let (mut task, _agent_rx) = command_task_for(&workspace, &key);
+    workspace.domain_handles.lock().insert(key.clone(), Arc::clone(&task.domain));
+    task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-id".to_owned()));
+    task.domain.lock().background_work = true;
+
+    task.execute_command(Command::ResumeSession {
+        key: key.clone(),
+        session_id: "successor-id".to_owned(),
+        cwd: "/tmp".to_owned(),
+        launch_settings: forge_agent::client::SessionLaunchSettings::default(),
+    });
+
+    assert_eq!(
+        workspace.stored_seat_state(&key),
+        Some(SeatState::Idle),
+        "the successor starts parked",
+    );
+
+    task.translate_event(AgentEvent::SdkMessage {
+        session_id: "old-id".to_owned(),
+        msg: background_tasks(one_live_task()),
+    });
+    assert_eq!(
+        workspace.stored_seat_state(&key),
+        Some(SeatState::Idle),
+        "an old-occupant frame before the successor connects leaves the parked row alone",
+    );
+
+    task.translate_event(connected_event("successor-id", "/tmp"));
+    assert_eq!(
+        workspace.stored_seat_state(&key),
+        Some(SeatState::Idle),
+        "and the connect keeps it parked",
+    );
+
+    task.translate_event(AgentEvent::SdkMessage {
+        session_id: "successor-id".to_owned(),
+        msg: background_tasks(one_live_task()),
+    });
+    assert!(!task.domain.lock().replacement_pending, "the connect cleared the replacement marker");
+    assert_eq!(
+        workspace.stored_seat_state(&key),
+        Some(SeatState::Working),
+        "and a live background report after the connect syncs the row again",
+    );
+}
+
+/// **A replacement whose dispatch fails leaves the old occupant and its
+/// row alone.** The marker admission set is cleared with the failed
+/// dispatch and the row follows the domain's own predicate again, so
+/// background work the old occupant still has keeps the seat Working
+/// instead of Idle for a successor that never started.
+#[tokio::test]
+async fn a_failed_replacement_dispatch_clears_the_marker_and_restores_the_row() {
+    use crate::store::sessions::SeatState;
+
+    let (dir, workspace, _rx) = config_workspace();
+    install_db(&workspace, dir.path());
+    let key = SessionSlot::orchestrator("TestOrg", "forge");
+    workspace.record_session_id("TestOrg", "forge", "orchestrator", "old-id");
+    workspace.record_seat_state(&key, SeatState::Working);
+    let (mut task, agent_rx) = command_task_for(&workspace, &key);
+    task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-id".to_owned()));
+    task.domain.lock().background_work = true;
+    task.connected_once = true;
+    // The agent's command channel is closed, so the respawn never leaves.
+    drop(agent_rx);
+
+    task.execute_command(Command::NewSession {
+        key: key.clone(),
+        cwd: "/tmp".to_owned(),
+        launch_settings: forge_agent::client::SessionLaunchSettings::default(),
+        session_id: None,
+        handoff_build: false,
+    });
+
+    let domain = task.domain.lock();
+    assert!(!domain.replacement_pending, "the marker clears with the failed dispatch");
+    assert!(domain.working(), "the old occupant is still working");
+    drop(domain);
+    assert_eq!(
+        workspace.stored_seat_state(&key),
+        Some(SeatState::Working),
+        "and the row follows the predicate again",
+    );
+}
+
 /// **A settle must not erase the turn the boundary itself starts.** A
 /// parked handoff begins its judgment turn from `after_turn_ended`; that
-/// prompt routes through the workspace and writes `in_turn`, so the
+/// prompt routes through the workspace and writes `Working`, so the
 /// settle's own `idle` has to land first. Written after the hooks, a
 /// handoff running for minutes would leave the row reading idle, and a
 /// restart in that window would park the orchestrator with no restart note.
@@ -4855,7 +5333,7 @@ async fn a_settle_does_not_erase_the_handoff_turn_it_starts() {
     install_db(&workspace, dir.path());
     let key = SessionSlot::orchestrator("TestOrg", "forge");
     workspace.record_session_id("TestOrg", "forge", "orchestrator", "id-1");
-    workspace.record_seat_state(&key, SeatState::InTurn);
+    workspace.record_seat_state(&key, SeatState::Working);
     let (mut task, _agent_rx) = command_task_for(&workspace, &key);
     task.domain.lock().session_id = Some(forge_primitives::SessionId::new("id-1".to_owned()));
     // The handoff was asked for while the turn ran; this boundary is the
@@ -4878,36 +5356,8 @@ async fn a_settle_does_not_erase_the_handoff_turn_it_starts() {
     assert!(task.domain.lock().handoff.awaiting, "the boundary starts the handoff");
     assert_eq!(
         workspace.stored_seat_state(&key),
-        Some(SeatState::InTurn),
+        Some(SeatState::Working),
         "the judgment turn the boundary started is the state the row holds",
-    );
-}
-
-/// **A turn a transport death cut off stays on the row.** The death is
-/// forge's to heal, and the state it interrupted is what the next boot
-/// reads to decide whether the seat was mid-work; a death write here
-/// would turn a stuck turn into a parked seat.
-#[tokio::test]
-async fn a_transport_death_leaves_an_interrupted_turn_in_turn() {
-    use crate::store::sessions::SeatState;
-
-    let (dir, workspace, _rx) = config_workspace();
-    install_db(&workspace, dir.path());
-    let key = SessionSlot::thread("TestOrg", "forge", "dying");
-    workspace.record_session_id("TestOrg", "forge", "dying", "id-1");
-    workspace.record_seat_state(&key, SeatState::InTurn);
-    let (mut task, _agent_rx) = command_task_for(&workspace, &key);
-    task.domain.lock().commit_turn();
-
-    task.translate_event(AgentEvent::ConnectionFailed {
-        message: "the child exited".to_owned(),
-        kind: forge_agent::client::SpawnFailureKind::Unclassified,
-    });
-
-    assert_eq!(
-        workspace.stored_seat_state(&key),
-        Some(SeatState::InTurn),
-        "the interrupted turn stays on the row for the next boot",
     );
 }
 
@@ -4922,7 +5372,7 @@ async fn a_resume_swap_leaves_the_seat_idle() {
     install_db(&workspace, dir.path());
     let key = SessionSlot::orchestrator("TestOrg", "forge");
     workspace.record_session_id("TestOrg", "forge", "orchestrator", "old-id");
-    workspace.record_seat_state(&key, SeatState::InTurn);
+    workspace.record_seat_state(&key, SeatState::Working);
     let (mut task, _agent_rx) = command_task_for(&workspace, &key);
     task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-id".to_owned()));
 
@@ -5001,13 +5451,12 @@ async fn a_failed_respawn_command_dispatch_rolls_back_the_remembered_documents_r
     );
 }
 
-/// **A queued prompt's start is a turn start too.** `route` writes
-/// `in_turn` only for a prompt that commits a turn; one queued behind a
-/// running turn gets its own Result, so the CLI's `started` frame is the
-/// first moment the row can learn a turn is running. A crash in that
-/// turn must not leave the row reading parked.
+/// **A queued prompt's start opens its turn.** The `started` frame sets
+/// `turn_open`, and the event-end sync writes `Working` from the predicate
+/// before the prompt's first output frame lands. A crash in that turn must
+/// not leave the row reading parked.
 #[tokio::test]
-async fn a_queued_prompt_start_marks_the_seat_in_turn() {
+async fn a_queued_prompt_start_marks_the_seat_working() {
     use crate::store::sessions::SeatState;
 
     let (dir, workspace, _rx) = config_workspace();
@@ -5016,6 +5465,7 @@ async fn a_queued_prompt_start_marks_the_seat_in_turn() {
     workspace.record_session_id(key.org(), key.project(), key.label(), "id-1");
     workspace.record_seat_state(&key, SeatState::Idle);
     let (mut task, _agent_rx) = command_task_for(&workspace, &key);
+    workspace.domain_handles.lock().insert(key.clone(), Arc::clone(&task.domain));
 
     task.translate_event(AgentEvent::SdkMessage {
         session_id: "id-1".to_owned(),
@@ -5030,7 +5480,7 @@ async fn a_queued_prompt_start_marks_the_seat_in_turn() {
 
     assert_eq!(
         workspace.stored_seat_state(&key),
-        Some(SeatState::InTurn),
+        Some(SeatState::Working),
         "the CLI starting a queued prompt is a turn start",
     );
 }
@@ -5065,6 +5515,7 @@ async fn a_cancelled_judgment_turn_ends_the_handoff_and_returns_its_prompts() {
     let (_dir, workspace, _rx) = config_workspace();
     workspace.enable_test_dispatch_intercept();
     let (mut task, _agent_rx) = trigger_task(&workspace, 0);
+    workspace.domain_handles.lock().insert(task.key.clone(), Arc::clone(&task.domain));
     let token = open_handoff(&workspace, &task.key);
     {
         let mut domain = task.domain.lock();
@@ -5132,6 +5583,7 @@ async fn a_handoff_announces_its_machine_turn_both_ways() {
     let (_dir, workspace, _workspace_rx) = config_workspace();
     workspace.enable_test_dispatch_intercept();
     let (mut task, _agent_rx) = trigger_task(&workspace, 0);
+    workspace.domain_handles.lock().insert(task.key.clone(), Arc::clone(&task.domain));
     // The fixture's task carries a fanout of its own, so this is the
     // subscriber the run's frames reach.
     let mut rx = task.update_tx.subscribe(SubscriberRole::Answering);
@@ -5189,6 +5641,7 @@ async fn a_judgment_prompt_cancelled_before_it_starts_ends_the_handoff() {
     let (_dir, workspace, _rx) = config_workspace();
     workspace.enable_test_dispatch_intercept();
     let (mut task, _agent_rx) = trigger_task(&workspace, 0);
+    workspace.domain_handles.lock().insert(task.key.clone(), Arc::clone(&task.domain));
     let token = open_handoff(&workspace, &task.key);
     {
         let mut domain = task.domain.lock();
@@ -5252,7 +5705,7 @@ async fn a_cancelled_judgment_short_settles_the_committed_turn() {
     task.begin_handoff();
     assert_eq!(
         workspace.stored_seat_state(&slot),
-        Some(SeatState::InTurn),
+        Some(SeatState::Working),
         "routing the judgment prompt commits its turn on the row",
     );
 
@@ -5283,6 +5736,498 @@ async fn a_cancelled_judgment_short_settles_the_committed_turn() {
         workspace.stored_seat_state(&slot),
         Some(SeatState::Idle),
         "and the row settles with it, so no boot kicks a turn nothing interrupted",
+    );
+}
+
+/// **An abort writes the row from the predicate.** With background work
+/// live, ending the handoff leaves the seat Working instead of parking it.
+#[tokio::test]
+async fn an_aborted_handoff_keeps_a_background_working_seat_working() {
+    use crate::store::sessions::SeatState;
+
+    let (dir, workspace, _rx) = config_workspace();
+    install_db(&workspace, dir.path());
+    let slot = SessionSlot::thread("TestOrg", "forge", "handoff-bg");
+    let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
+    task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
+    workspace.domain_handles.lock().insert(slot.clone(), Arc::clone(&task.domain));
+    workspace.record_session_id(slot.org(), slot.project(), slot.label(), "old-session-id");
+    let (commands, mut routed) = mpsc::unbounded_channel();
+    workspace.command_senders.lock().insert(slot.clone(), commands);
+
+    task.begin_handoff();
+    assert!(
+        matches!(
+            routed.try_recv(),
+            Ok(Command::PromptUnder { text, .. }) if text == crate::handoff::judgment_prompt()
+        ),
+        "the judgment prompt reached the seat's sender",
+    );
+    let judgment_uuid = task
+        .domain
+        .lock()
+        .handoff
+        .judgment_uuid
+        .clone()
+        .expect("the handoff recorded its prompt id");
+    task.domain.lock().background_work = true;
+
+    task.translate_event(AgentEvent::PromptCancelResolved { uuid: judgment_uuid, cancelled: true });
+
+    let domain = task.domain.lock();
+    assert!(!domain.turn_pending, "the abort settles the judgment prompt's turn");
+    assert!(!domain.handoff.awaiting, "and the handoff is over");
+    drop(domain);
+    assert!(workspace.seat_working(&slot), "background work still reads working");
+    assert_eq!(
+        workspace.stored_seat_state(&slot),
+        Some(SeatState::Working),
+        "so the row stays Working: a restart must not park it",
+    );
+}
+
+/// **An abort after the fold served its turn leaves a newer committed
+/// prompt alone.** The cancelled Result served the judgment turn; a prompt
+/// routed before the abort runs is that prompt's turn and must stay
+/// outstanding and the row Working.
+#[tokio::test]
+async fn an_abort_after_the_fold_served_does_not_settle_a_newer_prompt() {
+    use crate::store::sessions::SeatState;
+
+    let (dir, workspace, _rx) = config_workspace();
+    install_db(&workspace, dir.path());
+    let slot = SessionSlot::thread("TestOrg", "forge", "abort-served");
+    workspace.record_session_id(slot.org(), slot.project(), slot.label(), "id-1");
+    let (task, _agent_rx) = command_task_for(&workspace, &slot);
+    workspace.domain_handles.lock().insert(slot.clone(), Arc::clone(&task.domain));
+    workspace.record_seat_state(&slot, SeatState::Working);
+    {
+        let mut domain = task.domain.lock();
+        domain.handoff.awaiting = true;
+        domain.handoff.judgment_uuid = Some("judgment-id".to_owned());
+        domain.commit_turn();
+    }
+
+    SessionTask::abort_handoff_state(
+        &workspace,
+        &task.domain,
+        &task.update_tx,
+        &slot,
+        "the handoff's brief was cancelled; this session continues",
+        HandoffSettlement::AlreadyServed { judgment_uuid: "judgment-id" },
+    );
+
+    let domain = task.domain.lock();
+    assert!(domain.turn_pending, "the newer committed prompt is still outstanding");
+    assert!(domain.turns_outstanding(), "and its commit was not served");
+    assert!(!domain.handoff.awaiting, "the handoff itself is over");
+    drop(domain);
+    assert!(workspace.seat_working(&slot), "the seat is still working");
+    assert_eq!(
+        workspace.stored_seat_state(&slot),
+        Some(SeatState::Working),
+        "and the row follows the predicate",
+    );
+}
+
+/// **A stale handoff deadline cannot touch a seat that moved on.** A
+/// detached timer holds the old domain; when the slot now maps to another
+/// domain, its abort settles that old domain's handoff locally but writes
+/// no row and emits nothing.
+#[tokio::test]
+async fn a_stale_handoff_deadline_cannot_write_a_moved_seats_row() {
+    use crate::store::sessions::SeatState;
+
+    let (dir, workspace, _rx) = config_workspace();
+    install_db(&workspace, dir.path());
+    let slot = SessionSlot::thread("TestOrg", "forge", "stale-deadline");
+    workspace.record_session_id(slot.org(), slot.project(), slot.label(), "id-1");
+    let current = workspace.register_domain_session(slot.clone(), None);
+    workspace.record_seat_state(&slot, SeatState::Working);
+    let stale = Arc::new(parking_lot::Mutex::new(crate::domain_session::DomainSession::new(
+        slot.clone(),
+        None,
+    )));
+    {
+        let mut guard = stale.lock();
+        guard.handoff.awaiting = true;
+        guard.handoff.judgment_uuid = Some("judgment-id".to_owned());
+        guard.commit_turn();
+    }
+    let update_tx = crate::update_fanout::UpdateFanout::default();
+    let mut updates = update_tx.subscribe(crate::update_fanout::SubscriberRole::Answering);
+
+    SessionTask::abort_handoff_state(
+        &workspace,
+        &stale,
+        &update_tx,
+        &slot,
+        "the handoff's brief never started; this session continues",
+        HandoffSettlement::Deadline { judgment_uuid: "judgment-id" },
+    );
+
+    assert_eq!(
+        workspace.stored_seat_state(&slot),
+        Some(SeatState::Working),
+        "the moved seat's row is untouched",
+    );
+    assert!(!stale.lock().handoff.awaiting, "the stale domain's own handoff is settled locally");
+    assert!(!stale.lock().turn_pending, "and its committed judgment turn settles");
+    assert!(updates.try_recv().is_err(), "and nothing was streamed onto the live seat");
+    drop(current);
+}
+
+/// **A deadline that fires after its brief started, or after the handoff
+/// was settled and another began, changes nothing.** The timer trusts no
+/// read of its own: the guard checks that the handoff still awaits its
+/// brief and the CLI has not started it, so a brief that started, or a
+/// handoff settled and replaced, is left exactly as the state put it, and
+/// no frame is streamed.
+#[tokio::test]
+async fn a_handoff_deadline_after_the_state_moved_leaves_it_alone() {
+    use crate::store::sessions::SeatState;
+
+    let (dir, workspace, _rx) = config_workspace();
+    install_db(&workspace, dir.path());
+    let slot = SessionSlot::thread("TestOrg", "forge", "deadline-moved");
+    workspace.record_session_id(slot.org(), slot.project(), slot.label(), "id-1");
+    let current = workspace.register_domain_session(slot.clone(), None);
+    workspace.record_seat_state(&slot, SeatState::Working);
+    let update_tx = crate::update_fanout::UpdateFanout::default();
+    let mut updates = update_tx.subscribe(crate::update_fanout::SubscriberRole::Answering);
+
+    // The brief the timer was armed for started before the timer ran: its
+    // turn belongs to the Result stream, not to the deadline.
+    {
+        let mut guard = current.lock();
+        guard.handoff.awaiting = true;
+        guard.handoff.judgment_uuid = Some("judgment-1".to_owned());
+        guard.handoff.judgment_started = true;
+        guard.commit_turn();
+    }
+    SessionTask::abort_handoff_state(
+        &workspace,
+        &current,
+        &update_tx,
+        &slot,
+        "the handoff's brief never started; this session continues",
+        HandoffSettlement::Deadline { judgment_uuid: "judgment-1" },
+    );
+    {
+        let guard = current.lock();
+        assert!(guard.handoff.awaiting, "a started brief keeps the handoff awaiting");
+        assert!(guard.handoff.judgment_started, "and its start stands");
+        assert!(guard.turn_pending, "its committed turn stays outstanding");
+    }
+    assert_eq!(
+        workspace.stored_seat_state(&slot),
+        Some(SeatState::Working),
+        "the row is untouched",
+    );
+    assert!(updates.try_recv().is_err(), "and nothing was streamed");
+
+    // The handoff settled and another took its place while the timer
+    // slept: the stale deadline is not the new handoff's to settle.
+    {
+        let mut guard = current.lock();
+        guard.handoff = crate::domain_session::HandoffState::default();
+        guard.handoff.awaiting = true;
+        guard.handoff.judgment_uuid = Some("judgment-2".to_owned());
+    }
+    SessionTask::abort_handoff_state(
+        &workspace,
+        &current,
+        &update_tx,
+        &slot,
+        "the handoff's brief never started; this session continues",
+        HandoffSettlement::Deadline { judgment_uuid: "judgment-1" },
+    );
+    {
+        let guard = current.lock();
+        assert!(guard.handoff.awaiting, "the newer handoff keeps its wait");
+        assert_eq!(
+            guard.handoff.judgment_uuid.as_deref(),
+            Some("judgment-2"),
+            "the stale deadline does not settle it",
+        );
+        assert!(guard.turn_pending, "and serves no turn");
+    }
+    assert_eq!(
+        workspace.stored_seat_state(&slot),
+        Some(SeatState::Working),
+        "the row still reads Working",
+    );
+    assert!(updates.try_recv().is_err(), "and nothing was streamed onto the seat");
+    drop(current);
+}
+
+/// **A seat another domain owns gets no re-delivery, only the held prompt's
+/// NotSent ending.** The abort settles its own handoff and closes its own
+/// window, but the frames and the held prompt belong to the old occupant:
+/// the slot's live domain is someone else's, so the hold settles locally,
+/// its press sees one NotSent for its own id, and nothing is routed into the
+/// new seat.
+#[tokio::test]
+async fn a_handoff_abort_on_a_replaced_slot_takes_no_redelivery_and_ends_the_hold() {
+    let (dir, workspace, _rx) = config_workspace();
+    install_db(&workspace, dir.path());
+    workspace.enable_test_dispatch_intercept();
+    let slot = SessionSlot::thread("TestOrg", "forge", "abort-moved");
+    workspace.record_session_id(slot.org(), slot.project(), slot.label(), "id-1");
+    let old = Arc::new(parking_lot::Mutex::new(crate::domain_session::DomainSession::new(
+        slot.clone(),
+        None,
+    )));
+    let handoff = open_handoff(&workspace, &slot);
+    {
+        let mut guard = old.lock();
+        guard.session_id = Some(forge_primitives::SessionId::new("old-session-id"));
+        guard.handoff.awaiting = true;
+        guard.handoff.judgment_uuid = Some("judgment-1".to_owned());
+        guard.handoff.swap_token = Some(handoff);
+    }
+    let (message, claimed) = hello_claim(&workspace, Some("abort-moved"));
+    assert!(
+        workspace.hold_prompt(
+            &slot,
+            crate::handoff::HeldPrompt {
+                text: "a slack delivery".to_owned(),
+                attachments: Vec::new(),
+                source: PromptSource::Slack,
+                uuid: "held-1".to_owned(),
+                sender: None,
+                slack_delivery: Some(held_delivery(Some("abort-moved"), claimed)),
+            },
+        ),
+        "premise: the handoff window holds the prompt",
+    );
+    // A successor domain owns the slot now, as a heal or open-spawn would
+    // have admitted it in the gap after the abort's settle.
+    let successor = workspace.register_domain_session(slot.clone(), None);
+    let update_tx = crate::update_fanout::UpdateFanout::default();
+    let mut updates = update_tx.subscribe(crate::update_fanout::SubscriberRole::Answering);
+
+    SessionTask::abort_handoff_state(
+        &workspace,
+        &old,
+        &update_tx,
+        &slot,
+        "the handoff's brief never started; this session continues",
+        HandoffSettlement::Unstarted { judgment_uuid: "judgment-1" },
+    );
+
+    assert!(!old.lock().handoff.awaiting, "the old handoff is settled");
+    assert!(!workspace.window_in_progress(&slot), "and its window closed");
+    assert_only_held_prompt_not_sent(
+        &mut updates,
+        "held-1",
+        "the handoff ended after its seat was replaced",
+        "another domain owns the slot",
+    );
+    assert!(
+        !captured_prompt_commands(&workspace).iter().any(|command| matches!(
+            command,
+            Command::PromptUnder { uuid, .. } if uuid == "held-1"
+        )),
+        "and the hold is not routed into the new occupant",
+    );
+    assert!(successor.lock().handoff.judgment_uuid.is_none(), "the new domain is untouched");
+    let (pending, held) =
+        workspace.slack.slack_delivery_claim("forge", Some("abort-moved"), vec![message]);
+    assert_eq!(pending.len(), 1, "the claim goes back to its sweep");
+    assert!(held.is_empty(), "and is not left in flight");
+}
+
+/// **A released slot gets no re-delivery, only the held prompt's NotSent
+/// ending.** The slot's map entry is gone while the old domain still carries
+/// its occupant id; the abort settles its own handoff, ends the held prompt
+/// locally, and leaves the slot's row alone.
+#[tokio::test]
+async fn a_handoff_abort_on_a_released_slot_takes_no_redelivery_and_ends_the_hold() {
+    use crate::store::sessions::SeatState;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let (dir, workspace, _rx) = config_workspace();
+    install_db(&workspace, dir.path());
+    workspace.enable_test_dispatch_intercept();
+    let slot = SessionSlot::thread("TestOrg", "forge", "abort-released");
+    workspace.record_session_id(slot.org(), slot.project(), slot.label(), "old-session-id");
+    workspace.record_seat_state(&slot, SeatState::Idle);
+    let old = Arc::new(parking_lot::Mutex::new(crate::domain_session::DomainSession::new(
+        slot.clone(),
+        None,
+    )));
+    let handoff = open_handoff(&workspace, &slot);
+    {
+        let mut guard = old.lock();
+        guard.session_id = Some(forge_primitives::SessionId::new("old-session-id"));
+        guard.handoff.awaiting = true;
+        guard.handoff.judgment_uuid = Some("judgment-1".to_owned());
+        guard.handoff.swap_token = Some(handoff);
+    }
+    let (message, claimed) = hello_claim(&workspace, Some("abort-released"));
+    assert!(
+        workspace.hold_prompt(
+            &slot,
+            crate::handoff::HeldPrompt {
+                text: "a slack delivery".to_owned(),
+                attachments: Vec::new(),
+                source: PromptSource::Slack,
+                uuid: "held-1".to_owned(),
+                sender: None,
+                slack_delivery: Some(held_delivery(Some("abort-released"), claimed)),
+            },
+        ),
+        "premise: the handoff window holds the prompt",
+    );
+    // The map entry leaves while the domain still names its occupant: that
+    // is the state inside `release_session` between its map removal and its
+    // id clear.
+    workspace.domain_handles.lock().insert(slot.clone(), Arc::clone(&old));
+    workspace.domain_handles.lock().remove(&slot);
+    let update_tx = crate::update_fanout::UpdateFanout::default();
+    let mut updates = update_tx.subscribe(crate::update_fanout::SubscriberRole::Answering);
+
+    let capture = LoggedEvent::default();
+    let subscriber = tracing_subscriber::registry().with(capture.clone());
+    tracing::subscriber::with_default(subscriber, || {
+        SessionTask::abort_handoff_state(
+            &workspace,
+            &old,
+            &update_tx,
+            &slot,
+            "the handoff's brief never started; this session continues",
+            HandoffSettlement::Unstarted { judgment_uuid: "judgment-1" },
+        );
+    });
+
+    {
+        let events = capture.0.lock().expect("capture");
+        let dropped = events
+            .iter()
+            .find(|record| {
+                record.level == tracing::Level::DEBUG
+                    && record.target == "forge_workspace::handoff"
+                    && record.fields.contains("handoff_abort_dropped_held_prompt")
+            })
+            .unwrap_or_else(|| {
+                panic!("the dropped hold logs at DEBUG on the handoff target; saw {events:?}")
+            });
+        assert!(
+            dropped.fields.contains("slot=TestOrg/forge/abort-released"),
+            "the dropped-hold record names the seat: {}",
+            dropped.fields,
+        );
+    }
+
+    assert!(!old.lock().handoff.awaiting, "the old handoff is settled");
+    assert_only_held_prompt_not_sent(
+        &mut updates,
+        "held-1",
+        "the handoff ended after its seat was released",
+        "the slot has no occupant",
+    );
+    assert!(
+        !captured_prompt_commands(&workspace).iter().any(|command| matches!(
+            command,
+            Command::PromptUnder { uuid, .. } if uuid == "held-1"
+        )),
+        "and the hold is not routed to the released slot",
+    );
+    assert_eq!(
+        old.lock().queue_ending.as_ref().map(|ending| ending.reason.as_str()),
+        Some("the handoff ended after its seat was released"),
+        "the hold ends locally with the released-seat ending",
+    );
+    assert!(!workspace.window_in_progress(&slot), "and its window closed");
+    let (pending, held) =
+        workspace.slack.slack_delivery_claim("forge", Some("abort-released"), vec![message]);
+    assert_eq!(pending.len(), 1, "the claim goes back to its sweep");
+    assert!(held.is_empty(), "and is not left in flight");
+    assert_eq!(
+        workspace.stored_seat_state(&slot),
+        Some(SeatState::Idle),
+        "the slot row is untouched",
+    );
+}
+
+/// **A superseded task's abort leaves the successor's row alone.** The old
+/// task still drains a buffered cancel for its own handoff; the slot maps
+/// to the successor's domain, whose Idle row the settle must not overwrite
+/// from the old domain's Working predicate.
+#[tokio::test]
+async fn a_superseded_tasks_buffered_abort_leaves_the_successors_row_untouched() {
+    use crate::store::sessions::SeatState;
+
+    let (dir, workspace, _rx) = config_workspace();
+    install_db(&workspace, dir.path());
+    let slot = SessionSlot::thread("TestOrg", "forge", "abort-successor-row");
+    workspace.record_session_id(slot.org(), slot.project(), slot.label(), "old-session-id");
+    workspace.record_seat_state(&slot, SeatState::Idle);
+    let old = Arc::new(parking_lot::Mutex::new(crate::domain_session::DomainSession::new(
+        slot.clone(),
+        None,
+    )));
+    {
+        let mut guard = old.lock();
+        guard.session_id = Some(forge_primitives::SessionId::new("old-session-id"));
+        guard.background_work = true;
+        guard.handoff.awaiting = true;
+        guard.handoff.judgment_uuid = Some("judgment-1".to_owned());
+    }
+    let successor = workspace.register_domain_session(slot.clone(), None);
+    let update_tx = crate::update_fanout::UpdateFanout::default();
+    let mut updates = update_tx.subscribe(crate::update_fanout::SubscriberRole::Answering);
+
+    SessionTask::abort_handoff_state(
+        &workspace,
+        &old,
+        &update_tx,
+        &slot,
+        "the handoff's brief was cancelled; this session continues",
+        HandoffSettlement::AlreadyServed { judgment_uuid: "judgment-1" },
+    );
+
+    assert!(!old.lock().handoff.awaiting, "the old handoff is settled");
+    assert_eq!(
+        workspace.stored_seat_state(&slot),
+        Some(SeatState::Idle),
+        "the successor's row keeps its own state, not the old domain's Working predicate",
+    );
+    assert!(updates.try_recv().is_err(), "no frame crosses onto the successor");
+    assert!(
+        successor.lock().handoff.judgment_uuid.is_none(),
+        "the successor's domain is untouched"
+    );
+}
+
+/// **A released task's buffered background snapshot leaves the slot alone.**
+/// The slot's map entry is gone and its row is Idle; the old task draining
+/// one more frame must not write Working from its own domain's predicate.
+#[tokio::test]
+async fn a_released_tasks_buffered_background_event_leaves_the_slot_row_untouched() {
+    use crate::store::sessions::SeatState;
+
+    let (dir, workspace, _rx) = config_workspace();
+    install_db(&workspace, dir.path());
+    let slot = SessionSlot::thread("TestOrg", "forge", "sync-released-row");
+    workspace.record_session_id(slot.org(), slot.project(), slot.label(), "old-session-id");
+    workspace.record_seat_state(&slot, SeatState::Idle);
+    let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
+    task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
+    workspace.domain_handles.lock().insert(slot.clone(), Arc::clone(&task.domain));
+    workspace.domain_handles.lock().remove(&slot);
+
+    task.translate_event(AgentEvent::SdkMessage {
+        session_id: "old-session-id".to_owned(),
+        msg: background_tasks(one_live_task()),
+    });
+
+    assert!(task.domain.lock().background_work, "premise: the old domain folded the snapshot");
+    assert_eq!(
+        workspace.stored_seat_state(&slot),
+        Some(SeatState::Idle),
+        "the released slot's Idle row is untouched by the old domain's Working predicate",
     );
 }
 
@@ -5416,6 +6361,9 @@ async fn a_judgment_prompt_that_never_starts_is_abandoned_at_the_deadline() {
     let (_dir, workspace, _rx) = config_workspace();
     workspace.enable_test_dispatch_intercept();
     let (mut task, _agent_rx) = trigger_task(&workspace, 0);
+    // The deadline checks the slot still maps to the domain it armed for;
+    // production registers the task's domain at spawn.
+    workspace.domain_handles.lock().insert(task.key.clone(), Arc::clone(&task.domain));
 
     task.begin_handoff();
     assert!(workspace.swap_in_progress(&task.key), "precondition: the gate is open");
@@ -6545,6 +7493,7 @@ async fn a_handoff_parked_by_a_queued_prompt_begins_at_the_shared_result() {
         domain.handoff.parked = true;
     }
 
+    task.domain.lock().end_turn();
     task.after_turn_ended();
 
     let dispatched = workspace.drain_test_dispatch_buffer();
@@ -8042,6 +8991,32 @@ fn drain_updates(rx: &mut mpsc::UnboundedReceiver<SeatUpdate>) -> Vec<SessionUpd
     seen
 }
 
+/// `rx` holds exactly the held prompt's `NotSent` ending, with `reason` and
+/// `note`, and no other frame.
+fn assert_only_held_prompt_not_sent(
+    rx: &mut mpsc::UnboundedReceiver<SeatUpdate>,
+    uuid: &str,
+    reason: &str,
+    note: &str,
+) {
+    let frames = drain_updates(rx);
+    assert_eq!(frames.len(), 1, "exactly one frame for the dropped hold");
+    let SessionUpdate::PromptLifecycle { uuid: frame_uuid, state, source, .. } = &frames[0] else {
+        panic!("the only frame is the held prompt's lifecycle ending");
+    };
+    assert_eq!(frame_uuid, uuid, "the frame names the held prompt's own id");
+    assert_eq!(
+        state,
+        &crate::protocol::PromptState::NotSent { reason: reason.to_owned() },
+        "the prompt is not sent",
+    );
+    assert_eq!(
+        source,
+        &crate::protocol::LifecycleSource::Forge { note: note.to_owned() },
+        "the ending says where the drop came from",
+    );
+}
+
 /// Drain updates until the handoff row lands and return its record.
 async fn finish_handoff(
     update_rx: &mut mpsc::UnboundedReceiver<SeatUpdate>,
@@ -8625,11 +9600,18 @@ fn a_spent_death_still_announces_on_the_recovery_that_answers_the_click() {
     assert!(!workspace.death_stands(&key), "spent and announced leaves no standing death behind");
 }
 
-/// One logged event: its level and every field formatted into a string.
-/// `record_str` forwards here, so a `%`-formatted field arrives through
-/// this arm however the macro wrote it.
+/// One logged event: its level, target and every field formatted into a
+/// string. `record_str` forwards here, so a `%`-formatted field arrives
+/// through this arm however the macro wrote it.
+#[derive(Debug)]
+struct CapturedRecord {
+    level: tracing::Level,
+    target: String,
+    fields: String,
+}
+
 #[derive(Default, Clone)]
-struct LoggedEvent(std::sync::Arc<std::sync::Mutex<Vec<(tracing::Level, String)>>>);
+struct LoggedEvent(std::sync::Arc<std::sync::Mutex<Vec<CapturedRecord>>>);
 
 struct AllFields<'a>(&'a mut String);
 
@@ -8648,7 +9630,11 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for LoggedEvent {
     ) {
         let mut fields = String::new();
         event.record(&mut AllFields(&mut fields));
-        self.0.lock().expect("capture").push((*event.metadata().level(), fields));
+        self.0.lock().expect("capture").push(CapturedRecord {
+            level: *event.metadata().level(),
+            target: event.metadata().target().to_owned(),
+            fields,
+        });
     }
 }
 
@@ -8674,17 +9660,22 @@ fn a_death_warns_at_warn_with_the_seat_and_the_occupant() {
     });
 
     let events = capture.0.lock().expect("capture");
-    let (level, fields) = events
+    let record = events
         .iter()
-        .find(|(_, fields)| fields.contains("event_name=\"session_ended\""))
+        .find(|record| record.fields.contains("event_name=\"session_ended\""))
         .unwrap_or_else(|| panic!("no session_ended event; saw {events:?}"));
-    assert_eq!(*level, tracing::Level::WARN, "a session's end reads at WARN: {fields}");
+    assert_eq!(
+        record.level,
+        tracing::Level::WARN,
+        "a session's end reads at WARN: {}",
+        record.fields,
+    );
     for needle in [
         "slot=TestOrg/test-project/death-warns",
         "session_id=dead-occupant",
         "error=the claude subprocess closed its output stream",
     ] {
-        assert!(fields.contains(needle), "the line carries `{needle}`: {fields}");
+        assert!(record.fields.contains(needle), "the line carries `{needle}`: {}", record.fields);
     }
 }
 
@@ -8710,16 +9701,21 @@ fn a_never_connected_spawn_failure_warns_with_the_seat() {
     });
 
     let events = capture.0.lock().expect("capture");
-    let (level, fields) = events
+    let record = events
         .iter()
-        .find(|(_, fields)| fields.contains("event_name=\"spawn_failed\""))
+        .find(|record| record.fields.contains("event_name=\"spawn_failed\""))
         .unwrap_or_else(|| panic!("no spawn_failed event; saw {events:?}"));
-    assert_eq!(*level, tracing::Level::WARN, "a spawn failure reads at WARN: {fields}");
+    assert_eq!(
+        record.level,
+        tracing::Level::WARN,
+        "a spawn failure reads at WARN: {}",
+        record.fields,
+    );
     for needle in [
         "slot=TestOrg/test-project/never-connected",
         "error=engine 'forge' needs the 'claude-headless' binary on PATH",
     ] {
-        assert!(fields.contains(needle), "the line carries `{needle}`: {fields}");
+        assert!(record.fields.contains(needle), "the line carries `{needle}`: {}", record.fields);
     }
 }
 
@@ -14839,28 +15835,31 @@ fn a_set_model_dispatch_failure_rolls_back_the_rebind() {
         let events = capture.0.lock().expect("capture");
         let rebounded = events
             .iter()
-            .position(|(_, fields)| fields.contains("event_name=\"set_model_rebound_account\""))
+            .position(|record| record.fields.contains("event_name=\"set_model_rebound_account\""))
             .unwrap_or_else(|| {
                 panic!("the SetModel rebinds before the handle call; saw {events:?}")
             });
         let rolled_back = events
             .iter()
-            .position(|(_, fields)| fields.contains("event_name=\"set_model_rebind_rolled_back\""))
+            .position(|record| {
+                record.fields.contains("event_name=\"set_model_rebind_rolled_back\"")
+            })
             .unwrap_or_else(|| panic!("the failed dispatch rolls the rebind back; saw {events:?}"));
         assert!(
             rebounded < rolled_back,
             "the rebind runs before the handle call and its rollback after: {events:?}",
         );
         assert!(
-            events[rebounded].1.contains("from_account=A")
-                && events[rebounded].1.contains("to_account=B"),
+            events[rebounded].fields.contains("from_account=A")
+                && events[rebounded].fields.contains("to_account=B"),
             "the rebind moved A to B: {}",
-            events[rebounded].1,
+            events[rebounded].fields,
         );
         assert!(
-            events[rolled_back].1.contains("from=B") && events[rolled_back].1.contains("to=A"),
+            events[rolled_back].fields.contains("from=B")
+                && events[rolled_back].fields.contains("to=A"),
             "the rollback restored B to A: {}",
-            events[rolled_back].1,
+            events[rolled_back].fields,
         );
     }
 
@@ -14878,7 +15877,7 @@ fn a_set_model_dispatch_failure_rolls_back_the_rebind() {
     let events = capture.0.lock().expect("capture");
     let rollbacks = events
         .iter()
-        .filter(|(_, fields)| fields.contains("event_name=\"set_model_rebind_rolled_back\""))
+        .filter(|record| record.fields.contains("event_name=\"set_model_rebind_rolled_back\""))
         .count();
     assert_eq!(
         rollbacks, 1,

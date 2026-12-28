@@ -304,8 +304,9 @@ pub trait ThreadFacade: Send + Sync {
     /// reply. Gating (orchestrator-only, non-empty label, non-empty charter)
     /// happens before dispatch. `resume_kick` is persisted rather than
     /// delivered now; it replaces the generic restart note when this
-    /// thread resumes after a forge restart with a turn that was cut off.
-    /// A thread that was idle when forge stopped resumes with nothing
+    /// thread resumes after a forge restart or a heal after a death while
+    /// it was working (a turn in flight, a prompt queued for the CLI, or
+    /// background work). A thread that was idle resumes with nothing
     /// delivered. `interactive` keeps the built-in
     /// `AskUserQuestion` tool, which every other thread is denied.
     /// `resume_session` resumes the label's most recent prior session

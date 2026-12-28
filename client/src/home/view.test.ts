@@ -42,7 +42,6 @@ describe('an agent row from a server that names no failure', () => {
           slot: { org: 'O', project: 'P', label: 'orchestrator' },
           label: 'orchestrator',
           lifecycle: 'Idle',
-          has_background_work: false,
           pending: null,
           pending_depth: 0,
           pending_seq: 0,
@@ -339,7 +338,6 @@ function agent(
     lifecycle,
     heal_attempt: null,
     heal_attempts: null,
-    has_background_work: false,
     pending: null,
     pending_depth: 0,
     pending_seq: 0,
@@ -1038,20 +1036,25 @@ describe('a row over the fleet', () => {
     expect(whenOf(asleep)).toEqual(stamp);
   });
 
-  it('promotes a backgrounded task to running, and leaves idle alone without one', () => {
-    // The fixture's orchestrator holds a permission prompt, which outranks this
-    // promotion: this case is about the backgrounded task alone.
-    const wire = (has_background_work: boolean): HomeWire => ({
+  it('draws a working seat from the lifecycle alone, and a pending ask over it', () => {
+    const wire = (
+      lifecycle: 'Running' | 'Idle',
+      pending: 'permission' | null = null,
+    ): HomeWire => ({
       ...homeWire,
-      agents: [{ ...AGENT, pending: null, has_background_work }],
+      agents: [{ ...AGENT, pending, lifecycle }],
     });
-    expect(rowsOf(wire(true)).orchestrator.state).toEqual({
+    expect(rowsOf(wire('Running')).orchestrator.state).toEqual({
       kind: 'lifecycle',
       lifecycle: 'Running',
     });
-    expect(rowsOf(wire(false)).orchestrator.state).toEqual({
+    expect(rowsOf(wire('Idle')).orchestrator.state).toEqual({
       kind: 'lifecycle',
       lifecycle: 'Idle',
+    });
+    expect(rowsOf(wire('Running', 'permission')).orchestrator.state).toEqual({
+      kind: 'lifecycle',
+      lifecycle: 'Attention',
     });
   });
 
@@ -1161,12 +1164,12 @@ describe('the cells the reshape made drawable', () => {
     expect(failed.failedTurn).toEqual(at);
     expect(markOf(failed.state)).toEqual({ class: 'failed', dot: 'bad' });
 
-    // Over the spinner a backgrounded task promotes and over the diamond a
+    // Over the spinner a running turn draws and over the diamond a
     // completion promotes: the failure is the thing to act on.
     const slot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
     const busy: HomeWire = {
       ...homeWire,
-      agents: [{ ...AGENT, failed_turn: at, has_background_work: true }],
+      agents: [{ ...AGENT, failed_turn: at, lifecycle: 'Running' }],
       unseen: [slot],
     };
     expect(orchestratorOf(busy).state).toEqual({ kind: 'failed-turn' });

@@ -218,8 +218,10 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   cache, token usage, pricing, policy notes, board-seen stamps, session-tag
   scans, task history, chases and archive, and the installed dictation and
   speaking models) and the store migrations (retired-table drops, the
-  seat-label rewrite to `orchestrator`, and the engine-spelling and
-  seat-state boot passes). Depends on primitives, paths, agent, env,
+  seat-label rewrite to `orchestrator`, the engine-spelling boot pass, the
+  one-time seat-state seed to `idle`, and the `in_turn`-to-`working`
+  seat-state rewrite).
+  Depends on primitives, paths, agent, env,
   userdata and dictate (table rows carry the upstream types);
   `forge-workspace` re-exports the crate as `store`.
 - **`forge-workspace`** - multi-session orchestrator. Owns

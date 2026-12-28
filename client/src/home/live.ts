@@ -37,13 +37,11 @@ import { tasksFrame } from '../wire/board';
 import { patchCount, sameValue } from '../wire/equal';
 import {
   accountsPayload,
-  applyBackgroundWork,
   applyBiometric,
   applyFleetCounts,
   applyLifecycle,
   applyServiceStatus,
   applyVaultLock,
-  backgroundWorkFrame,
   biometricFrame,
   homeFrom,
   promptLifecycleFrame,
@@ -315,15 +313,6 @@ export function watchHome(connection: Connection): Readable<HomeRead> {
     return true;
   }
 
-  /** Apply the CLI's background registry to one seat's drawn row. */
-  function foldBackground(slot: SessionSlot, has: boolean): boolean {
-    if (drawn === null) return false;
-    const applied = applyBackgroundWork(drawn, slot, has);
-    if (applied === null) return false;
-    publishFold(applied);
-    return true;
-  }
-
   /**
    * Draw the store's record.
    *
@@ -480,8 +469,6 @@ export function watchHome(connection: Connection): Readable<HomeRead> {
       }
       const life = promptLifecycleFrame(message.update);
       if (life !== null && foldLifecycle(life.slot, life.uuid, life.state)) return;
-      const work = backgroundWorkFrame(message.update);
-      if (work !== null && foldBackground(work.slot, work.has)) return;
       // **The pool's frame carries the pool**, so it is folded into the draw
       // where one is held; a page with no record yet draws it from the read
       // that is already on its way.

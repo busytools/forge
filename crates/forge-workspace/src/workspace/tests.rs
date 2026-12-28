@@ -312,6 +312,22 @@ fn release_session_forgets_the_remembered_documents_root() {
     );
 }
 
+/// `release_session` retires the seat's domain: the handle leaves the map
+/// and the retired domain's occupant id is cleared, so a reader still
+/// holding the domain sees the seat gone rather than a stale live id.
+#[test]
+fn release_session_clears_the_retired_domains_session_id() {
+    let (ws, _rx) = Workspace::testing_stub();
+    let key = SessionSlot::from_str_for_test("release-clears-id");
+    let domain = ws.register_domain_session(key.clone(), None);
+    domain.lock().session_id = Some(forge_primitives::SessionId::new("released-id"));
+
+    ws.release_session(&key);
+
+    assert!(!ws.domain_handles.lock().contains_key(&key), "the domain handle leaves the map");
+    assert!(domain.lock().session_id.is_none(), "and its retired occupant id is cleared");
+}
+
 /// **The release retires the seat's domain under the pool lock.** A
 /// successor spawn hoists the seat's domain first and only then takes the
 /// pool to insert its entry; if the dying task dropped the pool before
@@ -2516,7 +2532,7 @@ fn boot_orchestrator_workspace(dir: &std::path::Path, project: &std::path::Path)
 
 /// Dispatch a `SpawnProject` for the fixture's orchestrator with the launch
 /// settings a caller states. The boot wave passes the restart note for
-/// a seat it read as mid-turn; a parked seat and every other wake pass
+/// a seat it read as working; a parked seat and every other wake pass
 /// `None`.
 fn spawn_orchestrator(workspace: &Arc<Workspace>, force_new: bool, resume_kick: Option<String>) {
     let spawned = workspace.dispatch(Command::SpawnProject {
@@ -2630,6 +2646,60 @@ fn the_boot_seeds_a_row_written_before_the_field_and_opens_it() {
         workspace.stored_seat_state(&key),
         Some(SeatState::Idle),
         "the migration wrote the state the wave then read",
+    );
+}
+
+/// **A stored `in_turn` row is migrated to `working` by the boot itself.**
+/// The one-way rewrite runs inside `Workspace::new`, above the seed and the
+/// first wave read, so an upgrading install's row is not left unreadable
+/// behind the strict state enum: the wave reads it as working and hands the
+/// orchestrator the restart note.
+#[test]
+fn the_boot_migrates_a_stored_in_turn_row_before_the_wave() {
+    use crate::store::sessions::SeatState;
+
+    let dir = tempdir().expect("tempdir");
+    let project = tempdir().expect("project");
+    let path = project.path().display().to_string();
+    write_forge_toml(
+        dir.path(),
+        "Default",
+        &["Stargate"],
+        "",
+        &[("forge", &path, Some("claude-sonnet-5"))],
+        &[("Stargate", "t", &["claude-sonnet-5"], "anthropic", None)],
+    );
+    // The row an upgrading install holds: `in_turn` is the spelling the
+    // previous build wrote for a seat that was working.
+    let app_support = dir.path().join("app-support");
+    std::fs::create_dir_all(app_support.join("stores")).expect("stores dir");
+    let db = crate::store::Db::open(&crate::store::path_for(&app_support, dir.path()))
+        .expect("open the scratch store");
+    crate::store::sessions::put_raw_for_test(
+        &db,
+        "Default",
+        "forge",
+        "lead",
+        br#"{"session_id":"id-1","seat_state":"in_turn"}"#,
+    )
+    .expect("plant the in_turn row");
+    drop(db);
+
+    let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
+    let key = SessionSlot::orchestrator("Default", "forge");
+
+    assert_eq!(
+        workspace.stored_seat_state(&key),
+        Some(SeatState::Working),
+        "the boot rewrote the pre-rename spelling before anything read the row",
+    );
+    let targets = workspace.boot_wave_targets(None);
+    assert_eq!(targets.len(), 1, "the migrated seat is in the wave: {targets:?}");
+    assert_eq!(targets[0].project_name, "forge");
+    assert_eq!(
+        targets[0].resume_kick,
+        Some(ORCHESTRATOR_RESTART_NOTE.to_owned()),
+        "a working row earns the restart note from its migrated state",
     );
 }
 
@@ -3106,7 +3176,7 @@ fn a_reserved_label_collision_aborts_the_boot_with_the_backup_path() {
     }
 }
 
-/// **A bare boot opens exactly the seats that were open.** A mid-turn
+/// **A bare boot opens exactly the seats that were open.** A working
 /// orchestrator takes the restart note, a parked one is resumed with nothing, a
 /// closed one is left shut, and a project whose orchestrator never spawned has
 /// no row to open.
@@ -3131,13 +3201,13 @@ fn the_boot_wave_opens_the_seats_that_were_open() {
     assert_eq!(parked[0].project_name, "forge");
     assert_eq!(parked[0].resume_kick, None, "a parked seat is resumed with nothing");
 
-    workspace.record_seat_state(&key, SeatState::InTurn);
+    workspace.record_seat_state(&key, SeatState::Working);
     let interrupted = workspace.boot_wave_targets(None);
-    assert_eq!(interrupted.len(), 1, "a seat mid-turn is open");
+    assert_eq!(interrupted.len(), 1, "a seat that was working is open");
     assert_eq!(
         interrupted[0].resume_kick.as_deref(),
         Some(ORCHESTRATOR_RESTART_NOTE),
-        "an interrupted turn earns the restart note",
+        "a working seat earns the restart note",
     );
 
     workspace.record_seat_state(&key, SeatState::Closed);
@@ -3148,7 +3218,7 @@ fn the_boot_wave_opens_the_seats_that_were_open() {
     let named = workspace.boot_wave_targets(Some("forge"));
     assert_eq!(named.len(), 1, "naming the project opens it whether or not it was closed");
     assert_eq!(named[0].project_name, "forge");
-    assert_eq!(named[0].resume_kick, None, "a closed seat has no interrupted turn to report");
+    assert_eq!(named[0].resume_kick, None, "a closed seat has no work to report");
 }
 
 /// **A boot spawn that carries a stored id hands the orchestrator the restart
@@ -3194,6 +3264,65 @@ async fn a_first_boot_orchestrator_gets_no_restart_note() {
         orchestrator_boot_frames(&mut updates, &key, Duration::from_secs(2)).await;
     assert!(connected, "the orchestrator connects, so the absence of a note is the property");
     assert!(!note, "a first boot delivers no restart note");
+    forge_agent::set_test_sdk_binary(None);
+}
+
+/// **The orchestrator heal hands a seat that was working the restart
+/// note.** The boot wave's rule at the heal's own spawn path.
+#[tokio::test]
+async fn the_orchestrator_heal_spawns_a_working_seat_with_the_restart_note() {
+    use crate::store::sessions::SeatState;
+
+    let dir = tempdir().expect("tempdir");
+    let project = tempdir().expect("project");
+    let workspace = boot_orchestrator_workspace(dir.path(), project.path());
+    let key = SessionSlot::orchestrator("Default", "forge");
+    workspace.record_session_id(
+        "Default",
+        "forge",
+        "orchestrator",
+        "11111111-2222-3333-4444-555555555555",
+    );
+    workspace.record_seat_state(&key, SeatState::Working);
+    let mut updates = workspace.subscribe_mirror();
+    let restart = crate::healing::WorkspaceRestart { workspace: Arc::downgrade(&workspace) };
+
+    let outcome = crate::healing::SeatRestart::restart(&restart, &key).await;
+
+    assert!(outcome.is_ok(), "the heal spawns the seat: {outcome:?}");
+    let (connected, note) =
+        orchestrator_boot_frames(&mut updates, &key, Duration::from_secs(5)).await;
+    assert!(connected, "the healed orchestrator connects");
+    assert!(note, "a seat that was working when it died heals with the restart note");
+    forge_agent::set_test_sdk_binary(None);
+}
+
+/// **The same heal leaves an idle seat parked**, with no note delivered.
+#[tokio::test]
+async fn the_orchestrator_heal_spawns_an_idle_seat_without_a_note() {
+    use crate::store::sessions::SeatState;
+
+    let dir = tempdir().expect("tempdir");
+    let project = tempdir().expect("project");
+    let workspace = boot_orchestrator_workspace(dir.path(), project.path());
+    let key = SessionSlot::orchestrator("Default", "forge");
+    workspace.record_session_id(
+        "Default",
+        "forge",
+        "orchestrator",
+        "11111111-2222-3333-4444-555555555555",
+    );
+    workspace.record_seat_state(&key, SeatState::Idle);
+    let mut updates = workspace.subscribe_mirror();
+    let restart = crate::healing::WorkspaceRestart { workspace: Arc::downgrade(&workspace) };
+
+    let outcome = crate::healing::SeatRestart::restart(&restart, &key).await;
+
+    assert!(outcome.is_ok(), "the heal spawns the seat: {outcome:?}");
+    let (connected, note) =
+        orchestrator_boot_frames(&mut updates, &key, Duration::from_secs(2)).await;
+    assert!(connected, "the healed orchestrator connects, so the absence is the property");
+    assert!(!note, "an idle orchestrator heals parked with no note");
     forge_agent::set_test_sdk_binary(None);
 }
 
@@ -5582,7 +5711,7 @@ async fn a_spawn_refused_by_a_changed_config_rolls_back_its_id_and_domain() {
     workspace.seed_test_ready_account("Stargate");
     let slot = SessionSlot::orchestrator("Default", "forge");
     workspace.record_session_id(slot.org(), slot.project(), slot.label(), "previous-id");
-    workspace.record_seat_state(&slot, SeatState::InTurn);
+    workspace.record_seat_state(&slot, SeatState::Working);
     let previous = workspace
         .stored_session_id(slot.org(), slot.project(), slot.label())
         .expect("the store reads");
@@ -5602,7 +5731,7 @@ async fn a_spawn_refused_by_a_changed_config_rolls_back_its_id_and_domain() {
     );
     assert_eq!(
         workspace.stored_seat_state(&slot),
-        Some(SeatState::InTurn),
+        Some(SeatState::Working),
         "the interrupted turn is still what the next boot reads",
     );
     assert!(
@@ -5640,7 +5769,7 @@ fn a_refused_spawn_does_not_undo_a_close_that_landed_after_its_write() {
         .install_db_for_test(crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"));
     let key = SessionSlot::orchestrator("TestOrg", "forge");
     workspace.record_session_id("TestOrg", "forge", "orchestrator", "id-1");
-    workspace.record_seat_state(&key, SeatState::InTurn);
+    workspace.record_seat_state(&key, SeatState::Working);
 
     {
         let _refused = SpawnRollback {
@@ -10063,7 +10192,7 @@ fn a_prompt_a_dead_task_never_receives_leaves_no_turn_in_flight() {
     ws.install_db_for_test(crate::store::Db::open(&dir.path().join("db.redb")).expect("db"));
     let key = SessionSlot::orchestrator("TestOrg", "forge");
     ws.record_session_id("TestOrg", "forge", "orchestrator", "id-1");
-    ws.record_seat_state(&key, SeatState::InTurn);
+    ws.record_seat_state(&key, SeatState::Working);
     let receiver = install_fake_session_task(&ws, &key);
     drop(receiver);
 
@@ -10086,14 +10215,46 @@ fn a_prompt_a_dead_task_never_receives_leaves_no_turn_in_flight() {
     );
 }
 
+/// **A refused prompt writes the row from the predicate, not a blind
+/// Idle.** Background work still reported is working, so the seat stays
+/// Working.
+#[test]
+fn a_prompt_a_dead_task_never_receives_leaves_the_seat_working_only_for_live_background_work() {
+    use crate::store::sessions::SeatState;
+
+    let dir = tempdir().expect("tempdir");
+    let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+    ws.install_db_for_test(crate::store::Db::open(&dir.path().join("db.redb")).expect("db"));
+    let key = SessionSlot::orchestrator("TestOrg", "forge");
+    ws.record_session_id("TestOrg", "forge", "orchestrator", "id-1");
+    ws.record_seat_state(&key, SeatState::Idle);
+    let receiver = install_fake_session_task(&ws, &key);
+    drop(receiver);
+    let domain = ws.domain_session_for(&key).expect("the fixture registers the seat");
+    domain.lock().background_work = true;
+
+    let refused = ws.dispatch(Command::Prompt {
+        key: key.clone(),
+        text: "hello".to_owned(),
+        attachments: Vec::new(),
+    });
+
+    assert!(refused.is_err(), "the dead task refuses the prompt");
+    assert_eq!(
+        ws.stored_seat_state(&key),
+        Some(SeatState::Working),
+        "background work still reads working, so the row follows the predicate",
+    );
+}
+
 /// **The turn is on the row before the CLI hears of it.** A boot that
-/// finds the seat mid-turn hands it the restart note, so a crash
+/// finds the seat working hands it the restart note, so a crash
 /// between this send and the turn's Result leaves the interrupted turn
 /// standing rather than reading as a seat that was parked. Both prompt
 /// arms mark it: a send the reader typed, and the `PromptUnder` a
 /// handoff's note and a peer's message arrive as.
 #[test]
-fn a_committed_turn_marks_the_seat_in_turn() {
+fn a_committed_turn_marks_the_seat_working() {
     use crate::store::sessions::SeatState;
 
     let dir = tempdir().expect("tempdir");
@@ -10131,7 +10292,7 @@ fn a_committed_turn_marks_the_seat_in_turn() {
 
         assert_eq!(
             ws.stored_seat_state(&key),
-            Some(SeatState::InTurn),
+            Some(SeatState::Working),
             "{label} starts a turn, so the row says one is in flight",
         );
     }
@@ -10149,7 +10310,7 @@ fn the_close_door_closes_the_orchestrator_row() {
     ws.install_db_for_test(crate::store::Db::open(&dir.path().join("db.redb")).expect("db"));
     let key = SessionSlot::orchestrator("TestOrg", "forge");
     ws.record_session_id("TestOrg", "forge", "orchestrator", "id-1");
-    ws.record_seat_state(&key, SeatState::InTurn);
+    ws.record_seat_state(&key, SeatState::Working);
 
     ws.dispatch(Command::CloseSession { session_key: key.clone() }).expect("the close dispatches");
 
@@ -10162,7 +10323,7 @@ fn the_close_door_closes_the_orchestrator_row() {
     // **The task a close tore down can still land a write.** A Result
     // being translated and a buffered swap both write through this door
     // after the close; neither may reopen the project the user shut.
-    for late in [SeatState::Idle, SeatState::InTurn] {
+    for late in [SeatState::Idle, SeatState::Working] {
         ws.record_seat_state(&key, late);
         assert_eq!(
             ws.stored_seat_state(&key),
@@ -10277,7 +10438,7 @@ fn an_occupant_swap_leaves_the_seat_idle() {
     ws.install_db_for_test(crate::store::Db::open(&dir.path().join("db.redb")).expect("db"));
     let key = SessionSlot::orchestrator("TestOrg", "forge");
     ws.record_session_id("TestOrg", "forge", "orchestrator", "old-id");
-    ws.record_seat_state(&key, SeatState::InTurn);
+    ws.record_seat_state(&key, SeatState::Working);
 
     let fresh = ws.fresh_session_id_for(&key);
     assert_ne!(fresh, "old-id", "the swap mints a new occupant");

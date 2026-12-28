@@ -205,14 +205,13 @@ const NOT_NEWS: readonly string[] = [
   // inspector and its composer - and no home row does: a row's branch, count
   // and spinners come from the fleet's own read.
   //
-  // The registry is the one of these a ROW reads, through
-  // `has_background_work`, and its frame asks for that read through the
-  // conversation the same event also arrives in: the CLI's
-  // `background_tasks_changed` is a `chat_appended`, which both sides already
-  // answer with a redraw (the server's own arm for it, and `chatNews` below),
-  // and the clear on a dead connection rides with `connection_failed`. This
-  // mirror is the inspector's copy of the same instant, so naming it here
-  // would be a second read of one change.
+  // The registry moves a row through the lifecycle the server derives
+  // (`session_activity` reads the domain's working predicate), not through
+  // this mirror: the CLI's `background_tasks_changed` is a `chat_appended`,
+  // which both sides already answer with a redraw (the server's
+  // `Message::BackgroundTasksChanged` arm in `fleet_news`, and `chatNews`
+  // below), and the clear on a dead connection rides with `connection_failed`.
+  // This mirror is the inspector's copy of the same instant.
   'background_tasks_changed',
   'monitors_changed',
   'work_changed',

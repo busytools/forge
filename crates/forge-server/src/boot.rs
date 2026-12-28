@@ -1034,8 +1034,8 @@ async fn wait_for_accounts(workspace: &Arc<Workspace>, timeout: std::time::Durat
 /// The boot spawn, for a process with no view: hold until the accounts
 /// settle, then dispatch the wave a view's connect path dispatches -
 /// the named project's orchestrator, or every project whose orchestrator row was left
-/// open, in forge.toml order. A seat whose last turn was cut off carries
-/// the restart note; a parked one is resumed with nothing.
+/// open, in forge.toml order. A seat that was working carries the restart
+/// note; a parked one is resumed with nothing.
 ///
 /// Settling is terminal rather than `Ready` - a bailed account releases
 /// the spawn, because the walk skips it and the pollers keep re-probing
@@ -1065,8 +1065,8 @@ pub fn start_boot_wave(workspace: Arc<Workspace>, project: Option<String>, force
         // `idle` write each spawn lands cannot hide the state it replaced.
         // `--new` makes these orchestrators start fresh instead of resuming (and
         // cascades to their threads); a spawn that does resume takes the
-        // restart note as its first turn only when the row said a turn was
-        // in flight.
+        // restart note as its first turn only when the row said it was
+        // working.
         let targets = workspace.boot_wave_targets(project.as_deref());
         for target in targets {
             let launch_settings = forge_workspace::SessionLaunchSettings {
@@ -1797,10 +1797,10 @@ port = {port}
     }
 
     /// **The boot wave's open set is what the seats left open**, in forge.toml
-    /// order: a parked seat resumes with nothing to do, the seat whose turn
-    /// was cut off takes the restart note, a closed project stays out - and
+    /// order: a parked seat resumes with nothing to do, the seat that was
+    /// working takes the restart note, a closed project stays out - and
     /// `--new` still asks for the note, while a project named on the command
-    /// line starts though it is closed, with no interrupted turn to report.
+    /// line starts though it is closed, with no work to report.
     ///
     /// The intercept replaces the spawn, so what is read here is the commands
     /// the wave would send.
@@ -1820,7 +1820,7 @@ port = {port}
         let cases = [
             Case {
                 name: "open seats",
-                seeds: &[("forge", SeatState::Idle), ("notes", SeatState::InTurn)],
+                seeds: &[("forge", SeatState::Idle), ("notes", SeatState::Working)],
                 project: None,
                 force_new: false,
                 expected: &[
@@ -1829,7 +1829,7 @@ port = {port}
                 ],
                 message: "both open projects are in the wave, in declaration order; a normal \
                           launch is not a --new one; the parked seat resumes with nothing to do \
-                          and the interrupted one takes the restart note",
+                          and the one that was working takes the restart note",
             },
             Case {
                 name: "closed project",
@@ -1841,7 +1841,7 @@ port = {port}
             },
             Case {
                 name: "--new",
-                seeds: &[("notes", SeatState::InTurn)],
+                seeds: &[("notes", SeatState::Working)],
                 project: None,
                 force_new: true,
                 expected: &[("notes", true, Some(forge_workspace::ORCHESTRATOR_RESTART_NOTE))],
@@ -1854,8 +1854,8 @@ port = {port}
                 project: Some("forge"),
                 force_new: false,
                 expected: &[("forge", false, None)],
-                message: "the named project alone starts though it is closed, with no interrupted \
-                          turn to report",
+                message: "the named project alone starts though it is closed, with no work to \
+                          report",
             },
         ];
 

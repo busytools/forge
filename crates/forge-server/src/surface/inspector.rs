@@ -547,6 +547,34 @@ mod tests {
         assert!(header.turn_in_flight, "and a turn the core stamped as pending reads as in flight");
     }
 
+    /// **Background work is not a chat turn.** Only the wider working
+    /// predicate reads `background_work`; the composer's header and the
+    /// handoff's idle gate stay on the narrower chat-turn predicate. Folding
+    /// any of these onto `background_work` is the collapse this pins
+    /// against.
+    #[test]
+    fn a_background_only_seat_is_not_in_the_chat_turn_or_the_handoff_gate() {
+        let (workspace, _dir) = crate::surface::testing::workspace();
+        let surface = ViewSurface::new(Arc::clone(&workspace));
+        let orchestrator = seat("forge");
+        let domain = workspace.register_domain_session(orchestrator.clone(), None);
+        {
+            let mut held = domain.lock();
+            held.background_work = true;
+            assert!(
+                held.working(),
+                "premise: the wider working predicate reads the background work",
+            );
+            assert!(!held.turn_in_flight(), "no chat turn is in flight");
+            assert!(held.is_idle_for_handoff(), "and the handoff gate reads the seat as idle");
+        }
+
+        assert!(
+            !surface.header(&orchestrator).turn_in_flight,
+            "the composer's header does not read the wider predicate",
+        );
+    }
+
     /// The other input of the OR, and the reason it is an OR: `turn_pending`
     /// is stamped synchronously and `runtime_state` is wire-lagged, so a
     /// read that trusted either alone would be wrong for one of the two.

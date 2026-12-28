@@ -1046,7 +1046,7 @@ fn dispatch_thread_respawns_carries_interactive_from_the_row() {
 /// has one resumes and takes the forge restart note as its kick; one
 /// without re-delivers its stored kick.
 #[test]
-fn dispatch_thread_respawns_kicks_only_what_was_left_mid_turn() {
+fn dispatch_thread_respawns_kicks_only_what_was_working() {
     use crate::store::sessions::SeatState;
 
     let (workspace, project_key, _dir) = stub_with_thread_store();
@@ -1057,9 +1057,9 @@ fn dispatch_thread_respawns_kicks_only_what_was_left_mid_turn() {
         thread_row("idle", None),
         thread_row("parked", Some("never delivered")),
     ];
-    // The reviewer was mid-turn when forge stopped; the parked thread
+    // The reviewer was working when forge stopped; the parked thread
     // was not, so its resume must deliver nothing.
-    dynamic[0].seat_state = Some(SeatState::InTurn);
+    dynamic[0].seat_state = Some(SeatState::Working);
     dynamic[3].seat_state = Some(SeatState::Idle);
     workspace.record_session_id("TestOrg", "proj-x", "reviewer", "reviewer-uuid");
     workspace.record_session_id("TestOrg", "proj-x", "parked", "parked-uuid");
@@ -1137,6 +1137,24 @@ fn dispatch_thread_respawns_kicks_only_what_was_left_mid_turn() {
 #[test]
 fn the_restart_note_marks_a_briefs_timestamps_unverified() {
     assert!(
+        DYNAMIC_THREAD_RESTART_NOTE.contains(
+            "Whatever was in progress when the session restarted may have been interrupted and \
+             is no longer tracked here; check its state and output before relying on it."
+        ),
+        "the note tells the resumed thread its interrupted work is no longer tracked",
+    );
+    assert!(
+        DYNAMIC_THREAD_RESTART_NOTE.contains(
+            "before relying on it. Continue where you left off; do not restart the task."
+        ),
+        "the generic sentence sits immediately before the continue ask",
+    );
+    assert!(
+        DYNAMIC_THREAD_RESTART_NOTE
+            .contains("Continue where you left off; do not restart the task. If the history's timestamps disagree"),
+        "the note carries the continue ask before the clock and the schedules",
+    );
+    assert!(
         DYNAMIC_THREAD_RESTART_NOTE
             .contains("If the history's timestamps disagree with the clock and the live schedules"),
         "the note sends a resumed thread to the clock and the schedules",
@@ -1186,8 +1204,9 @@ fn the_orchestrator_restart_note_names_the_handoff_the_board_and_the_clock() {
     );
     assert!(
         ORCHESTRATOR_RESTART_NOTE.contains(
-            "The last turn was interrupted, so its final tool call may not have completed"
-        ) && ORCHESTRATOR_RESTART_NOTE.contains("check the state before continuing"),
+            "Whatever was in progress when the session restarted may have been interrupted and \
+             is no longer tracked here; check its state and output before relying on it."
+        ),
         "the note says why the seat is reading it and what the interruption may have left \
              half-done",
     );
@@ -1197,6 +1216,13 @@ fn the_orchestrator_restart_note_names_the_handoff_the_board_and_the_clock() {
                  before relying on it"
         ),
         "the note warns that an outbound message may have died with the restart",
+    );
+    assert!(
+        ORCHESTRATOR_RESTART_NOTE.contains(
+            "before relying on it. Anything you sent before the restart may not have arrived; \
+                 confirm it did before relying on it. If the history's timestamps disagree"
+        ),
+        "the note carries the message warning before the clock and the schedules",
     );
     assert!(
         ORCHESTRATOR_RESTART_NOTE.contains(
@@ -1216,9 +1242,9 @@ fn dispatch_thread_respawns_prefers_the_rows_resume_kick() {
     workspace.enable_test_dispatch_intercept();
     let mut steward = thread_row("steward", Some("original kick"));
     steward.resume_kick = Some("Re-read the taste notes, then drain both queues.".to_owned());
-    // Mid-turn when forge stopped, so its resume is the one that gets a
+    // Working when forge stopped, so its resume is the one that gets a
     // kick; the row's own `resume_kick` is preferred to the generic note.
-    steward.seat_state = Some(crate::store::sessions::SeatState::InTurn);
+    steward.seat_state = Some(crate::store::sessions::SeatState::Working);
     let mut fresh = thread_row("fresh", Some("original kick"));
     fresh.resume_kick = Some("never delivered: this one has no stored id".to_owned());
     let dynamic = vec![steward, fresh];

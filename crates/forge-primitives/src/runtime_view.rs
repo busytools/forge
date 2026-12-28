@@ -92,9 +92,11 @@ pub enum SessionLifecycleState {
     /// Subprocess spawn in flight - between user click and first
     /// `Connected` event from the bridge.
     Spawning,
-    /// Subprocess is alive and idle (no turn in progress).
+    /// Subprocess is alive with nothing working: no turn in flight, no
+    /// prompt queued, no background work reported.
     Idle,
-    /// Subprocess is mid-turn or actively streaming.
+    /// Subprocess is working: a chat turn in flight, a prompt queued for
+    /// the CLI, or background work the CLI reported.
     Running,
     /// Cannot proceed without a human - `forge-workspace` derives it
     /// for a session holding a pending interaction (permission prompt,

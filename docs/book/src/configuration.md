@@ -1570,8 +1570,9 @@ always. What it asks, and on what clock, is a constant in the code:
 - **The drive names a live thread whose turn ended with a Pending or
   InProgress row it owns not moving.** Past ten minutes untouched, and a
   stopped project's orchestrator is told which thread is idle on which row, once
-  per claim. A thread mid-turn, and one whose rows all moved inside the
-  window, are not named; a parked row is the wait facts' to carry, not a
+  per claim. A thread that is working (a turn in flight, a prompt queued for the CLI, or
+  background work the CLI reported - subagents or background bash), and one
+  whose rows all moved inside the window, are not named; a parked row is the wait facts' to carry, not a
   stall. That clock is the drive's, which runs while the orchestrator is stopped;
   the chase above is the 30-minute cadence.
 - **A stopped, live orchestrator hears the waiting set.** The nudge names the user asks whose waiting period has passed - parked or not, snoozed included - and the unparked, unsnoozed rows waiting on the user inside their period (an unparked, unsnoozed look is named whether or not its period has passed; a parked look is never named, and a snoozed look is not named while its snooze holds), the unparked rows waiting on another row and on a resource, and the unparked rows blocked on the orchestrator's answer or on a row it owns, up to three subjects of each with the rest counted. Within each list a multi-blocker dependency row is named once, with every blocker that list carries; the count is of rows, not blocker pairs. It shows the holder - the thread that owns the row - for the user, dependency and resource rows, not for a row blocked on the orchestrator's answer. A parked user ask inside its waiting period and a snoozed user ask inside its period are quiet, and a dependency row whose chain through a blocker ends on a user wait is not named for that blocker (the user wait it ends on is named on its own account - an unparked, unsnoozed user wait inside its period, any user ask once its period passes (parked or not, snoozed included), an unparked, unsnoozed look whether or not its period has passed, never a parked look, and a snoozed look only once its snooze lapses). It also names an in-flight row with no live owner untouched past ten minutes: a Pending or InProgress row whose thread is failed or gone, or an in-progress row owned by nobody, and never a pick reserved for the user. The ask is that every one of them moves now - continued, handed to a thread, answered, advanced, re-surfaced with `tasks__raise`, asked directly, withdrawn, parked - and that any row which stays says why. A look the nudge names is shown and put to the user directly by its holder (the proof in the chat as screenshots or measured evidence - never a `documents__hand_off` reviewable card or a `browser_hand_off`; `AskUserQuestion`, approve or send back); a thread holding a look does so itself and messages the outcome to the orchestrator, which records the user's approve with `tasks__approve` or the send-back update and never re-asks a look a thread has put to the user; the orchestrator holding a look asks the user directly itself. Every unparked, unsnoozed waiting row is answered, advanced or re-surfaced, and every user ask past its waiting period (parked or not, snoozed or not) whose default is `escalate` or `reask`, or whose acknowledgement the drive names as forgotten, has its holding seat put the question to the user directly with `AskUserQuestion` and record the answer on the row - the holding thread on its own row with `tasks__answer`, messaging its orchestrator the outcome, while the orchestrator records nothing for an ask on a row a thread holds - never merely annotated; an `expire` default ends the row canceled; a hand-over wait is held only to its cut's merge or close. A live thread holding a user ask past its waiting period whose default initiates the direct ask, or whose acknowledgement the drive names as forgotten, is nudged directly, by a delivered turn, to put the question to the user directly with `AskUserQuestion`, record the answer on the row itself with `tasks__answer`, and message its orchestrator the outcome with `agents__send_message`; that nudge needs no live orchestrator session. A live thread holding an unparked, unsnoozed look is nudged to show the proof in the chat as screenshots or measured evidence (not a hand-off) and put the look to the user directly with `AskUserQuestion` (approve or send back) and message the outcome to its orchestrator once the orchestrator's session is running, while a live thread holding an unparked orchestrator answer wait is nudged to message its orchestrator once the orchestrator's session is running - a waiting state is never a resting state. A sleeping orchestrator is never woken: the drive names the set at its next start.
@@ -1964,11 +1965,29 @@ The first launch on a build that stores this state seeds every existing
 orchestrator row as open, because rows written before it carry no state. That one
 launch therefore reopens every project whose orchestrator had ever spawned,
 including a project that had been closed by an earlier build; from then
-on the state is explicit. An orchestrator whose last turn was cut off is handed
-one restart note as its first turn, telling it to read the project
-handoff and the task board and to continue where it left off; an orchestrator that
-was parked is resumed with nothing, and a `--new` launch sends no note at
-all.
+on the state is explicit. An orchestrator that was working when forge stopped -
+a chat turn in flight,
+a prompt queued for the CLI, or background work (subagents or background
+bash) the CLI was still reporting - is handed one restart note as its first
+turn: the note says whatever was in progress when the session restarted may
+have been interrupted and is no longer tracked, so the seat checks its state
+and output before relying on it, and it sends the seat to the project handoff
+and the task board to continue where it left off. An orchestrator that was
+idle is resumed with nothing, and a `--new` launch sends no note at all.
+A row this build writes says `working` where an older build wrote `in_turn`;
+a build from before this change cannot read those rows. An ordinary launch on
+that older build leaves those seats shut and their threads un-spawned, and
+leaves the rows untouched, so reinstalling this build brings them back. A
+launch that names the project with `--new` on the older build starts that
+project's orchestrator fresh over its unreadable row: the fresh spawn reads no
+existing record from the row and writes a new one, dropping the stored session
+id and the `working` state. A thread row that says `working` is unreadable
+too, so that launch skips the thread and leaves its row untouched, with its
+stored session id and `working` state intact (reinstalling this build brings
+that thread back); a readable thread starts fresh as under any `--new`.
+Reinstall this build before launching that project: an ordinary launch on
+this build reopens the seat and keeps its stored session id, while a `--new`
+launch mints and records a fresh id on either build.
 
 What was open is therefore what is warm when you arrive; it is not what
 you land on.
