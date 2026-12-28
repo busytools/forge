@@ -559,6 +559,8 @@ fn the_root_export_keeps_the_edit_diff_engine() {
 
     assert!(reference_read_only_command("ls -la", None));
     assert!(!reference_read_only_command("touch out.txt", None));
+    assert!(reference_read_only_command("git status", None));
+    assert!(!reference_read_only_command("cd /tmp && git status", None));
 
     let verbs = |command: &str| {
         let (classification, _) = classify(command);
