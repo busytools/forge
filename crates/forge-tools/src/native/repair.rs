@@ -2,19 +2,20 @@
 //! string field the tool schema declares as a typed value is repaired to that
 //! value before validation.
 //!
-//! The repair reads one thing from its host: the lenient JSON parse that
-//! turns the field's string into a value ([`RepairHost::parse_lenient_json`],
-//! carried by the connector's `js_json::parse_lenient_bom`). The type table
-//! and schema walk stay host-free.
+//! The repair reads one thing from its host: the JSON parse that turns the
+//! field's string into a value ([`RepairHost::parse_lenient_json`]). It strips
+//! one leading BOM, then `serde_json::from_str` (the port's in-module repair
+//! parse); `None` when not JSON. The type table and schema walk stay
+//! host-free.
 
 use serde_json::{Map, Value};
 
-/// What the streamed-input repair needs from its host: the lenient JSON parse
-/// the reference runs on a string field before its type check. Implemented by
-/// the connector.
+/// What the streamed-input repair needs from its host: the JSON parse the
+/// reference runs on a string field before its type check. Implemented by the
+/// connector.
 pub trait RepairHost: Send + Sync {
-    /// Port `js_json::parse_lenient_bom`: strips one leading BOM then parses
-    /// leniently; `None` when not JSON.
+    /// Strips one leading BOM, then `serde_json::from_str` (the port's
+    /// in-module repair parse); `None` when not JSON.
     fn parse_lenient_json(&self, text: &str) -> Option<Value>;
 }
 
@@ -251,8 +252,9 @@ fn matches_type(field_type: FieldType, parsed: &Value, original: &str) -> bool {
 
 /// The number arm: a finite parsed number whose spelling equals the original
 /// text (an integer field also requires an integral value). Native `f64`
-/// Display matches JavaScript's `String(value)` here except negative zero,
-/// which JavaScript prints as `0`.
+/// Display matches JavaScript's `String(value)` for `1e-6 <= |x| < 1e21` and
+/// differs where JavaScript uses exponential notation (below `1e-6`, at or
+/// above `1e21`); zero is spelled `"0"`, so `-0.0` matches `String(-0)`.
 fn number_matches(parsed: &Value, original: &str, integer: bool) -> bool {
     let Some(number) = parsed.as_f64() else {
         return false;
@@ -274,8 +276,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// The connector's `parse_lenient_bom` over the plain-JSON cases the
-    /// moved tests use: one leading BOM stripped, then a strict parse.
+    /// The test host's parse over the plain-JSON cases the moved tests use:
+    /// one leading BOM stripped, then a strict parse.
     struct TestRepairHost;
 
     impl RepairHost for TestRepairHost {
@@ -393,8 +395,8 @@ mod tests {
             &json!({"items": "\u{feff}[1,2]"}),
         );
         assert_eq!(repaired["items"], json!([1, 2]));
-        // The number arm compares `String(value)` against the original text, so
-        // a BOM'd spelling is not a canonical number.
+        // The number arm compares the native `f64` `Display` spelling against
+        // the original text, so a BOM'd spelling is not a canonical number.
         let kept = repair_streamed_input(
             &host,
             "LSP",

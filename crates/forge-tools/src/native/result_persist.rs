@@ -37,10 +37,9 @@ pub trait ResultPersistHost: Send + Sync {
     /// directory.
     fn tool_results_dir(&self, cwd: &Path, session_id: &str) -> Option<PathBuf>;
 
-    /// The pretty JSON `JSON.stringify(value, null, 2)` the array content
-    /// persists as (the port's `js_json::to_string_pretty_js`, now
-    /// `serde_json::to_string_pretty`), or `None` where the reference's
-    /// serializer throws past its depth bound.
+    /// Pretty JSON as `serde_json::to_string_pretty` produces it (the port
+    /// calls `serde_json::to_string_pretty(&content)` directly), or `None`
+    /// when serialization fails.
     fn to_string_pretty_js(&self, value: &Value) -> Option<String>;
 }
 
@@ -542,9 +541,10 @@ fn has_attachment(content: &Value) -> bool {
     })
 }
 
-/// A JS template-string spelling of the block's `tool_use_id`, used as the
-/// persisted filename stem: a non-string id renders through JavaScript's
-/// `String(value)` (arrays join with `,`, objects read `[object Object]`).
+/// A string spelling of the block's `tool_use_id`, used as the persisted
+/// filename stem: a non-string id goes through [`js_string_value`] (arrays
+/// join with `,`, objects read `[object Object]`, and numbers spell via
+/// native `f64` `Display`, as that function documents).
 fn tool_use_id(block: &Value) -> String {
     match block.get("tool_use_id") {
         None => "undefined".to_owned(),

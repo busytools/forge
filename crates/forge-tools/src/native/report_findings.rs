@@ -13,8 +13,8 @@ use crate::native::js::spread_input_fields;
 use crate::native::{NativeInvalid, NativeOutcome, NativeResult};
 
 /// One finding as the reference's non-strict zod object parses it: the
-/// declared properties kept, unknown keys stripped and absent optionals
-/// omitted.
+/// declared properties kept in the input's key order, unknown keys stripped
+/// and absent optionals omitted.
 pub fn report_finding(input: &Value) -> Value {
     const DECLARED: [&str; 8] = [
         "file",
