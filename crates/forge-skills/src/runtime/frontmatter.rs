@@ -982,4 +982,66 @@ mod tests {
             vec!["Bash(git push:*)", "Read"]
         );
     }
+
+    #[test]
+    fn the_frontmatter_readers_coerce_their_shapes() {
+        use crate::runtime::yaml_bool_value;
+        use serde_json::json;
+
+        // `frontmatter_value` keeps a scalar only.
+        for text in [
+            "---\nkey: null\n---\n",
+            "---\nkey: [a]\n---\n",
+            "---\nkey:\n  a: b\n---\n",
+            "---\nname: x\n---\n",
+        ] {
+            assert_eq!(frontmatter_value(text, "key"), None, "{text:?}");
+        }
+        assert_eq!(frontmatter_value("---\nkey: a\n---\n", "key").as_deref(), Some("a"));
+        assert_eq!(frontmatter_value("---\nkey: true\n---\n", "key").as_deref(), Some("true"));
+        assert_eq!(frontmatter_value("---\nkey: 42\n---\n", "key").as_deref(), Some("42"));
+
+        // `frontmatter_js_string` follows JS `String(value)` coercion.
+        assert_eq!(frontmatter_js_string("---\nkey: null\n---\n", "key").as_deref(), Some(""));
+        assert_eq!(frontmatter_js_string("---\nkey: [a, b]\n---\n", "key").as_deref(), Some("a,b"));
+        assert_eq!(
+            frontmatter_js_string("---\nkey:\n  a: b\n---\n", "key").as_deref(),
+            Some("[object Object]")
+        );
+        assert_eq!(frontmatter_js_string("---\nname: x\n---\n", "key"), None);
+
+        // `frontmatter_list` splits scalar text and keeps a YAML sequence.
+        assert_eq!(frontmatter_list("---\ntools: a, b, , c\n---\n", "tools"), vec!["a", "b", "c"]);
+        assert_eq!(
+            frontmatter_list("---\ntools: |\n  a\n\n  b\n---\n", "tools"),
+            vec!["a", "b"],
+            "a block scalar splits on newlines and drops empty items"
+        );
+        assert_eq!(frontmatter_list("---\ntools:\n  - a\n  - b\n---\n", "tools"), vec!["a", "b"]);
+        assert_eq!(frontmatter_list("---\ntools: [a, b]\n---\n", "tools"), vec!["a", "b"]);
+        assert!(frontmatter_list("---\ntools:\n---\n", "tools").is_empty());
+        assert!(frontmatter_list("---\ntools:\n  a: b\n---\n", "tools").is_empty());
+
+        // `has_authored_description` accepts a non-empty when_to_use alone.
+        assert!(has_authored_description("---\nwhen_to_use: Use it\n---\n"));
+        assert!(!has_authored_description("---\ndescription: null\n---\n"));
+        assert!(!has_authored_description("---\ndescription: \"\"\n---\n"));
+        assert!(!has_authored_description("---\nname: x\n---\n"));
+
+        // `yaml_bool_value` reads booleans, 1/0 and the string spellings.
+        assert_eq!(yaml_bool_value(&Value::Null), None);
+        assert_eq!(yaml_bool_value(&json!([true])), None);
+        assert_eq!(yaml_bool_value(&json!({"a": true})), None);
+        assert_eq!(yaml_bool_value(&json!(true)), Some(true));
+        assert_eq!(yaml_bool_value(&json!(false)), Some(false));
+        assert_eq!(yaml_bool_value(&json!(1)), Some(true));
+        assert_eq!(yaml_bool_value(&json!(0)), Some(false));
+        assert_eq!(yaml_bool_value(&json!(2)), None);
+        assert_eq!(yaml_bool_value(&json!("yes")), Some(true));
+        assert_eq!(yaml_bool_value(&json!("off")), Some(false));
+        assert_eq!(yaml_bool_value(&json!("1")), Some(true));
+        assert_eq!(yaml_bool_value(&json!("0")), Some(false));
+        assert_eq!(yaml_bool_value(&json!("2")), None);
+        assert_eq!(yaml_bool_value(&json!("1.0")), None);
+    }
 }
