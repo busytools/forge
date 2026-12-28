@@ -58,9 +58,13 @@ pub struct SkillHooks {
     /// The normalized hooks map, `None` when the frontmatter declares none or
     /// the hooks failed validation.
     pub hooks: Option<Value>,
-    /// The frontmatter carried the top-level `PreToolUse`/`PermissionRequest`
-    /// guard, which drops the skill's hooks and also clears its
-    /// `allowed-tools`: a caller carrying this flag must drop both.
+    /// The frontmatter carried an unloadable shape the validator rejects: a
+    /// non-object `hooks` value, a matcher object in the event slot, an
+    /// invalid guard-event shape, or a top-level
+    /// `PreToolUse`/`PermissionRequest` guard. Either way the hooks are
+    /// dropped and the skill's `allowed-tools` are cleared too, so a caller
+    /// carrying this flag must drop both. An empty top-level guard
+    /// (`PreToolUse: []`) is absent, not unloadable.
     pub unloadable: bool,
 }
 
@@ -75,8 +79,11 @@ impl SkillHooks {
 }
 
 /// The reference's skill loader validation: returns the normalized hooks map
-/// (`None` when absent or dropped), and whether the frontmatter carried the
-/// unloadable guard that also drops `allowed-tools`.
+/// (`None` when absent or dropped) and the `unloadable` flag, true for every
+/// unloadable shape the validator rejects (a non-object `hooks` value, a
+/// matcher object in the event slot, an invalid guard-event shape, or an
+/// unloadable top-level `PreToolUse`/`PermissionRequest` guard). When true
+/// the caller must drop both the hooks and `allowed-tools`.
 pub fn parse_skill_hooks_frontmatter(text: &str) -> SkillHooks {
     let Some(block) = super::frontmatter::frontmatter_block(text) else {
         return SkillHooks::absent();
