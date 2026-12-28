@@ -226,6 +226,16 @@ fn report_finding_and_result_persist_apply_are_reachable_through_the_root() {
         serde_json::to_string(&parsed).expect("the parsed finding serializes"),
         r#"{"file":"src/lib.rs","short_summary":"short"}"#
     );
+    let ordered = report_findings::report_finding(&json!({
+        "summary": "s",
+        "file": "f",
+        "bogus": 1,
+        "short_summary": "x",
+    }));
+    assert_eq!(
+        serde_json::to_string(&ordered).expect("the parsed finding serializes"),
+        r#"{"summary":"s","file":"f","short_summary":"x"}"#
+    );
 
     let host = TestResultPersistHost::new();
     let mut block = json!({

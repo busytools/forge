@@ -13,11 +13,10 @@ use crate::native::js::spread_input_fields;
 use crate::native::{NativeInvalid, NativeOutcome, NativeResult};
 
 /// One finding as the reference's non-strict zod object parses it: the
-/// schema's properties in schema order, unknown keys stripped and absent
-/// optionals omitted.
+/// declared properties kept, unknown keys stripped and absent optionals
+/// omitted.
 pub fn report_finding(input: &Value) -> Value {
-    let mut parsed = Map::new();
-    for field in [
+    const DECLARED: [&str; 8] = [
         "file",
         "line",
         "summary",
@@ -26,9 +25,13 @@ pub fn report_finding(input: &Value) -> Value {
         "category",
         "verdict",
         "outcome",
-    ] {
-        if let Some(value) = input.get(field) {
-            parsed.insert(field.to_owned(), value.clone());
+    ];
+    let mut parsed = Map::new();
+    if let Some(fields) = input.as_object() {
+        for (key, value) in fields {
+            if DECLARED.contains(&key.as_str()) {
+                parsed.insert(key.clone(), value.clone());
+            }
         }
     }
     Value::Object(parsed)
@@ -358,6 +361,20 @@ mod tests {
         let json = tool_use_result.strip_prefix("InputValidationError: ")?;
         let value: Value = serde_json::from_str(json).ok()?;
         value.as_array().cloned()
+    }
+
+    #[test]
+    fn report_finding_keeps_the_input_key_order() {
+        let parsed = report_finding(&json!({
+            "summary": "s",
+            "file": "f",
+            "bogus": 1,
+            "short_summary": "x",
+        }));
+        assert_eq!(
+            serde_json::to_string(&parsed).expect("the parsed finding serializes"),
+            r#"{"summary":"s","file":"f","short_summary":"x"}"#
+        );
     }
 
     /// ReportFindings' issue order follows the reference's zod parse: the
