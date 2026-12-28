@@ -76,10 +76,16 @@ pub fn listing_budget(
 }
 
 /// The description the listing carries for one built-in skill: its declared
-/// frontmatter description, else the body's first line.
+/// frontmatter description, else the body's first line; a declared
+/// `when_to_use` is appended after a spaced hyphen (`DYe`).
 pub fn listing_description(skill: &BuiltinSkill) -> String {
     let text = skill.skill_md().unwrap_or("");
-    declared_description(text).unwrap_or_else(|| derived_description(text, skill.name))
+    let description =
+        declared_description(text).unwrap_or_else(|| derived_description(text, skill.name));
+    match &skill.when_to_use {
+        Some(when) => format!("{description} - {when}"),
+        None => description,
+    }
 }
 
 /// The description a shipped skill carries in the model-visible listing.
@@ -220,10 +226,19 @@ mod tests {
 
     const SKILL_TEXT: &str = "---\nname: probe\ndescription: Alpha description\n---\nBody\n";
     const CATALOGUE: &[BuiltinSkill] = &[
-        BuiltinSkill { name: "alpha", files: &[("SKILL.md", SKILL_TEXT)] },
+        BuiltinSkill {
+            name: "alpha",
+            files: &[("SKILL.md", SKILL_TEXT)],
+            allowed_tools: Vec::new(),
+            disable_model_invocation: false,
+            when_to_use: None,
+        },
         BuiltinSkill {
             name: "beta",
             files: &[("SKILL.md", "---\nname: beta\ndescription: Beta description\n---\nBody\n")],
+            allowed_tools: Vec::new(),
+            disable_model_invocation: false,
+            when_to_use: None,
         },
     ];
 
@@ -300,11 +315,30 @@ mod tests {
         let catalogue = &[BuiltinSkill {
             name: "alpha",
             files: &[("SKILL.md", "---\nname: alpha\ndescription: ab\u{1f600}cd\n---\nBody\n")],
+            allowed_tools: Vec::new(),
+            disable_model_invocation: false,
+            when_to_use: None,
         }];
         let mut listing = options();
         listing.cap = 5;
         let lines = skill_listing_lines(catalogue, &listing);
         assert_eq!(lines[0].text, "- alpha: ab\u{1f600}\u{2026}");
+    }
+
+    #[test]
+    fn a_declared_when_to_use_appends_to_the_listing_description() {
+        let with_when = BuiltinSkill {
+            name: "alpha",
+            files: &[("SKILL.md", SKILL_TEXT)],
+            allowed_tools: Vec::new(),
+            disable_model_invocation: false,
+            when_to_use: Some("Use when reviewing a change".to_owned()),
+        };
+        assert_eq!(
+            listing_description(&with_when),
+            "Alpha description - Use when reviewing a change"
+        );
+        assert_eq!(listing_description(&CATALOGUE[0]), "Alpha description");
     }
 
     #[test]

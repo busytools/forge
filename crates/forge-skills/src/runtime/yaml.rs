@@ -9,6 +9,389 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
 
+/// The reference's hook event list (`Kf`), including the events the port's
+/// hook engine parses but never fires.
+const HOOK_EVENTS: &[&str] = &[
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PostToolBatch",
+    "Notification",
+    "UserPromptSubmit",
+    "UserPromptExpansion",
+    "SessionStart",
+    "SessionEnd",
+    "Stop",
+    "StopFailure",
+    "SubagentStart",
+    "SubagentStop",
+    "PreCompact",
+    "PostCompact",
+    "PreModelSwitch",
+    "PostModelSwitch",
+    "PermissionRequest",
+    "PermissionDenied",
+    "Setup",
+    "TeammateIdle",
+    "TaskCreated",
+    "TaskCompleted",
+    "Elicitation",
+    "ElicitationResult",
+    "ConfigChange",
+    "WorktreeCreate",
+    "WorktreeRemove",
+    "InstructionsLoaded",
+    "CwdChanged",
+    "FileChanged",
+    "DirectoryAdded",
+    "MessageDisplay",
+];
+
+const GUARD_EVENTS: &[&str] = &["PreToolUse", "PermissionRequest"];
+const TOP_LEVEL_UNSCANNED: &[&str] = &["metadata", "mcpServers", "lspServers"];
+const HOOK_TYPES: &[&str] = &["command", "prompt", "agent", "http", "mcp_tool"];
+const SHELLS: &[&str] = &["bash", "powershell"];
+
+/// The reference's skill loader validation: returns the normalized hooks map
+/// (`None` when absent or dropped), and whether the frontmatter carried the
+/// unloadable guard that also drops `allowed-tools`.
+pub fn parse_skill_hooks_frontmatter(text: &str) -> (Option<Value>, bool) {
+    let Some(block) = super::frontmatter::frontmatter_block(text) else {
+        return (None, false);
+    };
+    let Some(root) = parse_document_with_rewrite(&block) else {
+        return (None, false);
+    };
+    let Some(map) = root.as_object() else {
+        return (None, false);
+    };
+    validate_skill_hooks(map)
+}
+
+/// `sAr`: validates a frontmatter map's `hooks` value.
+fn validate_skill_hooks(frontmatter: &Map<String, Value>) -> (Option<Value>, bool) {
+    if top_level_guard(frontmatter) {
+        return (None, true);
+    }
+    let Some(hooks_value) = frontmatter.get("hooks") else {
+        return (None, false);
+    };
+    // The reference tests `!e.hooks` first: false, 0, "", null are absent.
+    if !js_truthy(hooks_value) {
+        return (None, false);
+    }
+    // `YJ`: a matcher object in the event slot is an unloadable guard.
+    if is_matcher_object(hooks_value)
+        || hooks_value.as_array().is_some_and(|entries| entries.iter().any(is_matcher_object))
+    {
+        return (None, true);
+    }
+    let Some(events) = hooks_value.as_object() else {
+        // H3 rejects a non-object hooks value.
+        return (None, true);
+    };
+    let mut normalized = Map::new();
+    for (event, entries_value) in events {
+        let guard_event = GUARD_EVENTS.contains(&event.as_str());
+        if !HOOK_EVENTS.contains(&event.as_str()) {
+            if spe_has_guard(entries_value, 3, entries_value.as_array().is_none(), false) {
+                return (None, true);
+            }
+            continue;
+        }
+        let Some(entries) = entries_value.as_array() else {
+            if guard_event && !entries_value.is_null() {
+                return (None, true);
+            }
+            if spe_has_guard(entries_value, 3, false, false) {
+                return (None, true);
+            }
+            continue;
+        };
+        let mut matchers = Vec::new();
+        for entry in entries {
+            if spe_has_guard(entry, 3, false, false) {
+                if guard_event {
+                    return (None, true);
+                }
+                continue;
+            }
+            let Some(matcher) = entry.as_object() else {
+                if guard_event {
+                    return (None, true);
+                }
+                continue;
+            };
+            if matcher.get("matcher").is_some_and(|value| !value.is_string()) {
+                if guard_event {
+                    return (None, true);
+                }
+                continue;
+            }
+            let Some(hooks) = matcher.get("hooks").and_then(Value::as_array) else {
+                if guard_event {
+                    return (None, true);
+                }
+                continue;
+            };
+            let mut normalized_hooks = Vec::new();
+            for hook in hooks {
+                match validate_hook_entry(hook) {
+                    Ok(entry) => normalized_hooks.push(entry),
+                    Err(()) => {
+                        if guard_event {
+                            return (None, true);
+                        }
+                    }
+                }
+            }
+            let mut normalized_matcher = Map::new();
+            if let Some(value) = matcher.get("matcher") {
+                normalized_matcher.insert("matcher".to_owned(), value.clone());
+            }
+            normalized_matcher.insert("hooks".to_owned(), Value::Array(normalized_hooks));
+            matchers.push(Value::Object(normalized_matcher));
+        }
+        normalized.insert(event.clone(), Value::Array(matchers));
+    }
+    (Some(Value::Object(normalized)), false)
+}
+
+/// `k6`: a `PreToolUse`/`PermissionRequest` hook declared outside `hooks` (or
+/// under an unknown nested key) makes the whole skill's hooks unloadable.
+fn top_level_guard(frontmatter: &Map<String, Value>) -> bool {
+    if has_guard_key(frontmatter) {
+        return true;
+    }
+    frontmatter.iter().any(|(key, value)| {
+        if key == "hooks" || TOP_LEVEL_UNSCANNED.contains(&key.as_str()) {
+            return false;
+        }
+        spe_has_guard(value, 3, !HOOK_EVENTS.contains(&key.as_str()), false)
+    })
+}
+
+fn has_guard_key(map: &Map<String, Value>) -> bool {
+    map.iter().any(|(key, value)| GUARD_EVENTS.contains(&key.as_str()) && !guard_value_empty(value))
+}
+
+fn guard_value_empty(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::Array(items) => items.is_empty(),
+        _ => false,
+    }
+}
+
+fn js_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(value) => *value,
+        Value::Number(number) => number.as_f64().is_some_and(|value| value != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
+}
+
+/// `qJ`: a hook matcher object, which must not sit where an event's matcher
+/// array belongs.
+fn is_matcher_object(value: &Value) -> bool {
+    let Some(map) = value.as_object() else {
+        return false;
+    };
+    if !map.contains_key("matcher") && map.keys().any(|key| HOOK_EVENTS.contains(&key.as_str())) {
+        return false;
+    }
+    match map.get("hooks") {
+        Some(Value::Array(items)) => !items.is_empty(),
+        Some(Value::Object(hooks)) => {
+            map.contains_key("matcher") || hooks.get("type").is_some_and(Value::is_string)
+        }
+        _ => false,
+    }
+}
+
+/// `Spe`: whether a value holds a `PreToolUse`/`PermissionRequest` hook in the
+/// shape the reference's unloadable guard looks for.
+fn spe_has_guard(value: &Value, depth: u8, matchers_count: bool, in_hooks_list: bool) -> bool {
+    if let Some(map) = value.as_object()
+        && has_guard_key(map)
+    {
+        return true;
+    }
+    if matchers_count && is_matcher_object(value) {
+        return true;
+    }
+    if depth == 0 {
+        return false;
+    }
+    match value {
+        Value::Array(items) => {
+            items.iter().any(|item| spe_has_guard(item, depth - 1, matchers_count, in_hooks_list))
+        }
+        Value::Object(map) => {
+            if in_hooks_list && map.get("type").is_some_and(Value::is_string) {
+                return false;
+            }
+            map.iter().any(|(key, child)| {
+                if TOP_LEVEL_UNSCANNED.contains(&key.as_str()) {
+                    return false;
+                }
+                let child_matchers = matchers_count && !HOOK_EVENTS.contains(&key.as_str());
+                let child_in_hooks = key == "hooks" && child.is_array();
+                spe_has_guard(child, depth - 1, child_matchers, child_in_hooks)
+            })
+        }
+        _ => false,
+    }
+}
+
+/// `rd`/`tEe`: one hook entry against the command/prompt/agent/http/mcp_tool
+/// schema, returning the normalized entry (unknown keys stripped).
+fn validate_hook_entry(value: &Value) -> Result<Value, ()> {
+    let Some(map) = value.as_object() else {
+        return Err(());
+    };
+    let Some(kind) = map.get("type").and_then(Value::as_str) else {
+        return Err(());
+    };
+    if !HOOK_TYPES.contains(&kind) {
+        return Err(());
+    }
+    let mut out = Map::new();
+    out.insert("type".to_owned(), Value::String(kind.to_owned()));
+    for key in ["if", "statusMessage"] {
+        if let Some(value) = map.get(key) {
+            if !value.is_string() {
+                return Err(());
+            }
+            out.insert(key.to_owned(), value.clone());
+        }
+    }
+    if let Some(value) = map.get("timeout") {
+        let Some(seconds) = value.as_f64() else {
+            return Err(());
+        };
+        if seconds <= 0.0 {
+            return Err(());
+        }
+        out.insert("timeout".to_owned(), value.clone());
+    }
+    if let Some(value) = map.get("once") {
+        if !value.is_boolean() {
+            return Err(());
+        }
+        out.insert("once".to_owned(), value.clone());
+    }
+    match kind {
+        "command" => {
+            let Some(command) = map.get("command").filter(|value| value.is_string()) else {
+                return Err(());
+            };
+            out.insert("command".to_owned(), command.clone());
+            if let Some(value) = map.get("args") {
+                let Some(items) = value.as_array() else {
+                    return Err(());
+                };
+                if !items.iter().all(Value::is_string) {
+                    return Err(());
+                }
+                out.insert("args".to_owned(), value.clone());
+            }
+            if let Some(value) = map.get("shell") {
+                let Some(shell) = value.as_str() else {
+                    return Err(());
+                };
+                if !SHELLS.contains(&shell) {
+                    return Err(());
+                }
+                out.insert("shell".to_owned(), value.clone());
+            }
+            for key in ["async", "asyncRewake"] {
+                if let Some(value) = map.get(key) {
+                    if !value.is_boolean() {
+                        return Err(());
+                    }
+                    out.insert(key.to_owned(), value.clone());
+                }
+            }
+            for key in ["rewakeMessage", "rewakeSummary"] {
+                if let Some(value) = map.get(key) {
+                    let Some(text) = value.as_str() else {
+                        return Err(());
+                    };
+                    if text.is_empty() {
+                        return Err(());
+                    }
+                    out.insert(key.to_owned(), value.clone());
+                }
+            }
+        }
+        "prompt" | "agent" => {
+            let Some(prompt) = map.get("prompt").filter(|value| value.is_string()) else {
+                return Err(());
+            };
+            out.insert("prompt".to_owned(), prompt.clone());
+            if let Some(value) = map.get("model") {
+                if !value.is_string() {
+                    return Err(());
+                }
+                out.insert("model".to_owned(), value.clone());
+            }
+            if kind == "prompt"
+                && let Some(value) = map.get("continueOnBlock")
+            {
+                if !value.is_boolean() {
+                    return Err(());
+                }
+                out.insert("continueOnBlock".to_owned(), value.clone());
+            }
+        }
+        "http" => {
+            let Some(url) = map.get("url").filter(|value| value.is_string()) else {
+                return Err(());
+            };
+            out.insert("url".to_owned(), url.clone());
+            if let Some(value) = map.get("headers") {
+                let Some(headers) = value.as_object() else {
+                    return Err(());
+                };
+                if !headers.values().all(Value::is_string) {
+                    return Err(());
+                }
+                out.insert("headers".to_owned(), value.clone());
+            }
+            if let Some(value) = map.get("allowedEnvVars") {
+                let Some(items) = value.as_array() else {
+                    return Err(());
+                };
+                if !items.iter().all(Value::is_string) {
+                    return Err(());
+                }
+                out.insert("allowedEnvVars".to_owned(), value.clone());
+            }
+        }
+        "mcp_tool" => {
+            let Some(server) = map.get("server").filter(|value| value.is_string()) else {
+                return Err(());
+            };
+            let Some(tool) = map.get("tool").filter(|value| value.is_string()) else {
+                return Err(());
+            };
+            out.insert("server".to_owned(), server.clone());
+            out.insert("tool".to_owned(), tool.clone());
+            if let Some(value) = map.get("input") {
+                if !value.is_object() {
+                    return Err(());
+                }
+                out.insert("input".to_owned(), value.clone());
+            }
+        }
+        _ => return Err(()),
+    }
+    Ok(Value::Object(out))
+}
+
 /// Nesting bound for the reader and its flow parser: crafted frontmatter
 /// must not recurse the stack to death.
 const MAX_YAML_DEPTH: usize = 64;
@@ -1764,7 +2147,7 @@ fn apply_tag(tag: Option<&str>, value: Value) -> Option<Value> {
 
 /// A scalar rendered the way JS `String(value)` does, or `None` for
 /// collections and null.
-pub(super) fn js_scalar_string(value: &Value) -> Option<String> {
+pub fn js_scalar_string(value: &Value) -> Option<String> {
     match value {
         Value::Null | Value::Array(_) | Value::Object(_) => None,
         Value::Bool(boolean) => Some(boolean.to_string()),
@@ -1776,7 +2159,7 @@ pub(super) fn js_scalar_string(value: &Value) -> Option<String> {
 /// JS `String(value)` for a YAML value as the reference's loaders coerce it:
 /// null renders empty in arrays, mappings render `[object Object]`, arrays
 /// join their elements with commas.
-pub(super) fn js_string(value: &Value) -> String {
+pub fn js_string(value: &Value) -> String {
     match value {
         Value::Null => String::new(),
         Value::Bool(boolean) => boolean.to_string(),
@@ -1886,19 +2269,176 @@ fn decode_escape(characters: &[char], index: usize) -> Option<(String, usize)> {
 
 /// The frontmatter document's parsed YAML value: a strict parse first, then
 /// the reference's quote-lossy rewrite when the strict parse fails.
-pub(super) fn parse_frontmatter(text: &str) -> Option<Value> {
+pub fn parse_frontmatter(text: &str) -> Option<Value> {
     let block = super::frontmatter::frontmatter_block(text)?;
     parse_document_with_rewrite(&block)
 }
 
-pub(super) fn map_get<'a>(document: &'a Value, key: &str) -> Option<&'a Value> {
+pub fn map_get<'a>(document: &'a Value, key: &str) -> Option<&'a Value> {
     document.as_object().and_then(|map| map.get(key))
+}
+
+/// The reference's boolean coercion for a parsed YAML value: a boolean, the
+/// number 1 or 0, or a string spelling of a boolean.
+pub fn yaml_bool_value(value: &Value) -> Option<bool> {
+    match value {
+        Value::Bool(boolean) => Some(*boolean),
+        Value::Number(number) => match number.as_f64() {
+            Some(1.0) => Some(true),
+            Some(0.0) => Some(false),
+            _ => None,
+        },
+        Value::String(text) => super::frontmatter::yaml_bool(text, true),
+        Value::Null | Value::Array(_) | Value::Object(_) => None,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn frontmatter(body: &str) -> String {
+        format!("---\nname: hooked\ndescription: Hooked skill\n{body}\n---\nBody\n")
+    }
+
+    #[test]
+    fn a_valid_hooks_map_is_normalized() {
+        let text = frontmatter(
+            "hooks:\n  PreToolUse:\n    - matcher: \"Bash\"\n      hooks:\n        - type: command\n          command: \"/tmp/hook.sh\"\n          once: true\n  UserPromptSubmit:\n    - hooks:\n        - type: command\n          command: \"cat\"\n",
+        );
+        let (hooks, unloadable) = parse_skill_hooks_frontmatter(&text);
+        assert!(!unloadable);
+        assert_eq!(
+            hooks,
+            Some(json!({
+                "PreToolUse": [{
+                    "matcher": "Bash",
+                    "hooks": [{
+                        "type": "command",
+                        "command": "/tmp/hook.sh",
+                        "once": true
+                    }]
+                }],
+                "UserPromptSubmit": [{
+                    "hooks": [{
+                        "type": "command",
+                        "command": "cat"
+                    }]
+                }]
+            }))
+        );
+    }
+
+    #[test]
+    fn an_unknown_event_is_dropped_and_an_invalid_shape_is_unloadable() {
+        let text = frontmatter(
+            "hooks:\n  BogusEvent:\n    - hooks:\n        - type: command\n          command: \"cat\"\n",
+        );
+        assert_eq!(parse_skill_hooks_frontmatter(&text), (Some(json!({})), false));
+        let text = frontmatter("hooks: not-a-map\n");
+        assert_eq!(parse_skill_hooks_frontmatter(&text), (None, true));
+    }
+
+    #[test]
+    fn a_top_level_guard_drops_the_hooks_map() {
+        let text = frontmatter(
+            "hooks:\n  PreToolUse:\n    - matcher: \"Bash\"\n      hooks:\n        - type: command\n          command: \"cat\"\nPreToolUse:\n  - matcher: \"Bash\"\n    hooks:\n      - type: command\n        command: \"cat\"\n",
+        );
+        assert_eq!(parse_skill_hooks_frontmatter(&text), (None, true));
+    }
+
+    #[test]
+    fn a_wrapped_description_before_hooks_keeps_the_hooks_map() {
+        let text = "---\nname: hooked\ndescription: First line\n  second line\nhooks:\n  UserPromptSubmit:\n    - hooks:\n        - type: command\n          command: \"echo hi\"\n---\nBody\n";
+        assert_eq!(
+            parse_document_with_rewrite(
+                "name: hooked\ndescription: First line\n  second line\nhooks:\n  UserPromptSubmit:\n    - hooks:\n        - type: command\n          command: \"echo hi\"\n"
+            ),
+            Some(json!({
+                "name": "hooked",
+                "description": "First line second line",
+                "hooks": {
+                    "UserPromptSubmit": [{
+                        "hooks": [{"type": "command", "command": "echo hi"}]
+                    }]
+                }
+            }))
+        );
+        let (hooks, unloadable) = parse_skill_hooks_frontmatter(text);
+        assert!(!unloadable);
+        assert_eq!(
+            hooks,
+            Some(json!({
+                "UserPromptSubmit": [{
+                    "hooks": [{"type": "command", "command": "echo hi"}]
+                }]
+            }))
+        );
+        // A value on the next line folds its own-indented continuation too.
+        assert_eq!(
+            parse_document_with_rewrite(
+                "description:\n  First line\n  second line\nhooks: not-a-map\n"
+            ),
+            Some(json!({
+                "description": "First line second line",
+                "hooks": "not-a-map"
+            }))
+        );
+    }
+
+    #[test]
+    fn a_multiline_quoted_description_keeps_the_hooks_map() {
+        let hooks = Some(json!({
+            "UserPromptSubmit": [{
+                "hooks": [{"type": "command", "command": "echo hi"}]
+            }]
+        }));
+        for quoted in ["\"First line\n  second line\"", "'First line\n  second line'"] {
+            let text = format!(
+                "---\nname: hooked\ndescription: {quoted}\nhooks:\n  UserPromptSubmit:\n    - hooks:\n        - type: command\n          command: \"echo hi\"\n---\nBody\n"
+            );
+            assert_eq!(
+                parse_document_with_rewrite(&format!(
+                    "description: {quoted}\nhooks:\n  UserPromptSubmit:\n    - hooks:\n        - type: command\n          command: \"echo hi\"\n"
+                )),
+                Some(json!({
+                    "description": "First line second line",
+                    "hooks": {
+                        "UserPromptSubmit": [{
+                            "hooks": [{"type": "command", "command": "echo hi"}]
+                        }]
+                    }
+                })),
+                "quoted scalar {quoted:?}"
+            );
+            assert_eq!(
+                parse_skill_hooks_frontmatter(&text),
+                (hooks.clone(), false),
+                "quoted scalar {quoted:?}"
+            );
+        }
+        assert_eq!(
+            parse_document_with_rewrite("description: \"First line\n\n  second line\"\n"),
+            Some(json!({"description": "First line\nsecond line"}))
+        );
+        assert_eq!(
+            parse_document_with_rewrite("description: \"First \\\n  second\"\n"),
+            Some(json!({"description": "First second"}))
+        );
+        assert_eq!(
+            parse_document_with_rewrite("description: \"First line\n  second line\nother: 1\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_top_level_guard_after_a_wrapped_description_is_unloadable() {
+        let text = "---\nname: hooked\ndescription: First line\n  second line\nPreToolUse:\n  - matcher: \"Bash\"\n    hooks:\n      - type: command\n        command: \"echo hi\"\n---\nBody\n";
+        assert_eq!(parse_skill_hooks_frontmatter(text), (None, true));
+        let text = "---\nname: hooked\ndescription: \"First line\n  second line\"\nPreToolUse:\n  - matcher: \"Bash\"\n    hooks:\n      - type: command\n        command: \"echo hi\"\n---\nBody\n";
+        assert_eq!(parse_skill_hooks_frontmatter(text), (None, true));
+    }
 
     #[test]
     fn a_valid_flow_value_still_parses() {
