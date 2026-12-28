@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::native::js::{js_trim, number_text};
+use crate::native::js::{js_join, js_trim, number_text};
 
 /// What the moved result persist needs from its host: the environment and
 /// setting reads the Bash output limits use, the session's tool-results
@@ -538,12 +538,20 @@ fn js_string_value(value: &Value) -> String {
     }
 }
 
-/// `UU`: writes the result text under the session's `tool-results` directory
-/// and returns the path. `false` on any failure, leaving the block unchanged
-/// as the reference does when its persist fails.
+/// `R7e`/`UU`: joins the leaf under the session's `tool-results` directory
+/// with Node's `path.posix.join`, creates the joined parent directory, writes
+/// the result text exclusively and returns the joined path. An absolute leaf
+/// stays under the directory and a `..` leaf normalizes out of it exactly as
+/// the reference's `path.join` does; that `..` escape is an accepted parity
+/// residual and is not sanitised. `false` on any failure, leaving the block
+/// unchanged as the reference does when its persist fails.
 fn persist_file(dir: &Path, leaf: &str, text: &str) -> Option<String> {
-    std::fs::create_dir_all(dir).ok()?;
-    let path = dir.join(leaf);
+    let path = js_join(&dir.to_string_lossy(), leaf);
+    if let Some(parent) = Path::new(&path).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).ok()?;
+    }
     match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
         Ok(mut file) => {
             file.write_all(text.as_bytes()).ok()?;
@@ -556,7 +564,7 @@ fn persist_file(dir: &Path, leaf: &str, text: &str) -> Option<String> {
         }
         Err(_) => return None,
     }
-    Some(path.to_string_lossy().into_owned())
+    Some(path)
 }
 
 /// `V`/`_Be`: replaces an oversized result block's string content with the
@@ -944,5 +952,99 @@ mod tests {
             assert!(content.contains(&format!("/{leaf}")), "{id}: {content}");
         }
         assert_eq!(tool_use_id(&json!({})), "undefined");
+    }
+
+    #[test]
+    fn js_join_normalises_like_node_path_join() {
+        let base = "/tmp/hp-tool-results";
+        assert_eq!(js_join(base, "toolu_1.txt"), "/tmp/hp-tool-results/toolu_1.txt");
+        assert_eq!(js_join(base, "/tmp/escape.txt"), "/tmp/hp-tool-results/tmp/escape.txt");
+        assert_eq!(js_join(base, "a/b.txt"), "/tmp/hp-tool-results/a/b.txt");
+        assert_eq!(js_join(base, "../x.txt"), "/tmp/x.txt");
+        assert_eq!(js_join(base, "./x.txt"), "/tmp/hp-tool-results/x.txt");
+        assert_eq!(js_join("", "/x.txt"), "/x.txt");
+    }
+
+    #[test]
+    fn persist_file_joins_the_leaf_and_creates_the_joined_parent() {
+        let results = TempResultsDir::new("result-persist-join");
+        let cwd = Path::new("/tmp");
+        let text = "a".repeat(300);
+
+        // A nested leaf creates the joined parent directory.
+        let host = MockResultPersistHost::new().with_tool_results_dir(results.path());
+        let mut block = json!({
+            "type": "tool_result",
+            "content": text,
+            "tool_use_id": "a/b",
+        });
+        assert!(apply(&host, "ReportFindings", false, false, None, &mut block, cwd, "session"));
+        let nested = results.path().join("a/b.txt");
+        assert_eq!(std::fs::read_to_string(&nested).expect("the nested file is written"), text);
+        let nested_path = nested.to_string_lossy().into_owned();
+        assert!(
+            block["content"].as_str().expect("string content").contains(&nested_path),
+            "{}",
+            block["content"]
+        );
+
+        // An absolute leaf stays under the tool-results directory.
+        let mut block = json!({
+            "type": "tool_result",
+            "content": text,
+            "tool_use_id": "/tmp/escape",
+        });
+        assert!(apply(&host, "ReportFindings", false, false, None, &mut block, cwd, "session"));
+        let absolute = results.path().join("tmp/escape.txt");
+        assert_eq!(
+            std::fs::read_to_string(&absolute).expect("the absolute leaf lands under the base"),
+            text
+        );
+        let absolute_path = absolute.to_string_lossy().into_owned();
+        assert!(
+            block["content"].as_str().expect("string content").contains(&absolute_path),
+            "{}",
+            block["content"]
+        );
+
+        // `..` normalises out of the joined path.
+        let inner_host =
+            MockResultPersistHost::new().with_tool_results_dir(results.path().join("inner"));
+        let mut block = json!({
+            "type": "tool_result",
+            "content": text,
+            "tool_use_id": "../escaped",
+        });
+        assert!(apply(
+            &inner_host,
+            "ReportFindings",
+            false,
+            false,
+            None,
+            &mut block,
+            cwd,
+            "session"
+        ));
+        let escaped = results.path().join("escaped.txt");
+        assert_eq!(std::fs::read_to_string(&escaped).expect("the parent step normalises"), text);
+
+        // `./x` and a plain id land directly in the directory.
+        for (id, leaf) in [("./plain", "plain.txt"), ("toolu_1", "toolu_1.txt")] {
+            let mut block = json!({
+                "type": "tool_result",
+                "content": text,
+                "tool_use_id": id,
+            });
+            assert!(
+                apply(&host, "ReportFindings", false, false, None, &mut block, cwd, "session"),
+                "{id}"
+            );
+            let path = results.path().join(leaf);
+            assert_eq!(
+                std::fs::read_to_string(&path).expect("the plain leaf lands in the dir"),
+                text,
+                "{id}"
+            );
+        }
     }
 }
