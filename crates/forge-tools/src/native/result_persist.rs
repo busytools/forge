@@ -574,7 +574,7 @@ fn js_string_value(value: &Value) -> String {
 /// not exist fails the exclusive open (ENOENT) and the block stays inline.
 /// An absolute leaf stays under the directory and a `..` leaf normalizes out
 /// of it exactly as the reference's `path.join` does; that `..` escape is an
-/// accepted parity residual and is not sanctioned. `false` on any failure,
+/// accepted parity residual and is not sanitised. `false` on any failure,
 /// leaving the block unchanged as the reference does when its persist fails.
 fn persist_file(dir: &Path, leaf: &str, text: &str) -> Option<String> {
     let path = js_join(&dir.to_string_lossy(), leaf);
@@ -1124,17 +1124,22 @@ mod tests {
 
         // An absolute leaf joins under the base (Node path.join) and its
         // missing joined parent fails the same way; nothing lands outside the
-        // base directory either.
+        // base directory either. The leaf target is unique per test so the
+        // check never depends on unrelated host state under the temp dir.
+        let escape_target = std::env::temp_dir()
+            .join(format!("hp-persist-escape-{}", uuid::Uuid::new_v4()))
+            .with_extension("txt");
+        let escape_id = escape_target.with_extension("");
         let mut block = json!({
             "type": "tool_result",
             "content": text,
-            "tool_use_id": "/tmp/escape",
+            "tool_use_id": escape_id.to_string_lossy(),
         });
         let original = block.clone();
         assert!(!apply(&host, "ReportFindings", false, false, None, &mut block, cwd, "session"));
         assert_eq!(block, original);
         assert!(!results.path().join("tmp").exists());
-        assert!(!Path::new("/tmp/escape.txt").exists());
+        assert!(!escape_target.exists());
 
         // `..` normalises out of the joined path.
         let inner_host =
