@@ -9,8 +9,6 @@
 
 use serde_json::{Map, Value};
 
-use crate::native::js::js_float_string;
-
 /// What the streamed-input repair needs from its host: the lenient JSON parse
 /// the reference runs on a string field before its type check. Implemented by
 /// the connector.
@@ -251,9 +249,10 @@ fn matches_type(field_type: FieldType, parsed: &Value, original: &str) -> bool {
     }
 }
 
-/// The number arm: a finite parsed number whose JavaScript `String(value)`
-/// equals the original text (an integer field also requires an integral
-/// value).
+/// The number arm: a finite parsed number whose spelling equals the original
+/// text (an integer field also requires an integral value). Native `f64`
+/// Display matches JavaScript's `String(value)` here except negative zero,
+/// which JavaScript prints as `0`.
 fn number_matches(parsed: &Value, original: &str, integer: bool) -> bool {
     let Some(number) = parsed.as_f64() else {
         return false;
@@ -264,7 +263,8 @@ fn number_matches(parsed: &Value, original: &str, integer: bool) -> bool {
     if integer && number.fract() != 0.0 {
         return false;
     }
-    js_float_string(number) == original
+    let spelling = if number == 0.0 { "0".to_owned() } else { number.to_string() };
+    spelling == original
 }
 
 #[cfg(test)]
@@ -678,6 +678,22 @@ mod tests {
             repair_streamed_input(&host, "WebSearch", &json!({"allowed_domains": "notjson"}))["allowed_domains"],
             json!("notjson")
         );
+    }
+
+    #[test]
+    fn the_number_arm_spells_through_native_f64_display() {
+        for (parsed, original, expected) in [
+            (json!(5), "5", true),
+            (json!(0), "0", true),
+            (json!(-0.0), "-0", false),
+            (json!(1e21), "1e+21", false),
+            (json!(1e21), "1e21", false),
+            (json!(1e21), "1000000000000000000000", true),
+        ] {
+            assert_eq!(number_matches(&parsed, original, false), expected, "{original:?}");
+        }
+        // An integer field still requires an integral value.
+        assert!(!number_matches(&json!(2.5), "2.5", true));
     }
 
     #[test]
