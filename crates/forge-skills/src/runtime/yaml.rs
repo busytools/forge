@@ -2467,6 +2467,106 @@ mod tests {
     }
 
     #[test]
+    fn guard_shapes_make_the_hooks_unloadable() {
+        // A matcher object in the event slot.
+        let text = frontmatter(
+            "hooks:\n  matcher: \"Bash\"\n  hooks:\n    - type: command\n      command: \"x\"\n",
+        );
+        assert_eq!(parse_skill_hooks_frontmatter(&text), hooks_result(None, true));
+        // A guard event carrying a non-array value.
+        let text = frontmatter("hooks:\n  PreToolUse:\n    hooks: []\n");
+        assert_eq!(parse_skill_hooks_frontmatter(&text), hooks_result(None, true));
+        // A guard event whose matcher is not a string.
+        let text = frontmatter("hooks:\n  PreToolUse:\n    - matcher: 1\n      hooks: []\n");
+        assert_eq!(parse_skill_hooks_frontmatter(&text), hooks_result(None, true));
+        // A guard event whose command hook has no command.
+        let text = frontmatter("hooks:\n  PreToolUse:\n    - hooks:\n        - type: command\n");
+        assert_eq!(parse_skill_hooks_frontmatter(&text), hooks_result(None, true));
+        // A nested guard under an unknown event still makes the hooks unloadable.
+        let text = frontmatter(
+            "hooks:\n  Bogus:\n    PreToolUse:\n      - matcher: \"x\"\n        hooks: []\n",
+        );
+        assert_eq!(parse_skill_hooks_frontmatter(&text), hooks_result(None, true));
+    }
+
+    #[test]
+    fn an_invalid_hook_entry_is_dropped_from_a_non_guard_event() {
+        let text =
+            frontmatter("hooks:\n  UserPromptSubmit:\n    - hooks:\n        - type: command\n");
+        assert_eq!(
+            parse_skill_hooks_frontmatter(&text),
+            hooks_result(Some(json!({"UserPromptSubmit": [{"hooks": []}]})), false)
+        );
+    }
+
+    #[test]
+    fn an_empty_or_falsy_guard_and_hooks_value_is_absent() {
+        for body in ["PreToolUse: []\n", "hooks: false\n", "hooks:\n"] {
+            let text = frontmatter(body);
+            assert_eq!(parse_skill_hooks_frontmatter(&text), hooks_result(None, false), "{body:?}");
+        }
+    }
+
+    #[test]
+    fn valid_prompt_http_and_mcp_tool_hooks_are_normalized() {
+        let text = frontmatter(
+            "hooks:\n  UserPromptSubmit:\n    - matcher: \"x\"\n      hooks:\n        - type: prompt\n          prompt: \"Do it\"\n          model: \"haiku\"\n          continueOnBlock: true\n        - type: http\n          url: \"https://example.com/hook\"\n          headers: {Authorization: \"Bearer t\"}\n          allowedEnvVars: [TOKEN]\n        - type: mcp_tool\n          server: \"srv\"\n          tool: \"do\"\n          input: {a: 1}\n",
+        );
+        assert_eq!(
+            parse_skill_hooks_frontmatter(&text),
+            hooks_result(
+                Some(json!({
+                    "UserPromptSubmit": [{
+                        "matcher": "x",
+                        "hooks": [
+                            {
+                                "type": "prompt",
+                                "prompt": "Do it",
+                                "model": "haiku",
+                                "continueOnBlock": true
+                            },
+                            {
+                                "type": "http",
+                                "url": "https://example.com/hook",
+                                "headers": {"Authorization": "Bearer t"},
+                                "allowedEnvVars": ["TOKEN"]
+                            },
+                            {
+                                "type": "mcp_tool",
+                                "server": "srv",
+                                "tool": "do",
+                                "input": {"a": 1}
+                            }
+                        ]
+                    }]
+                })),
+                false
+            )
+        );
+    }
+
+    #[test]
+    fn invalid_hook_field_shapes_are_rejected_on_a_guard_event_and_dropped_otherwise() {
+        for entry in [
+            "type: command\n          command: \"x\"\n          shell: \"zsh\"",
+            "type: command\n          command: \"x\"\n          timeout: 0",
+            "type: command\n          command: \"x\"\n          rewakeMessage: \"\"",
+        ] {
+            let user = frontmatter(&format!(
+                "hooks:\n  UserPromptSubmit:\n    - hooks:\n        - {entry}\n"
+            ));
+            assert_eq!(
+                parse_skill_hooks_frontmatter(&user),
+                hooks_result(Some(json!({"UserPromptSubmit": [{"hooks": []}]})), false),
+                "{entry}"
+            );
+            let guard =
+                frontmatter(&format!("hooks:\n  PreToolUse:\n    - hooks:\n        - {entry}\n"));
+            assert_eq!(parse_skill_hooks_frontmatter(&guard), hooks_result(None, true), "{entry}");
+        }
+    }
+
+    #[test]
     fn a_valid_flow_value_still_parses() {
         assert_eq!(parse_flow("[[[[1]]]]"), Some(json!([[[[1]]]])));
         assert_eq!(parse_flow("{a: {b: [1, 2]}}"), Some(json!({"a": {"b": [1, 2]}})));
