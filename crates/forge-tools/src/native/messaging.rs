@@ -1994,6 +1994,41 @@ mod tests {
         assert_eq!(data["pin"]["name"], id);
         assert_eq!(data["pin"]["ref"], subagent_ref(id));
         assert_eq!(host.disk_resumed(), vec![(id.to_owned(), "hi".to_owned())]);
+        // The recipient goes through JavaScript trim before the agent-id
+        // check: U+FEFF and spaces are dropped, so the bare id is resumed.
+        let trimmed = MockMessagingHost::new()
+            .with_directory()
+            .with_entries(vec![agent_entry(id, None, "completed")])
+            .with_turn(true);
+        let MessagingOutcome::Sent { data } =
+            send_message(&trimmed, &json!({"to": format!("\u{feff} {id} "), "message": "hi"}))
+        else {
+            panic!("a disk resume is a data result");
+        };
+        assert_eq!(data["success"], true);
+        assert_eq!(data["resumedAgentId"], id);
+        assert_eq!(trimmed.disk_resumed(), vec![(id.to_owned(), "hi".to_owned())]);
+        // NEL (U+0085) is not JavaScript whitespace, so the raw NEL-prefixed
+        // recipient is passed as the agent id, fails the agent-id shape and
+        // falls through to the not-found answer with no disk lookup.
+        let nel = MockMessagingHost::new()
+            .with_directory()
+            .with_entries(vec![agent_entry(id, None, "completed")])
+            .with_turn(true);
+        let nel_to = format!("\u{0085}{id}");
+        let MessagingOutcome::Sent { data } =
+            send_message(&nel, &json!({"to": nel_to, "message": "hi"}))
+        else {
+            panic!("a not-found answer is a data result");
+        };
+        assert_eq!(data["success"], false);
+        assert_eq!(
+            data["message"],
+            format!(
+                "No agent named '{nel_to}' is reachable.\nUse ListAgents to see everyone you can message."
+            )
+        );
+        assert!(nel.disk_resumed().is_empty());
     }
 
     #[test]

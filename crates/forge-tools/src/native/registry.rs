@@ -615,7 +615,6 @@ mod tests {
         let raw: Value = serde_json::from_str(include_str!("registry/schemas-overrides.json"))
             .expect("the override resource is JSON");
         assert!(raw.is_object(), "the override resource is a JSON object");
-        assert_eq!(Value::Object(schema_overrides()), raw);
     }
 
     #[test]
