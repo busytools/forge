@@ -32,6 +32,23 @@ pub(crate) fn js_trim(text: &str) -> &str {
     text.trim_matches(is_js_space)
 }
 
+/// ECMAScript `Number::toString` for the range the port re-emits: decimal
+/// notation for `1e-6 <= |x| < 1e21`, exponential otherwise with a signed
+/// exponent. NaN and infinity cannot appear in JSON.
+/// JavaScript's `String(number)` for turn-limit values: finite numbers use
+/// `js_float_string`, and the non-finite values name themselves.
+pub(crate) fn number_text(value: f64) -> String {
+    if value.is_finite() {
+        js_float_string(value)
+    } else if value.is_nan() {
+        "NaN".to_owned()
+    } else if value > 0.0 {
+        "Infinity".to_owned()
+    } else {
+        "-Infinity".to_owned()
+    }
+}
+
 /// ECMAScript `Number::toString`: decimal notation for
 /// `1e-6 <= |x| < 1e21`, exponential otherwise with a signed exponent. A
 /// non-finite value prints `null`, as `JSON.stringify` does.

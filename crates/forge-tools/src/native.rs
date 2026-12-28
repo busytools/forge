@@ -56,8 +56,9 @@
 //! child's process spawn and child environment stay connector-side.
 //!
 //! [`repair`] carries the streamed tool-input repair behind
-//! [`repair::RepairHost`], and [`report_findings`] carries the ReportFindings
-//! body and its schema validation.
+//! [`repair::RepairHost`], [`report_findings`] carries the ReportFindings body
+//! and its schema validation, and [`result_persist`] carries the result
+//! persistence behind [`result_persist::ResultPersistHost`].
 
 use serde_json::Value;
 
@@ -67,6 +68,7 @@ pub mod lsp;
 pub mod monitor;
 pub mod repair;
 pub mod report_findings;
+pub mod result_persist;
 pub mod skill;
 pub mod task_stop;
 pub mod web;
