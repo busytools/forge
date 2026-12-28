@@ -108,7 +108,7 @@
             kind: 'snapshot',
             subject: { session: canned.slot },
             data: {
-              header: {},
+              header: { turn_in_flight: true },
               conversation: { turns: canned.turns, cursor: '1', compaction_count: 0 },
             },
           };
