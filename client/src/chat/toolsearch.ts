@@ -170,8 +170,9 @@ export interface ToolSearchBody {
 }
 
 /**
- * The tool names a result loaded: the tool_reference blocks in its content
- * when the content carries any, else the structured record's matches.
+ * The tool names a result loaded: the tool_reference blocks in array content
+ * when any exist, else array matches on object content, else the structured
+ * record's matches.
  */
 export function loadedNames(content: unknown, record: unknown): string[] {
   if (Array.isArray(content)) {
@@ -193,6 +194,11 @@ export function loadedNames(content: unknown, record: unknown): string[] {
             block.tool_name !== '',
         )
         .map((block) => block.tool_name);
+    }
+  } else if (content !== null && typeof content === 'object') {
+    const matches = (content as { matches?: unknown }).matches;
+    if (Array.isArray(matches)) {
+      return matches.filter((name): name is string => typeof name === 'string' && name !== '');
     }
   }
   const matches = (record as { matches?: unknown } | null)?.matches;
@@ -234,7 +240,13 @@ export function bodyPayload(query: string, content: unknown, record: unknown): T
       notes.push(JSON.stringify(raw));
     }
   } else if (content !== null && content !== undefined) {
-    notes.push(JSON.stringify(content));
+    if (typeof content === 'object' && Array.isArray((content as { matches?: unknown }).matches)) {
+      const rest: Record<string, unknown> = { ...(content as Record<string, unknown>) };
+      delete rest['matches'];
+      if (Object.keys(rest).length > 0) notes.push(JSON.stringify(rest));
+    } else {
+      notes.push(JSON.stringify(content));
+    }
   }
   return { query: query.trim(), loaded, note: notes.length === 0 ? null : notes.join('\n') };
 }

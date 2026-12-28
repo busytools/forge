@@ -1234,6 +1234,101 @@ describe('a tool-search row', () => {
     expect(box, 'never the no-result fallback').not.toContain('no result');
   });
 
+  it('draws a bare loaded tool once, with no wire half when short and wire match', () => {
+    const drawn = boxes(
+      render(Call, {
+        props: {
+          k: 'ts11',
+          open: true,
+          call: searchLeaf(
+            [
+              {
+                kind: 'tools',
+                query: '',
+                loaded: [
+                  { short: 'TaskStop', wire: 'TaskStop' },
+                  { short: 'WebFetch', wire: 'WebFetch' },
+                ],
+                note: null,
+              },
+            ],
+            'loaded 2 tools \u{b7} TaskStop, WebFetch',
+          ),
+        },
+      }).body,
+    );
+
+    expect(drawn, 'one box holds the whole body').toHaveLength(1);
+    const box = (drawn[0] ?? '').replace(/<!--[\s\S]*?-->/g, '');
+    const lines = box.split(/<br\s*\/?>/);
+    expect(lines, 'each bare tool draws once').toEqual([
+      '<span class="tsn">TaskStop</span>',
+      '<span class="tsn">WebFetch</span>',
+    ]);
+  });
+
+  it('draws a mixed loaded list with the wire half only where it differs from the short name', () => {
+    const drawn = boxes(
+      render(Call, {
+        props: {
+          k: 'ts12',
+          open: true,
+          call: searchLeaf(
+            [
+              {
+                kind: 'tools',
+                query: '',
+                loaded: [
+                  { short: 'vault get', wire: 'mcp__forge__vault__get' },
+                  { short: 'TaskStop', wire: 'TaskStop' },
+                ],
+                note: null,
+              },
+            ],
+            'loaded 2 tools \u{b7} vault get, TaskStop',
+          ),
+        },
+      }).body,
+    );
+
+    expect(drawn, 'one box holds the whole body').toHaveLength(1);
+    const box = (drawn[0] ?? '').replace(/<!--[\s\S]*?-->/g, '');
+    const lines = box.split(/<br\s*\/?>/);
+    expect(lines, 'an MCP pair keeps its wire half and a bare tool draws once').toEqual([
+      '<span class="tsn">vault get</span> \u{b7} <span class="dim">mcp__forge__vault__get</span>',
+      '<span class="tsn">TaskStop</span>',
+    ]);
+  });
+
+  it('draws the malformed-wire fallback once when short and wire are equal', () => {
+    const drawn = boxes(
+      render(Call, {
+        props: {
+          k: 'ts13',
+          open: true,
+          call: searchLeaf(
+            [
+              {
+                kind: 'tools',
+                query: '',
+                loaded: [{ short: 'mcp__forge__vault__', wire: 'mcp__forge__vault__' }],
+                note: null,
+              },
+            ],
+            'loaded 1 tool \u{b7} mcp__forge__vault__',
+          ),
+        },
+      }).body,
+    );
+
+    expect(drawn, 'one box holds the whole body').toHaveLength(1);
+    const box = (drawn[0] ?? '').replace(/<!--[\s\S]*?-->/g, '');
+    const lines = box.split(/<br\s*\/?>/);
+    expect(lines, 'a fallback name equal to its wire draws once').toEqual([
+      '<span class="tsn">mcp__forge__vault__</span>',
+    ]);
+  });
+
   /**
    * **A no-match result prints the CLI's own sentence under the query line.**
    * The sentence is the result's note, and an empty tool list draws no line.

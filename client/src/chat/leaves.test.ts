@@ -1314,6 +1314,50 @@ describe('a tool-search call on its row', () => {
     ]);
   });
 
+  it('reads a settled select over object-shaped content by its matches and keeps the other keys', () => {
+    const leaf = leafOf(
+      't-object-select',
+      'ToolSearch',
+      { query: 'select:mcp__forge__tasks__approve,mcp__forge__tasks__list' },
+      {
+        type: 'tool_result',
+        content: { matches: ['mcp__forge__tasks__list'], total: 1 },
+      },
+    );
+    expect(leaf.status).toBe('completed');
+    expect(leaf.title).toBe('loaded 1 of 2 tools \u{b7} tasks list');
+    expect(leaf.body).toEqual([
+      {
+        kind: 'tools',
+        query: 'select:mcp__forge__tasks__approve,mcp__forge__tasks__list',
+        loaded: [{ short: 'tasks list', wire: 'mcp__forge__tasks__list' }],
+        note: '{"total":1}',
+      },
+    ]);
+  });
+
+  it('counts a settled keyword search over object-shaped content by its matches', () => {
+    const leaf = leafOf(
+      't-object-keyword',
+      'ToolSearch',
+      { query: 'tasks' },
+      {
+        type: 'tool_result',
+        content: { matches: ['mcp__forge__tasks__list'] },
+      },
+    );
+    expect(leaf.status).toBe('completed');
+    expect(leaf.title).toBe("tool search \u{b7} 'tasks' \u{b7} 1 matched");
+    expect(leaf.body).toEqual([
+      {
+        kind: 'tools',
+        query: 'tasks',
+        loaded: [{ short: 'tasks list', wire: 'mcp__forge__tasks__list' }],
+        note: null,
+      },
+    ]);
+  });
+
   it('reads a capped or non-object record as carrying no matches', () => {
     const capped = leafOf(
       't11',
