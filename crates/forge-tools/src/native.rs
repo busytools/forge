@@ -54,6 +54,9 @@
 //! persistence, the git-operation detection and the entrypoints - behind
 //! [`bash::BashHost`]. The port's sandbox, shell-task registry, and the Bash
 //! child's process spawn and child environment stay connector-side.
+//!
+//! [`report_findings`] carries the ReportFindings body and its schema
+//! validation.
 
 use serde_json::Value;
 
@@ -61,6 +64,7 @@ pub mod bash;
 pub mod file;
 pub mod lsp;
 pub mod monitor;
+pub mod report_findings;
 pub mod skill;
 pub mod task_stop;
 pub mod web;
