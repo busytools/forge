@@ -337,17 +337,13 @@ mod tests {
 
     #[test]
     fn a_builtin_prompt_substitutes_its_declared_argument_and_strips_frontmatter() {
-        let unshipped = BuiltinSkill {
-            name: "probe",
-            files: &[
+        let unshipped = BuiltinSkill::new(
+            "probe",
+            &[
                 ("SKILL.md", "---\nname: probe\narguments: target\n---\nReview $target now.\n"),
                 ("references/note.md", "Note\n"),
             ],
-            allowed_tools: Vec::new(),
-            disable_model_invocation: false,
-            when_to_use: None,
-            hooks: None,
-        };
+        );
         let prompt = file_prompt(
             unshipped.skill_md().expect("SKILL.md"),
             None,

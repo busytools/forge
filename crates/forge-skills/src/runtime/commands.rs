@@ -68,31 +68,23 @@ mod tests {
 
     const LOOP_HINT: &str = "[interval] [prompt]";
     const LOOP_TEXT: &str = "---\nname: forge-loop\ndescription: Run something on an interval\nargument-hint: \"[interval] [prompt]\"\n---\nBody\n";
-    const CATALOGUE: &[BuiltinSkill] = &[
-        BuiltinSkill {
-            name: "forge-loop",
-            files: &[("SKILL.md", LOOP_TEXT)],
-            allowed_tools: Vec::new(),
-            disable_model_invocation: false,
-            when_to_use: None,
-            hooks: None,
-        },
-        BuiltinSkill {
-            name: "forge-tool",
-            files: &[(
-                "SKILL.md",
-                "---\nname: forge-tool\nargument_hint: \"<target>\"\n---\nTool body\n",
-            )],
-            allowed_tools: Vec::new(),
-            disable_model_invocation: false,
-            when_to_use: None,
-            hooks: None,
-        },
-    ];
+
+    fn catalogue() -> Vec<BuiltinSkill> {
+        vec![
+            BuiltinSkill::new("forge-loop", &[("SKILL.md", LOOP_TEXT)]),
+            BuiltinSkill::new(
+                "forge-tool",
+                &[(
+                    "SKILL.md",
+                    "---\nname: forge-tool\nargument_hint: \"<target>\"\n---\nTool body\n",
+                )],
+            ),
+        ]
+    }
 
     #[test]
     fn rows_carry_name_description_hint_and_aliases() {
-        let rows = skill_command_rows_for(CATALOGUE);
+        let rows = skill_command_rows_for(&catalogue());
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].name, "forge-loop");
         assert_eq!(rows[0].description, "Run something on an interval");

@@ -250,14 +250,7 @@ mod tests {
     ];
 
     fn probe_skill(name: &'static str) -> BuiltinSkill {
-        BuiltinSkill {
-            name,
-            files: TREE_FILES,
-            allowed_tools: Vec::new(),
-            disable_model_invocation: false,
-            when_to_use: None,
-            hooks: None,
-        }
+        BuiltinSkill::new(name, TREE_FILES)
     }
 
     fn in_tempdir(skill: &BuiltinSkill) -> (tempfile::TempDir, Result<Option<PathBuf>, String>) {
@@ -310,14 +303,7 @@ mod tests {
     #[test]
     fn a_tree_entry_that_escapes_its_directory_fails() {
         const ESCAPE_FILES: &[(&str, &str)] = &[("../outside", "x")];
-        let skill = BuiltinSkill {
-            name: "escape",
-            files: ESCAPE_FILES,
-            allowed_tools: Vec::new(),
-            disable_model_invocation: false,
-            when_to_use: None,
-            hooks: None,
-        };
+        let skill = BuiltinSkill::new("escape", ESCAPE_FILES);
         let (_temp, result) = in_tempdir(&skill);
         let message = result.expect_err("a traversal entry cannot materialise");
         assert!(
@@ -333,14 +319,7 @@ mod tests {
         const LEADING_DOT: &[(&str, &str)] = &[("./SKILL.md", "x")];
         for files in [AUTHORED, DOTSEG, LEADING_DOT] {
             let entry = files[0].0;
-            let skill = BuiltinSkill {
-                name: "bad-entry",
-                files,
-                allowed_tools: Vec::new(),
-                disable_model_invocation: false,
-                when_to_use: None,
-                hooks: None,
-            };
+            let skill = BuiltinSkill::new("bad-entry", files);
             let (_temp, result) = in_tempdir(&skill);
             let message = result.expect_err("an absolute or dot entry cannot materialise");
             assert!(
@@ -356,14 +335,7 @@ mod tests {
     fn a_skill_name_that_is_not_a_normal_component_fails() {
         const FILES: &[(&str, &str)] = &[("SKILL.md", "Body\n")];
         for name in ["../escape", "a/b", ".", ".."] {
-            let skill = BuiltinSkill {
-                name,
-                files: FILES,
-                allowed_tools: Vec::new(),
-                disable_model_invocation: false,
-                when_to_use: None,
-                hooks: None,
-            };
+            let skill = BuiltinSkill::new(name, FILES);
             let (_temp, result) = in_tempdir(&skill);
             let message = result.expect_err("an unsafe skill name cannot materialise");
             assert!(
@@ -378,14 +350,7 @@ mod tests {
     #[test]
     fn a_skill_without_files_has_no_directory() {
         const NO_FILES: &[(&str, &str)] = &[];
-        let skill = BuiltinSkill {
-            name: "empty",
-            files: NO_FILES,
-            allowed_tools: Vec::new(),
-            disable_model_invocation: false,
-            when_to_use: None,
-            hooks: None,
-        };
+        let skill = BuiltinSkill::new("empty", NO_FILES);
         let (_temp, result) = in_tempdir(&skill);
         assert!(result.expect("no files is not a failure").is_none());
     }

@@ -229,24 +229,16 @@ mod tests {
     use super::*;
 
     const SKILL_TEXT: &str = "---\nname: probe\ndescription: Alpha description\n---\nBody\n";
-    const CATALOGUE: &[BuiltinSkill] = &[
-        BuiltinSkill {
-            name: "alpha",
-            files: &[("SKILL.md", SKILL_TEXT)],
-            allowed_tools: Vec::new(),
-            disable_model_invocation: false,
-            when_to_use: None,
-            hooks: None,
-        },
-        BuiltinSkill {
-            name: "beta",
-            files: &[("SKILL.md", "---\nname: beta\ndescription: Beta description\n---\nBody\n")],
-            allowed_tools: Vec::new(),
-            disable_model_invocation: false,
-            when_to_use: None,
-            hooks: None,
-        },
-    ];
+
+    fn catalogue() -> Vec<BuiltinSkill> {
+        vec![
+            BuiltinSkill::new("alpha", &[("SKILL.md", SKILL_TEXT)]),
+            BuiltinSkill::new(
+                "beta",
+                &[("SKILL.md", "---\nname: beta\ndescription: Beta description\n---\nBody\n")],
+            ),
+        ]
+    }
 
     fn options<'a>() -> ListingOptions<'a> {
         ListingOptions {
@@ -261,7 +253,7 @@ mod tests {
 
     #[test]
     fn the_listing_text_has_the_header_and_one_line_per_skill() {
-        let text = skill_listing_text(CATALOGUE, &options());
+        let text = skill_listing_text(&catalogue(), &options());
         assert_eq!(
             text,
             "The following skills are available for use with the Skill tool:\n\n- alpha: Alpha description\n- beta: Beta description"
@@ -301,7 +293,7 @@ mod tests {
         let merged = json!({"alpha": "name-only"});
         let mut listing = options();
         listing.overrides = SkillOverrides { merged: Some(&merged), ..SkillOverrides::default() };
-        let lines = skill_listing_lines(CATALOGUE, &listing);
+        let lines = skill_listing_lines(&catalogue(), &listing);
         assert_eq!(lines[0].text, "- alpha");
         assert_eq!(lines[1].text, "- beta: Beta description");
     }
@@ -311,15 +303,16 @@ mod tests {
         let merged = json!({"alpha": "off", "beta": "user-invocable-only"});
         let mut listing = options();
         listing.overrides = SkillOverrides { merged: Some(&merged), ..SkillOverrides::default() };
-        assert!(skill_listing_lines(CATALOGUE, &listing).is_empty());
-        assert_eq!(skill_listing_text(CATALOGUE, &listing), "");
+        let catalogue = catalogue();
+        assert!(skill_listing_lines(&catalogue, &listing).is_empty());
+        assert_eq!(skill_listing_text(&catalogue, &listing), "");
     }
 
     #[test]
     fn disable_bundled_removes_every_skill() {
         let mut listing = options();
         listing.disable_bundled = true;
-        assert!(skill_listing_lines(CATALOGUE, &listing).is_empty());
+        assert!(skill_listing_lines(&catalogue(), &listing).is_empty());
     }
 
     #[test]
@@ -331,7 +324,7 @@ mod tests {
         // The fixed beta keeps its room; the bare listing is too large for
         // any description beyond it.
         listing.budget = 30;
-        let lines = skill_listing_lines(CATALOGUE, &listing);
+        let lines = skill_listing_lines(&catalogue(), &listing);
         assert_eq!(lines[0].text, "- alpha");
         assert_eq!(lines[1].text, "- beta: Beta description");
     }
@@ -340,20 +333,16 @@ mod tests {
     fn a_description_over_the_cap_is_truncated_with_an_ellipsis() {
         let mut listing = options();
         listing.cap = 10;
-        let lines = skill_listing_lines(CATALOGUE, &listing);
+        let lines = skill_listing_lines(&catalogue(), &listing);
         assert_eq!(lines[0].text, "- alpha: Alpha des\u{2026}");
     }
 
     #[test]
     fn a_non_ascii_description_truncates_on_utf16_units() {
-        let catalogue = &[BuiltinSkill {
-            name: "alpha",
-            files: &[("SKILL.md", "---\nname: alpha\ndescription: ab\u{1f600}cd\n---\nBody\n")],
-            allowed_tools: Vec::new(),
-            disable_model_invocation: false,
-            when_to_use: None,
-            hooks: None,
-        }];
+        let catalogue = &[BuiltinSkill::new(
+            "alpha",
+            &[("SKILL.md", "---\nname: alpha\ndescription: ab\u{1f600}cd\n---\nBody\n")],
+        )];
         let mut listing = options();
         listing.cap = 5;
         let lines = skill_listing_lines(catalogue, &listing);
@@ -362,19 +351,18 @@ mod tests {
 
     #[test]
     fn a_declared_when_to_use_appends_to_the_listing_description() {
-        let with_when = BuiltinSkill {
-            name: "alpha",
-            files: &[("SKILL.md", SKILL_TEXT)],
-            allowed_tools: Vec::new(),
-            disable_model_invocation: false,
-            when_to_use: Some("Use when reviewing a change".to_owned()),
-            hooks: None,
-        };
+        let with_when = BuiltinSkill::new(
+            "alpha",
+            &[(
+                "SKILL.md",
+                "---\nname: alpha\ndescription: Alpha description\nwhen_to_use: Use when reviewing a change\n---\nBody\n",
+            )],
+        );
         assert_eq!(
             listing_description(&with_when),
             "Alpha description - Use when reviewing a change"
         );
-        assert_eq!(listing_description(&CATALOGUE[0]), "Alpha description");
+        assert_eq!(listing_description(&catalogue()[0]), "Alpha description");
     }
 
     #[test]
@@ -386,7 +374,7 @@ mod tests {
         // (alpha) and 18 (beta): 33 fits beta's room first only when the
         // usage comparator runs before registration order.
         listing.budget = 33;
-        let lines = skill_listing_lines(CATALOGUE, &listing);
+        let lines = skill_listing_lines(&catalogue(), &listing);
         assert_eq!(lines[0].text, "- alpha");
         assert_eq!(lines[1].text, "- beta: Beta description");
     }
@@ -396,7 +384,7 @@ mod tests {
         let mut listing = options();
         // 26 (alpha full) + 24 (beta full) + 1 separator = 51.
         listing.budget = 51;
-        let lines = skill_listing_lines(CATALOGUE, &listing);
+        let lines = skill_listing_lines(&catalogue(), &listing);
         assert_eq!(lines[0].text, "- alpha: Alpha description");
         assert_eq!(lines[1].text, "- beta: Beta description");
     }
