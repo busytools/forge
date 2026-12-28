@@ -169,6 +169,12 @@ pub fn js_boolean_string(value: &str) -> bool {
     matches!(js_trim(value).to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
 }
 
+/// `de_false`: the reference's explicit-false environment spelling, the
+/// counterpart of [`js_boolean_string`].
+pub fn js_false_string(value: &str) -> bool {
+    matches!(js_trim(value).to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off")
+}
+
 /// `Uke` through `p0`: a numeric string (`"2"`, `" 2"`, `"-1.5"`, `"+2"`) as
 /// its number. The reference's grammar is `^[-+]?\d+(\.\d+)?$` over the text
 /// trimmed with JavaScript's whitespace set (BOM and NBSP trimmed, NEL not),

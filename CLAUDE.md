@@ -205,7 +205,13 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   path-gate answers arriving through `BashPermissionsHost`, and the tool
   body itself - shell selection and snapshots, the foreground spawn and
   capture, output shaping and persistence, the git-operation detection and
-  the entrypoints - runs behind `BashHost`. The port's sandbox, shell-task
+  the entrypoints - runs behind `BashHost`. `edit_diff` carries the port's
+  `bashEditDiff` engine: the enablement gates and the shadow-repository
+  snapshot and diff shape behind `BashEditDiffHost`, with the read-only
+  command analysis's `reference_read_only_command` and its wrapper and
+  timeout helpers exposed for the connector's Bash permission analyzer; the
+  settings read, canonicalised temp root and child git resolution stay
+  connector-side. The port's sandbox, shell-task
   registry, and the Bash child's process spawn and child environment stay
   connector-side. The moved families are not MCP tools and are not
   registered through `forge-mcp`'s `ToolProvider`. No generic connector
@@ -427,9 +433,14 @@ ahead of the domain items below.
    live in `native`: the parser, AST
    classifier and removal guard are host-free and called directly by the
    connector, the path-gate answers arrive through `BashPermissionsHost`,
-   and the tool body runs behind `BashHost`. The port's permission gate,
-   sandbox, shell-task registry, the Bash child's process spawn and child
-   environment, and hooks stay connector-side.
+   and the tool body runs behind `BashHost`. The bash edit-diff engine
+   (`bashEditDiff`) also lives in `native::bash`: the enablement gates and
+   the shadow-repository snapshot sit behind `BashEditDiffHost`, with its
+   `reference_read_only_command` helpers exposed for the connector's
+   analyzer and the settings read, temp root and child git resolution
+   connector-side. The
+   port's permission gate, sandbox, shell-task registry, the Bash child's
+   process spawn and child environment, and hooks stay connector-side.
    Two of the small families belong here on the same terms - settings and
    documents: the tool text, the facade trait and its mock live in
    `forge-tools`, and the workspace keeps only the host impl in its
