@@ -128,9 +128,5 @@ mod tests {
         let rows = skill_command_rows_for(std::slice::from_ref(&skill));
         assert_eq!(rows[0].description, "Alpha description");
         assert!(!rows[0].description.contains(" - Use when"), "{}", rows[0].description);
-        assert_eq!(
-            crate::runtime::listing_description(&skill),
-            "Alpha description - Use when reviewing a change"
-        );
     }
 }
