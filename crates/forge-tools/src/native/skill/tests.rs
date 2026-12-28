@@ -268,6 +268,92 @@ fn a_leading_slash_names_the_same_skill() {
 }
 
 #[test]
+fn a_builtin_skill_with_disable_model_invocation_is_refused_before_its_override() {
+    let skill = BuiltinSkill {
+        name: "disabled-probe",
+        files: &[("SKILL.md", "---\nname: disabled-probe\ndescription: Probe\n---\nBody\n")],
+        allowed_tools: Vec::new(),
+        disable_model_invocation: true,
+        when_to_use: None,
+    };
+    let host =
+        MockHost { overrides: Some(json!({"disabled-probe": "off"})), ..MockHost::default() };
+    let SkillOutcome::Failed { message } =
+        launch_builtin_skill(&skill, "disabled-probe", &json!({}), &host)
+    else {
+        panic!("a model-disabled built-in is refused");
+    };
+    assert_eq!(message, wrap_tool_error(&disabled_sentence("disabled-probe")));
+}
+
+#[test]
+fn a_builtin_skill_grants_its_allowed_tools_with_the_materialised_directory() {
+    // A shipped name lets the prompt resolve through the catalogue; the
+    // synthetic files materialise under this process's own temp segment.
+    let skill = BuiltinSkill {
+        name: "forge-spec",
+        files: &[("SKILL.md", "---\nname: forge-spec\ndescription: Probe\n---\nBody\n")],
+        allowed_tools: vec![
+            "Read".to_owned(),
+            "Bash(${CLAUDE_SKILL_DIR}/run.sh)".to_owned(),
+            "Edit(${CLAUDE_PROJECT_DIR}/notes.md)".to_owned(),
+        ],
+        disable_model_invocation: false,
+        when_to_use: None,
+    };
+    let host = MockHost::default();
+    let SkillOutcome::Launched(launch) =
+        launch_builtin_skill(&skill, "forge-spec", &json!({}), &host)
+    else {
+        panic!("a built-in skill launches");
+    };
+    assert!(launch.follow_up.starts_with("Base directory for this skill: "));
+    let Some(Value::Array(tools)) = launch.tool_use_result.get("allowedTools") else {
+        panic!("the launch carries allowedTools");
+    };
+    let tools: Vec<&str> = tools.iter().filter_map(Value::as_str).collect();
+    assert_eq!(tools.len(), 3);
+    assert_eq!(tools[0], "Read");
+    assert!(
+        tools[1].starts_with("Bash(") && tools[1].ends_with("/forge-spec/run.sh)"),
+        "{}",
+        tools[1]
+    );
+    assert_eq!(tools[2], format!("Edit({}/notes.md)", host.cwd().display()));
+}
+
+#[test]
+fn a_builtin_skill_without_a_materialised_directory_keeps_the_skill_dir_variable() {
+    let host = MockHost::default();
+    let skill = BuiltinSkill {
+        name: "forge-spec",
+        files: &[],
+        allowed_tools: vec!["Bash(${CLAUDE_SKILL_DIR}/run.sh)".to_owned()],
+        disable_model_invocation: false,
+        when_to_use: None,
+    };
+    let SkillOutcome::Launched(launch) =
+        launch_builtin_skill(&skill, "forge-spec", &json!({}), &host)
+    else {
+        panic!("a built-in skill launches");
+    };
+    assert_eq!(launch.tool_use_result["allowedTools"], json!(["Bash(${CLAUDE_SKILL_DIR}/run.sh)"]));
+    let plain = BuiltinSkill {
+        name: "forge-spec",
+        files: &[],
+        allowed_tools: Vec::new(),
+        disable_model_invocation: false,
+        when_to_use: None,
+    };
+    let SkillOutcome::Launched(launch) =
+        launch_builtin_skill(&plain, "forge-spec", &json!({}), &host)
+    else {
+        panic!("a plain built-in launches");
+    };
+    assert!(launch.tool_use_result.get("allowedTools").is_none());
+}
+
+#[test]
 fn the_forked_skill_dispatches_and_its_own_turn_cannot_refork() {
     let host = MockHost::default();
     let ForkedLaunch::Fork(fork) =

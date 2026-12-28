@@ -280,8 +280,8 @@ pub struct SkillLaunch {
     /// The result block's content: `Launching skill: <name>`.
     pub block_content: String,
     /// The structured `tool_use_result`: `{success: true, commandName:
-    /// <name>}`, plus `allowedTools` for a file skill whose expanded entries
-    /// are non-empty.
+    /// <name>}`, plus `allowedTools` for a file or built-in skill whose
+    /// expanded entries are non-empty.
     pub tool_use_result: Value,
     /// The prompt that enters the turn after the launch.
     pub follow_up: String,
@@ -450,8 +450,6 @@ pub fn execute(input: &Value, host: &dyn SkillHost) -> SkillOutcome {
     }
     let name = name.strip_prefix('/').unwrap_or(name);
     let bundled_disabled = host.bundled_skills_disabled();
-    let subject = OverrideSubject { name, aliases: &[] };
-    let override_state = host.override_state(&subject);
     // `disableBundledSkills` removes the merged built-in skill group from the
     // registry, so those names read as unknown.
     let asset = if bundled_disabled { None } else { find(name) };
@@ -507,7 +505,21 @@ pub fn execute(input: &Value, host: &dyn SkillHost) -> SkillOutcome {
         };
         return SkillOutcome::Failed { message: wrap_tool_error(&message) };
     };
-    if let Some(state) = override_state
+    launch_builtin_skill(asset, name, input, host)
+}
+
+/// Launches a built-in asset: the model-invocation, override and deny gates,
+/// then the prompt, materialisation and the `allowed-tools` grant.
+fn launch_builtin_skill(
+    asset: &BuiltinSkill,
+    name: &str,
+    input: &Value,
+    host: &dyn SkillHost,
+) -> SkillOutcome {
+    if asset.disable_model_invocation {
+        return SkillOutcome::Failed { message: wrap_tool_error(&disabled_sentence(name)) };
+    }
+    if let Some(state) = host.override_state(&OverrideSubject { name, aliases: &[] })
         && model_unavailable(state)
     {
         let explicit = !matches!(state, OverrideState::On);
@@ -523,16 +535,24 @@ pub fn execute(input: &Value, host: &dyn SkillHost) -> SkillOutcome {
         Ok(prompt) => prompt,
         Err(message) => return SkillOutcome::Failed { message },
     };
-    let prompt = match materialise(asset) {
-        Ok(Some(directory)) => {
-            format!("Base directory for this skill: {}\n\n{served}", directory.to_string_lossy())
-        }
-        Ok(None) => served,
+    let (prompt, materialised_dir) = match materialise(asset) {
+        Ok(Some(directory)) => (
+            format!("Base directory for this skill: {}\n\n{served}", directory.to_string_lossy()),
+            Some(directory),
+        ),
+        Ok(None) => (served, None),
         Err(message) => return SkillOutcome::Failed { message },
     };
+    // `oSt` substitutes the directory variables in `allowed-tools` before the
+    // tool result carries them, as the file path does.
+    let allowed_tools =
+        expand_tool_entries(&asset.allowed_tools, materialised_dir.as_deref(), host.cwd());
     let mut data = Map::new();
     data.insert("success".to_owned(), json!(true));
     data.insert("commandName".to_owned(), json!(name));
+    if !allowed_tools.is_empty() {
+        data.insert("allowedTools".to_owned(), json!(allowed_tools));
+    }
     SkillOutcome::Launched(SkillLaunch {
         block_content: format!("Launching skill: {name}"),
         tool_use_result: Value::Object(data),
