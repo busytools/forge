@@ -262,49 +262,6 @@ pub fn yaml_bool(value: &str, quoted: bool) -> Option<bool> {
     }
 }
 
-/// A frontmatter key's scalar with its YAML quoting kept, for the boolean
-/// gates: `frontmatter_value` drops the wrapping quotes for the listing
-/// text, which would erase the string-versus-number distinction a boolean
-/// spelling depends on.
-pub fn frontmatter_raw(text: &str, key: &str) -> Option<(String, bool)> {
-    let document = yaml::parse_frontmatter(text)?;
-    let value = yaml::map_get(&document, key).and_then(yaml::js_scalar_string)?;
-    let quoted = raw_value_starts_quoted(text, key);
-    Some((value, quoted))
-}
-
-/// Whether the key's scalar in the raw block opens a quoted scalar.
-fn raw_value_starts_quoted(text: &str, key: &str) -> bool {
-    let Some(block) = frontmatter_block(text) else {
-        return false;
-    };
-    let lines: Vec<&str> = block.lines().collect();
-    for (index, line) in lines.iter().enumerate() {
-        let Some((name, value)) = line.split_once(':') else {
-            continue;
-        };
-        if name.trim() != key {
-            continue;
-        }
-        let value = value.trim();
-        if !value.is_empty() {
-            return value.starts_with('"') || value.starts_with('\'');
-        }
-        for next in &lines[index + 1..] {
-            if next.trim().is_empty() {
-                continue;
-            }
-            if !(next.starts_with(' ') || next.starts_with('\t')) {
-                break;
-            }
-            let trimmed = next.trim();
-            return trimmed.starts_with('"') || trimmed.starts_with('\'');
-        }
-        return false;
-    }
-    false
-}
-
 /// `oX`'s authored-description term: `_V` accepts a non-empty description,
 /// or a non-empty `when_to_use` is present.
 pub fn has_authored_description(text: &str) -> bool {
@@ -327,7 +284,8 @@ pub fn frontmatter_js_string(text: &str, key: &str) -> Option<String> {
 }
 
 /// A frontmatter list: a YAML sequence, or a scalar split on commas and
-/// newlines. Non-scalar elements are skipped.
+/// newlines. Non-scalar elements are skipped. This is the command-listing
+/// reader the port's command loader uses.
 pub fn frontmatter_list(text: &str, key: &str) -> Vec<String> {
     let Some(document) = yaml::parse_frontmatter(text) else {
         return Vec::new();
@@ -939,23 +897,25 @@ mod tests {
     #[test]
     fn a_continuation_line_is_a_scalar_only_outside_a_nested_shape() {
         assert_eq!(
-            frontmatter_raw("---\nuser-invocable:\n  nested: false\n---\n", "user-invocable"),
+            frontmatter_value("---\nuser-invocable:\n  nested: false\n---\n", "user-invocable"),
             None,
             "a nested mapping is not the key's scalar"
         );
         assert_eq!(
-            frontmatter_raw("---\nuser-invocable:\n  - false\n---\n", "user-invocable"),
+            frontmatter_value("---\nuser-invocable:\n  - false\n---\n", "user-invocable"),
             None,
             "a sequence is not the key's scalar"
         );
         assert_eq!(
-            frontmatter_raw("---\nuser-invocable:\n  \"a: b\"\n---\n", "user-invocable"),
-            Some(("a: b".to_owned(), true)),
+            frontmatter_value("---\nuser-invocable:\n  \"a: b\"\n---\n", "user-invocable")
+                .as_deref(),
+            Some("a: b"),
             "a quoted run keeps its colons"
         );
         assert_eq!(
-            frontmatter_raw("---\nuser-invocable:\n  false # note\n---\n", "user-invocable"),
-            Some(("false".to_owned(), false))
+            frontmatter_value("---\nuser-invocable:\n  false # note\n---\n", "user-invocable")
+                .as_deref(),
+            Some("false")
         );
     }
 

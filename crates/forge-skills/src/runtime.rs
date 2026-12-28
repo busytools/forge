@@ -28,9 +28,8 @@ pub use frontmatter::{
     Typed, allowed_tools, body_after_frontmatter, declared_description, declared_fork_agent,
     declared_fork_context, declared_fork_effort, declared_when_to_use, derived_description,
     frontmatter_block, frontmatter_bool, frontmatter_js_string, frontmatter_list,
-    frontmatter_model, frontmatter_raw, frontmatter_value, has_authored_description,
-    split_tool_specifiers, typed_frontmatter, typed_string_list, typed_when_to_use, user_hidden,
-    yaml_bool,
+    frontmatter_model, frontmatter_value, has_authored_description, split_tool_specifiers,
+    typed_frontmatter, typed_string_list, typed_when_to_use, user_hidden, yaml_bool,
 };
 pub use listing::{
     DEFAULT_LISTING_BUDGET_FRACTION, DEFAULT_LISTING_DESCRIPTION_CAP, ListingOptions,
