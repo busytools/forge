@@ -177,6 +177,43 @@ static SED_WRITE_AFTER_SLASH: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(
 static SED_WRITE_WORD: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"/[^/]*\s+[wWeE]"));
 /// The `-i`-bearing sed flags `sed_in_place_script` accepts.
 static SED_EDIT_FLAG: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^-[Er]+i$"));
+/// A device fd path.
+static DEV_FD_PATH: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^/dev/fd/\d+$"));
+/// A proc self fd path.
+static PROC_SELF_FD_PATH: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"^/proc/self/fd/[0-2]$"));
+/// A negative numeric flag attached to its value.
+static NEGATIVE_NUMBER_FLAG: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^-\d+$"));
+/// The ripgrep flag that reads patterns from a file.
+static RIPGREP_FILES_FLAG: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^-[a-zA-Z]*f$"));
+/// A `find` `-newer` comparison flag.
+static FIND_NEWER_FLAG: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"^-newer[acmBt][acmtB]$"));
+/// The macOS `/private` alias of a critical root.
+static PRIVATE_ROOT_PATH: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"^/private/(etc|var|tmp|home)(/|$)"));
+/// A Windows drive root.
+static DRIVE_ROOT: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^[A-Za-z]:/?$"));
+/// A Windows drive path with one segment.
+static DRIVE_ONE_SEGMENT: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^[A-Za-z]:/[^/]+$"));
+/// The folded macOS `/private/var` prefix.
+static PRIVATE_VAR_PREFIX: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"(?i)^/private/var/"));
+/// The folded macOS `/private/tmp` prefix.
+static PRIVATE_TMP_PREFIX: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"(?i)^/private/tmp(/|$)"));
+/// A `..` path segment.
+static PARENT_SEGMENT: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"(^|[\\/])\.\.([\\/]|$)"));
+/// A glob character class opener.
+static GLOB_CLASS_OPEN: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"\[[:=.]"));
+/// The leading `NAME=` of an environment prefix.
+static ENV_PREFIX_NAME: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"^([A-Za-z_][A-Za-z0-9_]*)\+?="));
+/// A safe `NAME=value ` environment prefix.
+static ENV_PREFIX_SAFE: LazyLock<Pattern> = LazyLock::new(|| {
+    Pattern::new(r#"^[A-Za-z_][A-Za-z0-9_]*\+?=(?:"[^"$`\\]*"|'[^']*'|[A-Za-z0-9_./:+-]*)[ \t]+"#)
+});
 
 /// `JN`: a sed invocation whose flags and scripts can only read. Anything
 /// the reference's checks reject stays a write; the raw words are refused
@@ -738,8 +775,8 @@ pub(crate) fn count_if<F: Fn(&String) -> bool>(values: &[String], predicate: F) 
 /// `cMe`: a device path the policy treats as not-a-file.
 fn is_device(path: &str) -> bool {
     ["/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/tty"].contains(&path)
-        || Pattern::new(r"^/dev/fd/\d+$").is_match(path)
-        || Pattern::new(r"^/proc/self/fd/[0-2]$").is_match(path)
+        || DEV_FD_PATH.is_match(path)
+        || PROC_SELF_FD_PATH.is_match(path)
 }
 
 /// `JIt`: join a path fragment.
@@ -811,7 +848,7 @@ fn flag_kind(table: &FlagTable<'_>, token: &str) -> &'static str {
         }
         return if table.valued_long.contains(&token) { "valued" } else { "unknown" };
     }
-    if Pattern::new(r"^-\d+$").is_match(token) {
+    if NEGATIVE_NUMBER_FLAG.is_match(token) {
         return "attached";
     }
     for (index, c) in token.chars().enumerate().skip(1) {
@@ -898,7 +935,7 @@ fn ripgrep_operands(args: &[String], valued: &std::collections::HashSet<&str>) -
                     }
                 }
             }
-            if Pattern::new(r"^-[a-zA-Z]*f$").is_match(head)
+            if RIPGREP_FILES_FLAG.is_match(head)
                 && head != "-f"
                 && equals.is_none()
                 && args.get(index).is_some()
@@ -1092,7 +1129,7 @@ pub(crate) fn command_targets(name: &str, args: &[String]) -> Option<Vec<String>
                 "-ipath",
                 "-iwholename",
             ];
-            let newer = Pattern::new(r"^-newer[acmBt][acmtB]$");
+            let newer = &FIND_NEWER_FLAG;
             let mut out = Vec::new();
             let mut saw_flag = false;
             let mut after_separator = false;
@@ -1757,7 +1794,7 @@ fn critical_path(path: &str) -> bool {
     let macos = cfg!(target_os = "macos");
     let alias = |value: &str| -> String {
         if macos {
-            Pattern::new(r"^/private/(etc|var|tmp|home)(/|$)").replace(value, "/$1$2").into_owned()
+            PRIVATE_ROOT_PATH.replace(value, "/$1$2").into_owned()
         } else {
             value.to_owned()
         }
@@ -1767,7 +1804,7 @@ fn critical_path(path: &str) -> bool {
     if g == "/" {
         return true;
     }
-    if Pattern::new(r"^[A-Za-z]:/?$").is_match(&g) {
+    if DRIVE_ROOT.is_match(&g) {
         return true;
     }
     let home = alias(&home_dir());
@@ -1783,7 +1820,7 @@ fn critical_path(path: &str) -> bool {
     if js_dirname(&g) == "/" {
         return true;
     }
-    if Pattern::new(r"^[A-Za-z]:/[^/]+$").is_match(&g) {
+    if DRIVE_ONE_SEGMENT.is_match(&g) {
         return true;
     }
     false
@@ -1846,12 +1883,11 @@ fn path_contains(cwd: &str, outer: &str, inner: &str) -> bool {
     let inner = resolve_lexical(cwd, inner);
     let fold = |value: &str| -> String {
         let folded = if cfg!(target_os = "macos") {
-            Pattern::new(r"(?i)^/private/var/").replace(value, "/var/").into_owned()
+            PRIVATE_VAR_PREFIX.replace(value, "/var/").into_owned()
         } else {
             value.to_owned()
         };
-        let folded =
-            Pattern::new(r"(?i)^/private/tmp(/|$)").replace(&folded, "/tmp$1").into_owned();
+        let folded = PRIVATE_TMP_PREFIX.replace(&folded, "/tmp$1").into_owned();
         lower_fold(&folded)
     };
     let outer = fold(&outer);
@@ -1864,7 +1900,7 @@ fn path_contains(cwd: &str, outer: &str, inner: &str) -> bool {
     match inner_path.strip_prefix(outer_path) {
         Ok(rest) => {
             let rest = rest.to_string_lossy();
-            !rest.starts_with("..") && !Pattern::new(r"(^|[\\/])\.\.([\\/]|$)").is_match(&rest)
+            !rest.starts_with("..") && !PARENT_SEGMENT.is_match(&rest)
         }
         Err(_) => false,
     }
@@ -1991,7 +2027,7 @@ fn glob_matches_dotdot(pattern: &str) -> bool {
             return false;
         }
     }
-    if Pattern::new(r"\[[:=.]").is_match(pattern) {
+    if GLOB_CLASS_OPEN.is_match(pattern) {
         return true;
     }
     if pattern.starts_with('*') || pattern.starts_with('?') {
@@ -2764,23 +2800,16 @@ fn is_identifier(value: &str) -> bool {
 /// `COt` over a command's text: a leading assignment whose name is outside
 /// the safe list, or whose value is not a statically-known word.
 pub fn env_prefix_unsafe(command: &str) -> bool {
-    static NAME: LazyLock<Pattern> =
-        LazyLock::new(|| Pattern::new(r"^([A-Za-z_][A-Za-z0-9_]*)\+?="));
-    static SAFE: LazyLock<Pattern> = LazyLock::new(|| {
-        Pattern::new(
-            r#"^[A-Za-z_][A-Za-z0-9_]*\+?=(?:"[^"$`\\]*"|'[^']*'|[A-Za-z0-9_./:+-]*)[ \t]+"#,
-        )
-    });
     let mut rest = command;
     loop {
-        let Some(captures) = NAME.captures(rest) else {
+        let Some(captures) = ENV_PREFIX_NAME.captures(rest) else {
             return false;
         };
         let name = captures.get(1).map_or("", |matched| matched.as_str());
         if !super::guard::assignment_allowed(&format!("{name}=")) {
             return true;
         }
-        let Some(safe) = SAFE.find(rest) else {
+        let Some(safe) = ENV_PREFIX_SAFE.find(rest) else {
             return true;
         };
         rest = &rest[safe.end()..];
@@ -3630,13 +3659,10 @@ mod tests {
         assert_ne!(masked[6], SHELL_MASK, "`\\r` does not open a comment");
     }
 
-    /// Every module-level pattern literal must compile, and the
-    /// function-local ones inside `env_prefix_unsafe` are forced through it: a
-    /// bad literal would silently degrade the policy's matching to no match.
+    /// Every module-level pattern literal must compile: a bad literal would
+    /// silently degrade the policy's matching to no match.
     #[test]
     fn every_pattern_literal_compiles() {
-        let _ = env_prefix_unsafe("A=1");
-        let _ = env_prefix_unsafe("GOEXPERIMENT=1");
         for (name, valid) in [
             ("SED_PRINT_SCRIPT", SED_PRINT_SCRIPT.is_valid()),
             ("SED_WRITE_FLAG", SED_WRITE_FLAG.is_valid()),
@@ -3644,6 +3670,20 @@ mod tests {
             ("SED_WRITE_AFTER_SLASH", SED_WRITE_AFTER_SLASH.is_valid()),
             ("SED_WRITE_WORD", SED_WRITE_WORD.is_valid()),
             ("SED_EDIT_FLAG", SED_EDIT_FLAG.is_valid()),
+            ("DEV_FD_PATH", DEV_FD_PATH.is_valid()),
+            ("PROC_SELF_FD_PATH", PROC_SELF_FD_PATH.is_valid()),
+            ("NEGATIVE_NUMBER_FLAG", NEGATIVE_NUMBER_FLAG.is_valid()),
+            ("RIPGREP_FILES_FLAG", RIPGREP_FILES_FLAG.is_valid()),
+            ("FIND_NEWER_FLAG", FIND_NEWER_FLAG.is_valid()),
+            ("PRIVATE_ROOT_PATH", PRIVATE_ROOT_PATH.is_valid()),
+            ("DRIVE_ROOT", DRIVE_ROOT.is_valid()),
+            ("DRIVE_ONE_SEGMENT", DRIVE_ONE_SEGMENT.is_valid()),
+            ("PRIVATE_VAR_PREFIX", PRIVATE_VAR_PREFIX.is_valid()),
+            ("PRIVATE_TMP_PREFIX", PRIVATE_TMP_PREFIX.is_valid()),
+            ("PARENT_SEGMENT", PARENT_SEGMENT.is_valid()),
+            ("GLOB_CLASS_OPEN", GLOB_CLASS_OPEN.is_valid()),
+            ("ENV_PREFIX_NAME", ENV_PREFIX_NAME.is_valid()),
+            ("ENV_PREFIX_SAFE", ENV_PREFIX_SAFE.is_valid()),
             ("SLASH_RUN", SLASH_RUN.is_valid()),
             ("GIT_ENV_UNSAFE", GIT_ENV_UNSAFE.is_valid()),
             ("GIT_UNSAFE_OPTION", GIT_UNSAFE_OPTION.is_valid()),

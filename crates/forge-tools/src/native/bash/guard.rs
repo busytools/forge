@@ -273,7 +273,7 @@ static ABR: LazyLock<Pattern> = LazyLock::new(|| {
 /// `Pbr`: a `set --` before the removal whose operand is not empty or a
 /// variable.
 fn pbr_match(text: &str) -> bool {
-    let pattern = Pattern::new(r"(?:^|[;&|(\n])[ \t]*set[ \t]+--[ \t]+");
+    let pattern = &SET_DASH_DASH;
     for found in pattern.find_iter(text) {
         let rest = &text[found.end()..];
         let mut chars = rest.chars();
@@ -323,6 +323,114 @@ static IBR: LazyLock<Pattern> = LazyLock::new(|| {
 /// `jbr`: the encoded characters `aMe` decodes.
 #[allow(dead_code, reason = "reference jbr kept beside the transcribed decoder")]
 static JBR: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"[-]"));
+/// A `set --` before a removal in the guard's strict check.
+static SET_DASH_DASH: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"(?:^|[;&|(\n])[ \t]*set[ \t]+--[ \t]+"));
+/// The start of a `${ ... }`-style expansion script.
+static BRACE_EXPANSION_START: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^\$\{[ \t\n|]"));
+/// A quote or backslash in a candidate word.
+static QUOTE_OR_BACKSLASH: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r#"['"\\]"#));
+/// A backslash before a space or tab.
+static BACKSLASH_SPACE: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"\\[ \t]"));
+/// Trailing close-parens without a backslash escape.
+static TRAILING_CLOSE_PARENS: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"(^|[^\\])\)+$"));
+/// Whitespace runs.
+static WHITESPACE: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"\s+"));
+/// A redirect operator and everything after it.
+static REDIRECT_TAIL: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"[<>].*$"));
+/// A leading path prefix on a command word.
+static LEADING_PATH_PREFIX: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^[^\s=]*/"));
+/// A leading `NAME=` assignment prefix.
+static ASSIGNMENT_PREFIX: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"^[A-Za-z_][A-Za-z0-9_]*\+?="));
+/// A dollar sign or substitution marker at the start of a word.
+static DOLLAR_OR_MARKER: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^[$\u{E020}]"));
+/// A word that starts like a redirect.
+static REDIRECT_WORD: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^[\d&]*[<>]"));
+/// A bare redirect operator word.
+static REDIRECT_OPERATOR: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"^(?:[0-9]+|&)?(?:>>?[|&]?|<<?<?|<>)$"));
+/// A word starting with a digit.
+static LEADING_DIGIT: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^\d"));
+/// A single-quoted word holding a variable expansion.
+static SINGLE_QUOTED_DOLLAR: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^'[^']*\$"));
+/// An escaped newline.
+static ESCAPED_LINE_BREAK: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"\\\r?\n"));
+/// A simple `$(...)` command substitution.
+static SIMPLE_COMMAND_SUBSTITUTION: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"\$\([^()]*\)"));
+/// A command fragment separator.
+static FRAGMENT_SEPARATOR: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"[;|\n\r]|&&"));
+/// Leading whitespace and substitution markers.
+static LEADING_WHITESPACE: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^[\s\u{E020}]+"));
+/// A `find` `-exec`/`-ok` flag and its following whitespace.
+static FIND_EXEC_FLAG: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"(?:^|\s)-(?:exec|ok)(?:dir)?\s+"));
+/// A backslash escape inside a double-quoted body.
+static DOUBLE_QUOTE_ESCAPE: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r#"\\(["\\$`])"#));
+/// An escaped space.
+static ESCAPED_SPACE: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"\\ "));
+/// A redirect target word after a separator.
+static REDIRECT_TARGET: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"(?:^|\s)[\d&]*(?:>>?[|&]?|<<?<?|<>|&>)(?:\S+|\s+\S+)"));
+/// A trailing `find` expression terminator.
+static TRAILING_FIND_TERMINATOR: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"\s*(?:\\;|\\|\+)\s*$"));
+/// A whole single-quoted body.
+static SINGLE_QUOTED_BODY: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^'([\s\S]*)'$"));
+/// `rm` or `rmdir` as a word, case-insensitively.
+static RM_WORD_INSENSITIVE: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"(?i)\brm(?:dir)?\b"));
+/// A private-use marker character.
+static PRIVATE_USE: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"[\u{E000}-\u{F8FF}]"));
+/// `rm` or `rmdir` as a word.
+static RM_WORD: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"\brm(?:dir)?\b"));
+/// A trailing closing brace.
+static TRAILING_BRACE: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r";?\s*\}$"));
+/// A trailing closing brace or paren.
+static TRAILING_CLOSE: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r";?\s*[)}]$"));
+/// A backtick command substitution.
+static BACKTICK_SUBSTITUTION: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"`[^`]*`"));
+/// The `__CMDSUB__` marker at the end of a word.
+static CMDSUB_MARKER_TAIL: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r".__CMDSUB__/?\*?$"));
+/// The character before a trailing `__CMDSUB__` marker.
+static CMDSUB_MARKER_CAPTURE: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"(.)__CMDSUB__/?\*?$"));
+/// A variable expansion in a removal target.
+static VARIABLE_REWRITE: LazyLock<Pattern> = LazyLock::new(|| {
+    Pattern::new(
+        r#"\$(?:\{([A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*!])(?::?-(?:["']{2}|"?\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?"?)?)?\}|([A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*!]))"#,
+    )
+});
+/// A positional or special parameter name.
+static POSITIONAL_PARAMETER: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"^(?:[0-9]+|[@*!])$"));
+/// The basename of a path word.
+static PATH_BASENAME: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^.*[\\/]"));
+/// A `timeout` duration.
+static TIMEOUT_DURATION: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"^\d+(?:\.\d+)?[smhd]?$"));
+/// A signed integer.
+static SIGNED_INTEGER: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^-?\d+$"));
+/// A negative integer.
+static NEGATIVE_INTEGER: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^-\d+$"));
+/// The `command -p` flag.
+static COMMAND_P_FLAG: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^-p+$"));
+/// A plain word value.
+static TIMEOUT_WORD: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^[A-Za-z0-9_.+-]+$"));
+/// A `timeout --kill-after=...`/`--signal=...` long option.
+static TIMEOUT_LONG_VALUE: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"^--(?:kill-after|signal)=[A-Za-z0-9_.+-]+$"));
+/// A `timeout -k...`/`-s...` short option.
+static TIMEOUT_SHORT_VALUE: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"^-[ks][A-Za-z0-9_.+-]+$"));
+/// A `stdbuf -i`/`-o`/`-e` flag.
+static STDBUF_FLAG: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^-[ioe]$"));
+/// An attached `stdbuf` flag value.
+static STDBUF_FLAG_ATTACHED: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^-[ioe]."));
+/// A `stdbuf --input=`/`--output=`/`--error=` option.
+static STDBUF_LONG_FLAG: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"^--(input|output|error)="));
 
 /// The reference's string length is UTF-16 units.
 fn js_len(text: &str) -> usize {
@@ -585,7 +693,7 @@ fn expansion_script(e: &Node) -> Option<String> {
         return None;
     }
     let text = &e.text;
-    if !Pattern::new(r"^\$\{[ \t\n|]").is_match(text) {
+    if !BRACE_EXPANSION_START.is_match(text) {
         return None;
     }
     let end = if text.ends_with('}') { text.len() - 1 } else { text.len() };
@@ -893,7 +1001,7 @@ fn brace_is_escaped(text: &str) -> bool {
     let Some(index) = bve_position(text) else {
         return true;
     };
-    Pattern::new(r#"['"\\]"#).is_match(&text[index..])
+    QUOTE_OR_BACKSLASH.is_match(&text[index..])
 }
 
 /// `gin`: does the word hold a `$"` expansion?
@@ -1271,7 +1379,7 @@ fn open_quote(text: &str, n: usize) -> Option<char> {
 /// `Wbr`: encode escaped marker characters so later steps can tell them
 /// apart from quoting.
 fn encode_escapes(text: &str) -> String {
-    if !text.contains('"') && !text.contains('\'') && !Pattern::new(r"\\[ \t]").is_match(text) {
+    if !text.contains('"') && !text.contains('\'') && !BACKSLASH_SPACE.is_match(text) {
         return text.to_owned();
     }
     if open_quote(text, js_len(text)).is_some() {
@@ -1356,7 +1464,7 @@ fn comparison_token(text: &str) -> String {
 
 /// `XIt`: drop trailing close-parens from a token.
 fn trim_close_parens(text: &str) -> String {
-    Pattern::new(r"(^|[^\\])\)+$").replace(text, "$1").into_owned()
+    TRAILING_CLOSE_PARENS.replace(text, "$1").into_owned()
 }
 
 /// `re`: truncate to `n` UTF-16 units without splitting a surrogate pair.
@@ -1379,17 +1487,17 @@ fn truncate_units(text: &str, n: usize) -> String {
 fn invocation_text(tokens: &[String]) -> String {
     let joined = decode_markers(&tokens.join(" "));
     let joined = joined.replace(SRE, "$(\u{2026})");
-    Pattern::new(r"\s+").replace_all(&joined, " ").into_owned()
+    WHITESPACE.replace_all(&joined, " ").into_owned()
 }
 
 /// `tre`: the removal verb a word spells, if any.
 fn removal_verb(word: &str) -> Option<&'static str> {
     let mut text = word.to_owned();
-    if let Some(found) = Pattern::new(r"[<>].*$").find(&text) {
+    if let Some(found) = REDIRECT_TAIL.find(&text) {
         text.truncate(found.start());
     }
     let text = text.strip_prefix('\\').unwrap_or(&text).to_owned();
-    let text = Pattern::new(r"^[^\s=]*/").replace(&text, "").to_lowercase();
+    let text = LEADING_PATH_PREFIX.replace(&text, "").to_lowercase();
     match text.as_str() {
         "rm" => Some("rm"),
         "rmdir" => Some("rmdir"),
@@ -1415,7 +1523,7 @@ struct VariableTarget {
 
 /// `jIt`: find a wrapper-stripped `rm`/`rmdir` invocation.
 fn removal_invocation(text: &str) -> Option<Removal> {
-    let words: Vec<String> = Pattern::new(r"\s+")
+    let words: Vec<String> = WHITESPACE
         .split(text)
         .into_iter()
         .filter(|word| !word.is_empty())
@@ -1428,13 +1536,13 @@ fn removal_invocation(text: &str) -> Option<Removal> {
             break;
         }
         if LBR.contains(word.to_lowercase().as_str())
-            || Pattern::new(r"^[A-Za-z_][A-Za-z0-9_]*\+?=").is_match(word)
-            || Pattern::new(r"^[$\u{E020}]").is_match(word)
+            || ASSIGNMENT_PREFIX.is_match(word)
+            || DOLLAR_OR_MARKER.is_match(word)
         {
             index += 1;
-        } else if Pattern::new(r"^[\d&]*[<>]").is_match(word) {
+        } else if REDIRECT_WORD.is_match(word) {
             index += 1;
-            if Pattern::new(r"^(?:[0-9]+|&)?(?:>>?[|&]?|<<?<?|<>)$").is_match(word) {
+            if REDIRECT_OPERATOR.is_match(word) {
                 index += 1;
             }
         } else {
@@ -1443,7 +1551,7 @@ fn removal_invocation(text: &str) -> Option<Removal> {
     }
     let plain = |word: &str| -> String {
         let text = word.strip_prefix('\\').unwrap_or(word).to_owned();
-        Pattern::new(r"^[^\s=]*/").replace(&text, "").to_lowercase()
+        LEADING_PATH_PREFIX.replace(&text, "").to_lowercase()
     };
     let is_wrapper = |word: &str| WRAPPERS.contains(plain(word).as_str());
     let mut reparsed = false;
@@ -1455,9 +1563,9 @@ fn removal_invocation(text: &str) -> Option<Removal> {
             if removal_verb(word).is_some() || is_wrapper(word) {
                 break;
             }
-            if Pattern::new(r"^[\d&]*[<>]").is_match(word) {
+            if REDIRECT_WORD.is_match(word) {
                 index += 1;
-                if Pattern::new(r"^(?:[0-9]+|&)?(?:>>?[|&]?|<<?<?|<>)$").is_match(word) {
+                if REDIRECT_OPERATOR.is_match(word) {
                     index += 1;
                 }
                 continue;
@@ -1474,9 +1582,9 @@ fn removal_invocation(text: &str) -> Option<Removal> {
                 }
                 continue;
             }
-            if Pattern::new(r"^[A-Za-z_][A-Za-z0-9_]*\+?=").is_match(word)
-                || Pattern::new(r"^\d").is_match(word)
-                || Pattern::new(r"^[$\u{E020}]").is_match(word)
+            if ASSIGNMENT_PREFIX.is_match(word)
+                || LEADING_DIGIT.is_match(word)
+                || DOLLAR_OR_MARKER.is_match(word)
             {
                 index += 1;
                 continue;
@@ -1506,13 +1614,13 @@ fn variable_target(
         let word = trim_close_parens(&tokens[index]);
         if word.is_empty()
             || word.starts_with('-')
-            || (!allow && Pattern::new(r"^'[^']*\$").is_match(&word))
+            || (!allow && SINGLE_QUOTED_DOLLAR.is_match(&word))
         {
             index += 1;
             continue;
         }
-        if Pattern::new(r"^[\d&]*[<>]").is_match(&word) {
-            if Pattern::new(r"^(?:[0-9]+|&)?(?:>>?[|&]?|<<?<?|<>)$").is_match(&word) {
+        if REDIRECT_WORD.is_match(&word) {
+            if REDIRECT_OPERATOR.is_match(&word) {
                 index += 1;
             }
             index += 1;
@@ -1554,7 +1662,7 @@ fn scan_fragment(
     recursive: bool,
     quoted: bool,
 ) -> Option<VariableTarget> {
-    let collapsed = Pattern::new(r"\\\r?\n").replace_all(text, " ").into_owned();
+    let collapsed = ESCAPED_LINE_BREAK.replace_all(text, " ").into_owned();
     let masked = if recursive { encode_escapes(&collapsed) } else { collapsed };
     let mut work = mask_backticks(&masked);
     work = work.trim_start().to_owned();
@@ -1563,18 +1671,18 @@ fn scan_fragment(
     }
     loop {
         let previous = work.clone();
-        work = Pattern::new(r"\$\([^()]*\)").replace_all(&work, SRE.to_string()).into_owned();
+        work = SIMPLE_COMMAND_SUBSTITUTION.replace_all(&work, SRE.to_string()).into_owned();
         work = mask_parens(&work);
         if work == previous {
             break;
         }
     }
     work = replace_ampersand(&work);
-    for fragment in Pattern::new(r"[;|\n\r]|&&").split(&work) {
-        let fragment = Pattern::new(r"^[\s\u{E020}]+").replace(fragment, "").into_owned();
+    for fragment in FRAGMENT_SEPARATOR.split(&work) {
+        let fragment = LEADING_WHITESPACE.replace(fragment, "").into_owned();
         let base = removal_invocation(&fragment);
         let mut invocations: Vec<Removal> = base.into_iter().collect();
-        for found in Pattern::new(r"(?:^|\s)-(?:exec|ok)(?:dir)?\s+").find_iter(&fragment) {
+        for found in FIND_EXEC_FLAG.find_iter(&fragment) {
             if invocations.len() >= 8 {
                 break;
             }
@@ -1677,7 +1785,7 @@ fn pasted_script(text: &str, foreign: bool, depth: usize) -> Option<VariableTarg
             .iter()
             .map(|(quote, body)| match quote {
                 Some('"') => {
-                    let escaped = Pattern::new(r#"\\(["\\$`])"#)
+                    let escaped = DOUBLE_QUOTE_ESCAPE
                         .replace_all(body, |captures: &regex::Captures| {
                             let item = captures.get(1).map_or("", |m| m.as_str());
                             if item == "$" { NRE.to_string() } else { item.to_owned() }
@@ -1692,12 +1800,9 @@ fn pasted_script(text: &str, foreign: bool, depth: usize) -> Option<VariableTarg
             .collect();
         let decoded = decode_markers(&decoded);
         let trailing = &chars[index..].iter().collect::<String>();
-        let trailing = Pattern::new(r"\\ ").replace_all(trailing, "\u{E022}").into_owned();
-        let trailing = Pattern::new(r"(?:^|\s)[\d&]*(?:>>?[|&]?|<<?<?|<>|&>)(?:\S+|\s+\S+)")
-            .replace_all(&trailing, " ")
-            .into_owned();
-        let trailing =
-            Pattern::new(r"\s*(?:\\;|\\|\+)\s*$").replace_all(&trailing, "").into_owned();
+        let trailing = ESCAPED_SPACE.replace_all(trailing, "\u{E022}").into_owned();
+        let trailing = REDIRECT_TARGET.replace_all(&trailing, " ").into_owned();
+        let trailing = TRAILING_FIND_TERMINATOR.replace_all(&trailing, "").into_owned();
         let trailing = trailing.trim();
         let multiword = !trailing.is_empty() && trailing.split_whitespace().count() >= 2;
         let argument = multiword || xargs_tail(&text[..found.start()]);
@@ -1705,7 +1810,7 @@ fn pasted_script(text: &str, foreign: bool, depth: usize) -> Option<VariableTarg
             let script = if argument { decoded.clone() } else { decoded.replace(NRE, "$") };
             (script, foreign || !argument)
         } else {
-            let script = Pattern::new(r"^'([\s\S]*)'$").replace(&decoded, "$1").into_owned();
+            let script = SINGLE_QUOTED_BODY.replace(&decoded, "$1").into_owned();
             (script, !argument)
         };
         if let Some(found) = scan_fragment(&script, resolved, depth, true, quote == '"') {
@@ -1725,10 +1830,10 @@ fn variable_removal(
     source: &str,
     _inside_substitution: bool,
 ) -> Result<Option<VariableTarget>, ParserUnavailable> {
-    if !source.contains('$') || !Pattern::new(r"(?i)\brm(?:dir)?\b").is_match(source) {
+    if !source.contains('$') || !RM_WORD_INSENSITIVE.is_match(source) {
         return Ok(None);
     }
-    let cleaned = Pattern::new(r"[\u{E000}-\u{F8FF}]").replace_all(source, "").into_owned();
+    let cleaned = PRIVATE_USE.replace_all(source, "").into_owned();
     let strict =
         !ABR.is_match(&mask_command(&cleaned, true)) && !pbr_match(&mask_command(&cleaned, false));
     let parts = split_guard_commands_checked(&cleaned)?;
@@ -1828,7 +1933,7 @@ pub fn removal_guard(tree: &Node, cwd: &str, workspace: &[String]) -> Option<Gua
     let mut scripts = Vec::new();
     collect_scripts(tree, &mut scripts);
     if scripts.len() > 64 {
-        if Pattern::new(r"\brm(?:dir)?\b").is_match(&tree.text) {
+        if RM_WORD.is_match(&tree.text) {
             return Some(guard_ask(
                 "rm",
                 format!(
@@ -1863,11 +1968,11 @@ pub fn removal_guard(tree: &Node, cwd: &str, workspace: &[String]) -> Option<Gua
         };
         for part in parts {
             let mut command = part.trim().to_owned();
-            let braced = command.starts_with('{') && Pattern::new(r";?\s*\}$").is_match(&command);
+            let braced = command.starts_with('{') && TRAILING_BRACE.is_match(&command);
             let parenthesised = command.starts_with('(') && command.ends_with(')');
             if braced || parenthesised {
                 command = command[1..].to_owned();
-                command = Pattern::new(r";?\s*[)}]$").replace(&command, "").into_owned();
+                command = TRAILING_CLOSE.replace(&command, "").into_owned();
                 command = command.trim().to_owned();
             }
             match variable_removal(&command, true) {
@@ -1875,8 +1980,7 @@ pub fn removal_guard(tree: &Node, cwd: &str, workspace: &[String]) -> Option<Gua
                 Ok(None) => {}
                 Err(_) => return Some(unavailable_guard_ask()),
             }
-            let mut masked =
-                Pattern::new(r"`[^`]*`").replace_all(&command, "__CMDSUB__").into_owned();
+            let mut masked = BACKTICK_SUBSTITUTION.replace_all(&command, "__CMDSUB__").into_owned();
             let mut previous = String::new();
             for _ in 0..16 {
                 if previous == masked {
@@ -1884,7 +1988,7 @@ pub fn removal_guard(tree: &Node, cwd: &str, workspace: &[String]) -> Option<Gua
                 }
                 previous.clone_from(&masked);
                 masked =
-                    Pattern::new(r"\$\([^()]*\)").replace_all(&masked, "__CMDSUB__").into_owned();
+                    SIMPLE_COMMAND_SUBSTITUTION.replace_all(&masked, "__CMDSUB__").into_owned();
             }
             let reparsed = masked != command;
             let (classification, _) = ast::classify(&masked);
@@ -1906,14 +2010,10 @@ pub fn removal_guard(tree: &Node, cwd: &str, workspace: &[String]) -> Option<Gua
                 {
                     return Some(ask);
                 }
-                if reparsed
-                    && args.iter().any(|arg| Pattern::new(r".__CMDSUB__/?\*?$").is_match(arg))
-                {
+                if reparsed && args.iter().any(|arg| CMDSUB_MARKER_TAIL.is_match(arg)) {
                     let stripped: Vec<String> = args
                         .iter()
-                        .map(|arg| {
-                            Pattern::new(r"(.)__CMDSUB__/?\*?$").replace(arg, "$1").into_owned()
-                        })
+                        .map(|arg| CMDSUB_MARKER_CAPTURE.replace(arg, "$1").into_owned())
                         .collect();
                     if let super::permissions::RemovalDecision::Ask(ask) =
                         super::permissions::removal_policy(
@@ -1972,10 +2072,7 @@ fn variable_removal_ask(found: &VariableTarget, inside_substitution: bool) -> Gu
     let invocation = found.invocation.clone();
     let mut names: Vec<String> = Vec::new();
     let mut rewrites: Vec<Rewrite> = Vec::new();
-    let pattern = Pattern::new(
-        r#"\$(?:\{([A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*!])(?::?-(?:["']{2}|"?\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?"?)?)?\}|([A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*!]))"#,
-    );
-    let rewritten = pattern
+    let rewritten = VARIABLE_REWRITE
         .replace_all(target, |captures: &regex::Captures| {
             let braced = captures.get(1).map(|m| m.as_str());
             let defaulted = captures.get(2).map(|m| m.as_str());
@@ -2022,18 +2119,14 @@ fn variable_removal_ask(found: &VariableTarget, inside_substitution: bool) -> Gu
                 )
             };
         }
-        let positional: Vec<&String> = names
-            .iter()
-            .filter(|name| Pattern::new(r"^(?:[0-9]+|[@*!])$").is_match(name))
-            .collect();
+        let positional: Vec<&String> =
+            names.iter().filter(|name| POSITIONAL_PARAMETER.is_match(name)).collect();
         if !positional.is_empty() {
             let bound =
                 positional.iter().map(|name| format!("${name}")).collect::<Vec<_>>().join(" or ");
             let rewrites = rewrites
                 .iter()
-                .filter(|rewrite| {
-                    !Pattern::new(r"^(?:[0-9]+|[@*!])$").is_match(&rewrite.name) && !found.reparsed
-                })
+                .filter(|rewrite| !POSITIONAL_PARAMETER.is_match(&rewrite.name) && !found.reparsed)
                 .map(|rewrite| {
                     format!("{tick}{}{tick} as {tick}{}{tick}", rewrite.written, rewrite.guarded)
                 })
@@ -2103,7 +2196,7 @@ fn unwrap_argv(argv: &[String]) -> Vec<String> {
     loop {
         let head = words
             .first()
-            .map(|word| Pattern::new(r"^.*[\\/]").replace(word, "").into_owned())
+            .map(|word| PATH_BASENAME.replace(word, "").into_owned())
             .unwrap_or_default();
         let wrapper = if ["time", "nohup", "timeout", "nice", "stdbuf", "env", "command"]
             .contains(&head.as_str())
@@ -2122,7 +2215,7 @@ fn unwrap_argv(argv: &[String]) -> Vec<String> {
                 if index < 0
                     || !words
                         .get(index.cast_unsigned())
-                        .is_some_and(|word| Pattern::new(r"^\d+(?:\.\d+)?[smhd]?$").is_match(word))
+                        .is_some_and(|word| TIMEOUT_DURATION.is_match(word))
                 {
                     return words;
                 }
@@ -2130,11 +2223,11 @@ fn unwrap_argv(argv: &[String]) -> Vec<String> {
             }
             "nice" => {
                 if words.get(1).map(String::as_str) == Some("-n")
-                    && words.get(2).is_some_and(|word| Pattern::new(r"^-?\d+$").is_match(word))
+                    && words.get(2).is_some_and(|word| SIGNED_INTEGER.is_match(word))
                 {
                     let skip = if words.get(3).map(String::as_str) == Some("--") { 4 } else { 3 };
                     words = words.get(skip..).unwrap_or(&[]).to_vec();
-                } else if words.get(1).is_some_and(|word| Pattern::new(r"^-\d+$").is_match(word)) {
+                } else if words.get(1).is_some_and(|word| NEGATIVE_INTEGER.is_match(word)) {
                     let skip = if words.get(2).map(String::as_str) == Some("--") { 3 } else { 2 };
                     words = words.get(skip..).unwrap_or(&[]).to_vec();
                 } else {
@@ -2158,7 +2251,7 @@ fn unwrap_argv(argv: &[String]) -> Vec<String> {
             }
             "command" => {
                 let mut index = 1;
-                while words.get(index).is_some_and(|word| Pattern::new(r"^-p+$").is_match(word)) {
+                while words.get(index).is_some_and(|word| COMMAND_P_FLAG.is_match(word)) {
                     index += 1;
                 }
                 if words.get(index).map(String::as_str) == Some("--") {
@@ -2189,7 +2282,7 @@ fn unwrap_argv(argv: &[String]) -> Vec<String> {
 
 /// `dMe`: the word index after `timeout`'s flags, or -1.
 fn timeout_head(words: &[String]) -> isize {
-    let value = |word: &String| Pattern::new(r"^[A-Za-z0-9_.+-]+$").is_match(word);
+    let value = |word: &String| TIMEOUT_WORD.is_match(word);
     let mut index = 1usize;
     while index < words.len() {
         let word = &words[index];
@@ -2197,7 +2290,7 @@ fn timeout_head(words: &[String]) -> isize {
         if word == "--foreground"
             || word == "--preserve-status"
             || word == "--verbose"
-            || Pattern::new(r"^--(?:kill-after|signal)=[A-Za-z0-9_.+-]+$").is_match(word)
+            || TIMEOUT_LONG_VALUE.is_match(word)
         {
             index += 1;
         } else if (word == "--kill-after" || word == "--signal") && next.is_some_and(value) {
@@ -2211,7 +2304,7 @@ fn timeout_head(words: &[String]) -> isize {
             index += 1;
         } else if (word == "-k" || word == "-s") && next.is_some_and(value) {
             index += 2;
-        } else if Pattern::new(r"^-[ks][A-Za-z0-9_.+-]+$").is_match(word) {
+        } else if TIMEOUT_SHORT_VALUE.is_match(word) {
             index += 1;
         } else if word.starts_with('-') {
             return -1;
@@ -2227,11 +2320,9 @@ fn stdbuf_head(words: &[String]) -> isize {
     let mut index = 1usize;
     while index < words.len() {
         let word = &words[index];
-        if Pattern::new(r"^-[ioe]$").is_match(word) && words.get(index + 1).is_some() {
+        if STDBUF_FLAG.is_match(word) && words.get(index + 1).is_some() {
             index += 2;
-        } else if Pattern::new(r"^-[ioe].").is_match(word)
-            || Pattern::new(r"^--(input|output|error)=").is_match(word)
-        {
+        } else if STDBUF_FLAG_ATTACHED.is_match(word) || STDBUF_LONG_FLAG.is_match(word) {
             index += 1;
         } else if word.starts_with('-') {
             return -1;
@@ -2269,7 +2360,7 @@ fn command_name(word: &str) -> String {
     if word.is_empty() {
         return word.to_owned();
     }
-    let base = Pattern::new(r"^.*[\\/]").replace(word, "").into_owned();
+    let base = PATH_BASENAME.replace(word, "").into_owned();
     if ["rm", "rmdir", "tee"].contains(&base.as_str()) {
         return base;
     }
@@ -2568,6 +2659,51 @@ mod tests {
             ("RBR", RBR.is_valid()),
             ("IBR", IBR.is_valid()),
             ("JBR", JBR.is_valid()),
+            ("SET_DASH_DASH", SET_DASH_DASH.is_valid()),
+            ("BRACE_EXPANSION_START", BRACE_EXPANSION_START.is_valid()),
+            ("QUOTE_OR_BACKSLASH", QUOTE_OR_BACKSLASH.is_valid()),
+            ("BACKSLASH_SPACE", BACKSLASH_SPACE.is_valid()),
+            ("TRAILING_CLOSE_PARENS", TRAILING_CLOSE_PARENS.is_valid()),
+            ("WHITESPACE", WHITESPACE.is_valid()),
+            ("REDIRECT_TAIL", REDIRECT_TAIL.is_valid()),
+            ("LEADING_PATH_PREFIX", LEADING_PATH_PREFIX.is_valid()),
+            ("ASSIGNMENT_PREFIX", ASSIGNMENT_PREFIX.is_valid()),
+            ("DOLLAR_OR_MARKER", DOLLAR_OR_MARKER.is_valid()),
+            ("REDIRECT_WORD", REDIRECT_WORD.is_valid()),
+            ("REDIRECT_OPERATOR", REDIRECT_OPERATOR.is_valid()),
+            ("LEADING_DIGIT", LEADING_DIGIT.is_valid()),
+            ("SINGLE_QUOTED_DOLLAR", SINGLE_QUOTED_DOLLAR.is_valid()),
+            ("ESCAPED_LINE_BREAK", ESCAPED_LINE_BREAK.is_valid()),
+            ("SIMPLE_COMMAND_SUBSTITUTION", SIMPLE_COMMAND_SUBSTITUTION.is_valid()),
+            ("FRAGMENT_SEPARATOR", FRAGMENT_SEPARATOR.is_valid()),
+            ("LEADING_WHITESPACE", LEADING_WHITESPACE.is_valid()),
+            ("FIND_EXEC_FLAG", FIND_EXEC_FLAG.is_valid()),
+            ("DOUBLE_QUOTE_ESCAPE", DOUBLE_QUOTE_ESCAPE.is_valid()),
+            ("ESCAPED_SPACE", ESCAPED_SPACE.is_valid()),
+            ("REDIRECT_TARGET", REDIRECT_TARGET.is_valid()),
+            ("TRAILING_FIND_TERMINATOR", TRAILING_FIND_TERMINATOR.is_valid()),
+            ("SINGLE_QUOTED_BODY", SINGLE_QUOTED_BODY.is_valid()),
+            ("RM_WORD_INSENSITIVE", RM_WORD_INSENSITIVE.is_valid()),
+            ("PRIVATE_USE", PRIVATE_USE.is_valid()),
+            ("RM_WORD", RM_WORD.is_valid()),
+            ("TRAILING_BRACE", TRAILING_BRACE.is_valid()),
+            ("TRAILING_CLOSE", TRAILING_CLOSE.is_valid()),
+            ("BACKTICK_SUBSTITUTION", BACKTICK_SUBSTITUTION.is_valid()),
+            ("CMDSUB_MARKER_TAIL", CMDSUB_MARKER_TAIL.is_valid()),
+            ("CMDSUB_MARKER_CAPTURE", CMDSUB_MARKER_CAPTURE.is_valid()),
+            ("VARIABLE_REWRITE", VARIABLE_REWRITE.is_valid()),
+            ("POSITIONAL_PARAMETER", POSITIONAL_PARAMETER.is_valid()),
+            ("PATH_BASENAME", PATH_BASENAME.is_valid()),
+            ("TIMEOUT_DURATION", TIMEOUT_DURATION.is_valid()),
+            ("SIGNED_INTEGER", SIGNED_INTEGER.is_valid()),
+            ("NEGATIVE_INTEGER", NEGATIVE_INTEGER.is_valid()),
+            ("COMMAND_P_FLAG", COMMAND_P_FLAG.is_valid()),
+            ("TIMEOUT_WORD", TIMEOUT_WORD.is_valid()),
+            ("TIMEOUT_LONG_VALUE", TIMEOUT_LONG_VALUE.is_valid()),
+            ("TIMEOUT_SHORT_VALUE", TIMEOUT_SHORT_VALUE.is_valid()),
+            ("STDBUF_FLAG", STDBUF_FLAG.is_valid()),
+            ("STDBUF_FLAG_ATTACHED", STDBUF_FLAG_ATTACHED.is_valid()),
+            ("STDBUF_LONG_FLAG", STDBUF_LONG_FLAG.is_valid()),
         ] {
             assert!(valid, "pattern {name} compiles");
         }

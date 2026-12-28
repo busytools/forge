@@ -218,11 +218,88 @@ static ZSH_MOD: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^:[a-zA-Z&]"
 /// zsh's `$name[expr]` / `$name:mod` after a special variable.
 static ZSH_MOD_SPECIAL: LazyLock<Pattern> =
     LazyLock::new(|| Pattern::new(r"^[A-Za-z0-9_]*(\[|:[a-zA-Z&])"));
+/// A word's backslash escape.
+static WORD_ESCAPE: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"\\(.)"));
+/// The `$'`/`$"` prefix `command_head` strips.
+static COMMAND_HEAD_DOLLAR_QUOTE: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r#" \$(['"])"#));
+/// A plain variable name.
+static PLAIN_NAME: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^[A-Za-z_][A-Za-z0-9_]*$"));
+/// An extended variable name (`:` and `-` allowed).
+static EXTENDED_NAME: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^[A-Za-z_][\w.:-]*$"));
+/// A backslash-escaped identifier start.
+static BACKSLASH_NAME_START: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^\\[A-Za-z_]"));
+/// A command substitution or process substitution inside a word.
+static SUSPICIOUS_PAREN: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"\$\(\(?|[<>]\( "));
+/// A declaration operand's extended name, optionally quoted.
+static DECLARATION_EXTENDED_NAME: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r#"^[A-Za-z_][\w.:-]*['"]?$"#));
+/// A declaration operand's plain name, optionally quoted.
+static DECLARATION_PLAIN_NAME: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r#"^[A-Za-z_]\w*['"]?$"#));
+/// Only spaces, tabs and escaped newlines between two offsets.
+static INERT_GAP: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^(?:[ \t]|\\\n)*$"));
+/// An array name carrying a `[`.
+static ARRAY_NAME_BRACKET: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^[^=]*\["));
+/// A declaration flag that reads the value from a file (`-f`/`-F`).
+static MINUS_F_FLAG: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^-[A-Za-z]*[fF]"));
+/// A declaration flag that reads the value from a file (`-f`/`-F`), with `+`.
+static PLUS_MINUS_F_FLAG: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^[-+][A-Za-z]*[fF]"));
+/// A `$` starting a variable name.
+static DOLLAR_VARIABLE_START: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"\$[A-Za-z_]"));
+/// An assignment word in a command.
+static ASSIGNMENT_WORD: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"^[A-Za-z_]\w*(\[[^\]]*\])?\+?="));
+/// An assignment name.
+static ASSIGNMENT_NAME: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^[A-Za-z_]\w*$"));
+/// A braced variable expansion in a value.
+static BRACED_VARIABLE: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}"));
+/// A statically-known value word over the safe character set.
+static PLAIN_VALUE_TEXT: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"^[A-Za-z0-9 _+:./=\[\]-]*$"));
+/// A leading `NAME=` assignment prefix.
+static ASSIGNMENT_PREFIX: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r#"^['"]?[A-Za-z_]\w*="#));
+/// A quote or backslash in a declaration operand.
+static QUOTE_OR_BACKSLASH: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"['\\]"));
+/// The `command -v`/`-V` flag.
+static COMMAND_FLAG_PRINT: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^-[pP]*[vV]"));
+/// The `exec -a` flag run.
+static EXEC_FLAG_A: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^-[cl]*a$"));
+/// A backslash, quote or apostrophe in a declaration word.
+static ESCAPE_OR_QUOTE: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r#"[\\'"]"#));
+/// A declaration flag carrying `m`.
+static FLAG_M: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^[+-].*m"));
+/// A declaration flag carrying `f`.
+static FLAG_F: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^[+-].*f"));
+/// A declaration flag carrying `u`/`U`.
+static FLAG_UPPER_U: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^[+-].*[uU]"));
+/// A declaration flag carrying attribute `a` beside no `iEF`.
+static FLAG_ATTRIBUTE_A: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"^[+-][^iEF]*[aA][^iEF]*$"));
+/// A declaration flag carrying an integer or lowercase attribute.
+static FLAG_INTEGER_LOWER: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^[+-].*[iluEFLRZ]"));
+/// A declaration flag carrying `T`.
+static FLAG_TRACE: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^[+-].*T"));
+/// A parameter expansion subscript or modifier after a special variable.
+static OPERAND_SUBSCRIPT_OR_MOD: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"^\w*(\[|:[a-zA-Z&])"));
+/// A `]]` conditional closer followed by a command separator.
+static CONDITIONAL_TAIL: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"(?s)]].*[;\n&|<>]"));
+/// A safe redirect target word.
+static REDIRECT_TARGET_SAFE: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"^[A-Za-z0-9./_-]+$"));
+/// A newline followed by a comment.
+static NEWLINE_COMMENT: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"\n\s*#"));
+/// A plain integer literal within the parser's bound.
+static INTEGER_LITERAL: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"^(0|[1-9][0-9]{0,17})$"));
 
 /// `O`: a node's text with a word's backslash escapes removed.
 pub(crate) fn unquote(e: &Node) -> String {
     if e.kind == "word" {
-        return Pattern::new(r"\\(.)").replace_all(&e.text, "$1").into_owned();
+        return WORD_ESCAPE.replace_all(&e.text, "$1").into_owned();
     }
     unquote_text(&e.text)
 }
@@ -281,7 +358,7 @@ pub(crate) fn has_ansi_c_string(e: &Node) -> bool {
 
 /// `Y`: the command head with `$'` and quotes/backslashes removed.
 pub(crate) fn command_head(text: &str) -> String {
-    Pattern::new(r#" \$(['"])"#).replace_all(text, "$1").replace(['"', '\'', '\\'], "")
+    COMMAND_HEAD_DOLLAR_QUOTE.replace_all(text, "$1").replace(['"', '\'', '\\'], "")
 }
 
 /// `Pe`: does the tree hold a comment?
@@ -291,11 +368,7 @@ pub(crate) fn has_comment(e: &Node) -> bool {
 
 /// `_e`: is the operand a plain variable name?
 pub(crate) fn plain_variable_name(text: &str, extended: bool, strip_subscript: bool) -> bool {
-    let name_re = if extended {
-        Pattern::new(r"^[A-Za-z_][\w.:-]*$")
-    } else {
-        Pattern::new(r"^[A-Za-z_][A-Za-z0-9_]*$")
-    };
+    let name_re = if extended { &EXTENDED_NAME } else { &PLAIN_NAME };
     let mut value = unquote_text(text);
     let first = text.as_bytes().first().copied();
     let leading_quote = match first {
@@ -307,7 +380,7 @@ pub(crate) fn plain_variable_name(text: &str, extended: bool, strip_subscript: b
         if value.ends_with(quote) {
             value.pop();
         }
-    } else if Pattern::new(r"^\\[A-Za-z_]").is_match(&value) {
+    } else if BACKSLASH_NAME_START.is_match(&value) {
         value = value[1..].to_owned();
     }
     if strip_subscript
@@ -624,9 +697,7 @@ pub fn has_glob(text: &str) -> bool {
 
 /// `ve`: is there a `(` inside an expansion by `zsh`'s reading?
 pub(crate) fn has_suspicious_paren(e: &Node) -> bool {
-    if e.kind == "expansion"
-        && Pattern::new(r"\$\(\(?|[<>]\( ").replace_all(&e.text, "").contains('(')
-    {
+    if e.kind == "expansion" && SUSPICIOUS_PAREN.replace_all(&e.text, "").contains('(') {
         return true;
     }
     e.children.iter().any(has_suspicious_paren)
@@ -668,11 +739,7 @@ pub(crate) fn declaration_operand_is_plain(e: &Node, function_flag: bool) -> boo
     };
     let equals = stripped.find('=').unwrap_or(stripped.len());
     let name = stripped[..equals].trim_end_matches('+');
-    let name_re = if function_flag {
-        Pattern::new(r#"^[A-Za-z_][\w.:-]*['"]?$"#)
-    } else {
-        Pattern::new(r#"^[A-Za-z_]\w*['"]?$"#)
-    };
+    let name_re = if function_flag { &DECLARATION_EXTENDED_NAME } else { &DECLARATION_PLAIN_NAME };
     if !name_re.is_match(name) {
         return false;
     }
@@ -1076,7 +1143,7 @@ fn redirect_check(e: &Node) -> Option<Complexity> {
 /// `Le`: the file-redirect operand check.
 fn redirect_node(e: &Node) -> Option<Complexity> {
     let bytes = e.text.as_bytes();
-    let gap_re = Pattern::new(r"^(?:[ \t]|\\\n)*$");
+    let gap_re = &INERT_GAP;
     let mut cursor = e.start;
     for child in &e.children {
         if child.start > cursor {
@@ -1345,7 +1412,7 @@ fn command_walk(
                             || words.first().map(String::as_str) == Some("local")
                             || words.first().map(String::as_str) == Some("export"))
                             && !name.starts_with('-')
-                            && Pattern::new(r"^[^=]*\[").is_match(name)
+                            && ARRAY_NAME_BRACKET.is_match(name)
                         {
                             return Some(Complexity::differential(format!(
                                 "{} positional '{}' contains array subscript \u{2014} bash and zsh evaluate $(cmd) in subscripts",
@@ -1353,11 +1420,9 @@ fn command_walk(
                                 name
                             )));
                         }
-                        let function_flag = words
-                            .iter()
-                            .any(|word| Pattern::new(r"^-[A-Za-z]*[fF]").is_match(word));
-                        let plain = Pattern::new(r"^[A-Za-z_][A-Za-z0-9_]*$").is_match(name);
-                        let extended = Pattern::new(r"^[A-Za-z_][\w.:-]*$").is_match(name);
+                        let function_flag = words.iter().any(|word| MINUS_F_FLAG.is_match(word));
+                        let plain = PLAIN_NAME.is_match(name);
+                        let extended = EXTENDED_NAME.is_match(name);
                         if !(plain || function_flag && extended) {
                             return Some(Complexity::differential(format!(
                                 "{} operand '{}' is not a plain variable name \u{2014} the shell may turn it into an assignment the parser did not see",
@@ -1591,7 +1656,7 @@ fn command_text(source: &str, env_vars: &[(String, String)], argv: &[String]) ->
 /// Whether `command_text` keeps the source verbatim (and so keeps any
 /// redirect tokens the source node already spells).
 fn command_text_is_verbatim(source: &str) -> bool {
-    !Pattern::new(r"\$[A-Za-z_]").is_match(source) && !source.contains('\n')
+    !DOLLAR_VARIABLE_START.is_match(source) && !source.contains('\n')
 }
 
 /// The reference's `d`: a word quoted with single quotes when it is empty or
@@ -1901,7 +1966,7 @@ fn command_writes(
                 if arg.starts_with('-') {
                     continue;
                 }
-                if !Pattern::new(r"^[A-Za-z_][A-Za-z0-9_]*$").is_match(arg) {
+                if !PLAIN_NAME.is_match(arg) {
                     return Err(Complexity::TooComplex {
                         reason: format!(
                             "'unset {arg}' (wrapped form) \u{2014} non-identifier operand may pathname-expand; cannot statically know which var is unset"
@@ -1996,14 +2061,14 @@ fn command_writes(
 }
 
 fn is_assignment_word(text: &str) -> bool {
-    Pattern::new(r"^[A-Za-z_]\w*(\[[^\]]*\])?\+?=").is_match(text)
+    ASSIGNMENT_WORD.is_match(text)
 }
 
 fn assignment_name(text: &str) -> Option<String> {
     let equals = text.find('=')?;
     let name = text[..equals].trim_end_matches('+');
     let name = name.split('[').next().unwrap_or(name);
-    Pattern::new(r"^[A-Za-z_]\w*$").is_match(name).then(|| name.to_owned())
+    ASSIGNMENT_NAME.is_match(name).then(|| name.to_owned())
 }
 
 static WRAPPERS: LazyLock<std::collections::HashSet<&'static str>> =
@@ -2516,7 +2581,7 @@ fn assignment_value(
             node_type: Some("variable_assignment".to_owned()),
         });
     };
-    if !Pattern::new(r"^[A-Za-z_][A-Za-z0-9_]*$").is_match(&name) {
+    if !PLAIN_NAME.is_match(&name) {
         return Err(Complexity::TooComplex {
             reason: format!("Invalid variable name (bash treats as command): {name}"),
             differential: false,
@@ -2548,8 +2613,8 @@ fn assignment_value(
                 node_type: Some("variable_assignment".to_owned()),
             });
         }
-        let stripped = Pattern::new(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}").replace_all(&value, "");
-        if !Pattern::new(r"^[A-Za-z0-9 _+:./=\[\]-]*$").is_match(&stripped) {
+        let stripped = BRACED_VARIABLE.replace_all(&value, "");
+        if !PLAIN_VALUE_TEXT.is_match(&stripped) {
             return Err(Complexity::TooComplex {
                 reason: "PS4 value outside safe charset \u{2014} only ${VAR} refs and [A-Za-z0-9 _+:.=/[]-] allowed"
                     .to_owned(),
@@ -2592,10 +2657,8 @@ fn declaration_and_command(e: &Node) -> Option<Complexity> {
         let first = e.children.first().map_or("", |child| child.text.as_str());
         let name_context = unset || matches!(first, "declare" | "typeset" | "local" | "export");
         let declare_context = matches!(first, "declare" | "typeset" | "local");
-        let function_flag = e
-            .children
-            .iter()
-            .any(|child| Pattern::new(r"^[-+][A-Za-z]*[fF]").is_match(flag_value(&child.text)));
+        let function_flag =
+            e.children.iter().any(|child| PLUS_MINUS_F_FLAG.is_match(flag_value(&child.text)));
         let mut previous: Option<&Node> = None;
         for (index, child) in e.children.iter().enumerate() {
             if index > 1
@@ -2640,7 +2703,7 @@ fn declaration_and_command(e: &Node) -> Option<Complexity> {
                     continue;
                 }
                 let name = before_equals(&child.text);
-                let assignment = Pattern::new(r#"^['"]?[A-Za-z_]\w*="#).is_match(&child.text);
+                let assignment = ASSIGNMENT_PREFIX.is_match(&child.text);
                 let dynamic = if word_like {
                     name_context && name.contains('[')
                         || if assignment {
@@ -2653,7 +2716,7 @@ fn declaration_and_command(e: &Node) -> Option<Complexity> {
                         && if assignment { name.contains('\\') } else { child.text.contains('\\') }
                 };
                 let escaped = child.kind == "variable_assignment"
-                    && Pattern::new(r"['\\]").is_match(before_equals(&child.text));
+                    && QUOTE_OR_BACKSLASH.is_match(before_equals(&child.text));
                 let dollar = word_like
                     && name_context
                     && name.starts_with('$')
@@ -2665,9 +2728,8 @@ fn declaration_and_command(e: &Node) -> Option<Complexity> {
                     )));
                 }
                 let plain = if child.kind == "variable_name" {
-                    Pattern::new(r"^[A-Za-z_][A-Za-z0-9_]*$").is_match(&child.text)
-                        || function_flag
-                            && Pattern::new(r"^[A-Za-z_][\w.:-]*$").is_match(&child.text)
+                    PLAIN_NAME.is_match(&child.text)
+                        || function_flag && EXTENDED_NAME.is_match(&child.text)
                 } else {
                     matches!(child.kind.as_str(), "word" | "concatenation" | "raw_string")
                         || child.kind == "string" && before_equals(&child.text) != child.text
@@ -2710,14 +2772,10 @@ fn declaration_and_command(e: &Node) -> Option<Complexity> {
                 saw_wrapper = true;
                 while !rest.is_empty() && rest[0].text.starts_with('-') {
                     let flag = flag_value(&rest[0].text);
-                    if name == "command" && Pattern::new(r"^-[pP]*[vV]").is_match(flag) {
+                    if name == "command" && COMMAND_FLAG_PRINT.is_match(flag) {
                         command_v = true;
                     }
-                    let skip = if name == "exec" && Pattern::new(r"^-[cl]*a$").is_match(flag) {
-                        2
-                    } else {
-                        1
-                    };
+                    let skip = if name == "exec" && EXEC_FLAG_A.is_match(flag) { 2 } else { 1 };
                     rest = rest.get(skip..).unwrap_or(&[]).to_vec();
                 }
                 if !command_v
@@ -2775,7 +2833,7 @@ fn declaration_and_command(e: &Node) -> Option<Complexity> {
                             return true;
                         }
                         let name = before_equals(&child.text);
-                        Pattern::new(r#"[\\'"]"#).is_match(
+                        ESCAPE_OR_QUOTE.is_match(
                             name.trim_start_matches(['\'', '"']).trim_end_matches(['\'', '"']),
                         ) || name != "readonly" && name.contains('[')
                             || name.starts_with('$')
@@ -2818,7 +2876,7 @@ fn declaration_flag_check(
     unset_flag: &mut bool,
 ) -> Option<Complexity> {
     let first = words.first().map_or("", String::as_str);
-    if Pattern::new(r"^[+-].*m").is_match(value) {
+    if FLAG_M.is_match(value) {
         return Some(Complexity::TooComplex {
             reason: format!(
                 "{first} flag {value} \u{2014} zsh -m/+m pattern-assigns every matching variable; cannot statically model target set"
@@ -2828,10 +2886,10 @@ fn declaration_flag_check(
         });
     }
     if matches!(first, "declare" | "typeset" | "local" | "readonly") {
-        if Pattern::new(r"^[+-].*f").is_match(value) {
+        if FLAG_F.is_match(value) {
             *function_flag = true;
         }
-        if Pattern::new(r"^[+-].*[uU]").is_match(value) {
+        if FLAG_UPPER_U.is_match(value) {
             *unset_flag = true;
         }
         if *function_flag && *unset_flag {
@@ -2860,15 +2918,14 @@ fn declaration_flag_check(
         });
     }
     if matches!(first, "export" | "readonly")
-        && Pattern::new(r"^[+-][^iEF]*[aA][^iEF]*$").is_match(value)
+        && FLAG_ATTRIBUTE_A.is_match(value)
         && !declaration_is_inert(e)
     {
         return Some(Complexity::differential(format!(
             "{first} flag {value} with an operand bash would evaluate as a compound array assignment"
         )));
     }
-    if matches!(first, "export" | "readonly") && Pattern::new(r"^[+-].*[iluEFLRZ]").is_match(value)
-    {
+    if matches!(first, "export" | "readonly") && FLAG_INTEGER_LOWER.is_match(value) {
         return Some(if declaration_is_inert(e) {
             Complexity::TooComplex {
                 reason: format!(
@@ -2883,7 +2940,7 @@ fn declaration_flag_check(
             ))
         });
     }
-    if Pattern::new(r"^[+-].*T").is_match(value) {
+    if FLAG_TRACE.is_match(value) {
         return Some(Complexity::TooComplex {
             reason: format!(
                 "{first} -T creates a user-defined zsh tied pair \u{2014} tracked literals for its operands are unreliable"
@@ -2894,7 +2951,7 @@ fn declaration_flag_check(
     }
     if matches!(first, "declare" | "typeset" | "local" | "export")
         && !value.starts_with('-')
-        && Pattern::new(r"^[^=]*\[").is_match(value)
+        && ARRAY_NAME_BRACKET.is_match(value)
     {
         return Some(Complexity::differential(format!(
             "{first} positional '{value}' contains array subscript \u{2014} zsh/bash evaluate $(cmd) in subscripts"
@@ -2905,7 +2962,7 @@ fn declaration_flag_check(
         && !value.starts_with('+')
         && !declaration_operand_is_plain(
             child,
-            words.iter().any(|word| Pattern::new(r"^[-+][A-Za-z]*[fF]").is_match(word)),
+            words.iter().any(|word| PLUS_MINUS_F_FLAG.is_match(word)),
         )
     {
         return Some(Complexity::differential(format!(
@@ -2930,7 +2987,7 @@ fn node_too_complex(e: &Node) -> Complexity {
 fn split_assignment(value: &str) -> Option<(&str, &str)> {
     let (name, rest) = value.split_once('=')?;
     let name = name.trim_end_matches('+');
-    Pattern::new(r"^[A-Za-z_][A-Za-z0-9_]*$").is_match(name).then_some((name, rest))
+    PLAIN_NAME.is_match(name).then_some((name, rest))
 }
 
 fn env_set(env: &mut EnvMap, assignment: Assignment, prefix: bool) {
@@ -3256,7 +3313,7 @@ fn test_operand(
                 if next.starts_with('[')
                     || (next.starts_with(':')
                         && next.chars().nth(1).is_some_and(|c| c.is_ascii_alphabetic() || c == '&'))
-                    || (special && Pattern::new(r"^\w*(\[|:[a-zA-Z&])").is_match(next))
+                    || (special && OPERAND_SUBSCRIPT_OR_MOD.is_match(next))
                 {
                     return Some(Complexity::differential(
                         "zsh $name[expr] / $name:mod in [[ ]] operand \u{2014} recursive eval",
@@ -3340,7 +3397,7 @@ fn test_operand(
             match value {
                 Ok(text) => {
                     if (quoted && (has_cond_closer(&text) || has_cond_closer(&e.text)))
-                        || Pattern::new(r"(?s)]].*[;\n&|<>]").is_match(&text)
+                        || CONDITIONAL_TAIL.is_match(&text)
                     {
                         return Some(Complexity::differential(if quoted {
                             "[[ ]] quoted operand contains `]]` closer or `]]`+separator bytes \u{2014} possible parser quote-state desync"
@@ -3612,8 +3669,8 @@ fn unset_command(
                 unsetenv = child.text == "unsetenv";
             }
             "variable_name" => {
-                let plain = Pattern::new(r"^[A-Za-z_][A-Za-z0-9_]*$").is_match(&child.text)
-                    || function_mode && Pattern::new(r"^[A-Za-z_][\w.:-]*$").is_match(&child.text);
+                let plain = PLAIN_NAME.is_match(&child.text)
+                    || function_mode && EXTENDED_NAME.is_match(&child.text);
                 if !plain {
                     return Some(Complexity::differential(format!(
                         "{} operand '{}' is not a plain variable name \u{2014} the shell may expand or evaluate it",
@@ -3668,7 +3725,7 @@ fn unset_command(
                     argv.push(value);
                     continue;
                 }
-                if !Pattern::new(r"^[A-Za-z_][A-Za-z0-9_]*$").is_match(&value) {
+                if !PLAIN_NAME.is_match(&value) {
                     return Some(node_too_complex(child));
                 }
                 argv.push(value.clone());
@@ -3850,7 +3907,7 @@ fn redirect_target(
             "Redirect target after >& or <& starts with - \u{2014} bash treats the dash as close-fd and passes the rest to the command as a hidden argument",
         ));
     }
-    if operator == ">&" && !Pattern::new(r"^[A-Za-z0-9./_-]+$").is_match(&target) {
+    if operator == ">&" && !REDIRECT_TARGET_SAFE.is_match(&target) {
         return Err(Complexity::TooComplex {
             reason: "bash `>&` applies a second word-expansion pass to its target \u{2014} path cannot be statically validated"
                 .to_owned(),
@@ -3977,7 +4034,7 @@ fn herestring_check(
             continue;
         }
         let value = word_value(child, commands, env, bare).text()?;
-        if Pattern::new(r"\n\s*#").is_match(&value) {
+        if NEWLINE_COMMENT.is_match(&value) {
             return Err(node_too_complex(child));
         }
     }
@@ -4028,7 +4085,7 @@ fn integer_attr(name: &str, value: &str) -> bool {
         || value.contains('`')
         || value.contains("$(")
         || is_dynamic(value)
-        || !Pattern::new(r"^(0|[1-9][0-9]{0,17})$").is_match(value)
+        || !INTEGER_LITERAL.is_match(value)
 }
 
 fn is_dynamic(value: &str) -> bool {
@@ -4522,6 +4579,39 @@ mod tests {
             ("XE", XE.is_valid()),
             ("GE", GE.is_valid()),
             ("WT", WT.is_valid()),
+            ("WORD_ESCAPE", WORD_ESCAPE.is_valid()),
+            ("COMMAND_HEAD_DOLLAR_QUOTE", COMMAND_HEAD_DOLLAR_QUOTE.is_valid()),
+            ("PLAIN_NAME", PLAIN_NAME.is_valid()),
+            ("EXTENDED_NAME", EXTENDED_NAME.is_valid()),
+            ("BACKSLASH_NAME_START", BACKSLASH_NAME_START.is_valid()),
+            ("SUSPICIOUS_PAREN", SUSPICIOUS_PAREN.is_valid()),
+            ("DECLARATION_EXTENDED_NAME", DECLARATION_EXTENDED_NAME.is_valid()),
+            ("DECLARATION_PLAIN_NAME", DECLARATION_PLAIN_NAME.is_valid()),
+            ("INERT_GAP", INERT_GAP.is_valid()),
+            ("ARRAY_NAME_BRACKET", ARRAY_NAME_BRACKET.is_valid()),
+            ("MINUS_F_FLAG", MINUS_F_FLAG.is_valid()),
+            ("PLUS_MINUS_F_FLAG", PLUS_MINUS_F_FLAG.is_valid()),
+            ("DOLLAR_VARIABLE_START", DOLLAR_VARIABLE_START.is_valid()),
+            ("ASSIGNMENT_WORD", ASSIGNMENT_WORD.is_valid()),
+            ("ASSIGNMENT_NAME", ASSIGNMENT_NAME.is_valid()),
+            ("BRACED_VARIABLE", BRACED_VARIABLE.is_valid()),
+            ("PLAIN_VALUE_TEXT", PLAIN_VALUE_TEXT.is_valid()),
+            ("ASSIGNMENT_PREFIX", ASSIGNMENT_PREFIX.is_valid()),
+            ("QUOTE_OR_BACKSLASH", QUOTE_OR_BACKSLASH.is_valid()),
+            ("COMMAND_FLAG_PRINT", COMMAND_FLAG_PRINT.is_valid()),
+            ("EXEC_FLAG_A", EXEC_FLAG_A.is_valid()),
+            ("ESCAPE_OR_QUOTE", ESCAPE_OR_QUOTE.is_valid()),
+            ("FLAG_M", FLAG_M.is_valid()),
+            ("FLAG_F", FLAG_F.is_valid()),
+            ("FLAG_UPPER_U", FLAG_UPPER_U.is_valid()),
+            ("FLAG_ATTRIBUTE_A", FLAG_ATTRIBUTE_A.is_valid()),
+            ("FLAG_INTEGER_LOWER", FLAG_INTEGER_LOWER.is_valid()),
+            ("FLAG_TRACE", FLAG_TRACE.is_valid()),
+            ("OPERAND_SUBSCRIPT_OR_MOD", OPERAND_SUBSCRIPT_OR_MOD.is_valid()),
+            ("CONDITIONAL_TAIL", CONDITIONAL_TAIL.is_valid()),
+            ("REDIRECT_TARGET_SAFE", REDIRECT_TARGET_SAFE.is_valid()),
+            ("NEWLINE_COMMENT", NEWLINE_COMMENT.is_valid()),
+            ("INTEGER_LITERAL", INTEGER_LITERAL.is_valid()),
         ] {
             assert!(valid, "pattern {name} compiles");
         }
