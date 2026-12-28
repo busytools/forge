@@ -24,10 +24,12 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::SystemTime;
 
+use forge_primitives::permission::PermissionMode;
 use forge_primitives::permissions::{AllowRule, DecisionReason};
 use serde_json::Value;
 
 mod ast;
+mod edit_diff;
 mod guard;
 mod parser;
 mod permissions;
@@ -37,6 +39,11 @@ pub use ast::{
     CMDSUB_OUTPUT, Complexity, SimpleCommand, TRACKED_VAR, awk_program_flag, awk_program_refusal,
     classify, gap_has_newline, has_compound_statement, has_glob, has_subshell,
     is_standalone_assignment, quote_word, spot,
+};
+pub use edit_diff::{
+    EditDiffGuard, begin_edit_diff, reference_read_only_command, simple_command_is_cd,
+    simple_command_is_git, stdbuf_prefix_end, strip_wrapper_argv, timeout_duration,
+    timeout_prefix_end,
 };
 pub use guard::{
     GuardAsk, assignment_allowed, removal_guard, split_guard_commands, variable_removal_guard,
@@ -379,6 +386,67 @@ pub trait BashEditDiffGuard {
     fn finish(self: Box<Self>) -> Option<Value>;
 }
 
+/// The `bashEditDiffEnabled` settings read the edit-diff engine consumes
+/// (port `settings::load(cwd, None, None)`): the first of the policy, flag
+/// and user source values for the key, and whether the merged setting is
+/// explicitly `false`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BashEditDiffSetting {
+    /// Port `source_values()`'s first `bashEditDiffEnabled` value in
+    /// `Source::Policy`, `Source::Flag`, `Source::User` order.
+    pub first: Option<Value>,
+    /// Port `settings.get("bashEditDiffEnabled").and_then(Value::as_bool)
+    /// == Some(false)` over the merged settings.
+    pub merged_false: bool,
+}
+
+/// What the moved `bashEditDiff` engine ([`begin_edit_diff`]) needs from the
+/// connector: the session identity and permission mode, the environment and
+/// settings reads, the launch directory, the canonicalised temp root and the
+/// shadow git child's environment.
+pub trait BashEditDiffHost: Send + Sync {
+    /// Port `ToolContext::cwd`.
+    fn cwd(&self) -> &Path;
+
+    /// Port `ToolContext::session_id`.
+    fn session_id(&self) -> &str;
+
+    /// Port `ToolContext::mode` (the connector's `crate::permissions::Mode`,
+    /// an alias of [`PermissionMode`]).
+    fn mode(&self) -> PermissionMode;
+
+    /// Port `settings::env_value`: the published child environment value
+    /// first, then `std::env::var`, `None` when unset.
+    fn env_value(&self, name: &str) -> Option<String>;
+
+    /// Port `settings::load(cwd, None, None)`'s `bashEditDiffEnabled` read:
+    /// the first value among the policy, flag and user sources, and whether
+    /// the merged setting is `false`.
+    fn bash_edit_diff_setting(&self, cwd: &Path) -> BashEditDiffSetting;
+
+    /// Port `tools::launch_session_cwd(fallback)`.
+    fn launch_session_cwd(&self, fallback: &Path) -> PathBuf;
+
+    /// Port `sandbox::temp_root_path(sandbox::process_env)`: the
+    /// canonicalised temp root the edit-diff root sits under. Distinct from
+    /// [`BashHost::temp_root`], which keeps the non-canonical spelling.
+    fn temp_root_path(&self) -> PathBuf;
+
+    /// Port `sandbox::process_env` (`settings::effective_env`): the lookup
+    /// port `bash_edit_diff_root_for` resolves the temp root through.
+    fn process_env(&self, name: &str) -> Option<String>;
+
+    /// Port `std::env::vars_os()`: the snapshot the shadow git child's
+    /// environment is built from (the engine filters `blocked_git_env`).
+    fn process_env_pairs(&self) -> Vec<(OsString, OsString)>;
+
+    /// Port `child_env::env_path(env)` +
+    /// `child_env::resolve_program("git", path.as_deref(), Some(cwd)).ok()`:
+    /// the resolved git program for a child environment and working
+    /// directory.
+    fn resolve_git(&self, env: &[(OsString, OsString)], cwd: &Path) -> Option<PathBuf>;
+}
+
 /// What the moved Bash tool body needs from the connector: every
 /// session-shaped or connector-owned value the port's `ToolContext`, settings
 /// reads, shell-task registry, sandbox proxy, child environment and the
@@ -606,6 +674,9 @@ pub trait BashHost: Send + Sync {
     /// Port `OUTSTANDING_COMPLETIONS.fetch_add(1, Ordering::SeqCst)`.
     fn outstanding_completions_add(&self);
 
-    /// Port `BashEditDiffStart::begin(context, command, prompt_shell)`.
+    /// Port `BashEditDiffStart::begin(context, command, prompt_shell)`:
+    /// the connector's edit-diff handshake. The port's own implementation
+    /// calls [`begin_edit_diff`] over its [`BashEditDiffHost`], which runs
+    /// the moved engine against the host.
     fn begin_edit_diff(&self, command: &str, prompt_shell: bool) -> Box<dyn BashEditDiffGuard>;
 }
