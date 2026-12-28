@@ -14,7 +14,7 @@ use crate::native::js::js_float_string;
 /// What the streamed-input repair needs from its host: the lenient JSON parse
 /// the reference runs on a string field before its type check. Implemented by
 /// the connector.
-pub trait RepairHost {
+pub trait RepairHost: Send + Sync {
     /// Port `js_json::parse_lenient_bom`: strips one leading BOM then parses
     /// leniently; `None` when not JSON.
     fn parse_lenient_json(&self, text: &str) -> Option<Value>;
