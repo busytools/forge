@@ -664,6 +664,8 @@ pub fn apply(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use serde_json::json;
 
     use super::*;
@@ -671,17 +673,26 @@ mod tests {
     /// The deterministic host the moved tests read: the environment value,
     /// the configured `bashOutputMaxChars` setting and the session's
     /// tool-results directory are set by the test; the JS-string answers are
-    /// the plain UTF-16 and serde_json forms the moved tests exercise (none
-    /// carries an unpaired surrogate or a non-finite marker).
+    /// the plain UTF-16 and serde_json forms the moved tests exercise, with
+    /// the unpaired-surrogate marker spelled `<unpaired:XXXX>` so a test can
+    /// see which units were encoded.
     struct MockResultPersistHost {
         env: Option<String>,
         configured_bash_chars: Option<f64>,
         tool_results_dir: Option<PathBuf>,
+        pretty_js_none: bool,
+        encoded_units: Mutex<Vec<Vec<u16>>>,
     }
 
     impl MockResultPersistHost {
         fn new() -> Self {
-            Self { env: None, configured_bash_chars: None, tool_results_dir: None }
+            Self {
+                env: None,
+                configured_bash_chars: None,
+                tool_results_dir: None,
+                pretty_js_none: false,
+                encoded_units: Mutex::new(Vec::new()),
+            }
         }
 
         fn with_env(mut self, value: Option<&str>) -> Self {
@@ -697,6 +708,15 @@ mod tests {
         fn with_tool_results_dir(mut self, dir: PathBuf) -> Self {
             self.tool_results_dir = Some(dir);
             self
+        }
+
+        fn with_pretty_js_none(mut self) -> Self {
+            self.pretty_js_none = true;
+            self
+        }
+
+        fn encoded_units(&self) -> Vec<Vec<u16>> {
+            self.encoded_units.lock().expect("the encoded units").clone()
         }
     }
 
@@ -714,11 +734,24 @@ mod tests {
         }
 
         fn to_string_pretty_js(&self, value: &Value) -> Option<String> {
+            if self.pretty_js_none {
+                return None;
+            }
             serde_json::to_string_pretty(value).ok()
         }
 
         fn encode_units(&self, units: &[u16]) -> String {
-            String::from_utf16_lossy(units)
+            self.encoded_units.lock().expect("the encoded units").push(units.to_vec());
+            let mut out = String::new();
+            for decoded in char::decode_utf16(units.iter().copied()) {
+                match decoded {
+                    Ok(character) => out.push(character),
+                    Err(error) => {
+                        out.push_str(&format!("<unpaired:{:04x}>", error.unpaired_surrogate()));
+                    }
+                }
+            }
+            out
         }
     }
 
@@ -1126,5 +1159,160 @@ mod tests {
                 "{id}"
             );
         }
+    }
+
+    #[test]
+    fn the_array_content_arm_persists_pretty_json_through_the_host() {
+        let results = TempResultsDir::new("result-persist-array");
+        let host = MockResultPersistHost::new().with_tool_results_dir(results.path());
+        let cwd = Path::new("/tmp");
+        let content = json!([
+            {"type": "text", "text": "a".repeat(200)},
+            {"type": "text", "text": "b".repeat(200)},
+        ]);
+        let mut block = json!({
+            "type": "tool_result",
+            "content": content,
+            "tool_use_id": "toolu_array",
+        });
+        assert!(apply(&host, "ReportFindings", false, false, None, &mut block, cwd, "session"));
+        let leaf = results.path().join("toolu_array.json");
+        let saved = std::fs::read_to_string(&leaf).expect("the array persists as .json");
+        assert_eq!(
+            saved,
+            serde_json::to_string_pretty(&content).expect("the fixture serializes"),
+            "the host's to_string_pretty_js spells the array content"
+        );
+        let content_text = block["content"].as_str().expect("string content");
+        assert!(content_text.starts_with("<persisted-output>"), "{content_text}");
+        assert!(content_text.contains(&leaf.to_string_lossy().into_owned()), "{content_text}");
+    }
+
+    #[test]
+    fn a_host_without_pretty_json_keeps_the_array_content_inline() {
+        let results = TempResultsDir::new("result-persist-array-none");
+        let host = MockResultPersistHost::new()
+            .with_tool_results_dir(results.path())
+            .with_pretty_js_none();
+        let content = json!([{"type": "text", "text": "a".repeat(300)}]);
+        let mut block = json!({
+            "type": "tool_result",
+            "content": content,
+            "tool_use_id": "toolu_none",
+        });
+        let original = block.clone();
+        assert!(!apply(
+            &host,
+            "ReportFindings",
+            false,
+            false,
+            None,
+            &mut block,
+            Path::new("/tmp"),
+            "session"
+        ));
+        assert_eq!(block, original, "a serializer failure leaves the content inline");
+        assert!(!results.path().join("toolu_none.json").exists());
+    }
+
+    #[test]
+    fn persist_file_refuses_symlink_and_hardlink_targets_and_reuses_a_regular_file() {
+        let results = TempResultsDir::new("result-persist-guards");
+        let host = MockResultPersistHost::new().with_tool_results_dir(results.path());
+        let cwd = Path::new("/tmp");
+        let text = "a".repeat(300);
+
+        // A regular nlink-1 file already at the path counts as persisted.
+        let existing = results.path().join("toolu_regular.txt");
+        std::fs::write(&existing, "existing").expect("the fixture file");
+        let mut block = json!({
+            "type": "tool_result",
+            "content": text,
+            "tool_use_id": "toolu_regular",
+        });
+        assert!(apply(&host, "ReportFindings", false, false, None, &mut block, cwd, "session"));
+        assert_eq!(std::fs::read_to_string(&existing).expect("the existing file"), "existing");
+
+        // An existing symlink is refused.
+        let target = results.path().join("target.txt");
+        std::fs::write(&target, "target").expect("the symlink target");
+        let link = results.path().join("toolu_link.txt");
+        std::os::unix::fs::symlink(&target, &link).expect("the symlink fixture");
+        let mut block = json!({
+            "type": "tool_result",
+            "content": text,
+            "tool_use_id": "toolu_link",
+        });
+        let original = block.clone();
+        assert!(!apply(&host, "ReportFindings", false, false, None, &mut block, cwd, "session"));
+        assert_eq!(block, original);
+        assert_eq!(std::fs::read_to_string(&target).expect("the link target"), "target");
+
+        // An existing hardlink (nlink above one) is refused.
+        let original_file = results.path().join("toolu_hardlink.txt");
+        std::fs::write(&original_file, "hard").expect("the hardlink source");
+        let hard = results.path().join("toolu_hard.txt");
+        std::fs::hard_link(&original_file, &hard).expect("the hardlink fixture");
+        let mut block = json!({
+            "type": "tool_result",
+            "content": text,
+            "tool_use_id": "toolu_hard",
+        });
+        let original = block.clone();
+        assert!(!apply(&host, "ReportFindings", false, false, None, &mut block, cwd, "session"));
+        assert_eq!(block, original);
+        assert_eq!(std::fs::read_to_string(&original_file).expect("the hardlink source"), "hard");
+    }
+
+    #[test]
+    fn attachment_and_non_text_content_stays_inline() {
+        let results = TempResultsDir::new("result-persist-attachment");
+        let host = MockResultPersistHost::new().with_tool_results_dir(results.path());
+        let cwd = Path::new("/tmp");
+        let text = "a".repeat(300);
+        for (label, content) in [
+            ("image", json!([{"type": "text", "text": text}, {"type": "image", "source": {}}])),
+            (
+                "document",
+                json!([{"type": "text", "text": text}, {"type": "document", "source": {}}]),
+            ),
+            ("mixed non-text", json!([{"type": "text", "text": text}, {"type": "tool"}])),
+            ("none", json!(null)),
+        ] {
+            let mut block = json!({
+                "type": "tool_result",
+                "content": content,
+                "tool_use_id": "toolu_1",
+            });
+            let original = block.clone();
+            assert!(
+                !apply(&host, "ReportFindings", false, false, None, &mut block, cwd, "session"),
+                "{label}"
+            );
+            assert_eq!(block, original, "{label}");
+        }
+        let mut missing = json!({"type": "tool_result", "tool_use_id": "toolu_1"});
+        let original = missing.clone();
+        assert!(!apply(&host, "ReportFindings", false, false, None, &mut missing, cwd, "session"));
+        assert_eq!(missing, original);
+
+        assert!(has_attachment(&json!([{"type": "image"}])));
+        assert!(has_attachment(&json!([{"type": "text", "text": "t"}, {"type": "document"}])));
+        assert!(!has_attachment(&json!([{"type": "text", "text": "t"}])));
+        assert!(!has_attachment(&json!("text")));
+        assert!(!has_attachment(&json!(null)));
+    }
+
+    #[test]
+    fn the_preview_cut_of_an_astral_character_encodes_the_lone_high_surrogate() {
+        let host = MockResultPersistHost::new();
+        let text = format!("{}\u{1f600}", "a".repeat(1_999));
+        let (preview_text, has_more) = preview(&host, &text, PREVIEW_UNITS);
+        assert!(has_more);
+        let encoded = host.encoded_units();
+        assert_eq!(encoded.len(), 1);
+        assert_eq!(encoded[0].len(), PREVIEW_UNITS);
+        assert_eq!(encoded[0][PREVIEW_UNITS - 1], 0xd83d);
+        assert_eq!(preview_text, format!("{}<unpaired:d83d>", "a".repeat(1_999)));
     }
 }
