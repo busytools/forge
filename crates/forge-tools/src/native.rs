@@ -5,8 +5,9 @@
 //! A native tool family owns its description, input schema, validation,
 //! execution and result formatting, and reads everything session-shaped
 //! through a host port that the connector implements ([`file::FileHost`],
-//! [`file::FileState`], [`lsp::LspHost`], [`monitor::MonitorHost`],
-//! [`skill::SkillHost`], [`task_stop::TaskStopHost`], [`web::WebHost`],
+//! [`file::FileState`], [`lsp::LspHost`], [`messaging::MessagingHost`],
+//! [`monitor::MonitorHost`], [`skill::SkillHost`],
+//! [`task_stop::TaskStopHost`], [`web::WebHost`],
 //! [`worktree::WorktreeHost`]).
 //! The bash module carries the Bash gate's command-analysis seam and the
 //! Bash tool body: its parser, AST classifier and removal guard are
@@ -53,7 +54,9 @@
 //! and snapshots, the foreground spawn and capture, output shaping and
 //! persistence, the git-operation detection and the entrypoints - behind
 //! [`bash::BashHost`]. The port's sandbox, shell-task registry, and the Bash
-//! child's process spawn and child environment stay connector-side.
+//! child's process spawn and child environment stay connector-side. The
+//! messaging module ([`mod@messaging`]) carries `SendMessage` and `ListAgents`
+//! behind [`messaging::MessagingHost`].
 //!
 //! [`repair`] carries the streamed tool-input repair behind
 //! [`repair::RepairHost`], [`report_findings`] carries the ReportFindings body
@@ -65,6 +68,7 @@ use serde_json::Value;
 pub mod bash;
 pub mod file;
 pub mod lsp;
+pub mod messaging;
 pub mod monitor;
 pub mod repair;
 pub mod report_findings;
