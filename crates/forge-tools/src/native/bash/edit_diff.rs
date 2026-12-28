@@ -2728,29 +2728,61 @@ fn run_command_with_timeout(
     command.stdout(Stdio::piped());
     command.stderr(Stdio::piped());
     let mut child = command.spawn().ok()?;
-    let stdin_thread = input.map(|bytes| {
+    let stdin_thread = if let Some(bytes) = input {
         let mut stdin = child.stdin.take();
-        std::thread::spawn(move || {
+        let Ok(handle) = std::thread::Builder::new().spawn(move || {
             if let Some(pipe) = stdin.as_mut() {
                 let _ = pipe.write_all(&bytes);
             }
             drop(stdin);
-        })
-    });
-    let stdout_reader = child.stdout.take().map(|mut pipe| {
-        std::thread::spawn(move || {
+        }) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        };
+        Some(handle)
+    } else {
+        None
+    };
+    let stdout_reader = if let Some(mut pipe) = child.stdout.take() {
+        if let Ok(handle) = std::thread::Builder::new().spawn(move || {
             let mut buffer = Vec::new();
             let _ = pipe.read_to_end(&mut buffer);
             buffer
-        })
-    });
-    let stderr_reader = child.stderr.take().map(|mut pipe| {
-        std::thread::spawn(move || {
+        }) {
+            Some(handle)
+        } else {
+            let _ = child.kill();
+            let _ = child.wait();
+            if let Some(writer) = stdin_thread {
+                let _ = writer.join();
+            }
+            return None;
+        }
+    } else {
+        None
+    };
+    let stderr_reader = if let Some(mut pipe) = child.stderr.take() {
+        if let Ok(handle) = std::thread::Builder::new().spawn(move || {
             let mut buffer = Vec::new();
             let _ = pipe.read_to_end(&mut buffer);
             buffer
-        })
-    });
+        }) {
+            Some(handle)
+        } else {
+            let _ = child.kill();
+            let _ = child.wait();
+            if let Some(writer) = stdin_thread {
+                let _ = writer.join();
+            }
+            if let Some(reader) = stdout_reader {
+                let _ = reader.join();
+            }
+            return None;
+        }
+    } else {
+        None
+    };
     let deadline = Instant::now() + timeout;
     let mut timed_out = false;
     let status = loop {
