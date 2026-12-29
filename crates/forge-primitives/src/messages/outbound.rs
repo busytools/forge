@@ -261,7 +261,7 @@ impl Serialize for AssistantFrame {
     }
 }
 
-/// The content of a user message: a bare string or a block array.
+/// The content of a user message: a bare string, a block array or null.
 ///
 /// Blocks stay raw [`Value`]s so tool-result, image and unknown blocks pass
 /// through verbatim. Forge's typed `ContentBlock` would add presence the
@@ -272,6 +272,10 @@ pub enum UserContent {
     Text(String),
     /// A block array, emitted as a JSON array of the raw blocks.
     Blocks(Vec<Value>),
+    /// An explicit JSON `null`: the reference accepts a user line whose
+    /// `message.content` is null, and the duplicate-ack spreads that raw
+    /// message back out.
+    Null,
 }
 
 impl Serialize for UserContent {
@@ -279,6 +283,7 @@ impl Serialize for UserContent {
         match self {
             Self::Text(text) => serializer.serialize_str(text),
             Self::Blocks(blocks) => blocks.serialize(serializer),
+            Self::Null => serializer.serialize_unit(),
         }
     }
 }
@@ -298,10 +303,11 @@ pub struct UserMessageFrame {
 /// The `type: "user"` frame carrying a user prompt, tool result or replay.
 ///
 /// `parent_tool_use_id` is always emitted, `null` when the frame ran outside
-/// a dispatch. `uuid` and `timestamp` are emitted when present and omitted
-/// when `None`; `tool_use_result` is emitted when `Some`, including an
-/// explicit `Value::Null` when a builder carried a null result. `extras`
-/// flattens `isMeta`, `isReplay`, `isSynthetic`, `permissionMode`, `origin`,
+/// a dispatch. `uuid` and `timestamp` carry any JSON value and are emitted
+/// when present (an explicit `null` stays `null`) and omitted when `None`;
+/// `tool_use_result` is emitted when `Some`, including an explicit
+/// `Value::Null` when a builder carried a null result. `extras` flattens
+/// `isMeta`, `isReplay`, `isSynthetic`, `permissionMode`, `origin`,
 /// `promptSource`, `queueSkipAttachments`, `queueTranscriptOnly` and any
 /// other carried keys.
 #[derive(Debug, Clone, PartialEq)]
@@ -312,10 +318,14 @@ pub struct UserFrame {
     pub session_id: String,
     /// Dispatch the frame ran under, emitted as `null` when `None`.
     pub parent_tool_use_id: Option<String>,
-    /// Frame uuid, omitted when `None`.
-    pub uuid: Option<String>,
-    /// RFC 3339 timestamp of the frame, omitted when `None`.
-    pub timestamp: Option<String>,
+    /// Frame uuid, omitted when `None`. Carried as any JSON value: the
+    /// reference's replay duplicate-ack echoes the inbound line's uuid as
+    /// received, so a numeric uuid stays a number.
+    pub uuid: Option<Value>,
+    /// RFC 3339 timestamp of the frame, omitted when `None`. Carried as any
+    /// JSON value: the duplicate-ack echoes the inbound line's timestamp as
+    /// received, so a null timestamp stays `null`.
+    pub timestamp: Option<Value>,
     /// Raw tool-result payload, omitted when `None`.
     pub tool_use_result: Option<Value>,
     /// Wire fields forge does not model, emitted at the top level.
@@ -638,8 +648,8 @@ mod tests {
             },
             session_id: "sess-1".to_owned(),
             parent_tool_use_id: None,
-            uuid: Some("u-1".to_owned()),
-            timestamp: Some("2026-12-29T00:00:00.000Z".to_owned()),
+            uuid: Some(json!("u-1")),
+            timestamp: Some(json!("2026-12-29T00:00:00.000Z")),
             tool_use_result: Some(json!("done")),
             extras,
         };
@@ -726,5 +736,46 @@ mod tests {
         let value = serde_json::to_value(&frame).expect("serialize");
         assert!(value.as_object().is_some_and(|object| object.contains_key("tool_use_result")));
         assert_eq!(value["tool_use_result"], Value::Null);
+    }
+
+    #[test]
+    fn user_frame_echoes_any_json_uuid_and_timestamp_as_received() {
+        let frame = UserFrame {
+            message: UserMessageFrame {
+                role: "user".to_owned(),
+                content: UserContent::Text("hello".to_owned()),
+                extras: Extras::new(),
+            },
+            session_id: "sess-1".to_owned(),
+            parent_tool_use_id: None,
+            uuid: Some(json!(42)),
+            timestamp: Some(Value::Null),
+            tool_use_result: None,
+            extras: Extras::new(),
+        };
+        let value = serde_json::to_value(&frame).expect("serialize");
+        assert_eq!(value["uuid"], json!(42));
+        assert!(value["timestamp"].is_null());
+        assert!(value.as_object().is_some_and(|object| object.contains_key("timestamp")));
+    }
+
+    #[test]
+    fn user_content_null_serializes_as_json_null() {
+        let frame = UserFrame {
+            message: UserMessageFrame {
+                role: "user".to_owned(),
+                content: UserContent::Null,
+                extras: Extras::new(),
+            },
+            session_id: "sess-1".to_owned(),
+            parent_tool_use_id: None,
+            uuid: None,
+            timestamp: None,
+            tool_use_result: None,
+            extras: Extras::new(),
+        };
+        let value = serde_json::to_value(&frame).expect("serialize");
+        assert_eq!(value["message"]["content"], Value::Null);
+        assert!(value["message"].as_object().is_some_and(|object| object.contains_key("content")));
     }
 }
