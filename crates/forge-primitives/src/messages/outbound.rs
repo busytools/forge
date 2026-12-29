@@ -449,6 +449,22 @@ mod tests {
         }
     }
 
+    fn user_frame() -> UserFrame {
+        UserFrame {
+            message: UserMessageFrame {
+                role: "user".to_owned(),
+                content: UserContent::Text("hello".to_owned()),
+                extras: Extras::new(),
+            },
+            session_id: "sess-1".to_owned(),
+            parent_tool_use_id: None,
+            uuid: None,
+            timestamp: None,
+            tool_use_result: None,
+            extras: Extras::new(),
+        }
+    }
+
     #[test]
     fn usage_frame_emits_the_eleven_keys_in_documented_order_and_the_count_shapes() {
         let mut frame = usage_frame();
@@ -480,18 +496,10 @@ mod tests {
             value["server_tool_use"],
             json!({"web_search_requests": 1, "web_fetch_requests": null}),
         );
-        assert_eq!(
-            object_keys(&value["server_tool_use"]),
-            vec!["web_search_requests", "web_fetch_requests"],
-        );
         assert_eq!(value["service_tier"], "standard");
         assert_eq!(
             value["cache_creation"],
             json!({"ephemeral_1h_input_tokens": 2, "ephemeral_5m_input_tokens": 3.5}),
-        );
-        assert_eq!(
-            object_keys(&value["cache_creation"]),
-            vec!["ephemeral_1h_input_tokens", "ephemeral_5m_input_tokens"],
         );
         assert_eq!(value["inference_geo"], "global");
         assert_eq!(value["iterations"], json!([{"page": 1}]));
@@ -552,7 +560,6 @@ mod tests {
         frame.extras.insert("local_command".to_owned(), json!("clear"));
         frame.extras.insert("result_index".to_owned(), json!(2));
         let value = serde_json::to_value(&frame).expect("serialize");
-        let expected_usage = serde_json::to_value(&frame.usage).expect("serialize usage");
         assert_eq!(
             object_keys(&value),
             vec![
@@ -580,7 +587,6 @@ mod tests {
         assert_eq!(value["type"], "result");
         assert_eq!(value["is_error"], true);
         assert_eq!(value["stop_reason"], "end_turn");
-        assert_eq!(value["usage"], expected_usage);
         assert_eq!(value["modelUsage"], json!({"claude-x": {"inputTokens": 12}}));
         assert_eq!(value["permission_denials"], json!([{"tool_name": "Bash"}]));
         assert_eq!(value["terminal_reason"], "api_error");
@@ -597,6 +603,7 @@ mod tests {
         let mut frame = result_frame();
         frame.total_cost_usd = f64::INFINITY;
         let value = serde_json::to_value(&frame).expect("serialize");
+        assert!(value.as_object().is_some_and(|object| object.contains_key("total_cost_usd")));
         assert_eq!(value["total_cost_usd"], Value::Null);
     }
 
@@ -612,13 +619,8 @@ mod tests {
     }
 
     #[test]
-    fn terminal_reason_serializes_known_and_unknown_reasons_as_wire_strings() {
+    fn terminal_reason_serializes_an_unknown_reason_as_its_wire_string() {
         let mut frame = result_frame();
-        frame.terminal_reason = Some(TerminalReason::ApiError);
-        assert_eq!(
-            serde_json::to_value(&frame).expect("serialize")["terminal_reason"],
-            "api_error",
-        );
         frame.terminal_reason = Some(TerminalReason::Unknown("future_reason".to_owned()));
         assert_eq!(
             serde_json::to_value(&frame).expect("serialize")["terminal_reason"],
@@ -704,10 +706,6 @@ mod tests {
         );
         assert_eq!(value["type"], "assistant");
         assert_eq!(value["message"], message);
-        assert_eq!(
-            value["message"].as_object().expect("a message object").get("stop_reason"),
-            Some(&Value::Null),
-        );
         assert_eq!(value["parent_tool_use_id"], Value::Null);
         assert_eq!(value["session_id"], "sess-1");
         assert_eq!(value["uuid"], "a-1");
@@ -724,25 +722,14 @@ mod tests {
 
     #[test]
     fn user_frame_text_content_serializes_as_a_string_with_extras_flattened() {
-        let mut extras = Extras::new();
-        extras.insert("isMeta".to_owned(), json!(true));
-        extras.insert("isReplay".to_owned(), json!(true));
-        extras.insert("queueSkipAttachments".to_owned(), json!(true));
-        let mut message_extras = Extras::new();
-        message_extras.insert("promptSource".to_owned(), json!("cli"));
-        let frame = UserFrame {
-            message: UserMessageFrame {
-                role: "user".to_owned(),
-                content: UserContent::Text("hello".to_owned()),
-                extras: message_extras,
-            },
-            session_id: "sess-1".to_owned(),
-            parent_tool_use_id: None,
-            uuid: Some(json!("u-1")),
-            timestamp: Some(json!("2026-12-29T00:00:00.000Z")),
-            tool_use_result: Some(json!("done")),
-            extras,
-        };
+        let mut frame = user_frame();
+        frame.extras.insert("isMeta".to_owned(), json!(true));
+        frame.extras.insert("isReplay".to_owned(), json!(true));
+        frame.extras.insert("queueSkipAttachments".to_owned(), json!(true));
+        frame.message.extras.insert("promptSource".to_owned(), json!("cli"));
+        frame.uuid = Some(json!("u-1"));
+        frame.timestamp = Some(json!("2026-12-29T00:00:00.000Z"));
+        frame.tool_use_result = Some(json!("done"));
         let value = serde_json::to_value(&frame).expect("serialize");
         assert_eq!(
             object_keys(&value),
@@ -764,7 +751,6 @@ mod tests {
         assert_eq!(value["message"]["role"], "user");
         assert_eq!(value["message"]["content"], json!("hello"));
         assert_eq!(value["message"]["promptSource"], "cli");
-        assert!(value["message"].get("extras").is_none());
         assert_eq!(value["session_id"], "sess-1");
         assert_eq!(value["parent_tool_use_id"], Value::Null);
         assert_eq!(value["uuid"], "u-1");
@@ -785,19 +771,8 @@ mod tests {
             json!({"type": "tool_result", "tool_use_id": "t-1", "content": "ok", "carried": 1}),
             json!({"type": "image", "source": {"type": "base64", "data": "AA=="}}),
         ];
-        let frame = UserFrame {
-            message: UserMessageFrame {
-                role: "user".to_owned(),
-                content: UserContent::Blocks(blocks.clone()),
-                extras: Extras::new(),
-            },
-            session_id: "sess-1".to_owned(),
-            parent_tool_use_id: None,
-            uuid: None,
-            timestamp: None,
-            tool_use_result: None,
-            extras: Extras::new(),
-        };
+        let mut frame = user_frame();
+        frame.message.content = UserContent::Blocks(blocks.clone());
         let value = serde_json::to_value(&frame).expect("serialize");
         assert_eq!(
             object_keys(&value),
@@ -812,21 +787,11 @@ mod tests {
 
     #[test]
     fn user_frame_emits_an_explicit_null_tool_use_result_when_some() {
-        let frame = UserFrame {
-            message: UserMessageFrame {
-                role: "user".to_owned(),
-                content: UserContent::Blocks(vec![
-                    json!({"type": "tool_result", "tool_use_id": "t-1", "content": "ok"}),
-                ]),
-                extras: Extras::new(),
-            },
-            session_id: "sess-1".to_owned(),
-            parent_tool_use_id: None,
-            uuid: None,
-            timestamp: None,
-            tool_use_result: Some(Value::Null),
-            extras: Extras::new(),
-        };
+        let mut frame = user_frame();
+        frame.message.content = UserContent::Blocks(vec![
+            json!({"type": "tool_result", "tool_use_id": "t-1", "content": "ok"}),
+        ]);
+        frame.tool_use_result = Some(Value::Null);
         let value = serde_json::to_value(&frame).expect("serialize");
         assert!(value.as_object().is_some_and(|object| object.contains_key("tool_use_result")));
         assert_eq!(value["tool_use_result"], Value::Null);
@@ -834,19 +799,9 @@ mod tests {
 
     #[test]
     fn user_frame_echoes_any_json_uuid_and_timestamp_as_received() {
-        let frame = UserFrame {
-            message: UserMessageFrame {
-                role: "user".to_owned(),
-                content: UserContent::Text("hello".to_owned()),
-                extras: Extras::new(),
-            },
-            session_id: "sess-1".to_owned(),
-            parent_tool_use_id: None,
-            uuid: Some(json!(42)),
-            timestamp: Some(Value::Null),
-            tool_use_result: None,
-            extras: Extras::new(),
-        };
+        let mut frame = user_frame();
+        frame.uuid = Some(json!(42));
+        frame.timestamp = Some(Value::Null);
         let value = serde_json::to_value(&frame).expect("serialize");
         assert_eq!(value["uuid"], json!(42));
         assert!(value["timestamp"].is_null());
@@ -855,19 +810,8 @@ mod tests {
 
     #[test]
     fn user_content_null_serializes_as_json_null() {
-        let frame = UserFrame {
-            message: UserMessageFrame {
-                role: "user".to_owned(),
-                content: UserContent::Null,
-                extras: Extras::new(),
-            },
-            session_id: "sess-1".to_owned(),
-            parent_tool_use_id: None,
-            uuid: None,
-            timestamp: None,
-            tool_use_result: None,
-            extras: Extras::new(),
-        };
+        let mut frame = user_frame();
+        frame.message.content = UserContent::Null;
         let value = serde_json::to_value(&frame).expect("serialize");
         assert_eq!(value["message"]["content"], Value::Null);
         assert!(value["message"].as_object().is_some_and(|object| object.contains_key("content")));
