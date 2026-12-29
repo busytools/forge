@@ -2778,9 +2778,33 @@ mod tests {
         ask
     }
 
-    /// Each inner guard arm (`has_directory_change_checked`,
-    /// `split_guard_commands_checked`, `variable_removal` and the new fallible
-    /// classify) fails closed when the worker dies at that step.
+    /// The guard seams fail closed without a worker: each checked inner step
+    /// returns `Err(ParserUnavailable)` rather than a partial answer.
+    #[test]
+    fn the_guard_seams_fail_closed_without_a_worker() {
+        let dead = ParserWorker::new(|| None);
+        assert_eq!(
+            has_directory_change_checked(&dead, "cd /tmp"),
+            Err(ParserUnavailable),
+            "the directory-change check propagates the failure"
+        );
+        assert_eq!(
+            split_guard_commands_checked(&dead, "echo hi; echo bye"),
+            Err(ParserUnavailable),
+            "the checked command split propagates the failure"
+        );
+        assert_eq!(
+            variable_removal(&dead, "rm -rf $DIR", true).err(),
+            Some(ParserUnavailable),
+            "the variable scan propagates the failure"
+        );
+    }
+
+    /// A worker that dies while the guard runs yields the unavailable ask
+    /// instead of a skipped guard. The split and classify cases discriminate
+    /// their exact step; the directory-change, script-directory and
+    /// variable-scan cases share a permanently dead worker with later steps,
+    /// so they prove only that a dead worker at that point ends in the ask.
     #[test]
     fn the_removal_guard_arms_fail_closed_when_the_worker_dies() {
         let healthy = ParserWorker::new(super::super::parser::spawn_parser_worker);
@@ -2791,17 +2815,25 @@ mod tests {
         };
         unavailable_ask(
             removal_guard_with(&ParserWorker::new(|| None), &parse("rm -rf /"), "/tmp", &[]),
-            "a dead worker fails closed at the directory-change check",
+            "a dead worker yields the unavailable ask",
         );
-        died_worker_ask(1, &parse("rm -rf /"), "the directory-change parse fails closed");
-        died_worker_ask(2, &parse("rm -rf /"), "the command split fails closed");
-        died_worker_ask(3, &parse("rm -rf /"), "the classify fails closed");
+        died_worker_ask(
+            1,
+            &parse("rm -rf /"),
+            "a dead worker at the directory-change parse yields the unavailable ask",
+        );
+        died_worker_ask(2, &parse("rm -rf /"), "the command split arm yields the unavailable ask");
+        died_worker_ask(3, &parse("rm -rf /"), "the classify arm yields the unavailable ask");
         died_worker_ask(
             2,
             &parse("rm -rf / $(echo hi)"),
-            "a script directory-change check fails closed",
+            "a dead worker at the script directory-change check yields the unavailable ask",
         );
-        died_worker_ask(3, &parse("rm -rf $DIR"), "the variable scan fails closed");
+        died_worker_ask(
+            3,
+            &parse("rm -rf $DIR"),
+            "a dead worker before the variable scan yields the unavailable ask",
+        );
     }
 
     /// The parse-aborted arm still runs the variable scan: a healthy worker

@@ -118,6 +118,18 @@ fn the_root_export_keeps_the_parser_and_analyzer() {
     };
     assert_eq!(argv, Some(vec!["ls".to_owned(), "-la".to_owned()]));
 
+    let (try_classification, try_tree): Classified =
+        try_classify("ls -la").expect("the parser worker runs");
+    assert_eq!(try_tree.as_ref().map(|node| node.kind.as_str()), Some("program"));
+    let try_argv = match &try_classification {
+        Complexity::Simple { commands, .. } => {
+            let first: Option<&SimpleCommand> = commands.first();
+            first.map(|command| command.argv.clone())
+        }
+        Complexity::TooComplex { .. } => None,
+    };
+    assert_eq!(try_argv, Some(vec!["ls".to_owned(), "-la".to_owned()]));
+
     assert_eq!(spot(CMDSUB_OUTPUT), "$(\u{2026})");
     assert_eq!(spot(TRACKED_VAR), "${\u{2026}}");
     assert!(awk_program_flag("-f"));
@@ -151,10 +163,13 @@ fn the_root_export_keeps_the_guard_helpers() {
 
     assert!(assignment_allowed("GOEXPERIMENT=foo"));
     assert!(!assignment_allowed("HOME=/tmp"));
-    assert_eq!(split_guard_commands("echo hi"), vec!["echo hi".to_owned()]);
     assert_eq!(
-        try_split_guard_commands("echo hi").expect("the parser worker runs"),
-        vec!["echo hi".to_owned()]
+        split_guard_commands("echo hi; echo bye"),
+        vec!["echo hi".to_owned(), "echo bye".to_owned()]
+    );
+    assert_eq!(
+        try_split_guard_commands("echo hi; echo bye").expect("the parser worker runs"),
+        vec!["echo hi".to_owned(), "echo bye".to_owned()]
     );
     assert!(variable_removal_guard("rm -rf $HOME/*").is_some());
     let tree: Option<Node> = Parser::parse("rm -rf /");

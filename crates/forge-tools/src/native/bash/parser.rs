@@ -6159,6 +6159,7 @@ mod tests {
         let panicked =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.run(7, || 7)));
         assert!(panicked.is_err(), "the spawner panic escapes the dispatch");
+        assert!(worker.slot.is_poisoned(), "the spawner panic poisons the slot lock");
         let caller = std::thread::current().id();
         let worker_thread = worker
             .run(caller, || std::thread::current().id())
