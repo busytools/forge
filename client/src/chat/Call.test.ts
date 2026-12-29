@@ -1315,7 +1315,7 @@ describe('a tool-search row', () => {
     expect(drawn, 'one box holds the whole body').toHaveLength(1);
     const box = (drawn[0] ?? '').replace(/<!--[\s\S]*?-->/g, '');
     const lines = box.split(/<br\s*\/?>/);
-    expect(lines, 'an MCP pair keeps its wire half and a bare tool draws once').toEqual([
+    expect(lines, 'a differing wire name keeps its wire half and a bare tool draws once').toEqual([
       '<span class="tsn">vault get</span> \u{b7} <span class="dim">vault__get</span>',
       '<span class="tsn">TaskStop</span>',
     ]);
