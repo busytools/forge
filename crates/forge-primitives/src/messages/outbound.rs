@@ -1,17 +1,27 @@
 //! Outbound stream-json frame shapes.
 //!
-//! These are the frames forge writes to a `claude --output-format
-//! stream-json` stream. They are separate from [`crate::messages::Message`],
-//! the tolerant decoded and client-wire view: `Message` drops explicit nulls,
-//! folds `isMeta` into `isSynthetic`, normalizes string user content to
-//! `[Text]` and stores usage counters as `f64`, while the reference CLI's
-//! outbound frames keep every explicit null, a string user content and a
-//! counter's JavaScript spelling (a number, a string or null).
+//! These are the outbound stream-json frames the claude-headless port, acting
+//! as the reference CLI, writes to its stdout; forge decodes that stream
+//! through [`crate::messages::Message`] and never writes a
+//! `claude --output-format stream-json` stream of its own. They are separate
+//! from [`crate::messages::Message`], the tolerant decoded and client-wire
+//! view: `Message` drops explicit nulls, folds `isMeta` into `isSynthetic`,
+//! normalizes string user content to `[Text]` and stores usage counters as
+//! `f64`, while the reference CLI's outbound frames keep every explicit
+//! null, a string user content and a counter's JavaScript spelling (a
+//! number, a string or null).
 //!
-//! Each type serializes its fields in the reference's measured order and with
-//! the reference's presence: a tag first, every always-emitted field including
-//! its explicit null, then the optional fields the builder supplied, then the
-//! carried extra keys flattened at the top level.
+//! Each type serializes its fields in its own fixed declaration order: a
+//! canonical order chosen by this module, not the reference's. Key order is
+//! not a compatibility contract - the port's parity sweep deliberately
+//! dropped reference key order, and the reference's per-path insertion
+//! orders (a success result puts `duration_api_ms` first and `type` near the
+//! end, `error_during_execution` another order, user tool-result frames put
+//! `parent_tool_use_id` before `session_id`, a replay echo another) are not
+//! replicated. Presence follows the reference: a tag first, every
+//! always-emitted field including its explicit null, then the optional
+//! fields the builder supplied, then the carried extra keys flattened at the
+//! top level, always after the modelled fields.
 
 use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
@@ -81,9 +91,8 @@ pub struct CacheCreationUsage {
 
 /// The eleven-key `usage` object a result frame carries.
 ///
-/// Every key is always emitted, in the order the reference's result builder
-/// writes them. `extras` flattens any further carried keys at the end and is
-/// skipped when empty.
+/// Every key is always emitted, in this type's documented order. `extras`
+/// flattens any further carried keys at the end and is skipped when empty.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct UsageFrame {
     /// Input tokens counted for the turn.
@@ -115,12 +124,14 @@ pub struct UsageFrame {
 
 /// The `type: "result"` frame closing a turn.
 ///
-/// The tag, `stop_reason` (null when absent), `total_cost_usd` (null when
-/// non-finite), `usage`, `modelUsage`, `permission_denials` and `uuid` are
-/// always emitted. `terminal_reason`, `errors`, `result` and
-/// `structured_output` are omitted when `None`. `extras` flattens the
-/// carried keys (`fast_mode_state`, `subagent_stats`, `result_index`,
-/// `queued_turn_count`, `local_command`, timings and the rest) at the end.
+/// `type`, `subtype`, `session_id`, `is_error`, `num_turns`, `duration_ms`,
+/// `duration_api_ms`, `stop_reason` (null when absent), `total_cost_usd`
+/// (null when non-finite), `usage`, `modelUsage`, `permission_denials` and
+/// `uuid` are always emitted, in that documented order. `terminal_reason`,
+/// `errors`, `result` and `structured_output` are omitted when `None`.
+/// `extras` flattens the carried keys (`fast_mode_state`, `subagent_stats`,
+/// `result_index`, `queued_turn_count`, `local_command`, timings and the
+/// rest) at the end.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResultFrame {
     /// Result subtype such as `"success"` or `"error_during_execution"`.
@@ -231,16 +242,27 @@ impl Serialize for StreamEventFrame {
     }
 }
 
-/// The `type: "assistant"` frame carrying one assistant message or block.
+/// The `type: "assistant"` frame carrying one constructed assistant message
+/// or block.
+///
+/// This is the shape of the reference CLI's constructed assistant frames: the
+/// port's assistant_event, block-emitter and synthetic builders all emit
+/// `parent_tool_use_id` (null or string), `session_id`, a string `uuid`, a
+/// string `timestamp` and the raw message envelope. Verbatim replay echoes of
+/// inbound assistant lines under `--replay-user-messages` (a raw
+/// `{type, uuid, message}` frame with no `session_id`, `parent_tool_use_id`
+/// or `timestamp` and an any-JSON `uuid`) are emitted verbatim as raw
+/// frames, not through this type; that path stays a raw [`Value`].
 ///
 /// `message` is the API message envelope passed through verbatim as a
-/// [`Value`]: the reference echoes the API message object's own fields and
-/// their absence (nulls it keeps, keys it omits, its key order), while
-/// forge's typed `AssistantEnvelope` normalizes them. `parent_tool_use_id`
-/// is always emitted, `null` when the frame ran outside a dispatch.
-/// `extras` flattens `request_id`, `user_message_uuid`, `user_message_uuids`,
-/// `tool_use_meta`, `wire_tool_inputs`, `local_command_source`,
-/// `local_command_run`, `isApiErrorMessage` and any other carried keys.
+/// [`Value`]: the constructed builder keeps the API message object's own
+/// fields and their absence (nulls it keeps, keys it omits, its key order),
+/// while forge's typed `AssistantEnvelope` normalizes them.
+/// `parent_tool_use_id` is always emitted, `null` when the frame ran outside
+/// a dispatch. `extras` flattens `request_id`, `user_message_uuid`,
+/// `user_message_uuids`, `tool_use_meta`, `wire_tool_inputs`,
+/// `local_command_source`, `local_command_run`, `isApiErrorMessage` and any
+/// other carried keys.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AssistantFrame {
     /// The raw API message envelope, echoed verbatim.
@@ -314,9 +336,12 @@ pub struct UserMessageFrame {
 
 /// The `type: "user"` frame carrying a user prompt, tool result or replay.
 ///
-/// `parent_tool_use_id` is always emitted, `null` when the frame ran outside
-/// a dispatch. `uuid` and `timestamp` carry any JSON value and are emitted
-/// when present (an explicit `null` stays `null`) and omitted when `None`;
+/// Each field is emitted in this type's documented declaration order, not the
+/// reference's per-path insertion order (the reference's tool-result frames
+/// put `parent_tool_use_id` before `session_id`). `parent_tool_use_id` is
+/// always emitted, `null` when the frame ran outside a dispatch. `uuid` and
+/// `timestamp` carry any JSON value and are emitted when present (an explicit
+/// `null` stays `null`) and omitted when `None`;
 /// `tool_use_result` is emitted when `Some`, including an explicit
 /// `Value::Null` when a builder carried a null result. `extras` flattens
 /// `isMeta`, `isReplay`, `isSynthetic`, `permissionMode`, `origin`,
@@ -422,7 +447,7 @@ mod tests {
     }
 
     #[test]
-    fn usage_frame_emits_the_eleven_keys_in_order_and_the_count_shapes() {
+    fn usage_frame_emits_the_eleven_keys_in_documented_order_and_the_count_shapes() {
         let mut frame = usage_frame();
         frame.extras.insert("carried_extra".to_owned(), json!("kept"));
         let value = serde_json::to_value(&frame).expect("serialize");
