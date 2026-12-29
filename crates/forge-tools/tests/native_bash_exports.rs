@@ -555,8 +555,10 @@ fn the_root_export_keeps_the_edit_diff_engine() {
     assert!(!timeout_duration("s"));
     let stdbuf = ["stdbuf".to_owned(), "-oL".to_owned(), "cat".to_owned()];
     assert_eq!(stdbuf_prefix_end(&stdbuf), Some(2));
-    let newline_stdbuf = ["stdbuf".to_owned(), "-o\n".to_owned(), "cat".to_owned()];
-    assert_eq!(stdbuf_prefix_end(&newline_stdbuf), None);
+    for flag in ["-i\n", "-i\r", "-i\u{2028}", "-i\u{2029}"] {
+        let terminator = ["stdbuf".to_owned(), flag.to_owned(), "cat".to_owned()];
+        assert_eq!(stdbuf_prefix_end(&terminator), None, "{flag:?} is not a JS regex dot match");
+    }
     assert_eq!(strip_wrapper_argv(&argv), ["ls".to_owned()]);
     let xargs = ["xargs".to_owned(), "ls".to_owned()];
     assert_eq!(strip_wrapper_argv(&xargs), xargs.as_slice());
