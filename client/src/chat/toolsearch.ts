@@ -138,7 +138,7 @@ export function queryHeadline(query: string): string {
 
 /**
  * The row title a clean settled (completed, result present, not error, not
- * denied, not backgrounded) select: call gives: what loaded, how many of the
+ * denied, not backgrounded) select call gives: what loaded, how many of the
  * asked total it was when it fell short, or that nothing loaded and what was
  * asked. Both arguments are wire names in their wire order; the collapse to
  * family counts follows the longer of the asked and loaded lists.
