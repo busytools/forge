@@ -1245,6 +1245,20 @@ describe('a tool-search call on its row', () => {
     );
   });
 
+  it('keeps an empty-query tool search named ToolSearch with its loaded tools in the body', () => {
+    const leaf = leafOf('t-empty-select', 'ToolSearch', {}, refs('mcp__forge__tasks__list'));
+    expect(leaf.status).toBe('completed');
+    expect(leaf.title).toBe('ToolSearch');
+    expect(leaf.body).toEqual([
+      {
+        kind: 'tools',
+        query: '',
+        loaded: [{ short: 'tasks list', wire: 'mcp__forge__tasks__list' }],
+        note: null,
+      },
+    ]);
+  });
+
   const noneLoaded: { why: string; content: unknown; note: string | null }[] = [
     {
       why: 'a no-match string says so in the note',
