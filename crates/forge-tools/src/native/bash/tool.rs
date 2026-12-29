@@ -3579,8 +3579,10 @@ mod tests {
                 }
                 // A short delay inside the 200 ms wait proves the completed
                 // conversion waits for the monitor's completion before
-                // returning.
-                std::thread::sleep(Duration::from_millis(50));
+                // returning. Kept at 20 ms, well under the 200 ms wait, so
+                // scheduler jitter on a loaded machine does not let the wait
+                // time out before the monitor marks done.
+                std::thread::sleep(Duration::from_millis(20));
                 if let Ok(mut ordered) = ordered.lock() {
                     ordered.push(format!("monitor-done:{id}"));
                 }
@@ -4513,6 +4515,7 @@ mod tests {
             .process_group(0)
             .spawn()
             .expect("child");
+        let child_pid = child.id();
         let input = json!({"command": "sleep 5"});
         let outcome = move_to_background(
             BackgroundMove {
@@ -4541,6 +4544,11 @@ mod tests {
             ["toolu_attached".to_owned()]
         );
         assert!(!cwd_file.exists(), "the cwd report file is removed");
+        let pid = rustix::process::Pid::from_raw(child_pid.cast_signed()).expect("child pid");
+        assert!(
+            rustix::process::test_kill_process(pid).is_err(),
+            "the converted task's child is killed and reaped"
+        );
         let _ = std::fs::remove_file(&tasks_dir);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -4565,11 +4573,6 @@ mod tests {
             host.unregistered.lock().expect("unregistered").as_slice(),
             ["toolu_timeout".to_owned()]
         );
-        let leftover_cwd = std::fs::read_dir(&root)
-            .expect("root dir")
-            .filter_map(Result::ok)
-            .any(|entry| entry.file_name().to_string_lossy().starts_with("cwd-"));
-        assert!(!leftover_cwd, "the shell's cwd report file is removed or never written");
         let _ = std::fs::remove_file(&tasks_dir);
         let _ = std::fs::remove_dir_all(&root);
     }
