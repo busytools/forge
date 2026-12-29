@@ -28,9 +28,9 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::SystemTime;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use forge_primitives::permission::PermissionMode;
 use forge_primitives::permissions::{AllowRule, DecisionReason};
@@ -345,9 +345,37 @@ pub struct BashBackgroundRequest<'a> {
     pub effort: Option<&'a str>,
 }
 
-/// A foreground command moved to the background at its timeout, handed to
-/// [`BashHost::register_converted_task`] (the port's `BackgroundedTask` and
-/// the inputs `move_to_background` inserts into the registry).
+/// A converted foreground task's registry row, handed to
+/// [`BashHost::register_converted_task_row`] before the task's
+/// `background_tasks_changed` and `task_started` frames are pushed so the
+/// host's `live_tasks_with` sees the real row. The host owns the row's
+/// `killed` and completion flags; [`BashHost::start_converted_task`] pairs
+/// the monitor with this row.
+pub struct BashConvertedTaskRow {
+    /// The task id the converted command reports under.
+    pub id: String,
+    /// The session the task belongs to.
+    pub session_id: String,
+    /// The tool call that launched the command.
+    pub tool_use_id: String,
+    /// The task description.
+    pub description: String,
+    /// The command as typed.
+    pub command: String,
+    /// The task's output file (the pipe keeps appending there).
+    pub output_file: PathBuf,
+    /// The shell's cwd report file, removed when the monitor sees the child
+    /// exit.
+    pub cwd_file: PathBuf,
+    /// Whether the main agent launched it.
+    pub is_main_agent: bool,
+}
+
+/// A converted foreground task's monitor start, handed to
+/// [`BashHost::start_converted_task`] after its registry row
+/// ([`BashConvertedTaskRow`]) is inserted (the port's `BackgroundedTask` and
+/// the inputs `move_to_background` hands the `spawn_backgrounded_monitor`
+/// thread).
 pub struct BashConvertedTask {
     /// The task id the converted command reports under.
     pub id: String,
@@ -368,13 +396,92 @@ pub struct BashConvertedTask {
     pub is_main_agent: bool,
     /// Whether the call registered a sandbox proxy command that the monitor
     /// unregisters at the child's exit (the port's `BackgroundedTask::proxy`).
-    /// The connector resolves its session proxy here as `session_proxy` does:
-    /// `proxy::session` returns the session's one `Arc<Proxy>`.
+    /// The connector unregisters the proxy it captured at registration for
+    /// this `tool_use_id` (the same handle [`BashHost::unregister_proxy`]
+    /// takes) rather than re-resolving the session's proxy.
     pub proxy_registered: bool,
     /// The still-running child.
     pub child: Child,
     /// The pipe reader's done flag.
     pub reader_done: Arc<AtomicBool>,
+}
+
+/// The completion handle a converted task's monitor signals: the caller
+/// briefly waits on it when the child already exited inside the settle
+/// window, so the monitor's completion frames land before the tool result.
+#[derive(Clone)]
+pub struct MonitorDone {
+    state: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl MonitorDone {
+    /// A fresh, unmarked handle.
+    pub fn new() -> Self {
+        Self { state: Arc::new((Mutex::new(false), Condvar::new())) }
+    }
+
+    /// Marks the monitor done and wakes every waiter.
+    pub fn mark_done(&self) {
+        if let Ok(mut done) = self.state.0.lock() {
+            *done = true;
+            self.state.1.notify_all();
+        }
+    }
+
+    /// Whether the monitor has marked the handle done.
+    pub fn is_done(&self) -> bool {
+        self.state.0.lock().is_ok_and(|done| *done)
+    }
+
+    /// Waits up to `timeout` for the monitor to mark the handle done,
+    /// returning whether it did. Spurious wakeups keep waiting until the
+    /// deadline; a poisoned lock returns false rather than blocking.
+    pub fn wait_timeout(&self, timeout: Duration) -> bool {
+        let Ok(mut done) = self.state.0.lock() else {
+            return false;
+        };
+        if *done {
+            return true;
+        }
+        let Some(deadline) = Instant::now().checked_add(timeout) else {
+            // A timeout that overflows the clock is an unbounded wait.
+            loop {
+                done = match self.state.1.wait(done) {
+                    Ok(guard) => guard,
+                    Err(_) => return false,
+                };
+                if *done {
+                    return true;
+                }
+            }
+        };
+        loop {
+            if *done {
+                return true;
+            }
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            match self.state.1.wait_timeout(done, remaining) {
+                Ok((guard, result)) => {
+                    done = guard;
+                    if *done {
+                        return true;
+                    }
+                    if result.timed_out() {
+                        return false;
+                    }
+                }
+                Err(_) => return false,
+            }
+        }
+    }
+}
+
+impl Default for MonitorDone {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// The connector's `bashEditDiff` snapshot handle: the port's
@@ -661,21 +768,24 @@ pub trait BashHost: Send + Sync {
         task_type: &str,
     ) -> Value;
 
-    /// Port `move_to_background`'s registry block and the
-    /// `spawn_backgrounded_monitor` thread it starts: the monitor waits the
+    /// Port `move_to_background`'s registry row insert: inserts the
+    /// converted task's registry row with `next_order()` before the
+    /// `background_tasks_changed` and `task_started` frames are pushed, so
+    /// [`Self::live_tasks_with`] sees the real row. The host owns the row's
+    /// `killed` flag (which the connector's TaskStop path sets) and its
+    /// completion state; [`Self::start_converted_task`] pairs the monitor
+    /// with this row.
+    fn register_converted_task_row(&self, task: BashConvertedTaskRow);
+
+    /// Port `spawn_backgrounded_monitor`: starts the monitor for the row
+    /// [`Self::register_converted_task_row`] inserted. The monitor waits the
     /// child and the pipe's reader, appends the task marker, emits the
-    /// completion, unregisters the proxy registration when
-    /// `proxy_registered`, removes `cwd_file`, and sets `done`; the registry
-    /// row is inserted with `next_order()`. Returns the `done` flag the
-    /// caller waits on when the child already exited inside the settle
-    /// window.
-    ///
-    /// The inserted registry row must carry the returned `done` Arc the
-    /// caller polls, plus the `killed` flag the connector's TaskStop path
-    /// sets; the spawned monitor reads that flag and reports
-    /// [`KILLED_EXIT_CODE`] when it is set. `BashConvertedTask` carries no
-    /// `killed` field because the connector creates it.
-    fn register_converted_task(&self, task: BashConvertedTask) -> Arc<AtomicBool>;
+    /// completion, unregisters the proxy registration when `proxy_registered`,
+    /// removes `cwd_file`, and marks the returned [`MonitorDone`]. The
+    /// monitor reads the registered row's `killed` flag and reports
+    /// [`KILLED_EXIT_CODE`] when it is set, so a TaskStop that lands during
+    /// the settle window before the monitor starts is honoured.
+    fn start_converted_task(&self, task: BashConvertedTask) -> MonitorDone;
 
     /// Port `OUTSTANDING_COMPLETIONS.fetch_add(1, Ordering::SeqCst)`.
     fn outstanding_completions_add(&self);

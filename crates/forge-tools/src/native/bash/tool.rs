@@ -24,8 +24,8 @@ use crate::native::js::js_trim;
 use crate::native::web::byte_size;
 
 use super::{
-    BashBackgroundRequest, BashConvertedTask, BashForegroundSpawn, BashHost, BashOutcome,
-    BashPromptShellFailure, BashSandboxed, CwdChange, split_shell_parts,
+    BashBackgroundRequest, BashConvertedTask, BashConvertedTaskRow, BashForegroundSpawn, BashHost,
+    BashOutcome, BashPromptShellFailure, BashSandboxed, CwdChange, split_shell_parts,
 };
 
 /// `h`: the floor the auto-background cap never drops below.
@@ -2238,6 +2238,16 @@ fn move_to_background(move_: BackgroundMove<'_>, host: &dyn BashHost) -> BashOut
         release_call(host, tool_use_id, registered, &cwd_file);
         return BashOutcome::Failed { message };
     }
+    host.register_converted_task_row(BashConvertedTaskRow {
+        id: id.clone(),
+        session_id: session_id.to_owned(),
+        tool_use_id: tool_use_id.to_owned(),
+        description: description.clone(),
+        command: command.to_owned(),
+        output_file: output_file.clone(),
+        cwd_file: cwd_file.clone(),
+        is_main_agent,
+    });
     host.push_event(
         session_id,
         system_event(
@@ -2295,7 +2305,7 @@ fn move_to_background(move_: BackgroundMove<'_>, host: &dyn BashHost) -> BashOut
     // This task's completion push decrements the outstanding count, as the
     // explicit background launch's does.
     host.outstanding_completions_add();
-    let monitor_done = host.register_converted_task(BashConvertedTask {
+    let monitor_done = host.start_converted_task(BashConvertedTask {
         id: id.clone(),
         session_id: session_id.to_owned(),
         tool_use_id: tool_use_id.to_owned(),
@@ -2312,12 +2322,7 @@ fn move_to_background(move_: BackgroundMove<'_>, host: &dyn BashHost) -> BashOut
         // The reference's completion frames and notification land before the
         // tool result; wait for the monitor so the fold attributes them to
         // this call deterministically.
-        for _ in 0..200 {
-            if monitor_done.load(Ordering::SeqCst) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        monitor_done.wait_timeout(Duration::from_millis(200));
     }
     if let Some((code, raw)) = completed {
         let text = String::from_utf8_lossy(&raw).into_owned();
@@ -2864,7 +2869,7 @@ mod tests {
     use super::*;
     use crate::native::bash::{
         BashBackgroundRequest, BashConvertedTask, BashEditDiffGuard, BashForegroundSpawn, BashHost,
-        BashOutcome, BashPromptShellFailure, BashSandboxed, CwdChange,
+        BashOutcome, BashPromptShellFailure, BashSandboxed, CwdChange, MonitorDone,
     };
 
     /// The connector stand-in the moved unit tests run against: one session
@@ -2885,7 +2890,17 @@ mod tests {
         register_proxy_ok: bool,
         sandbox_wrapped: bool,
         fail_spawn: bool,
+        ordered: Mutex<Vec<String>>,
+        rows: Mutex<HashMap<String, MockConvertedRow>>,
+        stop_on_task_started: bool,
         task_counter: AtomicUsize,
+    }
+
+    /// The converted-task registry row the mock host inserts before the task
+    /// frames: the `killed` flag is what the connector's TaskStop path sets.
+    struct MockConvertedRow {
+        killed: bool,
+        monitored: bool,
     }
 
     impl MockBashHost {
@@ -2904,6 +2919,9 @@ mod tests {
                 register_proxy_ok: false,
                 sandbox_wrapped: false,
                 fail_spawn: false,
+                ordered: Mutex::new(Vec::new()),
+                rows: Mutex::new(HashMap::new()),
+                stop_on_task_started: false,
                 task_counter: AtomicUsize::new(0),
             }
         }
@@ -3154,6 +3172,20 @@ mod tests {
         }
 
         fn push_event(&self, session_id: &str, event: Value) {
+            let subtype = event["subtype"].as_str().unwrap_or_default().to_owned();
+            if self.stop_on_task_started
+                && subtype == "task_started"
+                && let Some(task_id) = event["task_id"].as_str()
+                && let Ok(mut rows) = self.rows.lock()
+                && let Some(row) = rows.get_mut(task_id)
+            {
+                // Simulates TaskStop landing once task_started is on the
+                // wire, during the settle window before the monitor starts.
+                row.killed = true;
+            }
+            if let Ok(mut ordered) = self.ordered.lock() {
+                ordered.push(format!("event:{subtype}"));
+            }
             if let Ok(mut events) = self.events.lock() {
                 events.push((session_id.to_owned(), event));
             }
@@ -3176,6 +3208,10 @@ mod tests {
             description: &str,
             task_type: &str,
         ) -> Value {
+            let registered = self.rows.lock().is_ok_and(|rows| rows.contains_key(id));
+            if !registered {
+                return json!([]);
+            }
             json!([{
                 "task_id": id,
                 "task_type": task_type,
@@ -3183,21 +3219,52 @@ mod tests {
             }])
         }
 
-        fn register_converted_task(&self, task: BashConvertedTask) -> Arc<AtomicBool> {
-            let done = Arc::new(AtomicBool::new(false));
-            let monitor_done = Arc::clone(&done);
+        fn register_converted_task_row(&self, task: BashConvertedTaskRow) {
+            if let Ok(mut rows) = self.rows.lock() {
+                rows.insert(task.id.clone(), MockConvertedRow { killed: false, monitored: false });
+            }
+            if let Ok(mut ordered) = self.ordered.lock() {
+                ordered.push(format!("row:{}", task.id));
+            }
+        }
+
+        fn start_converted_task(&self, task: BashConvertedTask) -> MonitorDone {
+            let killed = self
+                .rows
+                .lock()
+                .ok()
+                .and_then(|mut rows| {
+                    rows.get_mut(&task.id).map(|row| {
+                        row.monitored = true;
+                        row.killed
+                    })
+                })
+                .unwrap_or(false);
+            if let Ok(mut ordered) = self.ordered.lock() {
+                if killed {
+                    ordered.push(format!("start:{}:killed", task.id));
+                } else {
+                    ordered.push(format!("start:{}", task.id));
+                }
+            }
+            let done = MonitorDone::new();
+            let monitor_done = done.clone();
             std::thread::spawn(move || {
                 let BashConvertedTask { mut child, reader_done, .. } = task;
                 let _ = child.wait();
                 while !reader_done.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                monitor_done.store(true, Ordering::SeqCst);
+                monitor_done.mark_done();
             });
             done
         }
 
-        fn outstanding_completions_add(&self) {}
+        fn outstanding_completions_add(&self) {
+            if let Ok(mut ordered) = self.ordered.lock() {
+                ordered.push("completions".to_owned());
+            }
+        }
 
         fn begin_edit_diff(
             &self,
@@ -3600,6 +3667,83 @@ mod tests {
         assert!(tool_use_result["backgroundTaskId"].is_string());
         let _ = std::fs::remove_dir_all(host.tasks_dir(&root, &session_id));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A converted task's registry row exists before the first task frame is
+    /// pushed, and a child that completed inside the settle window still
+    /// reports its completed result.
+    #[test]
+    fn a_converted_task_registers_its_row_before_its_frames() {
+        let root = std::env::temp_dir().join(format!("hp-converted-row-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let session_id = format!("converted-row-{}", Uuid::new_v4());
+        let host = MockBashHost::new(&root, &session_id);
+        let BashOutcome::Ok { block, tool_use_result, .. } =
+            run_bash_timeout(&json!({"command": "echo hi", "timeout": -5}), &host)
+        else {
+            panic!("a negative timeout backgrounds immediately");
+        };
+        let content = block["content"].as_str().expect("string content");
+        assert!(content.starts_with("hi\nCommand running in background with ID: "), "{content}");
+        assert_eq!(tool_use_result["stdout"], "hi");
+        let events = host.events.lock().expect("events").clone();
+        let changed = events
+            .iter()
+            .find(|(_, event)| event["subtype"] == "background_tasks_changed")
+            .expect("a background_tasks_changed frame");
+        assert_eq!(changed.1["tasks"][0]["task_id"], "btest0");
+        let log = host.ordered.lock().expect("ordered").clone();
+        assert_eq!(log.first().map(String::as_str), Some("row:btest0"));
+        let position = |entry: &str| log.iter().position(|item| item == entry);
+        assert!(position("row:btest0") < position("event:background_tasks_changed"), "{log:?}");
+        assert!(position("event:background_tasks_changed") < position("event:task_started"));
+        assert!(position("event:task_started") < position("completions"), "{log:?}");
+        assert!(position("completions") < position("start:btest0"), "{log:?}");
+        assert_eq!(log.last().map(String::as_str), Some("start:btest0"));
+        let _ = std::fs::remove_dir_all(host.tasks_dir(&root, &session_id));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A TaskStop that lands during the settle window sets the registered
+    /// row's killed flag, so the monitor starts on the row and sees it.
+    #[test]
+    fn a_converted_task_stopped_during_the_settle_window_is_seen_by_the_monitor() {
+        let root = std::env::temp_dir().join(format!("hp-converted-stop-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let session_id = format!("converted-stop-{}", Uuid::new_v4());
+        let mut host = MockBashHost::new(&root, &session_id);
+        host.stop_on_task_started = true;
+        let outcome = run_bash_timeout(&json!({"command": "echo hi", "timeout": -5}), &host);
+        assert!(matches!(outcome, BashOutcome::Ok { .. }), "{outcome:?}");
+        let log = host.ordered.lock().expect("ordered").clone();
+        assert!(log.contains(&"start:btest0:killed".to_owned()), "{log:?}");
+        let monitored = host
+            .rows
+            .lock()
+            .expect("rows")
+            .get("btest0")
+            .is_some_and(|row| row.monitored && row.killed);
+        assert!(monitored, "the monitor start read the row's killed flag");
+        let _ = std::fs::remove_dir_all(host.tasks_dir(&root, &session_id));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `MonitorDone` wakes a waiter on `mark_done` and reports a timeout
+    /// while the monitor has not finished.
+    #[test]
+    fn monitor_done_wakes_a_waiter_and_times_out_until_marked() {
+        let done = MonitorDone::new();
+        assert!(!done.is_done());
+        assert!(!done.wait_timeout(Duration::from_millis(10)));
+        let marked = done.clone();
+        let finisher = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            marked.mark_done();
+        });
+        assert!(done.wait_timeout(Duration::from_secs(2)));
+        assert!(done.is_done());
+        assert!(done.wait_timeout(Duration::from_millis(1)), "an already-done handle returns true");
+        finisher.join().expect("marker thread");
     }
 
     /// A foreground call that fails after registering its proxy releases the
