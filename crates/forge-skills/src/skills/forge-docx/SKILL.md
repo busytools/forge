@@ -17,7 +17,7 @@ A `.docx` is a ZIP archive of XML files. Choose your approach by task:
 | **Edit** an existing document | unpack → edit `word/document.xml` → `zip` (docx-js cannot open existing files) |
 | **Read** content | `pandoc -t markdown file.docx` |
 
-> Script paths below are relative to this skill's directory. Run script commands from this skill's own directory (installed at `<config_dir>/skills/forge-docx/`), or prefix the path, since the session's working directories are the user's project.
+> Script paths below are relative to this skill's directory. Run script commands from this skill's own directory (the `Base directory for this skill` path shown at the top of the skill), or prefix the path, since the session's working directories are the user's project.
 
 ## Creating with docx-js - gotchas
 

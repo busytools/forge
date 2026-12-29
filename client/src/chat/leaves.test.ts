@@ -358,7 +358,7 @@ describe('what a call body draws', () => {
     const failed = leafOf(
       't8',
       // replay-only: agents__tell
-      'mcp__forge__agents__tell',
+      'agents__tell',
       { label: 'companies', message: 'picking it up' },
       {
         type: 'tool_result',
@@ -490,7 +490,7 @@ describe('a systemone decision on its row', () => {
   };
 
   it('names the row with the question alone, never the tool word', () => {
-    const leaf = leafOf('t1', 'mcp__forge__systemone__ask_noul', asked, answered(NOUL));
+    const leaf = leafOf('t1', 'systemone__ask_noul', asked, answered(NOUL));
     expect(leaf.title, 'the question is the subject, and the row is cut to one line').toBe(
       'Is this mechanical and reversible?',
     );
@@ -498,12 +498,12 @@ describe('a systemone decision on its row', () => {
   });
 
   it('draws the word alone where the call carried no question', () => {
-    const leaf = leafOf('t2', 'mcp__forge__systemone__ask_choice', {}, answered(NOUL));
+    const leaf = leafOf('t2', 'systemone__ask_choice', {}, answered(NOUL));
     expect(leaf.title).toBe('ask choice');
   });
 
   it('opens a decided row without being asked, and leaves a raw fallback closed', () => {
-    const decided = leafOf('t1', 'mcp__forge__systemone__ask_noul', asked, answered(NOUL));
+    const decided = leafOf('t1', 'systemone__ask_noul', asked, answered(NOUL));
     expect(
       opensByDefault(decided.name, decided.body, decided.decision),
       'a decided row opens like a small edit',
@@ -511,7 +511,7 @@ describe('a systemone decision on its row', () => {
 
     const unreadable = leafOf(
       't2',
-      'mcp__forge__systemone__ask_noul',
+      'systemone__ask_noul',
       asked,
       answered('not the JSON this page reads'),
     );
@@ -551,6 +551,26 @@ describe('a server-side call on its row', () => {
       undefined,
     );
     expect(navigate.title, 'and the URL is the subject where there is one').toBe(
+      'browser: https://example.org',
+    );
+
+    const bareSnapshot = leafOf('t1', 'browser_snapshot', {}, undefined);
+    expect(bareSnapshot.title, "the bare name is forge's own and names the verb").toBe(
+      'browser: snapshot',
+    );
+
+    const bareNavigate = leafOf('t1', 'browser_navigate', {}, undefined);
+    expect(bareNavigate.title, 'with no URL the verb names the bare call').toBe(
+      'browser: navigate',
+    );
+
+    const bareNavigateUrl = leafOf(
+      't1',
+      'browser_navigate',
+      { url: 'https://example.org' },
+      undefined,
+    );
+    expect(bareNavigateUrl.title, 'and the URL is the subject where there is one').toBe(
       'browser: https://example.org',
     );
   });
@@ -786,20 +806,15 @@ describe('a call whose title depends on how far it got', () => {
    */
   it('tenses a Slack attachment by whether its result has landed', () => {
     const upload = { path: '/tmp/brief.pdf', conversation: 'C1' };
-    const held = leafOf('t1', 'mcp__forge__slack__attachment', upload, undefined);
+    const held = leafOf('t1', 'slack__attachment', upload, undefined);
     expect(held.title, 'the dock still holds it').toBe("uploading 'brief.pdf'");
     expect(held.forge?.chips, 'and the row says so').toEqual([
       { text: 'waiting for your approval', tone: 'warn' },
     ]);
-    const sent = leafOf('t2', 'mcp__forge__slack__attachment', upload, answered('uploaded'));
+    const sent = leafOf('t2', 'slack__attachment', upload, answered('uploaded'));
     expect(sent.title, 'only the answer makes it past tense').toBe("uploaded 'brief.pdf'");
     expect(sent.forge, 'and the raw answer is what its open holds').toBeNull();
-    const fetching = leafOf(
-      't3',
-      'mcp__forge__slack__attachment',
-      { file_id: 'F1', dir: 'docs/' },
-      undefined,
-    );
+    const fetching = leafOf('t3', 'slack__attachment', { file_id: 'F1', dir: 'docs/' }, undefined);
     expect(fetching.title, 'a fetch in flight is not downloaded yet').toBe(
       'downloading attachment F1',
     );
@@ -816,7 +831,7 @@ describe('a settled settings unset on its row', () => {
   it('reads the verb from the settled result sentence', () => {
     const removed = leafOf(
       't1',
-      'mcp__forge__settings__unset',
+      'settings__unset',
       { key: 'accounts.Qwen.token' },
       {
         type: 'tool_result',
@@ -831,7 +846,7 @@ describe('a settled settings unset on its row', () => {
     expect(removed.title).toBe('settings \u{b7} remove accounts.Qwen.token');
     const cleared = leafOf(
       't2',
-      'mcp__forge__settings__unset',
+      'settings__unset',
       { key: 'client.theme' },
       {
         type: 'tool_result',
@@ -852,7 +867,7 @@ describe('a vault call once its ask resolves', () => {
     const input = { id: 'cipher-bank' };
     const waiting = leafOf(
       't1',
-      'mcp__forge__vault__update',
+      'vault__update',
       input,
       undefined,
       undefined,
@@ -865,7 +880,7 @@ describe('a vault call once its ask resolves', () => {
     expect(waiting.forge?.chips).toEqual([{ text: 'waiting for your approval', tone: 'warn' }]);
     const running = leafOf(
       't2',
-      'mcp__forge__vault__update',
+      'vault__update',
       input,
       undefined,
       undefined,
@@ -890,8 +905,8 @@ describe('a tool-search call on its row', () => {
     const leaf = leafOf(
       't1',
       'ToolSearch',
-      { query: 'select:mcp__forge__vault__get,mcp__forge__vault__search', max_results: 5 },
-      refs('mcp__forge__vault__search', 'mcp__forge__vault__get'),
+      { query: 'select:vault__get,vault__search', max_results: 5 },
+      refs('vault__search', 'vault__get'),
     );
     expect(leaf.status).toBe('completed');
     expect(leaf.title, 'the row names what loaded, in result order').toBe(
@@ -900,10 +915,10 @@ describe('a tool-search call on its row', () => {
     expect(leaf.body, 'the open body lists what loaded, in result order').toEqual([
       {
         kind: 'tools',
-        query: 'select:mcp__forge__vault__get,mcp__forge__vault__search',
+        query: 'select:vault__get,vault__search',
         loaded: [
-          { short: 'vault search', wire: 'mcp__forge__vault__search' },
-          { short: 'vault get', wire: 'mcp__forge__vault__get' },
+          { short: 'vault search', wire: 'vault__search' },
+          { short: 'vault get', wire: 'vault__get' },
         ],
         note: null,
       },
@@ -914,16 +929,16 @@ describe('a tool-search call on its row', () => {
     const leaf = leafOf(
       't-singular-select',
       'ToolSearch',
-      { query: 'select:mcp__forge__vault__get' },
-      refs('mcp__forge__vault__get'),
+      { query: 'select:vault__get' },
+      refs('vault__get'),
     );
     expect(leaf.status).toBe('completed');
     expect(leaf.title).toBe('loaded 1 tool \u{b7} vault get');
     expect(leaf.body).toEqual([
       {
         kind: 'tools',
-        query: 'select:mcp__forge__vault__get',
-        loaded: [{ short: 'vault get', wire: 'mcp__forge__vault__get' }],
+        query: 'select:vault__get',
+        loaded: [{ short: 'vault get', wire: 'vault__get' }],
         note: null,
       },
     ]);
@@ -1056,8 +1071,8 @@ describe('a tool-search call on its row', () => {
     const leaf = leafOf(
       't7',
       'ToolSearch',
-      { query: 'select:mcp__forge__tasks__approve,mcp__forge__tasks__list' },
-      refs('mcp__forge__tasks__list'),
+      { query: 'select:tasks__approve,tasks__list' },
+      refs('tasks__list'),
     );
     expect(leaf.title, 'the row counts what loaded against what was asked').toBe(
       'loaded 1 of 2 tools \u{b7} tasks list',
@@ -1065,14 +1080,14 @@ describe('a tool-search call on its row', () => {
     expect(leaf.body).toEqual([
       {
         kind: 'tools',
-        query: 'select:mcp__forge__tasks__approve,mcp__forge__tasks__list',
-        loaded: [{ short: 'tasks list', wire: 'mcp__forge__tasks__list' }],
+        query: 'select:tasks__approve,tasks__list',
+        loaded: [{ short: 'tasks list', wire: 'tasks__list' }],
         note: null,
       },
     ]);
   });
 
-  const twoAsk = 'select:mcp__forge__tasks__approve,mcp__forge__tasks__list';
+  const twoAsk = 'select:tasks__approve,tasks__list';
   const neutralTwo = 'select 2 tools \u{b7} tasks approve, list';
 
   it('names a pending select call by what it asked, claiming no load', () => {
@@ -1138,8 +1153,8 @@ describe('a tool-search call on its row', () => {
       {
         type: 'tool_result',
         content: [
-          { type: 'tool_reference', tool_name: 'mcp__forge__tasks__list' },
-          { type: 'tool_reference', tool_name: 'mcp__forge__tasks__approve' },
+          { type: 'tool_reference', tool_name: 'tasks__list' },
+          { type: 'tool_reference', tool_name: 'tasks__approve' },
         ],
         is_error: true,
       },
@@ -1153,7 +1168,7 @@ describe('a tool-search call on its row', () => {
       't-killed-select',
       'ToolSearch',
       { query: twoAsk },
-      refs('mcp__forge__tasks__list'),
+      refs('tasks__list'),
       undefined,
       { status: 'killed', backgrounded: false, note: null },
     );
@@ -1163,7 +1178,7 @@ describe('a tool-search call on its row', () => {
       {
         kind: 'tools',
         query: twoAsk,
-        loaded: [{ short: 'tasks list', wire: 'mcp__forge__tasks__list' }],
+        loaded: [{ short: 'tasks list', wire: 'tasks__list' }],
         note: null,
       },
     ]);
@@ -1195,7 +1210,7 @@ describe('a tool-search call on its row', () => {
       't-denied-clean-select',
       'ToolSearch',
       { query: twoAsk },
-      refs('mcp__forge__tasks__list'),
+      refs('tasks__list'),
       undefined,
       undefined,
       false,
@@ -1212,7 +1227,7 @@ describe('a tool-search call on its row', () => {
       {
         kind: 'tools',
         query: twoAsk,
-        loaded: [{ short: 'tasks list', wire: 'mcp__forge__tasks__list' }],
+        loaded: [{ short: 'tasks list', wire: 'tasks__list' }],
         note: null,
       },
       { kind: 'text', text: 'denied by policy' },
@@ -1267,14 +1282,14 @@ describe('a tool-search call on its row', () => {
   });
 
   it('keeps an empty-query tool search named ToolSearch with its loaded tools in the body', () => {
-    const leaf = leafOf('t-empty-select', 'ToolSearch', {}, refs('mcp__forge__tasks__list'));
+    const leaf = leafOf('t-empty-select', 'ToolSearch', {}, refs('tasks__list'));
     expect(leaf.status).toBe('completed');
     expect(leaf.title).toBe('ToolSearch');
     expect(leaf.body).toEqual([
       {
         kind: 'tools',
         query: '',
-        loaded: [{ short: 'tasks list', wire: 'mcp__forge__tasks__list' }],
+        loaded: [{ short: 'tasks list', wire: 'tasks__list' }],
         note: null,
       },
     ]);
@@ -1285,7 +1300,7 @@ describe('a tool-search call on its row', () => {
       't-denied-keyword',
       'ToolSearch',
       { query: 'busymail' },
-      refs('mcp__forge__tasks__list'),
+      refs('tasks__list'),
       undefined,
       undefined,
       false,
@@ -1302,7 +1317,7 @@ describe('a tool-search call on its row', () => {
       {
         kind: 'tools',
         query: 'busymail',
-        loaded: [{ short: 'tasks list', wire: 'mcp__forge__tasks__list' }],
+        loaded: [{ short: 'tasks list', wire: 'tasks__list' }],
         note: null,
       },
       { kind: 'text', text: 'denied by policy' },
@@ -1354,17 +1369,17 @@ describe('a tool-search call on its row', () => {
     const leaf = leafOf(
       't-more-select',
       'ToolSearch',
-      { query: 'select:mcp__forge__vault__get' },
-      refs('mcp__forge__vault__get', 'mcp__forge__vault__search'),
+      { query: 'select:vault__get' },
+      refs('vault__get', 'vault__search'),
     );
     expect(leaf.title).toBe('loaded 2 tools \u{b7} vault get, search');
     expect(leaf.body).toEqual([
       {
         kind: 'tools',
-        query: 'select:mcp__forge__vault__get',
+        query: 'select:vault__get',
         loaded: [
-          { short: 'vault get', wire: 'mcp__forge__vault__get' },
-          { short: 'vault search', wire: 'mcp__forge__vault__search' },
+          { short: 'vault get', wire: 'vault__get' },
+          { short: 'vault search', wire: 'vault__search' },
         ],
         note: null,
       },
@@ -1376,21 +1391,15 @@ describe('a tool-search call on its row', () => {
       't-regex-select',
       'tool_search_tool_regex',
       { query: twoAsk },
-      refs('mcp__forge__tasks__list'),
+      refs('tasks__list'),
     );
     expect(leaf.status).toBe('completed');
     expect(leaf.title).toBe('loaded 1 of 2 tools \u{b7} tasks list');
   });
 
   const longAsk =
-    'select:mcp__forge__vault__get,mcp__forge__vault__search,mcp__forge__vault__fill,mcp__forge__tasks__list,mcp__forge__tasks__get,mcp__forge__tasks__update,mcp__forge__tasks__approve';
-  const longLoaded = [
-    'mcp__forge__vault__get',
-    'mcp__forge__vault__search',
-    'mcp__forge__tasks__list',
-    'mcp__forge__tasks__get',
-    'mcp__forge__tasks__update',
-  ];
+    'select:vault__get,vault__search,vault__fill,tasks__list,tasks__get,tasks__update,tasks__approve';
+  const longLoaded = ['vault__get', 'vault__search', 'tasks__list', 'tasks__get', 'tasks__update'];
 
   it('counts buckets for a long select that loaded some of what it asked', () => {
     const leaf = leafOf('t-long-partial', 'ToolSearch', { query: longAsk }, refs(...longLoaded));
@@ -1404,18 +1413,13 @@ describe('a tool-search call on its row', () => {
   });
 
   it('reads loaded tools from content first, then the record, content winning when both exist', () => {
-    const contentOnly = leafOf(
-      't8',
-      'ToolSearch',
-      { query: 'tasks' },
-      refs('mcp__forge__tasks__list'),
-    );
+    const contentOnly = leafOf('t8', 'ToolSearch', { query: 'tasks' }, refs('tasks__list'));
     expect(contentOnly.title).toBe("tool search \u{b7} 'tasks' \u{b7} 1 matched");
     expect(contentOnly.body).toEqual([
       {
         kind: 'tools',
         query: 'tasks',
-        loaded: [{ short: 'tasks list', wire: 'mcp__forge__tasks__list' }],
+        loaded: [{ short: 'tasks list', wire: 'tasks__list' }],
         note: null,
       },
     ]);
@@ -1425,7 +1429,7 @@ describe('a tool-search call on its row', () => {
       'ToolSearch',
       { query: 'vault' },
       answered('Deferred tools loaded.'),
-      { matches: ['mcp__forge__vault__get', 'mcp__forge__vault__search'] },
+      { matches: ['vault__get', 'vault__search'] },
     );
     expect(
       recordOnly.title,
@@ -1436,15 +1440,15 @@ describe('a tool-search call on its row', () => {
         kind: 'tools',
         query: 'vault',
         loaded: [
-          { short: 'vault get', wire: 'mcp__forge__vault__get' },
-          { short: 'vault search', wire: 'mcp__forge__vault__search' },
+          { short: 'vault get', wire: 'vault__get' },
+          { short: 'vault search', wire: 'vault__search' },
         ],
         note: 'Deferred tools loaded.',
       },
     ]);
 
-    const both = leafOf('t10', 'ToolSearch', { query: 'tasks' }, refs('mcp__forge__tasks__list'), {
-      matches: ['mcp__forge__vault__get', 'mcp__forge__vault__search'],
+    const both = leafOf('t10', 'ToolSearch', { query: 'tasks' }, refs('tasks__list'), {
+      matches: ['vault__get', 'vault__search'],
     });
     expect(both.title, 'content wins when both content and record name tools').toBe(
       "tool search \u{b7} 'tasks' \u{b7} 1 matched",
@@ -1453,7 +1457,7 @@ describe('a tool-search call on its row', () => {
       {
         kind: 'tools',
         query: 'tasks',
-        loaded: [{ short: 'tasks list', wire: 'mcp__forge__tasks__list' }],
+        loaded: [{ short: 'tasks list', wire: 'tasks__list' }],
         note: null,
       },
     ]);
@@ -1463,10 +1467,10 @@ describe('a tool-search call on its row', () => {
     const leaf = leafOf(
       't-object-select',
       'ToolSearch',
-      { query: 'select:mcp__forge__tasks__approve,mcp__forge__tasks__list' },
+      { query: 'select:tasks__approve,tasks__list' },
       {
         type: 'tool_result',
-        content: { matches: ['mcp__forge__tasks__list'], total: 1 },
+        content: { matches: ['tasks__list'], total: 1 },
       },
     );
     expect(leaf.status).toBe('completed');
@@ -1474,8 +1478,8 @@ describe('a tool-search call on its row', () => {
     expect(leaf.body).toEqual([
       {
         kind: 'tools',
-        query: 'select:mcp__forge__tasks__approve,mcp__forge__tasks__list',
-        loaded: [{ short: 'tasks list', wire: 'mcp__forge__tasks__list' }],
+        query: 'select:tasks__approve,tasks__list',
+        loaded: [{ short: 'tasks list', wire: 'tasks__list' }],
         note: '{"total":1}',
       },
     ]);
@@ -1488,7 +1492,7 @@ describe('a tool-search call on its row', () => {
       { query: 'tasks' },
       {
         type: 'tool_result',
-        content: { matches: ['mcp__forge__tasks__list'] },
+        content: { matches: ['tasks__list'] },
       },
     );
     expect(leaf.status).toBe('completed');
@@ -1497,7 +1501,7 @@ describe('a tool-search call on its row', () => {
       {
         kind: 'tools',
         query: 'tasks',
-        loaded: [{ short: 'tasks list', wire: 'mcp__forge__tasks__list' }],
+        loaded: [{ short: 'tasks list', wire: 'tasks__list' }],
         note: null,
       },
     ]);
@@ -1549,7 +1553,7 @@ describe('a tool-search call on its row', () => {
       {
         type: 'tool_result',
         content: [
-          { type: 'tool_reference', tool_name: 'mcp__forge__tasks__list' },
+          { type: 'tool_reference', tool_name: 'tasks__list' },
           { type: 'mystery', value: 1 },
         ],
       },
@@ -1559,7 +1563,7 @@ describe('a tool-search call on its row', () => {
       {
         kind: 'tools',
         query: 'tasks',
-        loaded: [{ short: 'tasks list', wire: 'mcp__forge__tasks__list' }],
+        loaded: [{ short: 'tasks list', wire: 'tasks__list' }],
         note: '{"type":"mystery","value":1}',
       },
     ]);
@@ -1569,11 +1573,11 @@ describe('a tool-search call on its row', () => {
     const leaf = leafOf(
       't15',
       'ToolSearch',
-      { query: 'select:mcp__forge__vault__get' },
+      { query: 'select:vault__get' },
       {
         type: 'tool_result',
         content: [
-          { type: 'tool_reference', tool_name: 'mcp__forge__vault__get' },
+          { type: 'tool_reference', tool_name: 'vault__get' },
           {
             type: 'image',
             source: { media_type: 'image/png', url: 'https://example.org/a.png' },
@@ -1584,8 +1588,8 @@ describe('a tool-search call on its row', () => {
     expect(leaf.body, 'an image with no inline data still reaches the open body').toEqual([
       {
         kind: 'tools',
-        query: 'select:mcp__forge__vault__get',
-        loaded: [{ short: 'vault get', wire: 'mcp__forge__vault__get' }],
+        query: 'select:vault__get',
+        loaded: [{ short: 'vault get', wire: 'vault__get' }],
         note: null,
       },
       { kind: 'image', mime: 'image/png', uri: 'https://example.org/a.png' },
@@ -1605,5 +1609,22 @@ describe('a tool-search call on its row', () => {
       JSON.stringify(leaf.body),
       'the open body is never the no-result fallback',
     ).not.toContain('no result');
+  });
+});
+
+describe('a legacy mcp__forge__ call on replay', () => {
+  it('titles a forge call by its own logic, never with a forge server prefix', () => {
+    const slack = leafOf('t1', 'mcp__forge__slack__list', {}, undefined);
+    expect(slack.title, 'the legacy forge name still draws its family noun').toBe('conversations');
+    expect(slack.row, 'and keeps its forge row').toEqual({ kind: 'forge', family: 'slack' });
+
+    // A forge name outside the card families reaches titleOf with no server
+    // prefix: `forge: ...` was never a reader word and is not owed on replay.
+    const other = leafOf('t2', 'mcp__forge__systemone__something_else', {}, undefined);
+    expect(other.title, 'no forge server prefix').toBe('systemone__something_else');
+    expect(other.title, 'never forge:').not.toContain('forge:');
+
+    const bare = leafOf('t3', 'systemone__something_else', {}, undefined);
+    expect(bare.title, 'the bare spelling matches').toBe('systemone__something_else');
   });
 });

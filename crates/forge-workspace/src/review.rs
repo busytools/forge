@@ -10,7 +10,7 @@
 //! and `review_activity` fields these methods own are `pub(crate)` for
 //! the same reason `pool` is: so this sibling module can reach them
 //! without a wrapper. Store IO lives in [`crate::store::review`]; the
-//! MCP tool surface in [`crate::mcp::review`].
+//! host-native tool surface in [`crate::mcp::review`].
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -867,7 +867,7 @@ impl Workspace {
     /// The `review__list` view for `(project, branch)`: submitted reviews
     /// with per-review comment tallies, newest first. `Ok` (possibly empty)
     /// when the store is closed or the branch has no reviews; `Err` when a
-    /// stored row fails to decode, so the MCP surfaces the failure instead
+    /// stored row fails to decode, so the host-native tool surfaces the failure instead
     /// of a silent empty list.
     pub fn review_list(&self, project: &str, branch: &str) -> Result<Vec<ReviewSummary>, String> {
         let reviews = self.load_reviews(project, branch)?;

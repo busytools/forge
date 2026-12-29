@@ -80,9 +80,9 @@ pub mod hub;
 pub mod install;
 pub mod launch_settings;
 pub(crate) mod mcp;
-/// The host side of the MCP families whose tools live elsewhere - in
-/// `forge-tools` (settings, documents), `forge-browser` and
-/// `forge-terminal`: each file implements its family's facade trait over
+/// The host side of the host-native tool families whose tools live elsewhere:
+/// in `forge-tools` (settings, documents), `forge-browser` and
+/// `forge-terminal`, each file implements its family's facade trait over
 /// this workspace. The tools, the traits and their mocks live with the
 /// family; only the code that reads forge's own state stays here.
 mod mcp_host;
@@ -193,9 +193,9 @@ pub use workspace::{
     SettingsSaveError, Workspace,
 };
 
-// MCP (agents / peers / threads) public surface. The `mcp` module
-// itself is crate-private now; these flat re-exports expose only the
-// types production consumers (views) need to read off
+// Host-native tools (agents / peers / threads) public surface. The `mcp`
+// module itself is crate-private now; these flat re-exports expose only
+// the types production consumers (views) need to read off
 // `SessionUpdate` payloads.
 pub use forge_tools::cron::schedule::next_fire_after;
 pub use gotify::GotifyNotification;

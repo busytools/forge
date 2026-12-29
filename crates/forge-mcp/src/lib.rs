@@ -1,15 +1,13 @@
-//! `forge-mcp` - the tool-provider seam.
+//! `forge-mcp` - the retired tool-provider seam.
 //!
-//! A crate that owns a family of MCP tools describes them here and
-//! implements [`ToolProvider`]: the name, the description and the input
-//! schema a host advertises, and the call that answers one invocation. The
-//! in-process MCP host stays in `forge-sdk` and consumes any provider, so
-//! an owning crate never depends on the CLI subprocess crate to bring its
-//! own tools.
+//! This crate holds the tool-provider shape the forge tool families used
+//! before they became host-native tools: a family describes the name, the
+//! description and the input schema a host advertises, and the call that
+//! answers one invocation. `forge-sdk` carries no MCP host and no workspace
+//! crate depends on this crate.
 //!
-//! [`ToolOutput`] is the same type the host speaks - it is moved here, and
-//! re-exported by the host at its old path, so an owned family and the SDK
-//! produce one shape rather than two that a conversion has to keep in step.
+//! [`ToolOutput`] is the output shape a tool returns: content blocks that
+//! cross as the MCP `tools/call` response shape, text and image alike.
 //!
 //! Nothing here is a host: no registry keyed by name, no JSON-RPC, no
 //! transport. [`Providers`] is the one composition helper - a host holds
@@ -28,9 +26,8 @@ pub use futures::future::BoxFuture as ProviderFuture;
 /// One tool as its owning family describes it: the name the model calls,
 /// the description it reads, and the JSON Schema of the arguments.
 ///
-/// Named `ToolSpec` rather than `Tool` because the host's own trait is
-/// `forge_sdk::mcp::tool::Tool`; two things called `Tool` in one import
-/// list is a wrong import waiting to happen.
+/// Named `ToolSpec` rather than `Tool` because it names the specification a
+/// family advertises rather than an executable tool object.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolSpec {
     pub name: String,
@@ -97,7 +94,7 @@ pub fn removed_record(removed: &Value) -> Value {
     serde_json::json!({ "status": "deleted", "removed": removed })
 }
 
-/// One crate's family of MCP tools.
+/// One crate's family of tools.
 ///
 /// [`ToolProvider::call`] answers `None` for a name this family does not
 /// own, which is how a host composes several providers into one server: it

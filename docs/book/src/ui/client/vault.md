@@ -14,16 +14,25 @@ held against is [web-vault.html](./web-vault.html), beside this page.
 **A page of its own, not a settings surface.** The vault surface is a route
 like the [models page](./models.md): the Dock's existing unlock block stays
 as it is and gains no link, and the retired settings page is not revived.
-Nothing here is an MCP tool either: enrolling, the clients list and revoke
-stay in the client UI, and the wire commands behind them are described on
-the [socket page](../../socket.md).
+Nothing here is a [host tool](../../architecture.md#the-host-native-tool-families)
+either (one of forge's own tools, declared to the engine and answered by
+the host): enrolling, the clients list and revoke stay in the client UI,
+and the wire commands behind them are described on the
+[socket page](../../socket.md).
 
 **Enrolment is a person's press.** Nothing enrols on a lock frame or on a
 start; pressing the enrol action while the vault is open is the only door
-that writes a row, and a revoked device cannot re-register itself. An
-enrolled device unlocks with its gesture; a device that never enrolled, or
-was revoked, falls back to the Vaultwarden master password and its optional
-2FA code.
+that writes a row. The client's rotation rewrite (`biometric_rewrite`,
+which replaces an existing row's blob) is update-only, so a revoked device
+cannot rewrite itself back into the list. A vault-purpose or whole-device
+revoke does not rotate the session's refresh token, though, so a device
+that already holds released material from before the revoke (the session's
+current refresh token and the account's user key) can still unlock with it,
+earn a grant and `biometric_enrol` its vault row back until that token next
+rotates. Enrolled devices are trusted clients; the security model assumes a
+single trusted user. An enrolled device unlocks with its gesture; a device
+that never enrolled, or was revoked and holds no usable released material,
+falls back to the Vaultwarden master password and its optional 2FA code.
 
 **The person-present unlock.** Enrolment material - the shared session's
 current refresh token and the account's user key (the account's symmetric
@@ -222,7 +231,14 @@ purpose line carries the raw purpose string in a pill, the stamp `last used
 whose label is `revoke <purpose> on <device>`. Under the card the note reads
 `A revoked device falls back to the Vaultwarden password on its next start
 until someone enrols it again. The list is the core's runtime state, not a
-forge.toml key.` Ages are recomputed on a 30-second clock, so a sitting page
+forge.toml key.` The note describes a client whose row is gone: a release
+attempt (`biometric_release`) answers `null`, the client drops its minted
+enrolment id and the local gate record and falls back to the password;
+before that attempt, when the enrolment list read succeeded, the this-client
+row reads `the server has no row - enrol again`. It is not a guarantee that
+revocation invalidates material already released, which stays usable until
+the session's refresh token next rotates (see "Enrolment is a person's
+press" above). Ages are recomputed on a 30-second clock, so a sitting page
 re-ages its rows without a new wire and agrees with a fresh mount.
 
 **Revoke.** Pressing `revoke` dispatches `biometric_revoke { enrolment,

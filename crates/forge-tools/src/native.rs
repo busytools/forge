@@ -1,13 +1,15 @@
-//! The native-tool seam: the tools forge's engine runs in-process, as
-//! opposed to the MCP families [`crate::settings`] and [`crate::documents`]
-//! answer through [`forge_mcp::ToolProvider`].
-//!
-//! A native tool family owns its description, input schema, validation,
-//! execution and result formatting, and reads everything session-shaped
-//! through a host port that the connector implements ([`file::FileHost`],
-//! [`file::FileState`], [`lsp::LspHost`], [`monitor::MonitorHost`],
-//! [`skill::SkillHost`], [`task_stop::TaskStopHost`], [`web::WebHost`],
-//! [`worktree::WorktreeHost`]).
+//! The native-tool seam: the tools forge's engine runs in-process. A family
+//! of engine-registered native tools declares its catalogue through
+//! [`host::HostToolProvider`] - the seam [`crate::settings`],
+//! [`crate::documents`], [`crate::cron`], [`crate::slack`] and
+//! [`crate::vault`] answer through - and the families below own their
+//! descriptions, input schema, validation, execution and result formatting
+//! behind a host port the connector implements for the adopted families
+//! ([`file::FileHost`], [`file::FileState`], [`lsp::LspHost`],
+//! [`monitor::MonitorHost`], [`skill::SkillHost`], [`task_stop::TaskStopHost`],
+//! [`web::WebHost`], [`worktree::WorktreeHost`]); [`messaging::MessagingHost`],
+//! [`repair::RepairHost`] and [`result_persist::ResultPersistHost`] are the
+//! ports of modules the connector has not adopted yet.
 //! The bash module carries the Bash gate's command-analysis seam and the
 //! Bash tool body: its parser, AST classifier and removal guard are
 //! host-free and called directly, its path-gate answers arrive through
@@ -32,6 +34,13 @@
 //! engine dispatch; a permission decision is therefore the host's, and
 //! nothing here builds a second permission engine.
 //!
+//! The [`mod@registry`] module carries the built-in tool definitions data
+//! (the base, override, Glob/Grep, Monitor and LSP schema resources), the
+//! built-in name tables and the `--tools` registry grammar, exposed for the
+//! connector's advertising, gating and refusal sentences: the connector
+//! keeps the gate, the schema rewrites and coercions and the advertised wire
+//! order, and this module owns the registry name order.
+//!
 //! The seam's shapes come from what the moved families actually return:
 //! [`NativeTool`] is a tool's name, description and input schema,
 //! [`NativeResult`] is its content blocks, error flag, structured
@@ -52,15 +61,39 @@
 //! [`bash::BashPermissionsHost`], and the Bash tool body - shell selection
 //! and snapshots, the foreground spawn and capture, output shaping and
 //! persistence, the git-operation detection and the entrypoints - behind
-//! [`bash::BashHost`]. The port's sandbox, shell-task registry, and the Bash
-//! child's process spawn and child environment stay connector-side.
+//! [`bash::BashHost`]. The bash module also carries the moved `bashEditDiff`
+//! engine (`bash/edit_diff.rs`): the enablement gates and the read-only
+//! snapshot gate, with `reference_read_only_command`, its wrapper and
+//! timeout helpers and the analyzer helpers the connector's Cmr pass shares
+//! (`edit_contains_placeholder`, `edit_owe`, `edit_lat`,
+//! `EDIT_DIFF_FIND_VALUE_FLAGS`) exposed for the connector's Bash permission
+//! analyzer, and the shadow-repository snapshot behind
+//! [`bash::BashEditDiffHost`]. The port's sandbox, shell-task registry, and
+//! the Bash child's process spawn and child environment stay connector-side.
+//!
+//! [`repair`] carries the streamed tool-input repair behind
+//! [`repair::RepairHost`], [`report_findings`] carries the ReportFindings body
+//! and its schema validation, and [`result_persist`] carries the result
+//! persistence behind [`result_persist::ResultPersistHost`], which supplies
+//! the environment and configured Bash-limit reads, the session's
+//! tool-results directory and the array content's pretty JSON; the cap table,
+//! the number coercion and the preview cut are host-free. [`mod@messaging`]
+//! carries `SendMessage` and `ListAgents` behind [`messaging::MessagingHost`].
+//! These modules and [`mod@registry`] are exposed for the connector, which
+//! has not adopted them yet.
 
 use serde_json::Value;
 
 pub mod bash;
 pub mod file;
+pub mod host;
 pub mod lsp;
+pub mod messaging;
 pub mod monitor;
+pub mod registry;
+pub mod repair;
+pub mod report_findings;
+pub mod result_persist;
 pub mod skill;
 pub mod task_stop;
 pub mod web;

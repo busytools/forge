@@ -185,17 +185,17 @@ impl Workspace {
     }
 
     /// The cron family's tool provider for one session: the facade over the
-    /// subsystem handle and this workspace as its host, both weak so the MCP
-    /// server the workspace owns cannot keep it alive.
+    /// subsystem handle and this workspace as its host, both weak so the host
+    /// tool catalogue the workspace owns cannot keep it alive.
     pub(crate) fn cron_tools(
         self: &Arc<Self>,
         slot: SessionSlot,
-    ) -> Arc<dyn forge_mcp::ToolProvider> {
+    ) -> Arc<dyn forge_tools::native::host::HostToolProvider> {
         // No bind here: every fire path binds before it delivers, the boot
         // catch-up included - and that one is what can spawn a session whose
-        // MCP server composes this provider - while `testing_stub` binds at
-        // construction. An unbound arm is the debug record of a host that
-        // reached this without any of them, not a state a tool call can
+        // host tool catalogue composes this provider - while `testing_stub`
+        // binds at construction. An unbound arm is the debug record of a host
+        // that reached this without any of them, not a state a tool call can
         // create.
         let host: Arc<dyn forge_tools::cron::facade::CronFacadeHost> = self.clone();
         let facade: Arc<dyn forge_tools::cron::facade::CronFacade> =
@@ -333,7 +333,7 @@ impl Workspace {
 
 #[cfg(any(test, feature = "testing"))]
 impl Workspace {
-    /// Register a durable cron directly, bypassing the MCP create path.
+    /// Register a durable cron directly, bypassing the host-native create path.
     ///
     /// The store write without the announcement: a fixture seeds state, it
     /// does not perform the write a view is owed a frame for.

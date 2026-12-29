@@ -64,29 +64,27 @@ function commentsOf(card: ForgeCard | null) {
 describe('a forge call with no card of its own', () => {
   it('is titled by the subject its input named, else by the family own noun', () => {
     expect(
-      forgeRowTitle('mcp__forge__slack__list', {}, 'failed'),
+      forgeRowTitle('slack__list', {}, 'failed'),
       'a read with no input to name a subject by',
     ).toBe('conversations');
     expect(
-      forgeRowTitle('mcp__forge__tasks__create', { subject: 'Sweep the worktrees' }, 'failed'),
+      forgeRowTitle('tasks__create', { subject: 'Sweep the worktrees' }, 'failed'),
       'a create names what it was making',
     ).toBe('Sweep the worktrees');
     expect(
-      forgeRowTitle('mcp__forge__agents__spawn', { label: 'reviewer' }, 'failed'),
+      forgeRowTitle('agents__spawn', { label: 'reviewer' }, 'failed'),
       'a failed spawn uses the success wording, under a tail that says it failed',
     ).toBe("spawned thread 'reviewer'");
     expect(
-      forgeRowTitle('mcp__forge__agents__spawn', { label: 'reviewer' }, 'pending'),
+      forgeRowTitle('agents__spawn', { label: 'reviewer' }, 'pending'),
       'while a spawn still out reads in flight',
     ).toBe('spawning reviewer');
-    expect(forgeRowTitle('mcp__forge__slack__post', { conversation: 'C1' }, 'failed')).toBe(
-      'posted to C1',
-    );
-    expect(forgeRowTitle('mcp__forge__slack__search', { query: 'smoke test' }, 'failed')).toBe(
+    expect(forgeRowTitle('slack__post', { conversation: 'C1' }, 'failed')).toBe('posted to C1');
+    expect(forgeRowTitle('slack__search', { query: 'smoke test' }, 'failed')).toBe(
       'search \u{b7} smoke test',
     );
     expect(
-      forgeRowTitle('mcp__forge__vault__create', { type: 'login', name: 'bank' }, 'failed'),
+      forgeRowTitle('vault__create', { type: 'login', name: 'bank' }, 'failed'),
       'a failed vault write reads in the success wording, under the failed tail',
     ).toBe("created login 'bank'");
     expect(forgeRowTitle('Bash', {}, 'failed'), 'and no other call is titled here').toBeNull();
@@ -95,15 +93,15 @@ describe('a forge call with no card of its own', () => {
 
 describe('the settings row says what the call read or wrote', () => {
   it('names the verb and the key, and counts a batch past two', () => {
-    expect(forgeRowTitle('mcp__forge__settings__get', { key: 'gotify.url' }, 'settled')).toBe(
+    expect(forgeRowTitle('settings__get', { key: 'gotify.url' }, 'settled')).toBe(
       'settings \u{b7} read gotify.url',
     );
-    expect(forgeRowTitle('mcp__forge__settings__index', {}, 'settled')).toBe(
+    expect(forgeRowTitle('settings__index', {}, 'settled')).toBe(
       'settings \u{b7} read the catalogue',
     );
     expect(
       forgeRowTitle(
-        'mcp__forge__settings__set',
+        'settings__set',
         { edits: [{ key: 'gotify.url', value: 'https://push' }] },
         'settled',
       ),
@@ -111,7 +109,7 @@ describe('the settings row says what the call read or wrote', () => {
     ).toBe('settings \u{b7} write gotify.url');
     expect(
       forgeRowTitle(
-        'mcp__forge__settings__set',
+        'settings__set',
         {
           edits: [
             { key: 'gotify.url', value: 'https://push' },
@@ -124,7 +122,7 @@ describe('the settings row says what the call read or wrote', () => {
     ).toBe('settings \u{b7} write gotify.url, client.theme');
     expect(
       forgeRowTitle(
-        'mcp__forge__settings__set',
+        'settings__set',
         {
           edits: [
             { key: 'a', value: 1 },
@@ -137,52 +135,40 @@ describe('the settings row says what the call read or wrote', () => {
       'past two the count carries the batch instead of a list nobody can scan',
     ).toBe('settings \u{b7} write 3 keys');
     expect(
-      forgeRowTitle('mcp__forge__settings__unset', { key: 'client.theme' }, 'settled'),
+      forgeRowTitle('settings__unset', { key: 'client.theme' }, 'settled'),
       'a clear is a write, and the key is its subject',
     ).toBe('settings \u{b7} clear client.theme');
     expect(
-      forgeRowTitle('mcp__forge__settings__unset', { key: 'accounts.Qwen4-Local' }, 'settled'),
+      forgeRowTitle('settings__unset', { key: 'accounts.Qwen4-Local' }, 'settled'),
       'an unset of a whole account entry reads as a removal',
     ).toBe('settings \u{b7} remove accounts.Qwen4-Local');
     expect(
-      forgeRowTitle(
-        'mcp__forge__settings__unset',
-        { key: 'accounts.Qwen4-Local.token' },
-        'settled',
-      ),
+      forgeRowTitle('settings__unset', { key: 'accounts.Qwen4-Local.token' }, 'settled'),
       'a dotted account path with no result stays neutral',
     ).toBe('settings \u{b7} unset accounts.Qwen4-Local.token');
     expect(
-      forgeRowTitle(
-        'mcp__forge__settings__unset',
-        { key: 'accounts.Qwen4.model_slugs.qwen4' },
-        'settled',
-      ),
+      forgeRowTitle('settings__unset', { key: 'accounts.Qwen4.model_slugs.qwen4' }, 'settled'),
       'a dotted model_slugs path with no result stays neutral',
     ).toBe('settings \u{b7} unset accounts.Qwen4.model_slugs.qwen4');
     expect(
-      forgeRowTitle('mcp__forge__settings__unset', { key: 'accounts.Qwen4.env.FOO' }, 'settled'),
+      forgeRowTitle('settings__unset', { key: 'accounts.Qwen4.env.FOO' }, 'settled'),
       'a dotted env path with no result stays neutral',
     ).toBe('settings \u{b7} unset accounts.Qwen4.env.FOO');
     expect(
-      forgeRowTitle('mcp__forge__settings__unset', { key: 'accounts.Qwen4-Local.env' }, 'settled'),
+      forgeRowTitle('settings__unset', { key: 'accounts.Qwen4-Local.env' }, 'settled'),
       'a dotted bare sub-table path with no result stays neutral',
     ).toBe('settings \u{b7} unset accounts.Qwen4-Local.env');
     expect(
-      forgeRowTitle(
-        'mcp__forge__settings__unset',
-        { key: 'accounts.Qwen4-Local.extra' },
-        'settled',
-      ),
+      forgeRowTitle('settings__unset', { key: 'accounts.Qwen4-Local.extra' }, 'settled'),
       'a dotted path whose last segment is no leaf word stays neutral without a result',
     ).toBe('settings \u{b7} unset accounts.Qwen4-Local.extra');
     expect(
-      forgeRowTitle('mcp__forge__settings__unset', { key: 'accounts.Qwen.token' }, 'settled'),
+      forgeRowTitle('settings__unset', { key: 'accounts.Qwen.token' }, 'settled'),
       'a dotted leaf-shaped path with no result text stays neutral',
     ).toBe('settings \u{b7} unset accounts.Qwen.token');
     expect(
       forgeRowTitle(
-        'mcp__forge__settings__unset',
+        'settings__unset',
         { key: 'accounts.Qwen.token' },
         'settled',
         true,
@@ -192,7 +178,7 @@ describe('the settings row says what the call read or wrote', () => {
     ).toBe('settings \u{b7} remove accounts.Qwen.token');
     expect(
       forgeRowTitle(
-        'mcp__forge__settings__unset',
+        'settings__unset',
         { key: 'accounts.Qwen4-Local.token' },
         'settled',
         true,
@@ -202,7 +188,7 @@ describe('the settings row says what the call read or wrote', () => {
     ).toBe('settings \u{b7} clear accounts.Qwen4-Local.token');
     expect(
       forgeRowTitle(
-        'mcp__forge__settings__unset',
+        'settings__unset',
         { key: 'accounts.Qwen4.env.FOO' },
         'settled',
         true,
@@ -211,16 +197,16 @@ describe('the settings row says what the call read or wrote', () => {
       'a settled env path cleared by the result reads as a clear',
     ).toBe('settings \u{b7} clear accounts.Qwen4.env.FOO');
     expect(
-      forgeRowTitle('mcp__forge__settings__unset', { key: 'accounts.Qwen4.env' }, 'pending'),
+      forgeRowTitle('settings__unset', { key: 'accounts.Qwen4.env' }, 'pending'),
       'a pending dotted env unset stays neutral',
     ).toBe('settings \u{b7} unset accounts.Qwen4.env');
     expect(
-      forgeRowTitle('mcp__forge__settings__unset', { key: 'accounts.Qwen4.Local' }, 'pending'),
+      forgeRowTitle('settings__unset', { key: 'accounts.Qwen4.Local' }, 'pending'),
       'a pending dotted account unset stays neutral',
     ).toBe('settings \u{b7} unset accounts.Qwen4.Local');
     expect(
       forgeRowTitle(
-        'mcp__forge__settings__unset',
+        'settings__unset',
         { key: 'accounts.Qwen4.env' },
         'settled',
         true,
@@ -230,7 +216,7 @@ describe('the settings row says what the call read or wrote', () => {
     ).toBe('settings \u{b7} unset accounts.Qwen4.env');
     expect(
       forgeRowTitle(
-        'mcp__forge__settings__unset',
+        'settings__unset',
         { key: 'accounts.Qwen4.Local' },
         'settled',
         true,
@@ -239,20 +225,20 @@ describe('the settings row says what the call read or wrote', () => {
       'a declined dotted account unset stays neutral',
     ).toBe('settings \u{b7} unset accounts.Qwen4.Local');
     expect(
-      forgeRowTitle('mcp__forge__settings__unset', { key: 'accounts.Qwen4.env' }, 'failed'),
+      forgeRowTitle('settings__unset', { key: 'accounts.Qwen4.env' }, 'failed'),
       'a failed dotted env unset stays neutral',
     ).toBe('settings \u{b7} unset accounts.Qwen4.env');
     expect(
-      forgeRowTitle('mcp__forge__settings__unset', { key: 'accounts.Qwen4.Local' }, 'failed'),
+      forgeRowTitle('settings__unset', { key: 'accounts.Qwen4.Local' }, 'failed'),
       'a failed dotted account unset stays neutral',
     ).toBe('settings \u{b7} unset accounts.Qwen4.Local');
     expect(
-      forgeRowTitle('mcp__forge__settings__unset', { key: 'accounts.Qwen4-Local' }, 'failed'),
+      forgeRowTitle('settings__unset', { key: 'accounts.Qwen4-Local' }, 'failed'),
       'a failed unset cannot trust a result, so it stays neutral',
     ).toBe('settings \u{b7} unset accounts.Qwen4-Local');
     expect(
       forgeRowTitle(
-        'mcp__forge__settings__unset',
+        'settings__unset',
         { key: 'accounts.old' },
         'failed',
         true,
@@ -262,7 +248,7 @@ describe('the settings row says what the call read or wrote', () => {
     ).toBe('settings \u{b7} unset accounts.old');
     expect(
       forgeRowTitle(
-        'mcp__forge__settings__unset',
+        'settings__unset',
         { key: 'accounts.Old was removed.token' },
         'settled',
         true,
@@ -272,7 +258,7 @@ describe('the settings row says what the call read or wrote', () => {
     ).toBe('settings \u{b7} clear accounts.Old was removed.token');
     expect(
       forgeRowTitle(
-        'mcp__forge__settings__unset',
+        'settings__unset',
         { key: 'client.theme' },
         'settled',
         true,
@@ -281,27 +267,23 @@ describe('the settings row says what the call read or wrote', () => {
       'a settled answer saying it was cleared names the clear',
     ).toBe('settings \u{b7} clear client.theme');
     expect(
-      forgeRowTitle(
-        'mcp__forge__settings__set',
-        { edits: [{ key: 'client.theme', value: 'dark' }] },
-        'failed',
-      ),
+      forgeRowTitle('settings__set', { edits: [{ key: 'client.theme', value: 'dark' }] }, 'failed'),
       'a failed write reads in the success wording, under the tail that says it failed',
     ).toBe('settings \u{b7} write client.theme');
     expect(
-      forgeRowTitle('mcp__forge__settings__get', {}, 'settled'),
+      forgeRowTitle('settings__get', {}, 'settled'),
       'an input that names no key keeps the family noun rather than inventing one',
     ).toBe('settings');
     expect(
-      forgeRowTitle('mcp__forge__settings__set', { edits: [] }, 'settled'),
+      forgeRowTitle('settings__set', { edits: [] }, 'settled'),
       'an empty batch names no key either',
     ).toBe('settings');
     expect(
-      forgeRowTitle('mcp__forge__settings__get', { key: '  ' }, 'settled'),
+      forgeRowTitle('settings__get', { key: '  ' }, 'settled'),
       'a blank key is no subject',
     ).toBe('settings');
     expect(
-      forgeRowTitle('mcp__forge__settings__unset', { key: '  ' }, 'settled'),
+      forgeRowTitle('settings__unset', { key: '  ' }, 'settled'),
       'and a blank clear names none either',
     ).toBe('settings');
   });
@@ -312,7 +294,7 @@ describe('the settings row says what the call read or wrote', () => {
     // happened reads exactly like one that did.
     const declined = 'the reader declined; `client.theme` is unchanged and nothing was written';
     const card = forgeCardOf(
-      'mcp__forge__settings__set',
+      'settings__set',
       { edits: [{ key: 'client.theme', value: 'dark' }] },
       result(declined),
     );
@@ -321,7 +303,7 @@ describe('the settings row says what the call read or wrote', () => {
     expect(card?.pieces).toEqual([{ kind: 'text', text: declined }]);
     expect(
       forgeCardOf(
-        'mcp__forge__settings__unset',
+        'settings__unset',
         { key: 'client.theme' },
         result('the reader declined; `client.theme` is unchanged and nothing was written'),
       )?.chips,
@@ -332,7 +314,7 @@ describe('the settings row says what the call read or wrote', () => {
     // second rendering of the same text.
     expect(
       forgeCardOf(
-        'mcp__forge__settings__set',
+        'settings__set',
         { edits: [{ key: 'client.theme', value: 'dark' }] },
         result('the reader approved; `client.theme` was written and takes effect live'),
       ),
@@ -343,17 +325,12 @@ describe('the settings row says what the call read or wrote', () => {
     // Every settings write parks on the dock; a read is asked and answered
     // without the reader, so a chip on it would name a wait that is not there.
     expect(
-      forgeCardOf(
-        'mcp__forge__settings__set',
-        { edits: [{ key: 'client.theme', value: 'dark' }] },
-        undefined,
-      )?.chips,
+      forgeCardOf('settings__set', { edits: [{ key: 'client.theme', value: 'dark' }] }, undefined)
+        ?.chips,
     ).toEqual([{ text: 'waiting for your approval', tone: 'warn' }]);
+    expect(forgeCardOf('settings__get', { key: 'gotify.url' }, undefined)?.chips).toEqual([]);
     expect(
-      forgeCardOf('mcp__forge__settings__get', { key: 'gotify.url' }, undefined)?.chips,
-    ).toEqual([]);
-    expect(
-      forgeCardOf('mcp__forge__settings__unset', { key: 'client.theme' }, undefined)?.chips,
+      forgeCardOf('settings__unset', { key: 'client.theme' }, undefined)?.chips,
       'a clear parks on the dock exactly as a set does',
     ).toEqual([{ text: 'waiting for your approval', tone: 'warn' }]);
   });
@@ -361,42 +338,38 @@ describe('the settings row says what the call read or wrote', () => {
 
 describe('a slack read the page cannot card', () => {
   it('names what it read rather than the family noun', () => {
-    expect(forgeRowTitle('mcp__forge__slack__me', {}, 'settled')).toBe("read the token's identity");
-    expect(forgeRowTitle('mcp__forge__slack__history', { conversation: 'C1' }, 'settled')).toBe(
+    expect(forgeRowTitle('slack__me', {}, 'settled')).toBe("read the token's identity");
+    expect(forgeRowTitle('slack__history', { conversation: 'C1' }, 'settled')).toBe(
       'read the history of C1',
     );
+    expect(forgeRowTitle('slack__replies', { conversation: 'C1', ts: '1.2' }, 'settled')).toBe(
+      'read the thread in C1',
+    );
+    expect(forgeRowTitle('slack__attachment', { file_id: 'F1', dir: 'docs/' }, 'settled')).toBe(
+      'downloaded attachment F1',
+    );
     expect(
-      forgeRowTitle('mcp__forge__slack__replies', { conversation: 'C1', ts: '1.2' }, 'settled'),
-    ).toBe('read the thread in C1');
-    expect(
-      forgeRowTitle('mcp__forge__slack__attachment', { file_id: 'F1', dir: 'docs/' }, 'settled'),
-    ).toBe('downloaded attachment F1');
-    expect(
-      forgeRowTitle(
-        'mcp__forge__slack__attachment',
-        { path: '/tmp/brief.pdf', conversation: 'C1' },
-        'settled',
-      ),
+      forgeRowTitle('slack__attachment', { path: '/tmp/brief.pdf', conversation: 'C1' }, 'settled'),
     ).toBe("uploaded 'brief.pdf'");
     expect(
-      forgeRowTitle('mcp__forge__slack__history', {}, 'settled'),
+      forgeRowTitle('slack__history', {}, 'settled'),
       'a read whose input names no target keeps the family noun',
     ).toBe('conversations');
     expect(
-      forgeRowTitle('mcp__forge__slack__history', { conversation: '  ' }, 'settled'),
+      forgeRowTitle('slack__history', { conversation: '  ' }, 'settled'),
       'and a blank one names nothing either',
     ).toBe('conversations');
     expect(
-      forgeRowTitle('mcp__forge__slack__replies', { conversation: '  ' }, 'settled'),
+      forgeRowTitle('slack__replies', { conversation: '  ' }, 'settled'),
       'a blank thread names nothing either',
     ).toBe('conversations');
     expect(
-      forgeRowTitle('mcp__forge__slack__users', { query: 'alex' }, 'settled'),
+      forgeRowTitle('slack__users', { query: 'alex' }, 'settled'),
       'a user search names the people it looked for, not a bare search',
     ).toBe("searched users for 'alex'");
-    expect(forgeRowTitle('mcp__forge__slack__users', {}, 'settled')).toBe('read the users');
+    expect(forgeRowTitle('slack__users', {}, 'settled')).toBe('read the users');
     expect(
-      forgeRowTitle('mcp__forge__slack__users', { query: '  ' }, 'settled'),
+      forgeRowTitle('slack__users', { query: '  ' }, 'settled'),
       'a blank query reads the list rather than an empty search',
     ).toBe('read the users');
   });
@@ -404,25 +377,24 @@ describe('a slack read the page cannot card', () => {
   it('reads an attachment in flight as in flight, and the fetch before the upload', () => {
     const upload = { path: '/tmp/brief.pdf', conversation: 'C1' };
     expect(
-      forgeRowTitle('mcp__forge__slack__attachment', upload, 'pending'),
+      forgeRowTitle('slack__attachment', upload, 'pending'),
       'an upload the dock still holds is not uploaded yet',
     ).toBe("uploading 'brief.pdf'");
     expect(
-      forgeCardOf('mcp__forge__slack__attachment', upload, undefined)?.chips,
+      forgeCardOf('slack__attachment', upload, undefined)?.chips,
       'and the row says the wait it is in',
     ).toEqual([{ text: 'waiting for your approval', tone: 'warn' }]);
     expect(
-      forgeRowTitle('mcp__forge__slack__attachment', { file_id: 'F1', dir: 'docs/' }, 'pending'),
+      forgeRowTitle('slack__attachment', { file_id: 'F1', dir: 'docs/' }, 'pending'),
       'a fetch in flight is not downloaded yet',
     ).toBe('downloading attachment F1');
     expect(
-      forgeCardOf('mcp__forge__slack__attachment', { file_id: 'F1', dir: 'docs/' }, undefined)
-        ?.chips,
+      forgeCardOf('slack__attachment', { file_id: 'F1', dir: 'docs/' }, undefined)?.chips,
       'a fetch is not held, so it carries no wait',
     ).toEqual([]);
     expect(
       forgeRowTitle(
-        'mcp__forge__slack__attachment',
+        'slack__attachment',
         { file_id: 'F1', path: '/tmp/brief.pdf', dir: 'docs/', conversation: 'C1' },
         'settled',
       ),
@@ -433,7 +405,7 @@ describe('a slack read the page cannot card', () => {
 
 describe('a forge call the page cannot dress', () => {
   it('falls back to the raw text for each way a tasks result is not a card', () => {
-    const update = 'mcp__forge__tasks__update';
+    const update = 'tasks__update';
     // A payload that PARSES, so each fallback is its guard's doing and not a
     // malformed body every return path would refuse anyway.
     const wellFormed = JSON.stringify(RECORD);
@@ -443,7 +415,7 @@ describe('a forge call the page cannot dress', () => {
     expect(forgeCardOf(update, {}, result('not json at all')), 'malformed').toBeNull();
     expect(forgeCardOf(update, {}, result('{"id":"t-1"}')), 'no subject to name it by').toBeNull();
     expect(
-      forgeCardOf('mcp__forge__tasks__something_new', {}, result(wellFormed)),
+      forgeCardOf('tasks__something_new', {}, result(wellFormed)),
       'a verb this family has no arm for',
     ).toBeNull();
     expect(
@@ -458,37 +430,29 @@ describe('a forge call the page cannot dress', () => {
     const named = (name: string, answer: unknown): ForgeCard | null =>
       forgeCardOf(name, {}, result(JSON.stringify(answer)));
 
-    expect(named('mcp__forge__gotify__list', [{ applications: ['Backups'] }]), 'no id').toBeNull();
+    expect(named('gotify__list', [{ applications: ['Backups'] }]), 'no id').toBeNull();
     expect(
-      named('mcp__forge__gotify__unsubscribe', { status: 'deleted', removed: {} }),
+      named('gotify__unsubscribe', { status: 'deleted', removed: {} }),
       'a removed subscription the echo does not name',
     ).toBeNull();
+    expect(named('cron__list', [{ description: 'Morning summary' }]), 'no id').toBeNull();
+    expect(named('tasks__list', [{ id: 't-1' }]), 'no subject').toBeNull();
     expect(
-      named('mcp__forge__cron__list', [{ description: 'Morning summary' }]),
-      'no id',
-    ).toBeNull();
-    expect(named('mcp__forge__tasks__list', [{ id: 't-1' }]), 'no subject').toBeNull();
-    expect(
-      named('mcp__forge__slack__unsubscribe', {
+      named('slack__unsubscribe', {
         status: 'deleted',
         removed: { target: { kind: 'conversation' } },
       }),
       'a target with no id',
     ).toBeNull();
+    expect(named('slack__post', { ts: '1790186552.442169' }), 'a ts that is not a list').toBeNull();
     expect(
-      named('mcp__forge__slack__post', { ts: '1790186552.442169' }),
-      'a ts that is not a list',
-    ).toBeNull();
-    expect(
-      named('mcp__forge__agents__capacity', { cap: '8', live: 7 }),
+      named('agents__capacity', { cap: '8', live: 7 }),
       'numbers arriving as strings',
     ).toBeNull();
 
     // The schedule reader has no null: a schedule it cannot read draws as the
     // one word rather than dropping the entry.
-    const unreadable = named('mcp__forge__cron__list', [
-      { id: 'c1', prompt: 'sweep', schedule: {} },
-    ]);
+    const unreadable = named('cron__list', [{ id: 'c1', prompt: 'sweep', schedule: {} }]);
     expect(unreadable?.chips).toEqual([]);
     expect(
       itemsOf(unreadable)[0]?.tag,
@@ -501,7 +465,7 @@ describe('the handoff card', () => {
   it('shows the note it carried, not the raw answer', () => {
     const note = 'Now: the cut is in.\nNext: the PR.';
     const card = forgeCardOf(
-      'mcp__forge__agents__handoff',
+      'agents__handoff',
       { brief: note },
       result('{"status":"handoff note accepted","runs":"after this turn ends"}'),
     );
@@ -520,7 +484,7 @@ describe('the handoff card', () => {
 describe('the terminal card', () => {
   it('names the terminal it opened and shows the screen it answered', () => {
     const card = forgeCardOf(
-      'mcp__forge__terminal__open',
+      'terminal__open',
       {},
       result(
         JSON.stringify({
@@ -549,18 +513,18 @@ describe('the terminal card', () => {
       JSON.stringify({ exit: { code: 0, signal: null }, text: 'ok', truncated: false }),
     );
     const described = forgeCardOf(
-      'mcp__forge__terminal__run',
+      'terminal__run',
       { command: 'make test', description: 'run the test suite' },
       answered,
     );
     expect(described?.title, 'the label the caller gave it').toBe('run the test suite');
-    const bare = forgeCardOf('mcp__forge__terminal__run', { command: 'make test' }, answered);
+    const bare = forgeCardOf('terminal__run', { command: 'make test' }, answered);
     expect(bare?.title, 'the command, when no label was given').toBe('make test');
   });
 
   it('leads a run body with the command, then the output, and chips no exit', () => {
     const card = forgeCardOf(
-      'mcp__forge__terminal__run',
+      'terminal__run',
       { command: 'echo hi' },
       result(JSON.stringify({ exit: { code: 0, signal: null }, text: 'hi', truncated: false })),
     );
@@ -575,7 +539,7 @@ describe('the terminal card', () => {
   it('keeps the truncated chip and carries a long command whole in the body', () => {
     const long = 'grep -rn "a long pattern" . --include=*.rs --exclude-dir=target';
     const card = forgeCardOf(
-      'mcp__forge__terminal__run',
+      'terminal__run',
       { command: long },
       result(JSON.stringify({ exit: { code: 0, signal: null }, text: '', truncated: true })),
     );
@@ -586,14 +550,14 @@ describe('the terminal card', () => {
 
   it('names the command a failed run ran, under the reason it failed', () => {
     expect(
-      forgeRowTitle('mcp__forge__terminal__run', { command: 'exit 2' }, 'failed'),
+      forgeRowTitle('terminal__run', { command: 'exit 2' }, 'failed'),
       'a red row still says what it ran',
     ).toBe('exit 2');
   });
 
   it('chips nothing for a non-zero exit that arrived as a success', () => {
     const card = forgeCardOf(
-      'mcp__forge__terminal__run',
+      'terminal__run',
       { command: 'exit 1' },
       result(JSON.stringify({ exit: { code: 2, signal: null }, text: 'hi', truncated: false })),
     );
@@ -604,9 +568,9 @@ describe('the terminal card', () => {
   it('says how much a read read, and says when it continued from the mark', () => {
     const lines = Array.from({ length: 40 }, (_, at) => `line ${at + 1}`).join('\n');
     const answered = result(JSON.stringify({ text: lines, cursor: 9, truncated: false }));
-    const whole = forgeCardOf('mcp__forge__terminal__read', { id: 3 }, answered);
+    const whole = forgeCardOf('terminal__read', { id: 3 }, answered);
     expect(whole?.title).toBe('read terminal 3 · 40 lines');
-    const continued = forgeCardOf('mcp__forge__terminal__read', { id: 3, since: 9 }, answered);
+    const continued = forgeCardOf('terminal__read', { id: 3, since: 9 }, answered);
     expect(continued?.title, 'a continuation did not start at the top').toBe(
       'read terminal 3 · 40 lines since the mark',
     );
@@ -620,7 +584,7 @@ describe('the terminal card', () => {
       ['quiet', 'waited on terminal 2 to go quiet'],
     ];
     for (const [until, title] of cases) {
-      const card = forgeCardOf('mcp__forge__terminal__wait', { id: 2, until }, answered);
+      const card = forgeCardOf('terminal__wait', { id: 2, until }, answered);
       expect(card?.title).toBe(title);
     }
   });
@@ -634,7 +598,7 @@ describe('the terminal card', () => {
         state: { running: true, input_expected: { kind: 'password' }, exit: null },
       }),
     );
-    const live = forgeCardOf('mcp__forge__terminal__wait', { id: 2, until: 'exit' }, running);
+    const live = forgeCardOf('terminal__wait', { id: 2, until: 'exit' }, running);
     expect(live?.chips).toEqual([
       { text: 'running', tone: 'info' },
       { text: 'matched', tone: 'ok' },
@@ -652,7 +616,7 @@ describe('the terminal card', () => {
         },
       }),
     );
-    const ended = forgeCardOf('mcp__forge__terminal__wait', { id: 2, until: 'exit' }, exited);
+    const ended = forgeCardOf('terminal__wait', { id: 2, until: 'exit' }, exited);
     expect(ended?.chips).toEqual([
       { text: 'exit 2', tone: 'bad' },
       { text: 'matched', tone: 'ok' },
@@ -670,7 +634,7 @@ describe('the terminal card', () => {
         },
       }),
     );
-    const ok = forgeCardOf('mcp__forge__terminal__wait', { id: 2, until: 'exit' }, clean);
+    const ok = forgeCardOf('terminal__wait', { id: 2, until: 'exit' }, clean);
     expect(ok?.chips).toEqual([
       { text: 'exit 0', tone: 'plain' },
       { text: 'matched', tone: 'ok' },
@@ -679,25 +643,13 @@ describe('the terminal card', () => {
 
   it('shows what a write typed, its newline visible, and the keys it pressed', () => {
     const answered = result(JSON.stringify({ ok: true, state: {} }));
-    const typed = forgeCardOf(
-      'mcp__forge__terminal__write',
-      { id: 1, text: 'make test\n' },
-      answered,
-    );
+    const typed = forgeCardOf('terminal__write', { id: 1, text: 'make test\n' }, answered);
     expect(typed?.title, 'the trailing newline is part of what went in').toBe(
       'typed `make test\\n` into terminal 1',
     );
-    const pressed = forgeCardOf(
-      'mcp__forge__terminal__write',
-      { id: 1, keys: ['ctrl_c'] },
-      answered,
-    );
+    const pressed = forgeCardOf('terminal__write', { id: 1, keys: ['ctrl_c'] }, answered);
     expect(pressed?.title).toBe('pressed ctrl_c in terminal 1');
-    const both = forgeCardOf(
-      'mcp__forge__terminal__write',
-      { id: 1, text: 'yes', keys: ['enter'] },
-      answered,
-    );
+    const both = forgeCardOf('terminal__write', { id: 1, text: 'yes', keys: ['enter'] }, answered);
     expect(both?.title, 'the text and the key both went in').toBe(
       'typed `yes` and pressed enter in terminal 1',
     );
@@ -707,7 +659,7 @@ describe('the terminal card', () => {
 describe('the vault card', () => {
   it('names the item a held call would touch and says it is waiting', () => {
     const card = forgeCardOf(
-      'mcp__forge__vault__create',
+      'vault__create',
       { type: 'login', name: 'bank', password: 'hunter2' },
       undefined,
     );
@@ -716,20 +668,20 @@ describe('the vault card', () => {
     expect(JSON.stringify(card), 'the input secret is never drawn').not.toContain('hunter2');
 
     const input = { type: 'login', name: 'bank' };
-    expect(forgeCardOf('mcp__forge__vault__create', input, undefined, false)?.chips).toEqual([
+    expect(forgeCardOf('vault__create', input, undefined, false)?.chips).toEqual([
       { text: 'running', tone: 'info' },
     ]);
   });
 
   it('says a held search waits too, naming the query', () => {
-    const card = forgeCardOf('mcp__forge__vault__search', { query: 'bank' }, undefined);
+    const card = forgeCardOf('vault__search', { query: 'bank' }, undefined);
     expect(card?.title).toBe("searching the vault for 'bank'");
     expect(card?.chips).toEqual([{ text: 'waiting for your approval', tone: 'warn' }]);
   });
 
   it('draws a search as the rows it found and the count', () => {
     const card = forgeCardOf(
-      'mcp__forge__vault__search',
+      'vault__search',
       { query: 'bank' },
       result(
         JSON.stringify({
@@ -753,7 +705,7 @@ describe('the vault card', () => {
 
   it('draws the reveal paths, never the values the files hold', () => {
     const card = forgeCardOf(
-      'mcp__forge__vault__get',
+      'vault__get',
       { id: 'i-1', fields: ['password', 'totp'] },
       result(
         JSON.stringify({
@@ -776,7 +728,7 @@ describe('the vault card', () => {
 
   it('draws a fill by its field, not by the value it typed', () => {
     const card = forgeCardOf(
-      'mcp__forge__vault__fill',
+      'vault__fill',
       { item_id: 'i-1', field: 'password' },
       result(JSON.stringify({ filled: true, field: 'password' })),
     );
@@ -785,7 +737,7 @@ describe('the vault card', () => {
 
   it('names a write by its result and keeps the id a reader acts on', () => {
     const card = forgeCardOf(
-      'mcp__forge__vault__create',
+      'vault__create',
       { name: 'bank' },
       result(JSON.stringify({ id: 'i-1', name: 'bank', type: 'login' })),
     );
@@ -795,7 +747,7 @@ describe('the vault card', () => {
 
   it('draws the folder list as rows', () => {
     const card = forgeCardOf(
-      'mcp__forge__vault__folder_list',
+      'vault__folder_list',
       {},
       result(JSON.stringify({ folders: [{ id: 'f-1', name: 'Money' }] })),
     );
@@ -809,17 +761,17 @@ describe('the vault card', () => {
       { tool: 'vault__trash', args: { id: 'cipher-forum' } },
       { tool: 'vault__folder_create', args: { name: 'Finance' } },
     ];
-    const card = forgeCardOf('mcp__forge__vault__batch', { actions }, undefined);
+    const card = forgeCardOf('vault__batch', { actions }, undefined);
     expect(card?.title, 'the count, not the tool').toBe('batching 3 vault actions');
     expect(card?.chips).toEqual([{ text: 'waiting for your approval', tone: 'warn' }]);
-    expect(forgeCardOf('mcp__forge__vault__batch', { actions }, undefined, false)?.chips).toEqual([
+    expect(forgeCardOf('vault__batch', { actions }, undefined, false)?.chips).toEqual([
       { text: 'running', tone: 'info' },
     ]);
   });
 
   it('draws an applied batch as the per-item results and the applied count', () => {
     const card = forgeCardOf(
-      'mcp__forge__vault__batch',
+      'vault__batch',
       {
         actions: [
           { tool: 'vault__update', args: {} },
@@ -863,7 +815,7 @@ describe('the vault card', () => {
     ]);
 
     const one = forgeCardOf(
-      'mcp__forge__vault__batch',
+      'vault__batch',
       { actions: [{ tool: 'vault__trash', args: {} }] },
       result(
         JSON.stringify({
@@ -884,7 +836,7 @@ describe('the vault card', () => {
 
   it('draws a partly failed batch from its error body, with the failed chip and reason', () => {
     const card = forgeCardOf(
-      'mcp__forge__vault__batch',
+      'vault__batch',
       { actions: [{ tool: 'vault__update', args: {} }] },
       result(
         JSON.stringify({
@@ -932,7 +884,7 @@ describe('the vault card', () => {
     ]);
 
     const one = forgeCardOf(
-      'mcp__forge__vault__batch',
+      'vault__batch',
       { actions: [{ tool: 'vault__trash', args: {} }] },
       result(
         JSON.stringify({
@@ -956,7 +908,7 @@ describe('the vault card', () => {
 
   it('draws an unknown or missing outcome plainly and never claims it applied', () => {
     const card = forgeCardOf(
-      'mcp__forge__vault__batch',
+      'vault__batch',
       {
         actions: [
           { tool: 'vault__update', args: {} },
@@ -998,7 +950,7 @@ describe('the vault card', () => {
 
   it('narrows blank outcomes and missing row fields defensively', () => {
     const card = forgeCardOf(
-      'mcp__forge__vault__batch',
+      'vault__batch',
       { actions: [] },
       result(
         JSON.stringify({
@@ -1020,7 +972,7 @@ describe('the vault card', () => {
 
   it('draws an empty batch results list as having no results', () => {
     const card = forgeCardOf(
-      'mcp__forge__vault__batch',
+      'vault__batch',
       { actions: [] },
       result(JSON.stringify({ results: [] })),
     );
@@ -1030,7 +982,7 @@ describe('the vault card', () => {
 
   it('keeps a second text block beside a failed vault batch results card', () => {
     const card = forgeCardOf(
-      'mcp__forge__vault__batch',
+      'vault__batch',
       {
         actions: [
           { tool: 'vault__update', args: {} },
@@ -1074,13 +1026,13 @@ describe('the vault card', () => {
       { tool: 'vault__folder_create', args: {} },
     ];
     const card = forgeCardOf(
-      'mcp__forge__vault__batch',
+      'vault__batch',
       { actions },
       result('the reader declined the vault batch', true),
     );
     expect(card, 'a refusal body is not the per-item results').toBeNull();
     expect(
-      forgeRowTitle('mcp__forge__vault__batch', { actions }, 'failed'),
+      forgeRowTitle('vault__batch', { actions }, 'failed'),
       'the no-card row title claims nothing was applied',
     ).toBe('batch of 3 vault actions');
   });
@@ -1089,7 +1041,7 @@ describe('the vault card', () => {
 describe('the tasks card', () => {
   it('names an update by the subject the echo carries, and says what moved', () => {
     const card = forgeCardOf(
-      'mcp__forge__tasks__update',
+      'tasks__update',
       // One field with an underscore, which is the one the meta line's own
       // spelling check turns on: the server's name, not a spaced-out version.
       { id: 't-1', status: 'in_progress', active_form: 'Building' },
@@ -1123,7 +1075,7 @@ describe('the tasks card', () => {
     // The detail is the one free-prose field a task carries: an instance's row
     // splits its brief from its facts the same way.
     const stated = { ...RECORD, detail: 'One agents family.' };
-    const card = forgeCardOf('mcp__forge__tasks__create', {}, result(JSON.stringify(stated)));
+    const card = forgeCardOf('tasks__create', {}, result(JSON.stringify(stated)));
     expect(card?.pieces[0]).toEqual({ kind: 'quote', text: 'One agents family.' });
     expect(
       pairsOf(card).map((pair) => pair[0]),
@@ -1136,7 +1088,7 @@ describe('the tasks card', () => {
     // the row draws the task as it now stands. No patch line: the input named
     // only the row, and the claim moved fields the record already shows.
     const card = forgeCardOf(
-      'mcp__forge__tasks__claim',
+      'tasks__claim',
       // Claimed by epic, the input that could be mistaken for a patch: the
       // row a claim was asked for is not a field it moved.
       { epic: 't-5' },
@@ -1155,7 +1107,7 @@ describe('the tasks card', () => {
 
   it('names a wait by what it waits on, and labels the words the caller left', () => {
     const card = forgeCardOf(
-      'mcp__forge__tasks__wait',
+      'tasks__wait',
       { id: 't-1', kind: 'dependency', detail: 'the board read has to land first', on: ['t-9'] },
       result(JSON.stringify({ ...RECORD, status: 'waiting', detail: 'One agents family.' })),
     );
@@ -1186,7 +1138,7 @@ describe('the tasks card', () => {
   it('names a dependency wait by its blocker set', () => {
     const chip = (on?: string | string[]) => {
       const card = forgeCardOf(
-        'mcp__forge__tasks__wait',
+        'tasks__wait',
         on === undefined
           ? { id: 't-1', kind: 'dependency' }
           : { id: 't-1', kind: 'dependency', on },
@@ -1215,7 +1167,7 @@ describe('the tasks card', () => {
     ]);
     expect(
       forgeCardOf(
-        'mcp__forge__tasks__wait',
+        'tasks__wait',
         { id: 't-1', kind: 'dependency', on: ['t-9', 5, null] },
         result(JSON.stringify({ ...RECORD, status: 'waiting' })),
       )?.chips,
@@ -1226,7 +1178,7 @@ describe('the tasks card', () => {
   it('names a dependency wait by the resolved blocker set the answer echoes', () => {
     const chip = (input: Record<string, unknown>, on: string[]) => {
       const card = forgeCardOf(
-        'mcp__forge__tasks__wait',
+        'tasks__wait',
         input,
         result(
           JSON.stringify({
@@ -1248,7 +1200,7 @@ describe('the tasks card', () => {
     ).toEqual([{ text: 'on abcd', tone: 'warn' }]);
     // No echoed wait (a recorded transcript): the input still dedupes.
     const fallback = forgeCardOf(
-      'mcp__forge__tasks__wait',
+      'tasks__wait',
       { id: 't-1', kind: 'dependency', on: ['t-9', 't-9'] },
       result(JSON.stringify({ ...RECORD, status: 'waiting' })),
     );
@@ -1262,7 +1214,7 @@ describe('the tasks card', () => {
     // server wrote. A questionless one is the hand-over shape, whose words
     // ride the echo's `waiting` detail.
     const card = forgeCardOf(
-      'mcp__forge__tasks__wait',
+      'tasks__wait',
       { id: 't-1', kind: 'orchestrator', question: 'ship the additive shape?' },
       result(JSON.stringify({ ...RECORD, status: 'waiting' })),
     );
@@ -1277,7 +1229,7 @@ describe('the tasks card', () => {
     });
 
     const handOver = forgeCardOf(
-      'mcp__forge__tasks__wait',
+      'tasks__wait',
       { id: 't-1', kind: 'orchestrator', detail: 'local head 4f2a1c9, cut/hand-over, repo forge' },
       result(
         JSON.stringify({
@@ -1311,7 +1263,7 @@ describe('the tasks card', () => {
     // constant: the status here is not the wait's own, so a hardcoded
     // "waiting" would be this test's failure rather than a pass.
     const card = forgeCardOf(
-      'mcp__forge__tasks__wait',
+      'tasks__wait',
       { id: 't-1' },
       result(JSON.stringify({ ...RECORD, status: 'blocked' })),
     );
@@ -1351,7 +1303,7 @@ describe('the tasks card', () => {
     );
     const chatWord = (input: Record<string, unknown>): string => {
       const card = forgeCardOf(
-        'mcp__forge__tasks__wait',
+        'tasks__wait',
         input,
         result(JSON.stringify({ ...RECORD, status: 'waiting' })),
       );
@@ -1379,7 +1331,7 @@ describe('the tasks card', () => {
   it('names a delete by the removed subject and counts the subtasks that went', () => {
     const deleted = (descendants: number) =>
       forgeCardOf(
-        'mcp__forge__tasks__delete',
+        'tasks__delete',
         { id: 't-1' },
         result(
           JSON.stringify({ status: 'deleted', removed: RECORD, descendants_removed: descendants }),
@@ -1393,10 +1345,10 @@ describe('the tasks card', () => {
   });
 
   it('draws a project with no schedules and no subscriptions as words too', () => {
-    expect(forgeCardOf('mcp__forge__cron__list', {}, result('[]'))?.pieces).toEqual([
+    expect(forgeCardOf('cron__list', {}, result('[]'))?.pieces).toEqual([
       { kind: 'empty', text: 'no schedules registered by this session' },
     ]);
-    expect(forgeCardOf('mcp__forge__gotify__list', {}, result('[]'))?.pieces).toEqual([
+    expect(forgeCardOf('gotify__list', {}, result('[]'))?.pieces).toEqual([
       {
         kind: 'empty',
         text: 'no Gotify subscriptions - nothing from the server reaches this session',
@@ -1409,7 +1361,7 @@ describe('the tasks card', () => {
       RECORD,
       { ...RECORD, id: 't-2', subject: 'Sweep', status: 'pending', owner: null, estimate: null },
     ];
-    const card = forgeCardOf('mcp__forge__tasks__list', {}, result(JSON.stringify(rows)));
+    const card = forgeCardOf('tasks__list', {}, result(JSON.stringify(rows)));
     expect(card?.title).toBe('tasks');
     expect(card?.figure).toBe('2 in flight');
     expect(itemsOf(card)).toEqual([
@@ -1438,7 +1390,7 @@ describe('the tasks card', () => {
       truncated: true,
       narrow: 'narrow with `owner`, `parent`, `status`, `kind` or `ready`',
     };
-    const card = forgeCardOf('mcp__forge__tasks__list', {}, result(JSON.stringify(envelope)));
+    const card = forgeCardOf('tasks__list', {}, result(JSON.stringify(envelope)));
     expect(card?.figure, 'the figure counts what the answer carries').toBe('1 in flight');
     const said = card?.pieces.find((piece) => piece.kind === 'text');
     expect(said?.kind === 'text' ? said.text : '').toContain('showing 1 of 47');
@@ -1453,7 +1405,7 @@ describe('the tasks card', () => {
       { ...RECORD, id: 't-2', subject: 'Sweep', status: 'pending', owner: null, estimate: null },
     ];
     const text = `now 2026-10-13T06:23:51.696933Z\n${JSON.stringify(rows, null, 2)}`;
-    const card = forgeCardOf('mcp__forge__tasks__list', {}, result(text));
+    const card = forgeCardOf('tasks__list', {}, result(text));
     expect(card?.title, 'the clock line does not cost the card').toBe('tasks');
     expect(card?.figure).toBe('2 in flight');
     expect(itemsOf(card)).toEqual([
@@ -1482,7 +1434,7 @@ describe('the tasks card', () => {
     const body = `now 2026-10-13T06:23:51.696933Z\n${JSON.stringify(rows, null, 2)}`;
     const withheld =
       '2 finished rows withheld by status: 1 completed, 1 canceled. Pass status: "completed" or status: "canceled" to read them.';
-    const card = forgeCardOf('mcp__forge__tasks__list', {}, result(body, false, [withheld]));
+    const card = forgeCardOf('tasks__list', {}, result(body, false, [withheld]));
     expect(card?.title, 'the extra block does not cost the card').toBe('tasks');
     expect(itemsOf(card), 'the rows still draw').toHaveLength(1);
     const drawn = (card?.pieces ?? []).flatMap((piece) =>
@@ -1496,16 +1448,12 @@ describe('the tasks card', () => {
     // the line and the body does not parse. The helper's own null contract is
     // pinned in result-json.test.ts, which the card layer cannot see.
     expect(
-      forgeCardOf(
-        'mcp__forge__tasks__list',
-        {},
-        result('now 2026-10-13T06:23:51.696933Z\nnot json at all'),
-      ),
+      forgeCardOf('tasks__list', {}, result('now 2026-10-13T06:23:51.696933Z\nnot json at all')),
     ).toBeNull();
   });
 
   it('draws a list of nothing as a row, not as an empty box', () => {
-    const card = forgeCardOf('mcp__forge__tasks__list', {}, result('[]'));
+    const card = forgeCardOf('tasks__list', {}, result('[]'));
     expect(card?.title).toBe('tasks');
     expect(card?.figure, 'no count for no rows').toBeNull();
     expect(card?.pieces, 'what it found nothing of, in words').toEqual([
@@ -1516,7 +1464,7 @@ describe('the tasks card', () => {
   it('reads an empty board past the clock line the tool opens it with', () => {
     // The empty result in its real wire shape: the clock line, then `[]` -
     // the shortest body a read that assumes a pretty-printed array would lose.
-    const card = forgeCardOf('mcp__forge__tasks__list', {}, result('now 2026-01-02T03:04:05Z\n[]'));
+    const card = forgeCardOf('tasks__list', {}, result('now 2026-01-02T03:04:05Z\n[]'));
     expect(card?.title, 'the empty board still draws the card').toBe('tasks');
     expect(card?.figure, 'no count for no rows').toBeNull();
     expect(card?.pieces).toEqual([
@@ -1527,7 +1475,7 @@ describe('the tasks card', () => {
 
 describe('the cron card', () => {
   it('titles a create by its description and chips the raw expression', () => {
-    const card = forgeCardOf('mcp__forge__cron__create', {}, result(JSON.stringify(ENTRY)));
+    const card = forgeCardOf('cron__create', {}, result(JSON.stringify(ENTRY)));
     expect(card?.title, 'the description headlines the row').toBe('Morning summary');
     expect(card?.chips, 'the expression, unglossed').toEqual([
       { text: '0 9 * * *', tone: 'plain' },
@@ -1545,7 +1493,7 @@ describe('the cron card', () => {
 
   it('falls back to the prompt first line when no description was given', () => {
     const bare = { ...ENTRY, description: undefined, prompt: 'Check the deploy\nand report' };
-    const card = forgeCardOf('mcp__forge__cron__create', {}, result(JSON.stringify(bare)));
+    const card = forgeCardOf('cron__create', {}, result(JSON.stringify(bare)));
     expect(card?.title, 'the prompt first line headlines it').toBe('Check the deploy');
     expect(card?.pieces.at(-1), 'and the whole prompt is still the quote').toEqual({
       kind: 'quote',
@@ -1555,13 +1503,13 @@ describe('the cron card', () => {
 
   it('reads a run-once as once, with its own time', () => {
     const once = { ...ENTRY, schedule: { once_at: '2030-01-01T09:00:00Z' } };
-    const card = forgeCardOf('mcp__forge__cron__create', {}, result(JSON.stringify(once)));
+    const card = forgeCardOf('cron__create', {}, result(JSON.stringify(once)));
     expect(card?.chips[0]?.text).toMatch(/^once · \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
   });
 
   it('names a delete by the entry it removed', () => {
     const card = forgeCardOf(
-      'mcp__forge__cron__delete',
+      'cron__delete',
       { id: 'c1' },
       result(JSON.stringify({ status: 'deleted', removed: ENTRY })),
     );
@@ -1571,7 +1519,7 @@ describe('the cron card', () => {
   });
 
   it('lists the schedules with their expressions and next fires', () => {
-    const card = forgeCardOf('mcp__forge__cron__list', {}, result(JSON.stringify([ENTRY])));
+    const card = forgeCardOf('cron__list', {}, result(JSON.stringify([ENTRY])));
     expect(card?.title).toBe('schedules');
     expect(card?.figure).toBe('1 registered');
     expect(itemsOf(card)[0]).toMatchObject({ text: 'Morning summary', tag: '0 9 * * *' });
@@ -1580,7 +1528,7 @@ describe('the cron card', () => {
 
 describe('the gotify card', () => {
   it('draws a subscription as its own filter', () => {
-    const card = forgeCardOf('mcp__forge__gotify__subscribe', {}, result(JSON.stringify(SUB)));
+    const card = forgeCardOf('gotify__subscribe', {}, result(JSON.stringify(SUB)));
     expect(card?.title).toBe('watching notifications');
     expect(card?.chips, 'the apps and the floor, each as its own words').toEqual([
       { text: 'Backups, Alerts', tone: 'plain' },
@@ -1592,7 +1540,7 @@ describe('the gotify card', () => {
 
   it('reports a degraded index as a field and a warning, not only a figure', () => {
     const degraded = { ...SUB, names_resolve: false };
-    const card = forgeCardOf('mcp__forge__gotify__subscribe', {}, result(JSON.stringify(degraded)));
+    const card = forgeCardOf('gotify__subscribe', {}, result(JSON.stringify(degraded)));
     expect(card?.figure, 'the row says the index is stale').toBe('index stale');
     expect(card?.pieces[0], 'and the body says what that costs').toMatchObject({
       kind: 'warnline',
@@ -1602,7 +1550,7 @@ describe('the gotify card', () => {
 
   it('names an unsubscribe by the filter that stopped', () => {
     const card = forgeCardOf(
-      'mcp__forge__gotify__unsubscribe',
+      'gotify__unsubscribe',
       { id: SUB.id },
       result(JSON.stringify({ status: 'deleted', removed: SUB })),
     );
@@ -1618,7 +1566,7 @@ describe('the gotify card', () => {
       applications: [],
       min_priority: null,
     };
-    const card = forgeCardOf('mcp__forge__gotify__list', {}, result(JSON.stringify([SUB, any])));
+    const card = forgeCardOf('gotify__list', {}, result(JSON.stringify([SUB, any])));
     expect(card?.figure).toBe('2 active');
     expect(itemsOf(card)[1], 'a filter with nothing set says so in both halves').toMatchObject({
       text: 'any application',
@@ -1631,7 +1579,7 @@ describe('the gotify card', () => {
       { app: 'Backups', title: 'Nightly backup done', priority: 3, date: '2026-10-06T09:00:00Z' },
       { app: 'Alerts', title: 'Volume 3 failed', priority: 8, date: '2026-10-06T09:05:00Z' },
     ];
-    const card = forgeCardOf('mcp__forge__gotify__recent', {}, result(JSON.stringify(rows)));
+    const card = forgeCardOf('gotify__recent', {}, result(JSON.stringify(rows)));
     expect(card?.figure).toBe('2');
     expect(itemsOf(card)[0]).toMatchObject({
       text: 'Nightly backup done',
@@ -1660,7 +1608,7 @@ describe('the slack card', () => {
       subscription('41a4', { kind: 'mentions' }),
       subscription('41a5', { kind: 'conversation', id: 'C9', mode: 'mentions' }),
     ];
-    const card = forgeCardOf('mcp__forge__slack__subscribe', {}, result(JSON.stringify(rows)));
+    const card = forgeCardOf('slack__subscribe', {}, result(JSON.stringify(rows)));
     expect(card?.title, 'the workspace is part of the address').toBe('subscribed in acme');
     expect(card?.chips[0], 'a channel is named, with its mode').toEqual({
       text: '#granite-staging · all',
@@ -1682,7 +1630,7 @@ describe('the slack card', () => {
       parts: 2,
     };
     const card = forgeCardOf(
-      'mcp__forge__slack__post',
+      'slack__post',
       { conversation: 'C1', text: 'hi' },
       result(JSON.stringify(posted)),
     );
@@ -1695,7 +1643,7 @@ describe('the slack card', () => {
 
   it('names a post by its channel alone when no workspace was stated', () => {
     const posted = { ts: ['1.0'], conversation_name: 'ops', parts: 1 };
-    const card = forgeCardOf('mcp__forge__slack__post', {}, result(JSON.stringify(posted)));
+    const card = forgeCardOf('slack__post', {}, result(JSON.stringify(posted)));
     expect(card?.title).toBe('posted to #ops');
     expect(card?.chips, 'one part is not worth a word').toEqual([]);
   });
@@ -1704,7 +1652,7 @@ describe('the slack card', () => {
     // `slack__edit` and `slack__react` answer with a bare acknowledgement, so
     // the subject comes from the input: the message's id, and the shortcode.
     const edited = forgeCardOf(
-      'mcp__forge__slack__edit',
+      'slack__edit',
       { conversation: 'C1', ts: '179.1', text: 'Deploy is green now.' },
       result('updated'),
     );
@@ -1712,7 +1660,7 @@ describe('the slack card', () => {
     expect(edited?.pieces).toEqual([{ kind: 'quote', text: 'Deploy is green now.' }]);
 
     const deleted = forgeCardOf(
-      'mcp__forge__slack__edit',
+      'slack__edit',
       { conversation: 'C1', ts: '179.1', delete: true },
       result('deleted'),
     );
@@ -1720,14 +1668,14 @@ describe('the slack card', () => {
     expect(deleted?.pieces, 'a deletion has no replacement body to draw').toEqual([]);
 
     const reacted = forgeCardOf(
-      'mcp__forge__slack__react',
+      'slack__react',
       { conversation: 'C1', ts: '179.1', name: 'white_check_mark' },
       result('reaction applied'),
     );
     expect(reacted?.title).toBe('reacted :white_check_mark: in C1');
 
     const removed = forgeCardOf(
-      'mcp__forge__slack__react',
+      'slack__react',
       { conversation: 'C1', ts: '179.1', name: 'x', remove: true },
       result('reaction applied'),
     );
@@ -1736,7 +1684,7 @@ describe('the slack card', () => {
 
   it('lists pins by their text and bookmarks by their title, either fallback to the link', () => {
     const pins = forgeCardOf(
-      'mcp__forge__slack__pins',
+      'slack__pins',
       { conversation: 'C1' },
       result(
         JSON.stringify({
@@ -1749,7 +1697,7 @@ describe('the slack card', () => {
     expect(itemsOf(pins)[0]).toMatchObject({ text: 'standup at 9', when: 'U1' });
 
     const bookmarks = forgeCardOf(
-      'mcp__forge__slack__bookmarks',
+      'slack__bookmarks',
       { conversation: 'C1' },
       result(
         JSON.stringify({
@@ -1773,7 +1721,7 @@ describe('the slack card', () => {
       mode: 'all',
     });
     const card = forgeCardOf(
-      'mcp__forge__slack__unsubscribe',
+      'slack__unsubscribe',
       { id: '41a2' },
       result(JSON.stringify({ status: 'deleted', removed })),
     );
@@ -1793,7 +1741,7 @@ describe('the review card', () => {
       number: 3,
     };
     const card = forgeCardOf(
-      'mcp__forge__review__reply',
+      'review__reply',
       { comment_id: 'c-71', text: 'It is replay-only.' },
       result(JSON.stringify(anchor)),
     );
@@ -1818,7 +1766,7 @@ describe('the review card', () => {
       number: 3,
     };
     const card = forgeCardOf(
-      'mcp__forge__review__resolve',
+      'review__resolve',
       { comment_id: 'c-68' },
       result(JSON.stringify(anchor)),
     );
@@ -1843,7 +1791,7 @@ describe('the review card', () => {
       },
     ];
     const card = forgeCardOf(
-      'mcp__forge__review__list',
+      'review__list',
       {},
       {
         content: [
@@ -1868,7 +1816,7 @@ describe('the review card', () => {
       line: 919,
       side: 'new',
       status,
-      context: ['mcp__forge__agents__send_message: { body: "message" },'],
+      context: ['agents__send_message: { body: "message" },'],
       thread: Array.from({ length: turns }, (_held, at) => ({
         author: at === 0 ? 'you' : 'thread',
         text: at === 0 ? 'Reading this fresh' : 'Right - that is shipped',
@@ -1885,11 +1833,7 @@ describe('the review card', () => {
         comment('c-68', 'src/chat/Inbound.svelte', 'addressed', 2),
       ],
     };
-    const card = forgeCardOf(
-      'mcp__forge__review__get',
-      { review_id: 'r1' },
-      result(JSON.stringify(detail)),
-    );
+    const card = forgeCardOf('review__get', { review_id: 'r1' }, result(JSON.stringify(detail)));
     expect(card?.title, 'the tally is in the title, the way the mock draws it').toBe(
       'review #3 - 1 open, 1 addressed',
     );
@@ -1899,7 +1843,7 @@ describe('the review card', () => {
       where: 'src/chat/Inbound.svelte:919',
       side: 'new side',
       state: { text: 'addressed', tone: 'info' },
-      context: ['mcp__forge__agents__send_message: { body: "message" },'],
+      context: ['agents__send_message: { body: "message" },'],
     });
     expect(blocks[1]?.turns, 'with the thread it was argued in').toEqual([
       { author: 'you', text: 'Reading this fresh', you: true },
@@ -1915,19 +1859,15 @@ describe('the agents spawn card', () => {
       tag: 'forge:thread:reviewer',
       resumed: false,
       session_choice: 'fresh',
-      mcp_families: ['review', 'tasks', 'slack'],
       worktree: '/repo/.claude/worktrees/reviewer',
     };
     const card = forgeCardOf(
-      'mcp__forge__agents__spawn',
+      'agents__spawn',
       { label: 'reviewer', charter: 'review the diff', kick: 'start with the diff' },
       result(JSON.stringify(spawned)),
     );
     expect(card?.title).toBe("spawned thread 'reviewer'");
-    expect(card?.chips).toEqual([
-      { text: 'fresh', tone: 'plain' },
-      { text: 'review, tasks, slack', tone: 'dim' },
-    ]);
+    expect(card?.chips).toEqual([{ text: 'fresh', tone: 'plain' }]);
     expect(card?.figure, 'the session it landed on, short').toBe('s-4b1e');
     expect(pairsOf(card), 'where it landed').toEqual([
       ['worktree', '/repo/.claude/worktrees/reviewer'],
@@ -1941,25 +1881,17 @@ describe('the agents spawn card', () => {
   it('says resumed when the label came back', () => {
     const spawned = { session_id: 's-77aa', resumed: true, session_choice: 'resumed' };
     const card = forgeCardOf(
-      'mcp__forge__agents__spawn',
+      'agents__spawn',
       { label: 'implementer', charter: 'c' },
       result(JSON.stringify(spawned)),
     );
-    expect(card?.chips[0]).toEqual({ text: 'resumed', tone: 'info' });
-    expect(card?.chips[1], 'no families stated means every family').toEqual({
-      text: 'all families',
-      tone: 'dim',
-    });
+    expect(card?.chips).toEqual([{ text: 'resumed', tone: 'info' }]);
   });
 });
 
 describe('the reads that draw a list or a fact', () => {
   it('lists the Gotify applications the server knows', () => {
-    const card = forgeCardOf(
-      'mcp__forge__gotify__apps',
-      {},
-      result(JSON.stringify(['Backups', 'Alerts'])),
-    );
+    const card = forgeCardOf('gotify__apps', {}, result(JSON.stringify(['Backups', 'Alerts'])));
     expect(card?.title, 'the read is named by what it lists').toBe('applications');
     expect(card?.figure, 'how many the server knows').toBe('2');
     expect(
@@ -1970,7 +1902,7 @@ describe('the reads that draw a list or a fact', () => {
 
   it('draws a Slack search as its hits, the query in the title', () => {
     const card = forgeCardOf(
-      'mcp__forge__slack__search',
+      'slack__search',
       { query: 'smoke test' },
       result(
         JSON.stringify({
@@ -2000,7 +1932,7 @@ describe('the reads that draw a list or a fact', () => {
 
   it('lists Slack conversations, marking the ones this session watches', () => {
     const card = forgeCardOf(
-      'mcp__forge__slack__list',
+      'slack__list',
       {},
       result(
         JSON.stringify({
@@ -2041,7 +1973,7 @@ describe('the reads that draw a list or a fact', () => {
 
   it('draws a Slack user as its own facts', () => {
     const card = forgeCardOf(
-      'mcp__forge__slack__user',
+      'slack__user',
       { user: 'U1' },
       result(
         JSON.stringify({
@@ -2075,7 +2007,7 @@ describe('the reads that draw a list or a fact', () => {
     });
 
     const card = forgeCardOf(
-      'mcp__forge__review__list',
+      'review__list',
       {},
       result(
         JSON.stringify([
@@ -2097,7 +2029,7 @@ describe('the reads that draw a list or a fact', () => {
       tag: '#2',
     });
 
-    const none = forgeCardOf('mcp__forge__review__list', {}, result('[]'));
+    const none = forgeCardOf('review__list', {}, result('[]'));
     expect(none?.pieces, 'and no reviews says so rather than drawing an empty box').toEqual([
       { kind: 'empty', text: 'no reviews on this branch' },
     ]);
@@ -2109,7 +2041,7 @@ describe('the thread lifecycle cards', () => {
     // The result carries the field NAMES, not their new values, so the row
     // says what moved and never what it moved to.
     const card = forgeCardOf(
-      'mcp__forge__agents__update',
+      'agents__update',
       { label: 'card-smoke', kick: 'stand down' },
       result(JSON.stringify({ label: 'card-smoke', updated: ['kick', 'resume_kick'] })),
     );
@@ -2125,7 +2057,7 @@ describe('the thread lifecycle cards', () => {
 
   it('draws capacity as its two numbers and the proportion between them', () => {
     const card = forgeCardOf(
-      'mcp__forge__agents__capacity',
+      'agents__capacity',
       {},
       result(
         JSON.stringify({
@@ -2155,7 +2087,7 @@ describe('the thread lifecycle cards', () => {
 
   it('names a despawn by the thread it closed', () => {
     const card = forgeCardOf(
-      'mcp__forge__agents__despawn',
+      'agents__despawn',
       { label: 'card-smoke' },
       result(JSON.stringify({ status: 'despawned' })),
     );
@@ -2166,7 +2098,7 @@ describe('the thread lifecycle cards', () => {
 
   it('keeps what a despawn could not clean as its warnings, and drops the chip that lies', () => {
     const branch = forgeCardOf(
-      'mcp__forge__agents__despawn',
+      'agents__despawn',
       { label: 'card-smoke' },
       result(
         JSON.stringify({
@@ -2186,7 +2118,7 @@ describe('the thread lifecycle cards', () => {
     // The other field, and the one that contradicts the chip: a worktree the
     // teardown could not remove.
     const worktree = forgeCardOf(
-      'mcp__forge__agents__despawn',
+      'agents__despawn',
       { label: 'card-smoke' },
       result(
         JSON.stringify({
@@ -2205,7 +2137,7 @@ describe('the thread lifecycle cards', () => {
     // The dock holds a Slack write until the user answers, and an approval
     // prompt nobody has answered is the one thing the row must not hide.
     const posting = forgeCardOf(
-      'mcp__forge__slack__post',
+      'slack__post',
       { conversation: 'C1', text: 'Deploy is green.' },
       undefined,
     );
@@ -2216,7 +2148,7 @@ describe('the thread lifecycle cards', () => {
     ]);
 
     const spawning = forgeCardOf(
-      'mcp__forge__agents__spawn',
+      'agents__spawn',
       { label: 'reviewer', charter: 'be terse' },
       undefined,
     );
@@ -2224,11 +2156,11 @@ describe('the thread lifecycle cards', () => {
     expect(spawning?.pieces.at(-1)).toEqual({ kind: 'quote', text: 'be terse' });
 
     expect(
-      forgeCardOf('mcp__forge__tasks__list', {}, undefined),
+      forgeCardOf('tasks__list', {}, undefined),
       'a verb with nothing to say before it answers',
     ).toBeNull();
     const creating = forgeCardOf(
-      'mcp__forge__tasks__create',
+      'tasks__create',
       { subject: 'Draft the cron card copy', status: 'pending' },
       undefined,
     );
@@ -2244,7 +2176,7 @@ describe('the thread lifecycle cards', () => {
     // The blocked shape is a RESULT, not a tool error: nothing failed, and the
     // reason is still the one thing a reader acts on.
     const card = forgeCardOf(
-      'mcp__forge__agents__despawn',
+      'agents__despawn',
       { label: 'implementer' },
       result(JSON.stringify({ status: 'blocked', reason: '3 uncommitted files' })),
     );
@@ -2264,7 +2196,7 @@ describe('the thread lifecycle cards', () => {
 describe('the voice card', () => {
   it('titles the row by the utterance and says what became of it', () => {
     const card = forgeCardOf(
-      'mcp__forge__voice__say',
+      'voice__say',
       { text: 'The build is green and the branch is pushed.' },
       result('spoken: queued'),
     );
@@ -2278,14 +2210,31 @@ describe('the voice card', () => {
   });
 
   it('chips a say nobody heard as the refusal it is', () => {
-    const card = forgeCardOf('mcp__forge__voice__say', { text: 'Hello.' }, result('no listener'));
+    const card = forgeCardOf('voice__say', { text: 'Hello.' }, result('no listener'));
     expect(card?.chips).toEqual([{ text: 'no listener', tone: 'warn' }]);
   });
 
   it('titles a say still out by the utterance it is speaking', () => {
     expect(
-      forgeRowTitle('mcp__forge__voice__say', { text: 'One moment.' }, 'pending'),
+      forgeRowTitle('voice__say', { text: 'One moment.' }, 'pending'),
       'a call still out names what it is saying',
+    ).toBe('speaking \u{b7} One moment.');
+  });
+});
+
+describe('a legacy mcp__forge__ call on replay', () => {
+  it('draws the same card and row title as its bare name', () => {
+    const update = (name: string) =>
+      forgeCardOf(name, { id: 't-1', status: 'in_progress' }, result(JSON.stringify(RECORD)));
+    expect(update('mcp__forge__tasks__update'), 'a replayed update card').toEqual(
+      update('tasks__update'),
+    );
+    expect(forgeRowTitle('mcp__forge__slack__list', {}, 'failed'), 'a replayed family noun').toBe(
+      'conversations',
+    );
+    expect(
+      forgeRowTitle('mcp__forge__voice__say', { text: 'One moment.' }, 'pending'),
+      'a replayed pending title',
     ).toBe('speaking \u{b7} One moment.');
   });
 });

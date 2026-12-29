@@ -21,11 +21,15 @@ mod yaml;
 
 use std::sync::OnceLock;
 
+use serde_json::Value;
+
 pub use commands::{SkillCommandRow, skill_command_rows, skill_command_rows_for};
 pub use frontmatter::{
-    Typed, body_after_frontmatter, declared_description, declared_fork_agent,
+    Typed, allowed_tools, body_after_frontmatter, declared_description, declared_fork_agent,
     declared_fork_context, declared_fork_effort, declared_when_to_use, derived_description,
-    frontmatter_model, typed_frontmatter, typed_string_list, typed_when_to_use,
+    frontmatter_block, frontmatter_bool, frontmatter_js_string, frontmatter_list,
+    frontmatter_model, frontmatter_value, has_authored_description, split_tool_specifiers,
+    typed_frontmatter, typed_string_list, typed_when_to_use, user_hidden, yaml_bool,
 };
 pub use listing::{
     DEFAULT_LISTING_BUDGET_FRACTION, DEFAULT_LISTING_DESCRIPTION_CAP, ListingOptions,
@@ -38,16 +42,55 @@ pub use overrides::{
     override_state,
 };
 pub use prompt::{PromptContext, ShellBlockRunner, file_prompt, is_git_repository};
+pub use yaml::{
+    SkillHooks, js_scalar_string, js_string, map_get, parse_frontmatter,
+    parse_skill_hooks_frontmatter, yaml_bool_value,
+};
 
 /// One built-in skill: its shipped name and the files it carries. The
 /// SKILL.md is the entry whose relative path is `SKILL.md`.
-#[derive(Clone, Copy, Debug)]
+///
+/// Its frontmatter-derived fields are read from the SKILL.md by
+/// [`Self::new`]; a struct literal that sets them by hand is a test override.
+#[derive(Clone, Debug)]
 pub struct BuiltinSkill {
     pub name: &'static str,
     pub files: &'static [(&'static str, &'static str)],
+    /// The frontmatter `allowed-tools`, split into specifiers; cleared when
+    /// the frontmatter's hooks are unloadable.
+    pub allowed_tools: Vec<String>,
+    /// `disable-model-invocation: true`: the Skill tool refuses a model call.
+    pub disable_model_invocation: bool,
+    /// The frontmatter `when_to_use`, typed: the listing carries it.
+    pub when_to_use: Option<String>,
+    /// The validated frontmatter `hooks` map, registered when the skill
+    /// launches.
+    pub hooks: Option<Value>,
 }
 
 impl BuiltinSkill {
+    /// One built-in skill whose frontmatter-derived fields are read from its
+    /// SKILL.md.
+    pub fn new(name: &'static str, files: &'static [(&'static str, &'static str)]) -> Self {
+        let mut skill = Self {
+            name,
+            files,
+            allowed_tools: Vec::new(),
+            disable_model_invocation: false,
+            when_to_use: None,
+            hooks: None,
+        };
+        let text = skill.skill_md().unwrap_or("");
+        let parsed_hooks = parse_skill_hooks_frontmatter(text);
+        if !parsed_hooks.unloadable {
+            skill.allowed_tools = allowed_tools(text);
+        }
+        skill.disable_model_invocation = frontmatter_bool(text, "disable-model-invocation");
+        skill.when_to_use = typed_when_to_use(text);
+        skill.hooks = parsed_hooks.hooks;
+        skill
+    }
+
     /// The SKILL.md text: the entry at `SKILL.md`, else the first file.
     pub fn skill_md(&self) -> Option<&'static str> {
         self.files
@@ -66,14 +109,12 @@ impl BuiltinSkill {
 /// The built-in skill catalogue, derived from the shipped asset table.
 pub fn skills() -> &'static [BuiltinSkill] {
     static SKILLS: OnceLock<Vec<BuiltinSkill>> = OnceLock::new();
-    SKILLS
-        .get_or_init(|| {
-            crate::shipped_skills()
-                .iter()
-                .map(|skill| BuiltinSkill { name: skill.name, files: skill.files })
-                .collect()
-        })
-        .as_slice()
+    SKILLS.get_or_init(|| crate::shipped_skills().iter().map(builtin_skill).collect()).as_slice()
+}
+
+/// One catalogue entry with its frontmatter fields read from its SKILL.md.
+fn builtin_skill(skill: &crate::ShippedSkill) -> BuiltinSkill {
+    BuiltinSkill::new(skill.name, skill.files)
 }
 
 /// The built-in skill with this exact registry name.
@@ -263,17 +304,46 @@ mod tests {
         }
         assert_eq!(find("forge-handoff").map(|skill| skill.name), Some("forge-handoff"));
         assert!(find("not-a-skill").is_none());
+        assert!(!find("forge-handoff").expect("forge-handoff is shipped").disable_model_invocation);
+        assert!(!find("forge-wizard").expect("forge-wizard is shipped").disable_model_invocation);
+        assert!(
+            skills().iter().all(|skill| !skill.disable_model_invocation),
+            "the shipped skills declare disable-model-invocation: false"
+        );
+    }
+
+    #[test]
+    fn a_catalogue_entry_reads_its_frontmatter_fields_from_skill_md() {
+        let asset = crate::ShippedSkill {
+            name: "probe",
+            files: &[(
+                "SKILL.md",
+                "---\nname: probe\nallowed-tools: Read, Bash(git push:*)\ndisable-model-invocation: true\nwhen_to_use: Use for probes\n---\nBody\n",
+            )],
+        };
+        let builtin = builtin_skill(&asset);
+        assert_eq!(builtin.allowed_tools, vec!["Read", "Bash(git push:*)"]);
+        assert!(builtin.disable_model_invocation);
+        assert_eq!(builtin.when_to_use.as_deref(), Some("Use for probes"));
+        let plain = crate::ShippedSkill {
+            name: "plain",
+            files: &[("SKILL.md", "---\nname: plain\ndescription: Plain\n---\nBody\n")],
+        };
+        let builtin = builtin_skill(&plain);
+        assert!(builtin.allowed_tools.is_empty());
+        assert!(!builtin.disable_model_invocation);
+        assert_eq!(builtin.when_to_use, None);
     }
 
     #[test]
     fn a_builtin_prompt_substitutes_its_declared_argument_and_strips_frontmatter() {
-        let unshipped = BuiltinSkill {
-            name: "probe",
-            files: &[
+        let unshipped = BuiltinSkill::new(
+            "probe",
+            &[
                 ("SKILL.md", "---\nname: probe\narguments: target\n---\nReview $target now.\n"),
                 ("references/note.md", "Note\n"),
             ],
-        };
+        );
         let prompt = file_prompt(
             unshipped.skill_md().expect("SKILL.md"),
             None,

@@ -213,7 +213,6 @@ async fn notfound_keeps_thread_with_needs_tag_flag() {
             false,
             crate::threads::ThreadTree { is_git_repo: false, cwd: None },
             None,
-            None,
         )
         .expect("seed the row this arm must keep");
 
@@ -410,7 +409,6 @@ fn a_failed_thread_with_a_gone_worktree_stays_in_the_listing() {
             false,
             crate::threads::ThreadTree { is_git_repo: true, cwd: None },
             None,
-            None,
         )
         .expect("seed the thread's row");
     let session_key = SessionSlot::thread("TestOrg", "proj-x", "builder");
@@ -476,7 +474,6 @@ async fn non_notfound_rollback_leftover_row(
             None,
             false,
             crate::threads::ThreadTree { is_git_repo: false, cwd: None },
-            None,
             None,
         )
         .expect("seed the row the rollback judges");

@@ -10,20 +10,20 @@ forge-capture    ───── leaf (microphone capture; depends on no forge-*
 forge-skills     ───── leaf (the shipped assets and skill runtime; depends on no forge-* crate)
 forge-dictate    ───→ capture + primitives (dictation)
 forge-tts        ───── leaf (speech synthesis; depends on no forge-* crate)
-forge-system-one ───→ mcp (decision-model client + its MCP family)
-forge-terminal   ───→ primitives + mcp (the PTY and screen model + its MCP family)
+forge-system-one ───→ tools (decision-model client + its host-native tool family)
+forge-terminal   ───→ primitives + tools (the PTY and screen model + its host-native tool family)
 forge-supervise  ───── leaf (subsystem supervision; depends on no forge-* crate)
-forge-mcp        ───── leaf (the MCP tool-provider seam; depends on no forge-* crate)
+forge-mcp        ───── leaf (the retired tool-provider seam; depends on no forge-* crate)
 forge-paths      ───── leaf (machine-local path helpers; depends on no forge-* crate)
 forge-env        ───→ primitives (live environment probes)
 forge-userdata   ───→ primitives + sdk (on-disk Claude user data)
 forge-gateway    ───→ primitives
-forge-tools      ───→ primitives + mcp + skills
-forge-sdk        ───→ primitives + mcp + paths
+forge-tools      ───→ primitives + skills
+forge-sdk        ───→ primitives + paths
 forge-agent      ───→ primitives + env + userdata + sdk + gateway
 forge-store      ───→ primitives + paths + agent + env + userdata + dictate
-forge-workspace  ───→ primitives + agent + env + userdata + sdk + dictate + tts + system-one + terminal + gateway + tools + mcp + supervise + skills + browser + store
-forge-browser    ───→ primitives + paths + supervise + mcp
+forge-workspace  ───→ primitives + agent + env + userdata + sdk + dictate + tts + system-one + terminal + gateway + tools + supervise + skills + browser + store
+forge-browser    ───→ primitives + paths + supervise + tools
 forge-server     ───→ primitives + workspace + browser + supervise
 forge-test-harness ─→ primitives + sdk + workspace + server
 forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path depends on nothing here)
@@ -58,18 +58,19 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
 - **`forge-system-one`** - the System One decision-model client: the
   `[systemone]` config shape, the wire question/answer types with their
   validation, and the HTTP call with its timeout and error mapping. A
-  leaf, but for `forge-mcp`: its `tools` module is
-  the systemone MCP family, and its own types stay there even once another
-  crate reads them.
+  leaf, but for `forge-tools`: its `tools` module is
+  the systemone host-native tool family, and its own types stay there even
+  once another crate reads them.
 - **`forge-terminal`** - one terminal per seat: the PTY, the screen model
   and the read loop, the OSC 133 scanner and the shell integration scripts,
   the text extractor, the attach repaint, and the state classifier.
   `alacritty_terminal` is its only terminal dependency; the event loop is
   forge's own, because the client's stream is the raw bytes and that loop
-  consumes them. A leaf, but for `forge-primitives` and `forge-mcp`: its
-  `tools` module is the terminal MCP family, and beyond the caller's slot
-  it carries no knowledge of a socket or a session - the workspace keys
-  it by the slot, the server carries its bytes, and the client draws them.
+  consumes them. A leaf, but for `forge-primitives` and `forge-tools`: its
+  `tools` module is the terminal host-native tool family, and beyond the
+  caller's slot it carries no knowledge of a socket or a session - the
+  workspace keys it by the slot, the server carries its bytes, and the
+  client draws them.
 - **`forge-supervise`** - supervision for forge's long-lived background
   tasks: one registry that starts a member's future, restarts a death with
   bounded backoff, refuses to resurrect a deliberate stop, and answers a
@@ -96,13 +97,15 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   and the TLS-trust client arrive through the `ProviderHost` port
   forge-agent implements, so the crate stays HTTP + mapping and never
   spawns the CLI.
-- **`forge-mcp`** - the tool-provider seam: the description an MCP tool
-  carries (name, description, input schema), the output shape it answers
-  with, the `ToolProvider` trait a crate owning a tool family implements,
-  and the composition a host uses to ask its providers in order. A leaf:
-  it depends on no forge-* crate and knows nothing about a server, a
-  transport or the CLI subprocess, so an owning crate brings its own tools
-  without depending on forge-sdk.
+- **`forge-mcp`** - the retired tool-provider seam: the description an
+  MCP-shaped tool carries, the output it answers with, and the
+  `ToolProvider` trait a crate owning a forge tool family implemented
+  before the families became host-native tools. No host, no transport. A
+  leaf: it depends on no forge-* crate, and no workspace crate depends on
+  it. The external MCP client's move into `forge-mcp` is a later change;
+  today the crate holds only the seam, and the external MCP client -
+  transports, config load, the ToolSearch deferred-tool loader and the
+  five MCP glue tools - lives in the `claude-headless` port.
 - **`forge-paths`** - the machine-local path helpers: forge's app-support
   base (the logs, the single-instance lock and the state store sit under
   it), the config-dir digests the lock and the store key on, and the
@@ -142,25 +145,27 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   that approval with no card and no ask frame, audited `cached`, and an
   all-cached read-only batch runs with no card; writes are never cached;
   every valid write call parks a card). Depends on
-  forge-primitives, forge-mcp and forge-skills. Two of the small MCP families live here
-  with their facades - settings and documents - each a `ToolProvider` over
-  a facade trait its host implements; the workspace keeps only the host
-  side (the code that reads forge's own config, store and state) in its
-  `mcp_host` module, so the tool text and the family's tests sit beside
-  the family rather than in the core. The other families live with the
-  crate that owns them - `forge-browser`, `forge-terminal` and
-  `forge-system-one` each carry theirs (terminal and systemone are leaves
-  but for their seam crates, the browser crate is not a leaf); review and
-  voice stay in the workspace until their own crates land. Gotify's subscription set, app index
+  forge-primitives and forge-skills. Two of the small host-native tool
+  families live here with their facades - settings and documents - each a
+  `HostToolProvider` over a facade trait its host implements; the workspace
+  keeps only the host side (the code that reads forge's own config, store
+  and state) in its `mcp_host` module, so the tool text and the family's
+  tests sit beside the family rather than in the core. The other families
+  live with the crate that owns them - `forge-browser`, `forge-terminal` and
+  `forge-system-one` each carry theirs (terminal is a leaf but for
+  `forge-primitives` and `forge-tools`, systemone is a leaf but for
+  `forge-tools` only, and the browser crate is not a leaf);
+  review and voice stay in the workspace until their own crates land.
+  Gotify's subscription set, app index
   and message dispatch into sessions arrive through the `GotifyHost`
   port forge-workspace implements. The Slack family lives here too: its
   clients, the subscription set each pump sweeps, the durable cursors and
   followed threads, the held drafts and the pumps behind `SlackStore` (the
   durable records), `SlackEmit` (the wire frames, the subscription
   announcement and the delivery into a session) and the shared `AskSink`;
-  its MCP facade and fifteen tools behind `SlackFacadeHost` (the caller's
+  its host-native facade and fifteen tools behind `SlackFacadeHost` (the caller's
   `[[slack]]` binding, project and subscription identity), registered as
-  one `ToolProvider`. forge-workspace implements all four seams. The cron
+  one `HostToolProvider`. forge-workspace implements all four seams. The cron
   family - the schedule set, its mutation policy, the due-fire pass and the
   `cron__*` tools - lives here behind `CronStore` (its durable rows, the
   fired-prompt pairing included, live in `forge-store`; the seam and policy
@@ -173,13 +178,15 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   workspace keeps the machine-wide `[vault]` session and the registry
   handle, implements `VaultHost` (the live session, the caller's cwd) and
   `VaultEmit` (the wire frames its updates map onto), and registers the
-  family's `ToolProvider` and `AskSource`. The `native` module is the seam
-  for the tools the engine runs in-process, separate from `forge-mcp`'s MCP
-  `ToolProvider` seam: a moved family owns its description, validation,
-  execution and result formatting behind a host port the connector (the
-  claude-headless port) implements, while the connector keeps the tool
-  order and advertisement, the schema coercions, the permission gate and
-  its ask frames, the hooks, the tool context and the engine dispatch. The
+  family's `HostToolProvider` and `AskSource`. The `native` module holds
+  two seams: `native::host` is the host-native tool seam (`HostTool`,
+  `HostToolProvider`, `HostToolSpec`) every forge tool family implements,
+  and the remaining modules are the native-tool seam for the tools the
+  engine runs in-process: a moved family owns its description, validation,
+  execution and result formatting behind a host port the claude-headless
+  port implements, while the port keeps the tool order and advertisement,
+  the schema coercions, the permission gate and its ask frames, the hooks,
+  the tool context and the engine dispatch. The
   moved families are `native::file` (Read, Write, Edit, NotebookEdit,
   Glob and Grep, with their structured-patch line diff and search
   helpers, behind `FileHost` and `FileState`), `native::lsp` (the LSP
@@ -191,26 +198,47 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   `native::skill` (the Skill tool, its fork decision and prompt helpers,
   behind `SkillHost`) and `native::worktree` (EnterWorktree and
   ExitWorktree behind `WorktreeHost`, with the moved git worktree engine
-  the connector's launch and agent-isolation paths call directly).
+  the claude-headless port's launch and agent-isolation paths call
+  directly). `native::report_findings` carries the ReportFindings body and
+  its schema validation, `native::repair` the streamed tool-input repair
+  behind `RepairHost`, `native::result_persist` the result persistence
+  behind `ResultPersistHost`, `native::messaging` `SendMessage` and
+  `ListAgents` behind `MessagingHost`, and `native::registry` the built-in
+  tool definitions data, the built-in name tables and the `--tools`
+  grammar; these are exposed for the claude-headless port, which has not
+  adopted them yet.
   `native::bash` carries the Bash gate's command-analysis seam and the
   Bash tool body: the parser, the AST classifier and the removal guard are
-  host-free and called directly by the connector's Bash gate with only the
-  path-gate answers arriving through `BashPermissionsHost`, and the tool
-  body itself - shell selection and snapshots, the foreground spawn and
-  capture, output shaping and persistence, the git-operation detection and
-  the entrypoints - runs behind `BashHost`. The port's sandbox, shell-task
-  registry, and the Bash child's process spawn and child environment stay
-  connector-side. The moved families are not MCP tools and are not
-  registered through `forge-mcp`'s `ToolProvider`. No generic connector
-  trait: the variety is still small, and a trait waits until it is real.
+  host-free and called directly by the claude-headless port's Bash gate,
+  with only the path-gate answers arriving through `BashPermissionsHost`,
+  and the tool body itself - shell selection and snapshots, the foreground
+  spawn and capture, output shaping and persistence, the git-operation
+  detection and the entrypoints - runs behind `BashHost`. `native::bash`'s
+  `edit_diff` module carries the port's `bashEditDiff` engine: the
+  enablement gates and the shadow-repository snapshot and diff shape behind
+  `BashEditDiffHost`, with the read-only command analysis's
+  `reference_read_only_command` and its wrapper and timeout helpers
+  exposed for the claude-headless port's Bash permission analyzer; the
+  settings read, canonicalised temp root and child git resolution stay in
+  the claude-headless port. The port's sandbox, shell-task registry, and
+  the Bash child's process spawn and child environment stay in the
+  claude-headless port. The moved families are a separate seam from the
+  host-native tool families and are not declared through `native::host`.
+  No generic host-port trait: the variety is still small, and a trait
+  waits until it is real.
 - **`forge-sdk`** - owns the agent subprocess (the certified
   `claude-headless` port, or the `claude` CLI when the `cli` engine is
-  named): stream-json codec, transport, control dispatch, in-process MCP
-  host, Options.
+  named): stream-json codec, transport, control dispatch, the host-native
+  tool transport (`host_tools::HostToolProvider` and `Options::host_tools`:
+  the catalogue is declared in the initialize control request's `hostTools`
+  field and answered over `host_tool_call`), Options. The SDK carries no
+  MCP server of its own; external MCP servers ride `--mcp-config`.
 - **`forge-agent`** - drives one SDK Client behind a channel-based
   `Agent`/`AgentHandle`. Owns cloud, translate and tooling; the
   environment and on-disk user-data halves live in `forge-env` and
-  `forge-userdata`.
+  `forge-userdata`. Its auto-approve predicate matches the declared
+  host-tool names exactly, and its prompts speak of forge's native host
+  tools.
 - **`forge-store`** - the durable redb store: one database per config dir
   at `<app-support>/stores/<hash-of-config-dir>.redb`, with one module per
   table-owning feature (including sessions, tasks, reviews, handoffs, cron and
@@ -225,7 +253,13 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   userdata and dictate (table rows carry the upstream types);
   `forge-workspace` re-exports the crate as `store`.
 - **`forge-workspace`** - multi-session orchestrator. Owns
-  `DomainSession` + per-session `SessionTask` actors, and the peer
+  `DomainSession` + per-session `SessionTask` actors, the per-session
+  host-native tool catalogue (`build_forge_catalogue`: 102 tools for a
+  thread, 109 for an orchestrator, declared alphabetically; the
+  orchestrator-only verbs are the four `agents__*` - `spawn`, `despawn`,
+  `update` and `capacity` - and three `tasks__*` - `approve`, `raise` and
+  `policy`), declared to the engine in the initialize control request's
+  `hostTools` field and answered over `host_tool_call`, and the peer
   envelope parser a view reads delivery prose through. Single core-facing
   facade.
 - **`forge-server`** - the server: what a client reads of the core, and
@@ -243,9 +277,8 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   thing a session record cannot answer alone - whether a tool's input
   parses into a lifecycle block - and does that through `forge-workspace`
   rather than `forge-agent`, so the agent layer stays behind the
-  workspace facade. This crate ships the `forge` binary; forge's
-  in-process MCP server is unrelated and is named as the `forge` MCP
-  server.
+  workspace facade. This crate ships the `forge` binary; an external MCP
+  server a session configures is unrelated to it.
 - **`forge-browser`** - the server's browser: one CEF host process per
   org profile (the org's `browser_profile`, else the project's override,
   resolved from `forge.toml`), shipped as its own signed `Forge Browser.app`
@@ -261,10 +294,10 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   `forge-workspace` carries the `BrowserHost` port and the host side of the
   family's facade; the frame's wire shape is a `forge-primitives` type, and
   a viewer's drawing is the client's.
-  Its `tools` module is the browser MCP family - the Playwright tool
-  surface, the 32-spec table and the facade trait the workspace implements
-  over the fleet - so the tools register from the crate that drives the
-  browser they speak to.
+  Its `tools` module is the browser host-native tool family - the
+  Playwright tool surface, the 32-spec table and the facade trait the
+  workspace implements over the fleet - so the tools register from the
+  crate that drives the browser they speak to.
 - **`forge-test-harness`** - wire-conformance harness for the session
   socket's recorded contract and the opt-in engine parity matrix.
   Dev tooling, not a published crate.
@@ -316,7 +349,7 @@ reasoning.
 
 **Config vs state.** `forge.toml` (under `<config_dir>/forge/`) is the
 only file forge reads for config: hand-authored, safe to sync, and
-written by forge only through the settings MCP tools' held write - a
+written by forge only through the settings host tools' held write - a
 validated temp file renamed over the path. A running forge watches this one file
 and re-reads it on a change, applying what can take effect without a
 restart and naming the keys that need one. All runtime state (durable crons, Gotify subs, Slack
@@ -358,20 +391,21 @@ ahead of the domain items below.
    -> `forge-capture`. A leaf: it may not depend on any forge-* crate and
    knows nothing about a host, so a host that captures - a client's own
    shell - builds on it.
-3. **System One decision-model I/O, or its MCP family?** (the
-   `[systemone]` config shape, the wire question and answer types with
-   their validation, the HTTP call, the `systemone__*` tools and their
-   facade) -> `forge-system-one`. A leaf but for `forge-mcp`, which its
-   `tools` module crosses on; its own types stay there even once another
-   crate reads them.
-4. **A terminal's PTY, screen model, command marks or repaint, or its MCP
-   family?** (the read loop, the OSC 133 scanner and the shell scripts,
-   the text extractor, the state classifier, the `terminal__*` tools and
-   their facade) -> `forge-terminal`. A leaf but for `forge-primitives`
-   and `forge-mcp`, which its `tools` module crosses on; beyond the
-   caller's slot the tools carry, it knows nothing about a socket or a
-   session - the workspace keys it by the slot, the server carries its
-   bytes, the client draws them.
+3. **System One decision-model I/O, or its host-native tool family?**
+   (the `[systemone]` config shape, the wire question and answer types
+   with their validation, the HTTP call, the `systemone__*` tools and
+   their facade) -> `forge-system-one`. A leaf but for `forge-tools`,
+   whose host-native tool seam its `tools` module crosses on; its own
+   types stay there even once another crate reads them.
+4. **A terminal's PTY, screen model, command marks or repaint, or its
+   host-native tool family?** (the read loop, the OSC 133 scanner and the
+   shell scripts, the text extractor, the state classifier, the
+   `terminal__*` tools and their facade) -> `forge-terminal`. A leaf but
+   for `forge-primitives` and `forge-tools`, whose host-native tool seam
+   its `tools` module crosses on; beyond the caller's slot the tools
+   carry, it knows nothing about a socket or a session - the workspace
+   keys it by the slot, the server carries its bytes, the client draws
+   them.
 5. **A type that crosses a crate boundary?** (envelope, snapshot
    struct, hook payload, anything sent over a channel or touched by
    more than one crate) -> `forge-primitives`. Data shapes only. A store
@@ -393,7 +427,7 @@ ahead of the domain items below.
    provider's client and crypto), **or the cron scheduler's policy and fire
    pass** -> `forge-tools`, one module per integration (its durable
    schedules live in `forge-store`).
-   The family owns its own state, its MCP tools and its held asks -
+   The family owns its own state, its host-native tools and its held asks -
    Gotify is the exception: its tools and in-memory subscription state still
    live in the workspace (the durable subscription rows live in
    `forge-store`), while what it needs from the workspace arrives through a
@@ -401,31 +435,53 @@ ahead of the domain items below.
    `SlackEmit` and
    `SlackFacadeHost`, the cron family's `CronStore`, `CronEmit`,
    `CronHost` and `CronFacadeHost`, the vault family's `VaultHost` and
-   `VaultEmit`). A family's tools are described
-   through `forge-mcp`'s `ToolProvider`, never built against forge-sdk.
+   `VaultEmit`). A family's tools implement `forge-tools`'s host-native
+   tool seam (`native::host::HostTool` / `HostToolProvider`), never built against
+   forge-sdk.
    A native tool moved out of the claude-headless port (LSP, WebFetch,
    WebSearch, Monitor, TaskStop, Skill, EnterWorktree, ExitWorktree and
    the file tools: Read, Write, Edit, NotebookEdit, Glob and Grep today)
    goes in `forge-tools`'s `native` module behind a host port the
-   connector implements, not through `forge-mcp`'s `ToolProvider`, which
-   is the MCP seam. The Bash gate's command-analysis modules (the parser,
-   the AST classifier, the removal guard and the permission analyzer
-   today) and the Bash tool body also live in `native`: the parser, AST
-   classifier and removal guard are host-free and called directly by the
-   connector, the path-gate answers arrive through `BashPermissionsHost`,
-   and the tool body runs behind `BashHost`. The port's permission gate,
-   sandbox, shell-task registry, the Bash child's process spawn and child
-   environment, and hooks stay connector-side.
+   claude-headless port implements, separate from the host-native tool seam
+   the forge families declare through. The small tools and registry also
+   live in `native`: `report_findings` (the ReportFindings body), `repair`
+   (the streamed tool-input repair behind `RepairHost`), `result_persist`
+   (the result persistence behind `ResultPersistHost`), `messaging`
+   (SendMessage and ListAgents behind `MessagingHost`) and `registry` (the
+   built-in tool definitions data, the name tables and the `--tools`
+   grammar), exposed for the claude-headless port and not yet adopted by
+   it. The Bash gate's command-analysis modules (the parser, the AST
+   classifier, the removal guard and the permission analyzer today) and
+   the Bash tool body also live in `native`: the parser, AST classifier
+   and removal guard are host-free and called directly by the
+   claude-headless port, the path-gate answers arrive through
+   `BashPermissionsHost`, and the tool body runs behind `BashHost`. The
+   bash edit-diff engine (`bashEditDiff`) also lives in `native::bash`:
+   the enablement gates and the shadow-repository snapshot sit behind
+   `BashEditDiffHost`, with its `reference_read_only_command` helpers
+   exposed for the claude-headless port's analyzer and the settings read,
+   temp root and child git resolution staying in the claude-headless port.
+   The port's permission gate, sandbox, shell-task registry, the Bash
+   child's process spawn and child environment, and hooks stay in the
+   claude-headless port.
    Two of the small families belong here on the same terms - settings and
    documents: the tool text, the facade trait and its mock live in
    `forge-tools`, and the workspace keeps only the host impl in its
    `mcp_host` module. The others live with their owner: browser, terminal
    and systemone in their own crates' `tools` module, review and voice in
    the workspace until their crates land.
+   **External MCP client I/O** - the transports, config load, status and
+   policies, pagination, `tools/call`, staged control calls, elicitation,
+   resources, the MCP skills extension, the MCP image pipeline and
+   redaction, the ToolSearch deferred-tool matcher and the five MCP glue
+   tools - goes in `forge-mcp` when the external MCP client's move lands;
+   today that client lives in the `claude-headless` port, and `forge-mcp`
+   holds only the retired tool-provider seam. forge's own families are
+   host-native tools rather than an MCP server and do not depend on it.
 8. **Speaks stream-json to the agent subprocess?** (decoder,
-   control_request subtype, transport, MCP host, OptionsBuilder)
-   -> `forge-sdk`. The CLI wire is tested by forge-sdk's decode tests
-   and the private port repository's differential probes.
+   control_request subtype, transport, host-native tool transport,
+   OptionsBuilder) -> `forge-sdk`. The CLI wire is tested by forge-sdk's
+   decode tests and the private port repository's differential probes.
 9. **Live state about the user's environment?** (git watcher, env
    probes, settings IO)
    -> `forge-env` for machine-local reads (`git_diff`, `worktree`,
@@ -556,8 +612,8 @@ and a deeper one, bias toward the deeper crate.
 - **Cross-crate type duplication.** Same-shaped `Foo` in two crates
   means one is wrong; lift to primitives or import the re-export. The
   exceptions are the crates at the edge of the graph - `forge-capture`,
-  `forge-tts`, `forge-system-one`, `forge-mcp` (whose description and
-  output types every `ToolProvider` family speaks), and `forge-dictate` (which
+  `forge-tts`, `forge-system-one`, `forge-mcp` (the retired tool-provider
+  seam, which no forge crate depends on), and `forge-dictate` (which
   leans on the capture leaf and on primitives, and on nothing else of the
   workspace): their types stay in them and consumers import them from
   there.
@@ -681,11 +737,17 @@ share.
   Client (actor pattern) is first-class. Channels-based APIs beat
   mutex-locked `&mut self` call sites; internal bridging is the
   library's job, not the caller's.
-- **The `claude` CLI's behaviour is still source of truth.** forge
-  spawns an engine binary - the certified port by default, the CLI when
-  something names it (an org or project `engine` key, a thread's recorded
-  engine, or a spawn argument) - and speaks stream-json to it; it never
-  re-implements the agentic loop or hits the Anthropic API directly.
+- **The reference `claude` CLI's behaviour is the baseline; the engine
+  wire is forge's own to extend.** forge spawns an engine binary - the
+  certified port by default (which replicates the reference CLI), or the
+  CLI when something names it (an org or project `engine` key, a thread's
+  recorded engine, or a spawn argument) - and speaks stream-json to it; it
+  never re-implements the agentic loop or hits the Anthropic API directly.
+  forge's host-native tool seam (`hostTools` in the initialize control
+  request and `host_tool_call` requests answered by the host) is forge's
+  own extension of that wire, declared only to the built-in engine
+  (`engine = "forge"`); the `claude` CLI does not speak it. Byte-for-byte
+  parity with the reference CLI is no longer required.
 
 The CLI wire forge-sdk speaks is tested by forge-sdk's decode tests and
 by the private port repository's own differential probes; forge no
@@ -695,15 +757,22 @@ socket's contract is recorded under
 
 ## Hard rules
 
-1. **The `claude` CLI's behaviour is the standard.** forge spawns an
-   engine binary and speaks stream-json to it: the certified
+1. **The reference `claude` CLI's behaviour is the baseline.** forge
+   spawns an engine binary and speaks stream-json to it: the certified
    `claude-headless` port - which replicates the reference CLI and is the
-   built-in - or the `claude` CLI itself when something names it. Never
-   reach the Anthropic API directly.
-2. **Stream-json wire-compatibility with `claude`.** Byte-identical to
-   what `claude` expects on stdin and what we decode from its stdout.
-   forge-sdk's decode tests and the private port repository's
-   differential probes are the enforcement mechanism.
+   built-in - or the `claude` CLI itself when something names it. forge's
+   host-native tool seam (`hostTools` in the initialize control request
+   and `host_tool_call` requests answered by the host) is forge's own
+   extension of the wire: host tools are declared only to the built-in
+   engine (`engine = "forge"`), and the `claude` CLI does not speak it.
+   Never reach the Anthropic API directly.
+2. **Stream-json wire-compatibility with `claude`.** The stream-json shapes
+   forge decodes from and writes to the engine follow the reference CLI's
+   wire, with forge's host-native tool extension declared only to the
+   built-in engine (`engine = "forge"`). Byte-for-byte parity with the
+   reference CLI is no longer required. forge-sdk's decode tests and the
+   private port repository's differential probes are the enforcement
+   mechanism.
 3. **TDD discipline.** Failing test, run it, watch it fail, implement,
    run it, watch it pass, commit. Apply when the test shape is obvious;
    for exploratory refactors, integration tests are sufficient.
@@ -1108,8 +1177,8 @@ socket's contract is recorded under
     - `index.md` - what forge is, the surfaces it renders, the scope
       caveats, and the pointer to the rustdoc.
     - `architecture.md` - crate count, layering diagram, crate table,
-      placement guide, the view contract, the MCP tool
-      groups, the single-instance guard, the pointer to the client's
+      placement guide, the view contract, the host-native tool
+      families, the single-instance guard, the pointer to the client's
       surface pages. Its content is mirrored in `README.md` and this
       file.
     - `wire-contract.md` - the engine parity matrix and the session socket's
@@ -1588,10 +1657,15 @@ them:
   main worktree, and forge follows git's answer rather than guessing a
   checkout it cannot derive.
 - `EnterWorktree` / `ExitWorktree` are built-in tools the model can
-  call; forge decides per session whether to block them in favour of
-  `mcp__forge__*`.
+  call; a thread is pinned to its spawn location and forge blocks both for
+  it. `forge-tools`'s `native::worktree` is the EnterWorktree/ExitWorktree
+  tool family plus the git worktree engine the `claude-headless` port
+  calls; the workspace's own thread worktree paths live in
+  `forge-env::worktree` (`worktree_base`, `ensure_worker_worktree`,
+  `discard_worker_worktree`).
 - `AgentInput.isolation: "worktree"` is Claude's native auto-worktree
-  for Task subagents, separate from forge's MCP worktree path.
+  for Task subagents, separate from forge's own worktree path - the
+  workspace's thread worktrees and the `native::worktree` tools.
 - The wire envelope carries `worktree: {name, path, branch,
   original_cwd, original_branch}`; hook events `WorktreeCreate` /
   `WorktreeRemove` are first-class.
@@ -1740,12 +1814,16 @@ forge drives the `claude-headless-rs` port as its certified built-in
 engine; the `claude` CLI remains the reference the port replicates. This
 project's orchestrator owns the port since the handover of 2026-11-29.
 
-**The `claude` CLI is the standard.** Every divergence found in the port is
-fixed by replicating the reference's observed behaviour - its source, its wire
+**The `claude` CLI is the reference; byte-for-byte parity with it is no
+longer required.** Every divergence found in the port is fixed by
+replicating the reference's observed behaviour - its source, its wire
 frames, its paired probe - and merging that reproduction. We do not invent
 behaviour, do not improve an oddity the reference has, and do not accept a
 known residual without the maintainer ratifying an exemption (today only
-EX-1..EX-4).
+EX-1..EX-4). The host-native tool seam (`hostTools` in the initialize
+control request and `host_tool_call` requests answered by the host) is
+forge's own extension of the engine wire, declared only to the built-in
+engine (`engine = "forge"`); the reference CLI does not speak it.
 The maintainer, 2026-11-29: *"We are not going to invent anything, we are just
 going to simply replicate what Claude CLI does and then merge it. This goes
 for all the fixes on the port."*

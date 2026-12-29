@@ -11,7 +11,11 @@
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 use std::fs;
+use std::sync::Arc;
 
+use forge_sdk::host_tools::{
+    HostToolDecl, HostToolProvider, HostToolReply, HostToolsDeclaration, reply_text,
+};
 use forge_sdk::{Client, OptionsBuilder};
 use serde_json::Value;
 
@@ -49,19 +53,54 @@ async fn default_init_omits_conditional_fields() {
         req.get("excludeDynamicSections").is_none(),
         "excludeDynamicSections must be omitted when no preset sets it, got {req:?}"
     );
+    assert!(
+        req.get("hostTools").is_none(),
+        "hostTools must be omitted without a provider, got {req:?}"
+    );
 }
 
-/// In-process MCP servers are declared in the initialize body, the
-/// reference SDK's contract; the engine dials them over the control
-/// channel from this declaration alone (`--mcp-config` carries only
-/// external servers).
+struct ProbeProvider {
+    declaration: HostToolsDeclaration,
+}
+
+impl ProbeProvider {
+    fn new() -> Self {
+        Self {
+            declaration: HostToolsDeclaration {
+                instructions: Some("use the host tools".to_owned()),
+                tools: vec![HostToolDecl {
+                    name: "vault__search".to_owned(),
+                    description: "Search the vault".to_owned(),
+                    input_schema: serde_json::json!({"type": "object"}),
+                    deferred: true,
+                }],
+            },
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl HostToolProvider for ProbeProvider {
+    fn declaration(&self) -> &HostToolsDeclaration {
+        &self.declaration
+    }
+
+    async fn call(&self, _name: &str, _input: Value) -> HostToolReply {
+        reply_text("ok")
+    }
+}
+
+/// A host tool provider's catalogue is declared in the initialize body's
+/// `hostTools` field: the engine learns every host-native tool from this
+/// declaration alone, and the old in-process MCP declaration is gone.
 #[tokio::test]
-async fn in_process_servers_ride_the_initialize_body() {
-    let forge = forge_sdk::mcp::McpServerBuilder::new("forge", "0.1.0").build();
-    let probe = forge_sdk::mcp::McpServerBuilder::new("probe", "0.1.0").build();
-    let req = capture_init(|b| b.mcp_server("forge", forge).mcp_server("probe", probe)).await;
-    assert_eq!(req["sdkMcpServers"], serde_json::json!(["forge", "probe"]));
-    assert_eq!(req["sdkMcpServerConfigs"], serde_json::json!({"forge": {}, "probe": {}}));
+async fn host_tools_ride_the_initialize_body() {
+    let req = capture_init(|b| b.host_tools(Arc::new(ProbeProvider::new()))).await;
+    assert_eq!(req["hostTools"]["instructions"], "use the host tools");
+    assert_eq!(req["hostTools"]["tools"][0]["name"], "vault__search");
+    assert_eq!(req["hostTools"]["tools"][0]["deferred"], true);
+    assert!(req.get("sdkMcpServers").is_none(), "sdkMcpServers is gone, got {req:?}");
+    assert!(req.get("sdkMcpServerConfigs").is_none(), "sdkMcpServerConfigs is gone, got {req:?}");
 }
 
 #[tokio::test]

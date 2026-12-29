@@ -1647,6 +1647,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fancy-regex"
+version = "0.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72cf461f865c862bb7dc573f643dd6a2b6842f7c30b07882b56bd148cc2761b8"
+dependencies = [
+ "bit-set 0.8.0",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1763,10 +1774,11 @@ dependencies = [
  "block2",
  "cef",
  "chrono",
- "forge-mcp",
  "forge-paths",
  "forge-primitives",
  "forge-supervise",
+ "forge-tools",
+ "futures",
  "futures-util",
  "libc",
  "objc2",
@@ -1935,9 +1947,9 @@ version = "1.2.43"
 dependencies = [
  "anyhow",
  "async-trait",
- "forge-mcp",
  "forge-paths",
  "forge-primitives",
+ "futures-util",
  "getrandom 0.4.3",
  "hex",
  "parking_lot",
@@ -2033,7 +2045,8 @@ version = "1.2.43"
 dependencies = [
  "async-trait",
  "axum",
- "forge-mcp",
+ "forge-tools",
+ "futures",
  "parking_lot",
  "reqwest",
  "serde",
@@ -2049,8 +2062,9 @@ version = "1.2.43"
 dependencies = [
  "alacritty_terminal",
  "async-trait",
- "forge-mcp",
  "forge-primitives",
+ "forge-tools",
+ "futures",
  "parking_lot",
  "rustix 1.1.6",
  "serde_json",
@@ -2091,7 +2105,7 @@ dependencies = [
  "chrono",
  "croner",
  "data-encoding",
- "forge-mcp",
+ "fancy-regex 0.17.0",
  "forge-primitives",
  "forge-skills",
  "form_urlencoded",
@@ -2172,7 +2186,6 @@ dependencies = [
  "forge-dictate",
  "forge-env",
  "forge-gateway",
- "forge-mcp",
  "forge-primitives",
  "forge-sdk",
  "forge-skills",
@@ -2184,6 +2197,7 @@ dependencies = [
  "forge-tts",
  "forge-userdata",
  "forge-workspace",
+ "futures",
  "hex",
  "parking_lot",
  "redb",

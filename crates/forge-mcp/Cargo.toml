@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "The tool-provider seam: the description an MCP tool carries, the output it answers with, and the trait a crate owning a tool family implements. No host, no transport."
+description = "The retired tool-provider seam: the description a tool carries, the output it answers with, and the trait a crate owning a tool family implemented. No host, no transport, and no workspace crate depends on it."
 publish = false
 
 [lints]

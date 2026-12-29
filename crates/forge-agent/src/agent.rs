@@ -319,20 +319,24 @@ impl Agent {
     /// exported to the spawned `claude` subprocess as
     /// `CLAUDE_CONFIG_DIR`. `display_name`, when set, is read back
     /// through the handle's `display_name()` so a view
-    /// renders which forge-account the bridge is bound to. `env`
-    /// carries the session's resolved forge.toml env - `[env]`, then
-    /// `[accounts.env]`, then the spawning project's `[[orgs.projects]]`
-    /// `env` - stamped onto the spawned subprocess
+    /// renders which forge-account the bridge is bound to. `host_tools`,
+    /// when set, is the session's native host tool catalogue: the built-in
+    /// `forge` engine declares it on the initialize request and has its
+    /// calls answered over `host_tool_call`; a spawn on the `cli` engine
+    /// attaches nothing, because the CLI has no `hostTools` contract.
+    /// `env` carries the session's resolved forge.toml env - `[env]`,
+    /// then `[accounts.env]`, then the spawning project's
+    /// `[[orgs.projects]]` `env` - stamped onto the spawned subprocess
     /// alongside `CLAUDE_CONFIG_DIR`. Returns a
     /// handle holding the command sender + events receiver + direct-
     /// accessor passthroughs.
     pub fn spawn(
         config_dir: PathBuf,
         display_name: Option<String>,
-        extra_mcp_servers: Vec<(String, forge_sdk::mcp::McpServer)>,
+        host_tools: Option<Arc<dyn forge_sdk::host_tools::HostToolProvider>>,
         env: HashMap<String, String>,
     ) -> AgentHandle {
-        let bridge = ForgeSdkBridge::new(config_dir, display_name, extra_mcp_servers, env);
+        let bridge = ForgeSdkBridge::new(config_dir, display_name, host_tools, env);
         let agent_event_rx = bridge.take_events().unwrap_or_else(|| mpsc::unbounded_channel().1);
 
         let (commands_tx, commands_rx) = mpsc::unbounded_channel::<AgentCommand>();

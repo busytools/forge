@@ -751,18 +751,20 @@ function titleOf(
       : selectTitle(asked, searchLoaded);
   }
   // **A browser call says `browser`, not the driver's server name.** These
-  // come over the wire under `playwright`, which is plumbing: the browser is
-  // the server's. The URL a navigate carries is its own headline; a call
-  // with nothing on it falls back to the verb, so a snapshot reads
+  // used to come over the wire under `playwright`, which is plumbing: the
+  // browser is the server's. The URL a navigate carries is its own headline;
+  // a call with nothing on it falls back to the verb, so a snapshot reads
   // `browser: snapshot` rather than repeating the tool's raw name.
   if (isBrowserTool(name)) {
     const verb = browserVerb(name);
     return `browser: ${said === name ? verb : said}`;
   }
   // **A server's row says which server**: the lane whose label carried it is
-  // gone, and `list` from two servers is one word for two things.
+  // gone, and `list` from two servers is one word for two things. Forge's own
+  // tools are bare names now, and a legacy `mcp__forge__` name on replay is
+  // still forge's own call: neither wears a server prefix.
   const mcp = mcpParts(name);
-  return mcp === null ? named : `${mcp.server}: ${named}`;
+  return mcp === null || mcp.server === 'forge' ? named : `${mcp.server}: ${named}`;
 }
 
 /**

@@ -1,5 +1,5 @@
 //! Inbound `control_request` dispatch: [`ControlDispatchHandle`]
-//! routes permission checks, MCP JSON-RPC, and hook callbacks to the
+//! routes permission checks, host tool calls, and hook callbacks to the
 //! appropriate handler and writes the matching `control_response` via
 //! a clonable [`SharedWriter`].
 //!
@@ -10,13 +10,14 @@
 //! block the read loop, and cancellation of the actor's `select!` cannot
 //! drop a `control_response` write mid-flight.
 //!
-//! Used the same way during the synchronous init handshake - the
-//! init loop calls [`ControlDispatchHandle::dispatch`] directly for
-//! interleaved `control_request`s, since no concurrent reader exists
-//! yet.
+//! Used the same way during the init handshake: the init loop spawns a
+//! detached task per interleaved `control_request`, sharing the reader
+//! task's in-flight map, since no concurrent reader exists yet.
 
 use std::collections::HashMap;
 use std::sync::Arc;
+
+use futures_util::FutureExt;
 
 use crate::Error;
 use crate::control::{
@@ -25,8 +26,7 @@ use crate::control::{
 };
 use crate::hooks::callback::ErasedHookCallback;
 use crate::hooks::{HookContext, HookDecision, HookKind};
-use crate::mcp::orchestration::{Dispatched, McpHosts};
-use crate::mcp::protocol::JsonRpcRequest;
+use crate::host_tools::HostToolProvider;
 use crate::permissions::CanUseToolCallback;
 use crate::transport::process::SharedWriter;
 use forge_primitives::hooks::outputs::encode_updated_input_wrapper;
@@ -55,7 +55,7 @@ pub(crate) struct ControlDispatchHandle {
     writer: Arc<SharedWriter>,
     can_use_tool: Option<Arc<dyn CanUseToolCallback>>,
     auto_approve_tool: Option<crate::options::AutoApproveToolPredicate>,
-    mcp_hosts: McpHosts,
+    host_tools: Option<Arc<dyn HostToolProvider>>,
     hook_callbacks: HashMap<String, Arc<dyn ErasedHookCallback>>,
     session_id: crate::client::runtime::SharedSessionId,
 }
@@ -66,7 +66,7 @@ impl std::fmt::Debug for ControlDispatchHandle {
             .field("writer", &self.writer)
             .field("can_use_tool", &self.can_use_tool.as_ref().map(|_| "<callback>"))
             .field("auto_approve_tool", &self.auto_approve_tool.as_ref().map(|_| "<predicate>"))
-            .field("mcp_hosts", &self.mcp_hosts)
+            .field("host_tools", &self.host_tools.as_ref().map(|_| "<provider>"))
             .field("hook_callbacks", &format!("<{} hooks>", self.hook_callbacks.len()))
             .field("session_id", &"<shared>")
             .finish()
@@ -82,9 +82,20 @@ impl std::fmt::Debug for ControlDispatchHandle {
 fn control_subtype(kind: &ControlRequestKind) -> std::borrow::Cow<'_, str> {
     match kind {
         ControlRequestKind::CanUseTool { .. } => std::borrow::Cow::Borrowed("can_use_tool"),
-        ControlRequestKind::McpMessage { .. } => std::borrow::Cow::Borrowed("mcp_message"),
+        ControlRequestKind::HostToolCall { .. } => std::borrow::Cow::Borrowed("host_tool_call"),
         ControlRequestKind::HookCallback { .. } => std::borrow::Cow::Borrowed("hook_callback"),
         ControlRequestKind::Unknown { subtype, .. } => std::borrow::Cow::Borrowed(subtype.as_str()),
+    }
+}
+
+/// The message a caught panic payload carries, when it is one.
+fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        (*message).to_owned()
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        "non-string panic payload".to_owned()
     }
 }
 
@@ -93,11 +104,17 @@ impl ControlDispatchHandle {
         writer: Arc<SharedWriter>,
         can_use_tool: Option<Arc<dyn CanUseToolCallback>>,
         auto_approve_tool: Option<crate::options::AutoApproveToolPredicate>,
-        mcp_hosts: McpHosts,
+        host_tools: Option<Arc<dyn HostToolProvider>>,
         hook_callbacks: HashMap<String, Arc<dyn ErasedHookCallback>>,
         session_id: crate::client::runtime::SharedSessionId,
     ) -> Self {
-        Self { writer, can_use_tool, auto_approve_tool, mcp_hosts, hook_callbacks, session_id }
+        Self { writer, can_use_tool, auto_approve_tool, host_tools, hook_callbacks, session_id }
+    }
+
+    /// The session id currently bound to this handle, empty until the
+    /// first session-scoped frame arrives.
+    pub(crate) fn session_id(&self) -> String {
+        self.session_id.read().clone()
     }
 
     /// Capture a session id from an incoming Message. No-op once a
@@ -116,8 +133,8 @@ impl ControlDispatchHandle {
     }
 
     /// Dispatch one inbound `control_request`. Routes the request
-    /// to the right handler (MCP, hook callback, `can_use_tool`) and
-    /// writes the matching `control_response` via the cloned
+    /// to the right handler (host tool call, hook callback,
+    /// `can_use_tool`) and writes the matching `control_response` via the cloned
     /// [`SharedWriter`]. Safe to call from a `tokio::spawn`'d task -
     /// runs to completion regardless of caller cancellation.
     ///
@@ -202,8 +219,8 @@ impl ControlDispatchHandle {
             return self.write_unsupported(&req).await;
         }
 
-        if let ControlRequestKind::McpMessage { server_name, message } = &req.request {
-            return self.handle_mcp(&req, server_name, message).await;
+        if let ControlRequestKind::HostToolCall { name, input, .. } = &req.request {
+            return self.handle_host_tool_call(&req, name, input).await;
         }
 
         if let ControlRequestKind::HookCallback { callback_id, input, tool_use_id } = &req.request {
@@ -229,12 +246,11 @@ impl ControlDispatchHandle {
             ) => {
                 // Auto-approve fast-path. When the caller configured
                 // an `auto_approve_tool` predicate on Options
-                // (typically: "any tool whose name starts with
-                // mcp__<server>__ for one of my in-process MCP
-                // servers"), tools that match skip the permission
+                // (typically: the host-native tool names it already
+                // opted into), tools that match skip the permission
                 // prompt. The predicate's call sites stay in the
                 // configurator (forge-agent / forge-workspace) so
-                // forge-sdk doesn't hardcode server names.
+                // forge-sdk doesn't hardcode tool names.
                 if self.auto_approve_tool.as_ref().is_some_and(|p| p(tool_name)) {
                     tracing::trace!(
                         target: "forge_sdk::control_dispatch",
@@ -246,6 +262,7 @@ impl ControlDispatchHandle {
                     let suggestions: Vec<forge_primitives::PermissionUpdate> =
                         permission_suggestions
                             .iter()
+                            .flatten()
                             .filter_map(|v| match serde_json::from_value(v.clone()) {
                                 Ok(s) => Some(s),
                                 Err(e) => {
@@ -332,44 +349,54 @@ impl ControlDispatchHandle {
         self.writer.write_line(&line).await
     }
 
-    async fn handle_mcp(
+    async fn handle_host_tool_call(
         &self,
         req: &ControlRequest,
-        server_name: &str,
-        message: &serde_json::Value,
+        name: &str,
+        input: &serde_json::Value,
     ) -> Result<(), Error> {
-        let jsonrpc: JsonRpcRequest = serde_json::from_value(message.clone())
-            .map_err(|e| Error::message_parse(format!("bad JSON-RPC envelope: {e}")))?;
-
-        let jsonrpc_response = match self.mcp_hosts.dispatch(server_name, &jsonrpc).await {
-            Dispatched::Response(r) => serde_json::to_value(&r)
-                .map_err(|e| Error::message_parse(format!("mcp response serialise: {e}")))?,
-            Dispatched::Notification => serde_json::json!({"jsonrpc": "2.0", "result": {}}),
-            Dispatched::UnknownServer => {
-                let resp = ControlResponse {
-                    ty: ControlResponseType::ControlResponse,
-                    response: ControlResponseKind::Error {
-                        request_id: req.request_id.clone(),
-                        error: format!("unknown MCP server: {server_name}"),
-                    },
-                };
-                let mut line = serde_json::to_string(&resp)
-                    .map_err(|e| Error::message_parse(format!("error response serialise: {e}")))?;
-                line.push('\n');
-                return self.writer.write_line(&line).await;
+        let Some(provider) = self.host_tools.as_ref() else {
+            self.write_error_response(req.request_id.as_deref(), "no host tools are registered")
+                .await;
+            return Ok(());
+        };
+        let reply = match std::panic::AssertUnwindSafe(provider.call(name, input.clone()))
+            .catch_unwind()
+            .await
+        {
+            Ok(reply) => reply,
+            Err(payload) => {
+                // A provider panic must still answer the CLI and let the
+                // detached dispatch task finish normally so the runtime
+                // removes its in-flight entry; an unwind here would strand
+                // both.
+                let message = panic_payload_message(payload.as_ref());
+                tracing::warn!(
+                    target: crate::logging::targets::BRIDGE_LIFECYCLE,
+                    event_name = "host_tool_provider_panicked",
+                    session_id = %self.session_id.read(),
+                    request_id = %req.request_id.as_deref().unwrap_or(""),
+                    tool = %name,
+                    panic = %crate::client::runtime::excerpt(&message, 200),
+                    "a host tool provider panicked while answering its call; answering with an error reply",
+                );
+                crate::host_tools::reply_error(format!(
+                    "host tool `{name}` panicked while answering its call"
+                ))
             }
         };
-
-        let wrapper = serde_json::json!({"mcp_response": jsonrpc_response});
+        let response = serde_json::to_value(&reply)
+            .map_err(|e| Error::message_parse(format!("host tool reply serialise: {e}")))?;
         let resp = ControlResponse {
             ty: ControlResponseType::ControlResponse,
             response: ControlResponseKind::Success {
                 request_id: req.request_id.clone(),
-                response: Some(wrapper),
+                response: Some(response),
             },
         };
-        let mut line = serde_json::to_string(&resp)
-            .map_err(|e| Error::message_parse(format!("mcp control response serialise: {e}")))?;
+        let mut line = serde_json::to_string(&resp).map_err(|e| {
+            Error::message_parse(format!("host tool control response serialise: {e}"))
+        })?;
         line.push('\n');
         self.writer.write_line(&line).await
     }
@@ -486,77 +513,130 @@ impl ControlDispatchHandle {
 mod tests {
     use super::*;
     use crate::control::ControlRequestType;
-    use crate::mcp::McpServerBuilder;
+    use crate::host_tools::{
+        HostToolContentBlock, HostToolProvider, HostToolReply, HostToolsDeclaration,
+    };
 
-    /// A handler failure (here: unparseable JSON-RPC envelope for a
-    /// registered MCP server) must still answer the CLI with an error
-    /// control_response - an unanswered request_id hangs the
-    /// subprocess's in-flight tool call forever.
+    static EMPTY_DECLARATION: HostToolsDeclaration =
+        HostToolsDeclaration { instructions: None, tools: Vec::new() };
+
+    struct FakeProvider;
+
+    #[async_trait::async_trait]
+    impl HostToolProvider for FakeProvider {
+        fn declaration(&self) -> &HostToolsDeclaration {
+            &EMPTY_DECLARATION
+        }
+
+        async fn call(&self, name: &str, input: serde_json::Value) -> HostToolReply {
+            HostToolReply {
+                content: vec![HostToolContentBlock::Text {
+                    text: format!("{name} -> {}", input["x"]),
+                }],
+                is_error: true,
+            }
+        }
+    }
+
+    struct PanickingProvider;
+
+    #[async_trait::async_trait]
+    impl HostToolProvider for PanickingProvider {
+        fn declaration(&self) -> &HostToolsDeclaration {
+            &EMPTY_DECLARATION
+        }
+
+        async fn call(&self, _name: &str, _input: serde_json::Value) -> HostToolReply {
+            panic!("provider exploded");
+        }
+    }
+
+    fn can_use_tool_request(request_id: &str, tool_name: &str) -> ControlRequest {
+        serde_json::from_value(serde_json::json!({
+            "type": "control_request",
+            "request_id": request_id,
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": tool_name,
+                "input": {"probe": true},
+                "tool_use_id": "tu_can_use_1"
+            }
+        }))
+        .expect("the can_use_tool request decodes")
+    }
+
+    /// A `host_tool_call` goes to the registered provider and its reply is
+    /// written back as the control_response body, `is_error` included.
     #[tokio::test]
-    async fn dispatch_answers_with_error_response_on_handler_failure() {
+    async fn host_tool_call_is_answered_with_the_provider_reply() {
         let (writer, mut lines) = SharedWriter::test_stub();
-        let hosts = McpHosts::new(
-            vec![("forge".to_owned(), McpServerBuilder::new("forge", "1.0").build())],
-            HashMap::new(),
-        );
         let handle = ControlDispatchHandle::new(
             Arc::new(writer),
             None,
             None,
-            hosts,
+            Some(Arc::new(FakeProvider)),
             HashMap::new(),
             Arc::new(parking_lot::RwLock::new(String::new())),
         );
 
         let req = ControlRequest {
             ty: ControlRequestType::ControlRequest,
-            request_id: Some("req-err-1".to_owned()),
-            request: ControlRequestKind::McpMessage {
-                server_name: "forge".to_owned(),
-                message: serde_json::Value::String("not a jsonrpc envelope".to_owned()),
+            request_id: Some("req-host-1".to_owned()),
+            request: ControlRequestKind::HostToolCall {
+                name: "vault__get".to_owned(),
+                input: serde_json::json!({"x": 7}),
+                tool_use_id: Some("toolu_1".to_owned()),
             },
         };
+        handle.dispatch(req).await.expect("the call is answered");
 
-        let result = handle.dispatch(req).await;
-        assert!(result.is_err(), "parse failure still surfaces to the caller");
+        let line = lines.recv().await.expect("a control_response was written");
+        let v: serde_json::Value = serde_json::from_str(&line).expect("valid json line");
+        assert_eq!(v["type"], "control_response");
+        assert_eq!(v["response"]["subtype"], "success");
+        assert_eq!(v["response"]["request_id"], "req-host-1");
+        assert_eq!(
+            v["response"]["response"]["content"],
+            serde_json::json!([{"type": "text", "text": "vault__get -> 7"}])
+        );
+        assert_eq!(v["response"]["response"]["is_error"], true);
+    }
+
+    /// A `host_tool_call` with no provider registered must answer the CLI
+    /// with an error control_response naming host tools rather than
+    /// hanging its awaiting tool call.
+    #[tokio::test]
+    async fn host_tool_call_without_a_provider_answers_an_error() {
+        let (writer, mut lines) = SharedWriter::test_stub();
+        let handle = ControlDispatchHandle::new(
+            Arc::new(writer),
+            None,
+            None,
+            None,
+            HashMap::new(),
+            Arc::new(parking_lot::RwLock::new(String::new())),
+        );
+
+        let req = ControlRequest {
+            ty: ControlRequestType::ControlRequest,
+            request_id: Some("req-host-2".to_owned()),
+            request: ControlRequestKind::HostToolCall {
+                name: "vault__get".to_owned(),
+                input: serde_json::json!({}),
+                tool_use_id: None,
+            },
+        };
+        handle.dispatch(req).await.expect("the call is answered, not an Err");
 
         let line = lines.recv().await.expect("an error control_response was written");
         let v: serde_json::Value = serde_json::from_str(&line).expect("valid json line");
         assert_eq!(v["type"], "control_response");
         assert_eq!(v["response"]["subtype"], "error");
-        assert_eq!(v["response"]["request_id"], "req-err-1");
-    }
-
-    /// An unroutable message must not take the notification path, which
-    /// answers an id-less empty result - that would report success for a
-    /// request no server ever saw.
-    #[tokio::test]
-    async fn unknown_server_answers_error_not_empty_success() {
-        let (writer, mut lines) = SharedWriter::test_stub();
-        let handle = ControlDispatchHandle::new(
-            Arc::new(writer),
-            None,
-            None,
-            McpHosts::new(Vec::new(), HashMap::new()),
-            HashMap::new(),
-            Arc::new(parking_lot::RwLock::new(String::new())),
+        assert_eq!(v["response"]["request_id"], "req-host-2");
+        assert!(
+            v["response"]["error"].as_str().is_some_and(|e| e.contains("host tools")),
+            "the error names host tools: {v}"
         );
-
-        let req = ControlRequest {
-            ty: ControlRequestType::ControlRequest,
-            request_id: Some("req-unknown-1".to_owned()),
-            request: ControlRequestKind::McpMessage {
-                server_name: "nope".to_owned(),
-                message: serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
-            },
-        };
-        handle.dispatch(req).await.expect("unknown server is answered, not an Err");
-
-        let line = lines.recv().await.expect("a control_response was written");
-        let v: serde_json::Value = serde_json::from_str(&line).expect("valid json line");
-        assert_eq!(v["response"]["subtype"], "error");
-        assert_eq!(v["response"]["request_id"], "req-unknown-1");
-        assert!(v["response"]["response"]["mcp_response"].is_null(), "must not be a success body");
     }
 
     /// A control_request whose subtype forge does not know must answer
@@ -570,7 +650,7 @@ mod tests {
             Arc::new(writer),
             None,
             None,
-            McpHosts::new(Vec::new(), HashMap::new()),
+            None,
             HashMap::new(),
             Arc::new(parking_lot::RwLock::new(String::new())),
         );
@@ -594,5 +674,259 @@ mod tests {
             v["response"]["error"].as_str().is_some_and(|e| e.contains("unsupported")),
             "the error names the unsupported subtype: {v}"
         );
+    }
+
+    /// A provider panic must still answer the CLI with an is_error reply
+    /// naming the tool, and the dispatch itself returns Ok so the runtime
+    /// removes the in-flight entry instead of stranding it.
+    #[tokio::test]
+    async fn a_panicking_host_tool_provider_answers_an_error_reply() {
+        let (writer, mut lines) = SharedWriter::test_stub();
+        let handle = ControlDispatchHandle::new(
+            Arc::new(writer),
+            None,
+            None,
+            Some(Arc::new(PanickingProvider)),
+            HashMap::new(),
+            Arc::new(parking_lot::RwLock::new(String::new())),
+        );
+
+        let req = ControlRequest {
+            ty: ControlRequestType::ControlRequest,
+            request_id: Some("req-host-panic".to_owned()),
+            request: ControlRequestKind::HostToolCall {
+                name: "vault__get".to_owned(),
+                input: serde_json::json!({}),
+                tool_use_id: Some("toolu_panic".to_owned()),
+            },
+        };
+        handle.dispatch(req).await.expect("the panic is caught and the call is answered");
+
+        let line = lines.recv().await.expect("a control_response was written");
+        let v: serde_json::Value = serde_json::from_str(&line).expect("valid json line");
+        assert_eq!(v["type"], "control_response");
+        assert_eq!(v["response"]["subtype"], "success");
+        assert_eq!(v["response"]["request_id"], "req-host-panic");
+        assert_eq!(v["response"]["response"]["is_error"], true);
+        let text = v["response"]["response"]["content"][0]["text"]
+            .as_str()
+            .expect("the error reply carries a text block");
+        assert!(text.contains("vault__get"), "the reply names the tool: {text}");
+        assert!(text.contains("panicked"), "the reply says the provider panicked: {text}");
+    }
+
+    /// The auto-approve predicate short-circuits the permission flow: a
+    /// matching tool name is allowed without invoking the callback.
+    #[tokio::test]
+    async fn auto_approve_predicate_allows_without_calling_the_callback() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_for_cb = Arc::clone(&calls);
+        let callback = move |_ctx: forge_primitives::ToolPermissionContext| {
+            let calls = Arc::clone(&calls_for_cb);
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                forge_primitives::PermissionDecision::deny("callback must not run")
+            }
+        };
+        let (writer, mut lines) = SharedWriter::test_stub();
+        let handle = ControlDispatchHandle::new(
+            Arc::new(writer),
+            Some(Arc::new(callback)),
+            Some(Arc::new(|name: &str| name == "agents__whoami")),
+            None,
+            HashMap::new(),
+            Arc::new(parking_lot::RwLock::new(String::new())),
+        );
+
+        handle
+            .dispatch(can_use_tool_request("req-auto-1", "agents__whoami"))
+            .await
+            .expect("the request is answered");
+
+        let line = lines.recv().await.expect("a control_response was written");
+        let v: serde_json::Value = serde_json::from_str(&line).expect("valid json line");
+        assert_eq!(v["response"]["subtype"], "success");
+        assert_eq!(v["response"]["request_id"], "req-auto-1");
+        assert_eq!(v["response"]["response"]["behavior"], "allow");
+        assert_eq!(v["response"]["response"]["updatedInput"], serde_json::json!({"probe": true}));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "a matching auto-approve predicate skips the callback"
+        );
+    }
+
+    /// A tool name the predicate does not match still goes through the
+    /// can_use_tool callback, so the fast-path is not a blanket allow.
+    #[tokio::test]
+    async fn auto_approve_predicate_falls_through_to_the_callback_for_other_tools() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_for_cb = Arc::clone(&calls);
+        let callback = move |_ctx: forge_primitives::ToolPermissionContext| {
+            let calls = Arc::clone(&calls_for_cb);
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                forge_primitives::PermissionDecision::allow()
+            }
+        };
+        let (writer, mut lines) = SharedWriter::test_stub();
+        let handle = ControlDispatchHandle::new(
+            Arc::new(writer),
+            Some(Arc::new(callback)),
+            Some(Arc::new(|name: &str| name == "agents__whoami")),
+            None,
+            HashMap::new(),
+            Arc::new(parking_lot::RwLock::new(String::new())),
+        );
+
+        handle
+            .dispatch(can_use_tool_request("req-auto-2", "Bash"))
+            .await
+            .expect("the request is answered");
+
+        let line = lines.recv().await.expect("a control_response was written");
+        let v: serde_json::Value = serde_json::from_str(&line).expect("valid json line");
+        assert_eq!(v["response"]["request_id"], "req-auto-2");
+        assert_eq!(v["response"]["response"]["behavior"], "allow");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "a non-matching tool falls through to the callback"
+        );
+    }
+
+    /// The `permission_suggestions` a `can_use_tool` request carries reach
+    /// the callback unpacked on `ToolPermissionContext.suggestions`.
+    #[tokio::test]
+    async fn can_use_tool_suggestions_reach_the_callback() {
+        let captured: Arc<parking_lot::Mutex<Option<forge_primitives::ToolPermissionContext>>> =
+            Arc::new(parking_lot::Mutex::new(None));
+        let captured_for_cb = Arc::clone(&captured);
+        let callback = move |ctx: forge_primitives::ToolPermissionContext| {
+            let captured = Arc::clone(&captured_for_cb);
+            async move {
+                *captured.lock() = Some(ctx);
+                forge_primitives::PermissionDecision::allow()
+            }
+        };
+        let (writer, mut lines) = SharedWriter::test_stub();
+        let handle = ControlDispatchHandle::new(
+            Arc::new(writer),
+            Some(Arc::new(callback)),
+            None,
+            None,
+            HashMap::new(),
+            Arc::new(parking_lot::RwLock::new(String::new())),
+        );
+        let req: ControlRequest = serde_json::from_value(serde_json::json!({
+            "type": "control_request",
+            "request_id": "req-suggestions-1",
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "Bash",
+                "input": {"command": "git status"},
+                "permission_suggestions": [{
+                    "type": "addRules",
+                    "rules": [{"toolName": "Bash", "ruleContent": "git status"}],
+                    "behavior": "allow",
+                    "destination": "session"
+                }],
+                "tool_use_id": "tu_suggestions_1"
+            }
+        }))
+        .expect("the can_use_tool request decodes");
+
+        handle.dispatch(req).await.expect("the request is answered");
+
+        let line = lines.recv().await.expect("a control_response was written");
+        let v: serde_json::Value = serde_json::from_str(&line).expect("valid json line");
+        assert_eq!(v["response"]["subtype"], "success");
+        assert_eq!(v["response"]["response"]["behavior"], "allow");
+
+        let ctx = captured.lock().take().expect("the callback received the context");
+        assert_eq!(ctx.tool_name, "Bash");
+        assert_eq!(ctx.tool_use_id, "tu_suggestions_1");
+        assert_eq!(ctx.suggestions.len(), 1, "the single suggestion reaches the callback");
+        assert_eq!(
+            ctx.suggestions[0],
+            forge_primitives::PermissionUpdate::AddRules {
+                rules: vec![forge_primitives::PermissionRuleValue {
+                    tool_name: "Bash".to_owned(),
+                    rule_content: Some("git status".to_owned()),
+                }],
+                behavior: forge_primitives::PermissionBehavior::Allow,
+                destination: forge_primitives::PermissionUpdateDestination::Session,
+            },
+            "the suggestion's fields survive decode"
+        );
+    }
+
+    /// A request with an absent `permission_suggestions` key, or an empty
+    /// list, reaches the callback with an empty suggestions list.
+    #[tokio::test]
+    async fn can_use_tool_without_suggestions_reaches_the_callback_empty() {
+        for (case, request) in [
+            (
+                "absent",
+                serde_json::json!({
+                    "type": "control_request",
+                    "request_id": "req-no-suggestions-absent",
+                    "request": {
+                        "subtype": "can_use_tool",
+                        "tool_name": "Bash",
+                        "input": {"command": "git status"},
+                        "tool_use_id": "tu_no_suggestions"
+                    }
+                }),
+            ),
+            (
+                "empty list",
+                serde_json::json!({
+                    "type": "control_request",
+                    "request_id": "req-no-suggestions-empty",
+                    "request": {
+                        "subtype": "can_use_tool",
+                        "tool_name": "Bash",
+                        "input": {"command": "git status"},
+                        "permission_suggestions": [],
+                        "tool_use_id": "tu_no_suggestions"
+                    }
+                }),
+            ),
+        ] {
+            let captured: Arc<parking_lot::Mutex<Option<forge_primitives::ToolPermissionContext>>> =
+                Arc::new(parking_lot::Mutex::new(None));
+            let captured_for_cb = Arc::clone(&captured);
+            let callback = move |ctx: forge_primitives::ToolPermissionContext| {
+                let captured = Arc::clone(&captured_for_cb);
+                async move {
+                    *captured.lock() = Some(ctx);
+                    forge_primitives::PermissionDecision::allow()
+                }
+            };
+            let (writer, mut lines) = SharedWriter::test_stub();
+            let handle = ControlDispatchHandle::new(
+                Arc::new(writer),
+                Some(Arc::new(callback)),
+                None,
+                None,
+                HashMap::new(),
+                Arc::new(parking_lot::RwLock::new(String::new())),
+            );
+            let req: ControlRequest =
+                serde_json::from_value(request).expect("the can_use_tool request decodes");
+
+            handle.dispatch(req).await.expect("the request is answered");
+
+            let line = lines.recv().await.expect("a control_response was written");
+            let v: serde_json::Value = serde_json::from_str(&line).expect("valid json line");
+            assert_eq!(v["response"]["subtype"], "success", "{case}");
+            let ctx = captured.lock().take().expect("the callback received the context");
+            assert!(ctx.suggestions.is_empty(), "{case}: suggestions must be empty");
+        }
     }
 }

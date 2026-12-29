@@ -22,6 +22,8 @@
 //!   `SessionMessage*`, `Sandbox*`, `StreamEvent`.
 //! - [`control`] - the control protocol: `ControlRequest`,
 //!   `ControlRequestKind`, `ControlResponse*` and `AllowBehavior`.
+//! - [`host_tools`] - the host-native tool seam's wire shapes: the
+//!   initialize `hostTools` declaration and a `host_tool_call`'s reply.
 //! - [`codec`] - stream-json line encode / decode (`DecodedLine`,
 //!   `decode_dispatch`, `encode_user_prompt*`).
 //! - [`mcp_protocol`] - the JSON-RPC 2.0 MCP types (`JsonRpcRequest`,
@@ -95,6 +97,7 @@ pub mod git_diff;
 pub mod gotify;
 pub mod handoff;
 pub mod hooks;
+pub mod host_tools;
 pub mod ids;
 pub mod image;
 pub mod mcp_protocol;

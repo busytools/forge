@@ -3094,7 +3094,7 @@ describe('the chat column as it draws', () => {
     flushSync();
     server.answer([]);
     server.send(appended(prompting('go')));
-    server.send(appended(toolCall('toolu_vault_batch', 'mcp__forge__vault__batch')));
+    server.send(appended(toolCall('toolu_vault_batch', 'vault__batch')));
     await painted();
     expect(drawn(), 'while the ask is pending the row waits').toContain(
       'waiting for your approval',

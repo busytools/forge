@@ -178,6 +178,23 @@ describe('the row one call draws', () => {
     expect(drawn, 'and not the terminal box').not.toContain('class="panel bodytext"');
   });
 
+  it('renders a bare forge family result as markdown, not a terminal box', () => {
+    const drawn = render(Call, {
+      props: {
+        k: 'toolu_forge_md',
+        open: true,
+        call: {
+          ...mcp('vault__get', '**done**'),
+          row: { kind: 'forge', family: 'vault' },
+          title: 'read item 1',
+        },
+      },
+    }).body;
+
+    expect(drawn, 'a bare forge tool renders markdown').toContain('<strong>done</strong>');
+    expect(drawn, 'and not the terminal box').not.toContain('class="panel bodytext"');
+  });
+
   it("flows an MCP result's soft breaks like a peer message", () => {
     const drawn = render(Call, {
       props: {
@@ -372,7 +389,7 @@ describe('the row one call draws', () => {
         call: {
           id: 'toolu_decide',
           row: { kind: 'systemone' },
-          name: 'mcp__forge__systemone__ask_noul',
+          name: 'systemone__ask_noul',
           title: 'Is this mechanical?',
           command: null,
           status: 'completed',
@@ -415,7 +432,7 @@ describe('the row one call draws', () => {
     const leaf: ToolLeaf = {
       id: 'toolu_decide',
       row: { kind: 'systemone' },
-      name: 'mcp__forge__systemone__ask_choice',
+      name: 'systemone__ask_choice',
       title: 'Which team owns this ticket?',
       command: null,
       status: 'completed',
@@ -459,11 +476,11 @@ describe('the row one call draws', () => {
 });
 
 describe('the forge card row', () => {
-  /** One `mcp__forge__tasks__update` call, as the fold hands it to the row. */
+  /** One `tasks__update` call, as the fold hands it to the row. */
   const tasksUpdate = (over: Partial<ToolLeaf> = {}): ToolLeaf => ({
     id: 'toolu_tasks',
     row: { kind: 'forge', family: 'tasks' },
-    name: 'mcp__forge__tasks__update',
+    name: 'tasks__update',
     title: 'Wire the review notice into the chat',
     command: null,
     status: 'completed',
@@ -654,7 +671,7 @@ describe('the forge card row', () => {
       props: {
         call: tasksUpdate({
           row: { kind: 'forge', family: 'agents' },
-          name: 'mcp__forge__agents__capacity',
+          name: 'agents__capacity',
           forge: {
             title: 'thread capacity',
             chips: [
@@ -1206,10 +1223,10 @@ describe('a tool-search row', () => {
           call: searchLeaf([
             {
               kind: 'tools',
-              query: 'select:mcp__forge__vault__get,mcp__forge__vault__search',
+              query: 'select:vault__get,vault__search',
               loaded: [
-                { short: 'vault get', wire: 'mcp__forge__vault__get' },
-                { short: 'vault search', wire: 'mcp__forge__vault__search' },
+                { short: 'vault get', wire: 'vault__get' },
+                { short: 'vault search', wire: 'vault__search' },
               ],
               note: null,
             },
@@ -1223,13 +1240,13 @@ describe('a tool-search row', () => {
     const lines = box.split(/<br\s*\/?>/);
     expect(lines, 'the query line and one line per loaded tool').toHaveLength(3);
     expect(lines[0], 'the query label, two spaces, then the raw query').toBe(
-      '<span class="dim">query</span>  select:mcp__forge__vault__get,mcp__forge__vault__search',
+      '<span class="dim">query</span>  select:vault__get,vault__search',
     );
     expect(lines[1], 'a loaded tool as its short name beside its wire name').toBe(
-      '<span class="tsn">vault get</span> \u{b7} <span class="dim">mcp__forge__vault__get</span>',
+      '<span class="tsn">vault get</span> \u{b7} <span class="dim">vault__get</span>',
     );
     expect(lines[2], 'the next loaded tool in result order').toBe(
-      '<span class="tsn">vault search</span> \u{b7} <span class="dim">mcp__forge__vault__search</span>',
+      '<span class="tsn">vault search</span> \u{b7} <span class="dim">vault__search</span>',
     );
     expect(box, 'never the no-result fallback').not.toContain('no result');
   });
@@ -1248,12 +1265,12 @@ describe('a tool-search row', () => {
                 loaded: [
                   { short: 'TaskStop', wire: 'TaskStop' },
                   { short: 'WebFetch', wire: 'WebFetch' },
-                  { short: 'mcp__forge__vault__', wire: 'mcp__forge__vault__' },
+                  { short: 'vault__', wire: 'vault__' },
                 ],
                 note: null,
               },
             ],
-            'loaded 3 tools \u{b7} TaskStop, WebFetch, mcp__forge__vault__',
+            'loaded 3 tools \u{b7} TaskStop, WebFetch, vault__',
           ),
         },
       }).body,
@@ -1266,7 +1283,7 @@ describe('a tool-search row', () => {
       [
         '<span class="tsn">TaskStop</span>',
         '<span class="tsn">WebFetch</span>',
-        '<span class="tsn">mcp__forge__vault__</span>',
+        '<span class="tsn">vault__</span>',
       ],
     );
   });
@@ -1283,7 +1300,7 @@ describe('a tool-search row', () => {
                 kind: 'tools',
                 query: '',
                 loaded: [
-                  { short: 'vault get', wire: 'mcp__forge__vault__get' },
+                  { short: 'vault get', wire: 'vault__get' },
                   { short: 'TaskStop', wire: 'TaskStop' },
                 ],
                 note: null,
@@ -1299,7 +1316,7 @@ describe('a tool-search row', () => {
     const box = (drawn[0] ?? '').replace(/<!--[\s\S]*?-->/g, '');
     const lines = box.split(/<br\s*\/?>/);
     expect(lines, 'an MCP pair keeps its wire half and a bare tool draws once').toEqual([
-      '<span class="tsn">vault get</span> \u{b7} <span class="dim">mcp__forge__vault__get</span>',
+      '<span class="tsn">vault get</span> \u{b7} <span class="dim">vault__get</span>',
       '<span class="tsn">TaskStop</span>',
     ]);
   });
@@ -1410,8 +1427,8 @@ describe('a tool-search row', () => {
             [
               {
                 kind: 'tools',
-                query: 'select:mcp__forge__vault__get',
-                loaded: [{ short: 'vault get', wire: 'mcp__forge__vault__get' }],
+                query: 'select:vault__get',
+                loaded: [{ short: 'vault get', wire: 'vault__get' }],
                 note: '  ',
               },
             ],
@@ -1425,8 +1442,8 @@ describe('a tool-search row', () => {
     const box = (drawn[0] ?? '').replace(/<!--[\s\S]*?-->/g, '');
     const lines = box.split(/<br\s*\/?>/);
     expect(lines, 'the query line and the tool line only').toEqual([
-      '<span class="dim">query</span>  select:mcp__forge__vault__get',
-      '<span class="tsn">vault get</span> \u{b7} <span class="dim">mcp__forge__vault__get</span>',
+      '<span class="dim">query</span>  select:vault__get',
+      '<span class="tsn">vault get</span> \u{b7} <span class="dim">vault__get</span>',
     ]);
   });
 
@@ -1491,7 +1508,7 @@ describe('a tool-search row', () => {
               {
                 kind: 'tools',
                 query: '',
-                loaded: [{ short: 'vault get', wire: 'mcp__forge__vault__get' }],
+                loaded: [{ short: 'vault get', wire: 'vault__get' }],
                 note: null,
               },
             ],
@@ -1505,7 +1522,7 @@ describe('a tool-search row', () => {
     const box = (drawn[0] ?? '').replace(/<!--[\s\S]*?-->/g, '');
     const lines = box.split(/<br\s*\/?>/);
     expect(lines, 'the tool line leads the body, with no empty line above it').toEqual([
-      '<span class="tsn">vault get</span> \u{b7} <span class="dim">mcp__forge__vault__get</span>',
+      '<span class="tsn">vault get</span> \u{b7} <span class="dim">vault__get</span>',
     ]);
     expect(box, 'no bare query label').not.toContain('>query<');
   });

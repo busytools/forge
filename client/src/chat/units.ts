@@ -40,7 +40,7 @@
  */
 
 import { changeNoun } from './change';
-import { taskStatus, type CallStatus } from './families';
+import { forgeToolName, taskStatus, type CallStatus } from './families';
 import { addJoinFrame, isDispatched, seedJoin, settleStops } from './join';
 import {
   blocksOf,
@@ -150,10 +150,12 @@ export function pageFactsOf(turns: readonly { messages: readonly unknown[] }[]):
     if (merged.held.has(call) && (name === 'Task' || name === 'Agent')) dispatches.add(call);
   }
   // The vault-family calls, whose chips read the pending-ask fact: a flip
-  // re-folds the turns naming one of these and no others.
+  // re-folds the turns naming one of these and no others. Bare `vault__*` is
+  // the current spelling; a replay carries the legacy `mcp__forge__vault__*`.
   const vaultCalls = new Set<string>();
   for (const [call, name] of merged.names) {
-    if (name.startsWith('mcp__forge__vault__')) vaultCalls.add(call);
+    const tool = forgeToolName(name);
+    if (tool !== null && tool.startsWith('vault__')) vaultCalls.add(call);
   }
   if (settled.size === 0 && dispatches.size === 0 && vaultCalls.size === 0) return NO_FACTS;
   return { settled, drawn, dispatches, vaultAskPending: false, vaultCalls };
@@ -1760,23 +1762,30 @@ interface MessageTool {
  * `agents__send_message` is the live one; the six below it are what a
  * transcript recorded before the verbs were folded holds, and reopening one
  * draws those rows again. Each recorded name kept its own input shape, so the
- * table carries the shape rather than assuming the live one.
+ * table carries the shape rather than assuming the live one. The keys are the
+ * tools' own bare names; a legacy `mcp__forge__` spelling resolves through
+ * `forgeToolName` before the lookup.
+ *
+ * **A `Map` rather than an object literal**: the key comes from the wire after
+ * the prefix strip, and an object literal answers a name like `constructor`
+ * with an inherited `Object.prototype` member that passes an `undefined`
+ * guard while carrying no `MessageTool` shape.
  */
-const MESSAGE_TOOLS: Readonly<Record<string, MessageTool>> = {
-  mcp__forge__agents__send_message: { body: 'message', target: 'address' },
+const MESSAGE_TOOLS = new Map<string, MessageTool>([
+  ['agents__send_message', { body: 'message', target: 'address' }],
   // replay-only: agents__ask
-  mcp__forge__agents__ask: { body: 'prompt', target: 'address' },
+  ['agents__ask', { body: 'prompt', target: 'address' }],
   // replay-only: agents__tell
-  mcp__forge__agents__tell: { body: 'message', target: 'address' },
+  ['agents__tell', { body: 'message', target: 'address' }],
   // replay-only: peers__ask_agent
-  mcp__forge__peers__ask_agent: { body: 'prompt', target: 'name' },
+  ['peers__ask_agent', { body: 'prompt', target: 'name' }],
   // replay-only: peers__tell_agent
-  mcp__forge__peers__tell_agent: { body: 'message', target: 'name' },
+  ['peers__tell_agent', { body: 'message', target: 'name' }],
   // replay-only: workers__ask
-  mcp__forge__workers__ask: { body: 'question', target: 'label' },
+  ['workers__ask', { body: 'question', target: 'label' }],
   // replay-only: workers__tell
-  mcp__forge__workers__tell: { body: 'message', target: 'label' },
-};
+  ['workers__tell', { body: 'message', target: 'label' }],
+]);
 
 /** The JSON a tool result carries, when its text is JSON at all. */
 function resultJson(result: Block | undefined): unknown {
@@ -1949,8 +1958,9 @@ function outbound(
 ): PeerCard | null {
   const fields = obj(input);
   const status = messageStatus(result);
+  const tool = forgeToolName(name) ?? name;
 
-  const send = MESSAGE_TOOLS[name];
+  const send = MESSAGE_TOOLS.get(tool);
   if (send !== undefined) {
     const peer =
       send.target === 'address'
@@ -1979,7 +1989,7 @@ function outbound(
     });
   }
 
-  if (name === 'mcp__forge__agents__whoami') {
+  if (tool === 'agents__whoami') {
     return peerCard({
       id,
       row: 'whoami',
@@ -1991,7 +2001,7 @@ function outbound(
       seat: seatFacts(result),
     });
   }
-  if (name === 'mcp__forge__agents__list') {
+  if (tool === 'agents__list') {
     return peerCard({
       id,
       row: 'list',

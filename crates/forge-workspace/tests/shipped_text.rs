@@ -51,51 +51,44 @@ async fn shipped_text_never_spells_the_storage_path() {
     ));
     sources.push(("handoff skill".to_owned(), forge_skills::HANDOFF_SKILL.to_owned()));
 
-    for review_available in [true, false] {
-        let tools = DocumentTools::new(
-            MockDocumentFacade::new().into_arc(),
-            SessionSlot::orchestrator("TestOrg", "shipped-text"),
-            review_available,
-        );
-        for spec in forge_mcp::ToolProvider::tools(&tools) {
-            assert!(
-                spec.description.contains("Hand the reader a document"),
-                "the documents tool description was read, not an empty string: {}",
-                spec.name,
-            );
-            assert!(
-                spec.schema.pointer("/properties/path").is_some(),
-                "the documents tool schema was read: {}",
-                spec.name,
-            );
-            sources.push((
-                format!("documents tool {} (review {review_available})", spec.name),
-                spec.description,
-            ));
-            sources.push((
-                format!("documents tool {} schema (review {review_available})", spec.name),
-                serde_json::to_string(&spec.schema).expect("the schema serialises"),
-            ));
-        }
-    }
-
     let tools = DocumentTools::new(
         MockDocumentFacade::new().into_arc(),
         SessionSlot::orchestrator("TestOrg", "shipped-text"),
-        true,
     );
-    let refused =
-        forge_mcp::ToolProvider::call(&tools, "documents__hand_off", serde_json::json!({}))
-            .await
-            .expect("the documents provider owns its tool")
-            .expect("a call without a path answers a tool error");
+    for spec in forge_tools::native::host::HostToolProvider::tools(&tools) {
+        assert!(
+            spec.description.contains("Hand the reader a document"),
+            "the documents tool description was read, not an empty string: {}",
+            spec.name,
+        );
+        assert!(
+            spec.input_schema.pointer("/properties/path").is_some(),
+            "the documents tool schema was read: {}",
+            spec.name,
+        );
+        sources.push((format!("documents tool {}", spec.name), spec.description));
+        sources.push((
+            format!("documents tool {} schema", spec.name),
+            serde_json::to_string(&spec.input_schema).expect("the schema serialises"),
+        ));
+    }
+    let refused = forge_tools::native::host::HostToolProvider::call(
+        &tools,
+        "documents__hand_off",
+        serde_json::json!({}),
+    )
+    .await
+    .expect("the documents provider owns its tool")
+    .expect("a call without a path answers a tool error");
     assert!(refused.is_error, "a call without a path is refused");
     let usage = refused
         .blocks
         .iter()
         .map(|block| match block {
-            forge_mcp::ToolOutputBlock::Text { text } => text.as_str(),
-            forge_mcp::ToolOutputBlock::Image { .. } => panic!("a usage error is text"),
+            forge_tools::native::host::HostToolBlock::Text(text) => text.as_str(),
+            forge_tools::native::host::HostToolBlock::Image { .. } => {
+                panic!("a usage error is text")
+            }
         })
         .collect::<Vec<_>>()
         .join("\n");

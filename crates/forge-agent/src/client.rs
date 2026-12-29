@@ -19,7 +19,7 @@ pub struct SessionLaunchSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub charter: Option<String>,
     /// Orchestrator-session delegation preamble: when `Some`, appended to the
-    /// system prompt after the forge MCP trust block so an Orchestrator session
+    /// system prompt after the forge host-tools trust block so an Orchestrator session
     /// knows how to spawn and drive threads. Built by the workspace for
     /// Orchestrator spawns only; `None` for threads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -402,6 +402,15 @@ pub enum AgentEvent {
         /// Sub-agent type name (e.g. `"general-purpose"`,
         /// `"code-reviewer"`).
         agent_type: Option<String>,
+    },
+    /// The engine's boot init frame reported none (or only some) of the host
+    /// tools this spawn declared - an engine binary that does not speak the
+    /// hostTools/host_tool_call seam, or a declaration the engine dropped.
+    HostToolSurfaceMissing {
+        session_id: String,
+        expected: usize,
+        reported: usize,
+        missing: Vec<String>,
     },
 }
 

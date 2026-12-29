@@ -425,10 +425,7 @@ mod tests {
         }
         let design = tools(agent("forge-design-reviewer"));
         assert!(!design.contains(&"Write") && !design.contains(&"Edit"));
-        assert!(
-            design.contains(&"mcp__forge__browser_navigate"),
-            "the design reviewer opens the page"
-        );
+        assert!(design.contains(&"browser_navigate"), "the design reviewer opens the page");
     }
 
     /// The review loop counts a report only when it names the repo it
@@ -484,18 +481,18 @@ mod tests {
             "LSP",
             "WebFetch",
             "WebSearch",
-            "mcp__forge__browser_click",
-            "mcp__forge__browser_emulate_media",
-            "mcp__forge__browser_evaluate",
-            "mcp__forge__browser_fill_form",
-            "mcp__forge__browser_find",
-            "mcp__forge__browser_navigate",
-            "mcp__forge__browser_press_key",
-            "mcp__forge__browser_resize",
-            "mcp__forge__browser_select_option",
-            "mcp__forge__browser_snapshot",
-            "mcp__forge__browser_take_screenshot",
-            "mcp__forge__browser_wait_for",
+            "browser_click",
+            "browser_emulate_media",
+            "browser_evaluate",
+            "browser_fill_form",
+            "browser_find",
+            "browser_navigate",
+            "browser_press_key",
+            "browser_resize",
+            "browser_select_option",
+            "browser_snapshot",
+            "browser_take_screenshot",
+            "browser_wait_for",
         ];
         for agent in agents() {
             for tool in tools(agent) {

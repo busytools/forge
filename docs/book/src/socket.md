@@ -179,7 +179,7 @@ for anything:
 ```json
 {
   "kind": "greeting",
-  "version": 66,
+  "version": 67,
   "forge_version": "1.1.25 · abc1234",
   "forge_version_short": "1.1.25+abc1234",
   "settings": {
@@ -195,7 +195,7 @@ for anything:
 }
 ```
 
-`version` is the protocol the server speaks; this revision is v66. v59
+`version` is the protocol the server speaks; this revision is v67. v59
 combined v57 and v58 on one wire. From v57: a `snapshot` carries
 exactly one identity - `ask` answering a `subscribe`, or `push` (`session` or
 `replacement`) for a whole record the server pushed on a live subscription -
@@ -316,7 +316,15 @@ entry by `settings__unset accounts.<display_name>`; the dock draws that row
 as removed from the configuration rather than cleared to its default, and a
 v65 client ignores the field. The recorded shape moves with the field, so
 the protocol version moves with it. `baselines/socket/66/` is the record a
-v66 server emits.
+v66 server emits. From v67: a thread spawn's command and its thread-spawn
+reply no longer carry `mcp_families` (forge's tool families are host-native
+tools declared to the engine, not an MCP server selected per spawn). A v66
+client's `mcp_families` field is ignored (the command carries no
+unknown-field guard), and the record pins no `spawn_thread` payload shape
+(`frames.json`'s `command_sampled` has no `SpawnThread` entry; [the socket's
+own contract](./wire-contract.md#the-sockets-own-contract) describes the
+record), so the v67 record's bytes equal v66's: `baselines/socket/67/` is
+the record a v67 server emits.
 The shape changes move the number. It is fixed rather than
 negotiated, because the server changes far more slowly than a client's
 visuals do. **Nothing is refused over it**: the client records the server's
@@ -327,7 +335,7 @@ raises the notice beside them. Connection is never refused over a version.
 `ping` and its `vault_enrolment_claim` whatever number the greeting names.
 Both messages predate the shipped revision by a wide margin (`ping`/`pong`
 since v20, the claim since v40); the skew forge supports is one release
-around this v66. A server that predates either message would answer it as a
+around this v67. A server that predates either message would answer it as a
 message it does not know, and with no ask echoed the client attributes the
 refusal to its oldest outstanding subscribe, as described below.
 **Nothing is negotiated in either direction**: the server reads no version
@@ -437,7 +445,7 @@ the raw text the load was taken from; a write whose file has moved since
 is refused, and the file is read again after the temp file exists and
 before the rename, so a file that moves in that window is refused too.
 
-**The settings MCP tools are the config's writer.** A `settings__set` call
+**The settings [host tools](./architecture.md#the-host-native-tool-families) - forge's own tools, declared to the engine and answered by the host - are the config's writer.** A `settings__set` call
 carries one or more edits - a section's mutually required keys go in the
 same one - and a `settings__unset` call one clear or, for a declared
 account's entry path, one removal carrying the removed row and each org list
@@ -868,7 +876,19 @@ grant of every connection that claimed, released or enrolled the revoked
 enrolment - the initiator included when it claimed, released or enrolled it
 - while a connection that unlocked and revokes an unrelated device keeps its
 grant; revoking the last purpose drops the device's row; a non-vault or
-no-op revoke clears nothing. **Each grant is bound to the session instance
+no-op revoke clears nothing.
+
+**A revoke does not rotate the session's refresh token or invalidate
+released material**: a connection that still holds the session's current
+`{refresh_token, user_key}` can `vault_unlock` with it while it matches the
+session, or redeem it at the vault server while the session is locked, earn
+a grant and `biometric_enrol` the row back until the token next rotates;
+after a rotation the retained copy is stale and the device falls back to the
+master password. This rests on the socket's trust boundary: an enrolled
+client is trusted, and the update-only rewrite is what keeps a revoked
+client from rewriting a row back.
+
+**Each grant is bound to the session instance
 its unlock proved, the session lock generation it proved there and a
 workspace epoch (a counter bumped whenever every grant is cleared)**: every
 lock of the session - a manual lock, the idle timeout, a token-refresh or
@@ -880,7 +900,10 @@ and a connection close also clear grants, while an unrelated config reload
 that reuses the same `[vault]` session does not.
 **A rewrite is update-only**: `biometric_rewrite {enrolment, purpose, blob}`
 replaces an existing row's blob and answers `false` when the id or the
-purpose is gone, so a revoked device cannot re-register itself.
+purpose is gone, so a revoked device cannot rewrite its way back into the
+list. Its retained released material is a separate matter: until the
+session's refresh token next rotates it still unlocks and can re-enrol (see
+the revoke paragraph above).
 `biometric_release {enrolment, purpose}` answers through `reply_to` with the
 sealed blob, or `null` when that purpose is not enrolled - the state a
 client falls back to the password on; when the release matched an existing
@@ -1723,7 +1746,7 @@ stamps the connection on it, so the listener set counts connections; the seat
 answers with a `voice_mode_state` carrying the count, to every subscriber
 of that seat. The first client in puts a note into the session, so the
 agent is told once that the person is listening and to send each update's
-substance through `mcp__forge__voice__say` in a live-conversation register.
+substance through `voice__say` in a live-conversation register.
 The last client out tells the agent the person stopped and that it may stop
 speaking when the off is `explicit`, the reader's own switch, and when the
 connection that held it goes away: a closed client or a dropped socket

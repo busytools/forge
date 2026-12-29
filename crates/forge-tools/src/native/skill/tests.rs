@@ -236,6 +236,24 @@ fn temp_root(label: &str) -> PathBuf {
     std::env::temp_dir().join(format!("skill-{label}-{}", Uuid::new_v4()))
 }
 
+/// A synthetic built-in skill whose `SKILL.md` is the given text; the test
+/// leaks its name and files so `BuiltinSkill` can hold `'static` references.
+fn leaked_skill(name: &str, skill_md: &str) -> BuiltinSkill {
+    let name: &'static str = Box::leak(name.to_owned().into_boxed_str());
+    let skill_md: &'static str = Box::leak(skill_md.to_owned().into_boxed_str());
+    let files: &'static [(&'static str, &'static str)] =
+        Box::leak(vec![("SKILL.md", skill_md)].into_boxed_slice());
+    BuiltinSkill::new(name, files)
+}
+
+/// The materialised directory the launch prompt names on its first line.
+fn materialised_dir(follow_up: &str) -> &str {
+    follow_up
+        .strip_prefix("Base directory for this skill: ")
+        .and_then(|rest| rest.lines().next())
+        .expect("the launch names its base directory")
+}
+
 #[test]
 fn a_plain_skill_launches_with_its_tree_and_args() {
     let host = MockHost::default();
@@ -244,6 +262,9 @@ fn a_plain_skill_launches_with_its_tree_and_args() {
     else {
         panic!("a plain skill launches");
     };
+    // Pins the shipped-asset launch shape through execute's launch_builtin_skill
+    // route; the flag-carrying gates are helper-level only because no shipped
+    // asset declares them.
     assert_eq!(launch.block_content, "Launching skill: forge-dataviz");
     assert_eq!(launch.tool_use_result["success"], true);
     assert_eq!(launch.tool_use_result["commandName"], "forge-dataviz");
@@ -252,6 +273,10 @@ fn a_plain_skill_launches_with_its_tree_and_args() {
     assert!(launch.follow_up.contains("ARGUMENTS: my app"), "{:.120}", launch.follow_up);
     assert_eq!(launch.canonical_name, "forge-dataviz");
     assert!(launch.hooks.is_none());
+    assert!(
+        launch.tool_use_result.get("allowedTools").is_none(),
+        "the shipped asset declares no allowed-tools"
+    );
     assert!(launch.skill_root.is_none());
 }
 
@@ -265,6 +290,125 @@ fn a_leading_slash_names_the_same_skill() {
         assert_eq!(launch.tool_use_result["commandName"], "forge-dataviz");
         assert!(launch.follow_up.contains("Base directory for this skill: "));
     }
+}
+
+// Helper-level: no shipped asset declares disable-model-invocation, so this gate
+// is exercised through launch_builtin_skill; the plain execute test covers only
+// the shipped-asset launch shape.
+#[test]
+fn a_builtin_skill_with_disable_model_invocation_is_refused_before_its_override() {
+    let skill = leaked_skill(
+        "disabled-probe",
+        "---\nname: disabled-probe\ndescription: Probe\ndisable-model-invocation: true\n---\nBody\n",
+    );
+    let host =
+        MockHost { overrides: Some(json!({"disabled-probe": "off"})), ..MockHost::default() };
+    let SkillOutcome::Failed { message } =
+        launch_builtin_skill(&skill, "disabled-probe", &json!({}), &host)
+    else {
+        panic!("a model-disabled built-in is refused");
+    };
+    assert_eq!(message, wrap_tool_error(&disabled_sentence("disabled-probe")));
+}
+
+#[test]
+fn a_builtin_skill_with_hooks_launches_with_its_normalized_hooks() {
+    let name = format!("hooked-probe-{}", Uuid::new_v4().simple());
+    let skill = leaked_skill(
+        &name,
+        &format!(
+            "---\nname: {name}\ndescription: Probe\nhooks:\n  UserPromptSubmit:\n    - hooks:\n        - type: command\n          command: \"echo hi\"\n---\nBody\n"
+        ),
+    );
+    let host = MockHost::default();
+    let SkillOutcome::Launched(launch) =
+        launch_builtin_skill(&skill, skill.name, &json!({}), &host)
+    else {
+        panic!("a built-in skill with hooks launches");
+    };
+    assert_eq!(
+        launch.hooks,
+        Some(json!({
+            "UserPromptSubmit": [{
+                "hooks": [{"type": "command", "command": "echo hi"}]
+            }]
+        }))
+    );
+    let _ = std::fs::remove_dir_all(materialised_dir(&launch.follow_up));
+}
+
+#[test]
+fn a_builtin_skill_with_an_unloadable_guard_clears_its_allowed_tools() {
+    let name = format!("guarded-probe-{}", Uuid::new_v4().simple());
+    let skill = leaked_skill(
+        &name,
+        &format!(
+            "---\nname: {name}\ndescription: Probe\nallowed-tools: Read, Bash\nPreToolUse:\n  - matcher: \"Bash\"\n    hooks:\n      - type: command\n        command: \"echo hi\"\n---\nBody\n"
+        ),
+    );
+    let host = MockHost::default();
+    let SkillOutcome::Launched(launch) =
+        launch_builtin_skill(&skill, skill.name, &json!({}), &host)
+    else {
+        panic!("a guarded built-in launches");
+    };
+    assert!(launch.tool_use_result.get("allowedTools").is_none());
+    assert!(launch.hooks.is_none());
+    let _ = std::fs::remove_dir_all(materialised_dir(&launch.follow_up));
+}
+
+// Helper-level: no shipped asset declares allowed-tools, so this grant is
+// exercised through launch_builtin_skill; the plain execute test covers only
+// the shipped-asset launch shape.
+#[test]
+fn a_builtin_skill_grants_its_allowed_tools_with_the_materialised_directory() {
+    let name = format!("allowed-tools-probe-{}", Uuid::new_v4().simple());
+    let skill = leaked_skill(
+        &name,
+        &format!(
+            "---\nname: {name}\ndescription: Probe\nallowed-tools:\n  - Read\n  - Bash(${{CLAUDE_SKILL_DIR}}/run.sh)\n  - Edit(${{CLAUDE_PROJECT_DIR}}/notes.md)\n---\nBody\n"
+        ),
+    );
+    let host = MockHost::default();
+    let SkillOutcome::Launched(launch) =
+        launch_builtin_skill(&skill, skill.name, &json!({}), &host)
+    else {
+        panic!("a built-in skill launches");
+    };
+    assert!(launch.follow_up.starts_with("Base directory for this skill: "));
+    let dir = materialised_dir(&launch.follow_up).to_owned();
+    let Some(Value::Array(tools)) = launch.tool_use_result.get("allowedTools") else {
+        panic!("the launch carries allowedTools");
+    };
+    let tools: Vec<&str> = tools.iter().filter_map(Value::as_str).collect();
+    assert_eq!(tools.len(), 3);
+    assert_eq!(tools[0], "Read");
+    assert_eq!(tools[1], format!("Bash({dir}/run.sh)"));
+    assert_eq!(tools[2], format!("Edit({}/notes.md)", host.cwd().display()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_builtin_skill_without_a_skill_md_fails_in_builtin_prompt() {
+    let skill = BuiltinSkill::new("no-md", &[]);
+    let host = MockHost::default();
+    let SkillOutcome::Failed { message } = launch_builtin_skill(&skill, "no-md", &json!({}), &host)
+    else {
+        panic!("a built-in without a SKILL.md fails");
+    };
+    assert_eq!(message, "Skill no-md has no SKILL.md");
+}
+
+#[test]
+fn expand_tool_entries_without_a_base_dir_keeps_the_skill_dir_variable() {
+    let entries = vec![
+        "Bash(${CLAUDE_SKILL_DIR}/run.sh)".to_owned(),
+        "Edit(${CLAUDE_PROJECT_DIR}/notes.md)".to_owned(),
+    ];
+    assert_eq!(
+        expand_tool_entries(&entries, None, Path::new("/proj")),
+        vec!["Bash(${CLAUDE_SKILL_DIR}/run.sh)".to_owned(), "Edit(/proj/notes.md)".to_owned(),]
+    );
 }
 
 #[test]

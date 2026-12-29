@@ -322,4 +322,4 @@ Prerequisites on the user's machine: Python 3.10 or newer; Python packages `pypd
 
 Check each import with `python3`; if a package is missing, install it in a virtual environment or an isolated directory outside the user's repository (never in the target project's cwd), or ask the user - never `pip install` into the target project silently. Check that each system tool is installed on the user's machine before relying on it, and use the Python library path when a tool is absent.
 
-Run script commands from this skill's own directory (installed at `<config_dir>/skills/forge-pdf/`), or prefix the path, since the session's working directories are the user's project.
+Run script commands from this skill's own directory (the `Base directory for this skill` path shown at the top of the skill), or prefix the path, since the session's working directories are the user's project.

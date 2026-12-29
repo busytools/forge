@@ -385,7 +385,7 @@ describe('the text a command produced, as a page draws it', () => {
       'render_group_summary',
     );
     expect(headline('WebFetch', { url: 'https://docs.rs/virtua' })).toBe('https://docs.rs/virtua');
-    expect(headline('mcp__forge__agents__list', {})).toBe('mcp__forge__agents__list');
+    expect(headline('agents__list', {})).toBe('agents__list');
   });
 
   it('names an LSP call by its operation and the file it ran on', () => {
@@ -436,7 +436,7 @@ describe('the text a command produced, as a page draws it', () => {
 
   it('names a tool search call by what it searched for, across all three wire names', () => {
     expect(
-      headline('ToolSearch', { query: 'select:mcp__forge__vault__get,mcp__forge__vault__search' }),
+      headline('ToolSearch', { query: 'select:vault__get,vault__search' }),
       'a select list names what it asked for',
     ).toBe('select 2 tools \u{b7} vault get, search');
     expect(
@@ -452,9 +452,7 @@ describe('the text a command produced, as a page draws it', () => {
     );
     // `advisor` shares the skill family and carries `query`, but is not a tool search: the arm
     // must not swallow its query fallthrough, even when the query looks like a select list.
-    expect(headline('advisor', { query: 'select:mcp__forge__vault__get' })).toBe(
-      'select:mcp__forge__vault__get',
-    );
+    expect(headline('advisor', { query: 'select:vault__get' })).toBe('select:vault__get');
   });
 
   /**

@@ -94,7 +94,7 @@ The agents stop or assume when their input is missing, so supply it. The list be
 - `forge-release-auditor`: the version, tag and commit.
 - `forge-incident-diagnoser`: the evidence window.
 
-**A cut that changes shipped agent text or the loop's own text and tools owes a behavioural check.** Where the diff touches the always-on blocks, the orchestrator charter, an MCP tool description, a shipped agent definition, this skill, or the tools the loop runs on (`tasks__*`, `agents__*`), the review brief names the check that exercises the change as a session meets it: a real-loop fixture, a scripted transcript replay, or a reasoned equivalent with the reasoning stated. Reviewing the wording is not exercising the behaviour.
+**A cut that changes shipped agent text or the loop's own text and tools owes a behavioural check.** Where the diff touches the always-on blocks, the orchestrator charter, a host-tool description, a shipped agent definition, this skill, or the tools the loop runs on (`tasks__*`, `agents__*`), the review brief names the check that exercises the change as a session meets it: a real-loop fixture, a scripted transcript replay, or a reasoned equivalent with the reasoning stated. Reviewing the wording is not exercising the behaviour.
 
 ## Dispatch
 

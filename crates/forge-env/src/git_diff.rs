@@ -1358,7 +1358,7 @@ async fn local_base_tracks_upstream(
 /// keeping a detached HEAD apart from a failed read: `Ok(Some(name))` on
 /// a named branch, `Ok(None)` on a detached HEAD, `Err(gate)` when git
 /// reported nothing usable. Mirrors the `GitBranch::Named` string
-/// [`scan`] derives, so the review MCP can resolve a caller's `(project,
+/// [`scan`] derives, so the review tools can resolve a caller's `(project,
 /// branch)` review scope to the same key the `/diff` overlay persists
 /// under - and name the step that failed when it can't.
 pub async fn current_branch(cwd: &Path) -> Result<Option<String>, RepoGate> {

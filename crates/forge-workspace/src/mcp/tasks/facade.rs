@@ -1,4 +1,4 @@
-//! `TasksFacade` - the seam between the task MCP tools and workspace
+//! `TasksFacade` - the seam between the task host-native tools and workspace
 //! state. The production impl ([`ProdTasksFacade`]) resolves the caller's
 //! project and drives the direct `Workspace` task methods; the mock
 //! records calls for tool tests.
@@ -521,7 +521,7 @@ pub(crate) trait TasksFacade: Send + Sync {
 }
 
 /// Production facade over `Weak<Workspace>` (weak to avoid a cycle with
-/// the MCP server the workspace owns).
+/// the host tool catalogue the workspace owns).
 pub(crate) struct ProdTasksFacade {
     workspace: Weak<Workspace>,
 }

@@ -420,7 +420,7 @@
               {
                 "type": "tool_use",
                 "id": "tu-dec",
-                "name": "mcp__forge__systemone__ask_noul",
+                "name": "systemone__ask_noul",
                 "input": {
                   "state": "A one-line import fix, covered by the existing tests.",
                   "instructions": "Is this one-line import fix mechanical and reversible?",
@@ -639,7 +639,7 @@
                 "id": "tu-ts-select",
                 "name": "ToolSearch",
                 "input": {
-                  "query": "select:mcp__forge__vault__get,mcp__forge__vault__search",
+                  "query": "select:vault__get,vault__search",
                   "max_results": 10
                 }
               },
@@ -648,7 +648,7 @@
                 "id": "tu-ts-agents",
                 "name": "ToolSearch",
                 "input": {
-                  "query": "select:mcp__forge__agents__send_message,mcp__forge__agents__whoami",
+                  "query": "select:agents__send_message,agents__whoami",
                   "max_results": 10
                 }
               },
@@ -666,7 +666,7 @@
                 "id": "tu-ts-long",
                 "name": "ToolSearch",
                 "input": {
-                  "query": "select:mcp__forge__tasks__list,mcp__forge__tasks__get,mcp__forge__tasks__update,mcp__forge__tasks__approve,mcp__forge__agents__list,mcp__forge__agents__send_message,mcp__forge__agents__despawn,mcp__forge__cron__list",
+                  "query": "select:tasks__list,tasks__get,tasks__update,tasks__approve,agents__list,agents__send_message,agents__despawn,cron__list",
                   "max_results": 10
                 }
               },
@@ -675,7 +675,7 @@
                 "id": "tu-ts-six",
                 "name": "ToolSearch",
                 "input": {
-                  "query": "select:mcp__forge__vault__search,mcp__forge__vault__get,mcp__forge__vault__fill,mcp__forge__browser_navigate,mcp__forge__browser__snapshot,mcp__forge__browser_hand_off",
+                  "query": "select:vault__search,vault__get,vault__fill,browser_navigate,browser_snapshot,browser_hand_off",
                   "max_results": 10
                 }
               },
@@ -701,16 +701,16 @@
                 "type": "tool_result",
                 "tool_use_id": "tu-ts-select",
                 "content": [
-                  { "type": "tool_reference", "tool_name": "mcp__forge__vault__get" },
-                  { "type": "tool_reference", "tool_name": "mcp__forge__vault__search" }
+                  { "type": "tool_reference", "tool_name": "vault__get" },
+                  { "type": "tool_reference", "tool_name": "vault__search" }
                 ]
               },
               {
                 "type": "tool_result",
                 "tool_use_id": "tu-ts-agents",
                 "content": [
-                  { "type": "tool_reference", "tool_name": "mcp__forge__agents__send_message" },
-                  { "type": "tool_reference", "tool_name": "mcp__forge__agents__whoami" }
+                  { "type": "tool_reference", "tool_name": "agents__send_message" },
+                  { "type": "tool_reference", "tool_name": "agents__whoami" }
                 ]
               },
               {
@@ -731,26 +731,26 @@
                 "type": "tool_result",
                 "tool_use_id": "tu-ts-long",
                 "content": [
-                  { "type": "tool_reference", "tool_name": "mcp__forge__tasks__list" },
-                  { "type": "tool_reference", "tool_name": "mcp__forge__tasks__get" },
-                  { "type": "tool_reference", "tool_name": "mcp__forge__tasks__update" },
-                  { "type": "tool_reference", "tool_name": "mcp__forge__tasks__approve" },
-                  { "type": "tool_reference", "tool_name": "mcp__forge__agents__list" },
-                  { "type": "tool_reference", "tool_name": "mcp__forge__agents__send_message" },
-                  { "type": "tool_reference", "tool_name": "mcp__forge__agents__despawn" },
-                  { "type": "tool_reference", "tool_name": "mcp__forge__cron__list" }
+                  { "type": "tool_reference", "tool_name": "tasks__list" },
+                  { "type": "tool_reference", "tool_name": "tasks__get" },
+                  { "type": "tool_reference", "tool_name": "tasks__update" },
+                  { "type": "tool_reference", "tool_name": "tasks__approve" },
+                  { "type": "tool_reference", "tool_name": "agents__list" },
+                  { "type": "tool_reference", "tool_name": "agents__send_message" },
+                  { "type": "tool_reference", "tool_name": "agents__despawn" },
+                  { "type": "tool_reference", "tool_name": "cron__list" }
                 ]
               },
               {
                 "type": "tool_result",
                 "tool_use_id": "tu-ts-six",
                 "content": [
-                  { "type": "tool_reference", "tool_name": "mcp__forge__vault__search" },
-                  { "type": "tool_reference", "tool_name": "mcp__forge__vault__get" },
-                  { "type": "tool_reference", "tool_name": "mcp__forge__vault__fill" },
-                  { "type": "tool_reference", "tool_name": "mcp__forge__browser_navigate" },
-                  { "type": "tool_reference", "tool_name": "mcp__forge__browser__snapshot" },
-                  { "type": "tool_reference", "tool_name": "mcp__forge__browser_hand_off" }
+                  { "type": "tool_reference", "tool_name": "vault__search" },
+                  { "type": "tool_reference", "tool_name": "vault__get" },
+                  { "type": "tool_reference", "tool_name": "vault__fill" },
+                  { "type": "tool_reference", "tool_name": "browser_navigate" },
+                  { "type": "tool_reference", "tool_name": "browser_snapshot" },
+                  { "type": "tool_reference", "tool_name": "browser_hand_off" }
                 ]
               },
               {
@@ -810,7 +810,7 @@
                 "id": "tu-ts-partial",
                 "name": "ToolSearch",
                 "input": {
-                  "query": "select:mcp__forge__tasks__approve,mcp__forge__tasks__list",
+                  "query": "select:tasks__approve,tasks__list",
                   "max_results": 10
                 }
               }
@@ -826,7 +826,7 @@
               {
                 "type": "tool_result",
                 "tool_use_id": "tu-ts-partial",
-                "content": [{ "type": "tool_reference", "tool_name": "mcp__forge__tasks__list" }]
+                "content": [{ "type": "tool_reference", "tool_name": "tasks__list" }]
               }
             ]
           }
@@ -857,7 +857,7 @@
                 "id": "tu-ts-none",
                 "name": "ToolSearch",
                 "input": {
-                  "query": "select:mcp__forge__vault__get,mcp__forge__vault__search",
+                  "query": "select:vault__get,vault__search",
                   "max_results": 10
                 }
               }
@@ -904,7 +904,7 @@
                 "id": "tu-ts-long-partial",
                 "name": "ToolSearch",
                 "input": {
-                  "query": "select:mcp__forge__vault__get,mcp__forge__vault__search,mcp__forge__vault__fill,mcp__forge__tasks__list,mcp__forge__tasks__get,mcp__forge__tasks__update,mcp__forge__tasks__approve",
+                  "query": "select:vault__get,vault__search,vault__fill,tasks__list,tasks__get,tasks__update,tasks__approve",
                   "max_results": 10
                 }
               }
@@ -921,11 +921,11 @@
                 "type": "tool_result",
                 "tool_use_id": "tu-ts-long-partial",
                 "content": [
-                  { "type": "tool_reference", "tool_name": "mcp__forge__vault__get" },
-                  { "type": "tool_reference", "tool_name": "mcp__forge__vault__search" },
-                  { "type": "tool_reference", "tool_name": "mcp__forge__tasks__list" },
-                  { "type": "tool_reference", "tool_name": "mcp__forge__tasks__get" },
-                  { "type": "tool_reference", "tool_name": "mcp__forge__tasks__update" }
+                  { "type": "tool_reference", "tool_name": "vault__get" },
+                  { "type": "tool_reference", "tool_name": "vault__search" },
+                  { "type": "tool_reference", "tool_name": "tasks__list" },
+                  { "type": "tool_reference", "tool_name": "tasks__get" },
+                  { "type": "tool_reference", "tool_name": "tasks__update" }
                 ]
               }
             ]
@@ -1017,7 +1017,7 @@
               {
                 "type": "tool_result",
                 "tool_use_id": "tu-ts-object",
-                "content": { "matches": ["mcp__forge__tasks__list"], "total": 1 }
+                "content": { "matches": ["tasks__list"], "total": 1 }
               }
             ]
           }
@@ -1048,7 +1048,7 @@
                 "id": "tu-ts-error",
                 "name": "ToolSearch",
                 "input": {
-                  "query": "select:mcp__forge__tasks__list,mcp__forge__tasks__get",
+                  "query": "select:tasks__list,tasks__get",
                   "max_results": 10
                 }
               }
@@ -1066,7 +1066,7 @@
                 "tool_use_id": "tu-ts-error",
                 "is_error": true,
                 "content": [
-                  { "type": "tool_reference", "tool_name": "mcp__forge__tasks__list" },
+                  { "type": "tool_reference", "tool_name": "tasks__list" },
                   { "type": "text", "text": "Tool search failed" }
                 ]
               }
@@ -1099,7 +1099,7 @@
                 "id": "tu-ts-denied",
                 "name": "ToolSearch",
                 "input": {
-                  "query": "select:mcp__forge__tasks__list,mcp__forge__tasks__get",
+                  "query": "select:tasks__list,tasks__get",
                   "max_results": 10
                 }
               }
@@ -1140,7 +1140,7 @@
                 "id": "tu-ts-bg",
                 "name": "ToolSearch",
                 "input": {
-                  "query": "select:mcp__forge__tasks__list,mcp__forge__tasks__get",
+                  "query": "select:tasks__list,tasks__get",
                   "max_results": 10
                 }
               }
@@ -1181,7 +1181,7 @@
                 "id": "tu-ts-killed",
                 "name": "ToolSearch",
                 "input": {
-                  "query": "select:mcp__forge__tasks__list,mcp__forge__tasks__get",
+                  "query": "select:tasks__list,tasks__get",
                   "max_results": 10
                 }
               }
@@ -1229,7 +1229,7 @@
                 "id": "tu-ts-pending",
                 "name": "ToolSearch",
                 "input": {
-                  "query": "select:mcp__forge__tasks__list,mcp__forge__tasks__get",
+                  "query": "select:tasks__list,tasks__get",
                   "max_results": 10
                 }
               }

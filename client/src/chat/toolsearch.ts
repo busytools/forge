@@ -9,7 +9,7 @@
  * the leaf path share one answer.
  */
 
-import { mcpParts } from './families';
+import { forgeToolName, mcpParts } from './families';
 
 /** The wire names the deferred tool search goes by. */
 const SEARCH_NAMES = new Set(['ToolSearch', 'tool_search_tool_regex', 'tool_search_tool_bm25']);
@@ -34,7 +34,7 @@ interface ShortTool {
 
 function splitTool(wire: string): ShortTool {
   const parts = mcpParts(wire);
-  if (parts === null) return { group: null, verb: wire };
+  if (parts === null) return splitBareTool(wire);
   if (parts.server !== 'forge') {
     const verb = parts.tool.replaceAll('__', ' ').trim();
     return verb === '' ? { group: null, verb: wire } : { group: parts.server, verb };
@@ -61,7 +61,33 @@ function splitTool(wire: string): ShortTool {
     : { group: family, verb };
 }
 
-/** How a wire tool name reads on the row (mcp__forge__vault__get -> vault get). */
+/**
+ * A bare wire name split the same way.
+ *
+ * Forge's own tools are bare names now (`vault__get`, `browser_navigate`),
+ * and their family groups exactly as the legacy `mcp__forge__` spelling did.
+ * A single-word bare name - a built-in, or any other call the forge families
+ * do not claim - stays the one word it is.
+ */
+function splitBareTool(wire: string): ShortTool {
+  if (wire.startsWith('browser__')) {
+    const verb = wire.slice('browser__'.length).trim();
+    return verb === '' ? { group: null, verb: wire } : { group: 'browser', verb };
+  }
+  if (wire.startsWith('browser_')) {
+    const verb = wire.slice('browser_'.length).trim();
+    return verb === '' ? { group: null, verb: wire } : { group: 'browser', verb };
+  }
+  const cut = wire.indexOf('__');
+  if (cut <= 0 || forgeToolName(wire) === null) return { group: null, verb: wire };
+  const family = wire.slice(0, cut);
+  const verb = wire.slice(cut + 2).trim();
+  return family.trim() === '' || verb === ''
+    ? { group: null, verb: wire }
+    : { group: family, verb };
+}
+
+/** How a wire tool name reads on the row (`vault__get` -> `vault get`). */
 export function shortName(wire: string): string {
   const { group, verb } = splitTool(wire);
   return group === null ? verb : `${group} ${verb}`;
