@@ -97,6 +97,8 @@ of its own.
   one reads `tool search · 'busymail'` with no suffix. When a tool-search
   result is not an error, its open body states the query and each loaded
   tool as `short name · wire name` (a bare tool's name once, `TaskStop`).
+  A denied call whose result is not an error still lists the loaded tools
+  it named, with its refusal reason under them.
 - **A forge call** draws a card for its family - tasks, agents, cron,
   documents, gotify, handoff, review, settings, slack, terminal, vault, voice - and
   the
@@ -581,7 +583,9 @@ of its own.
   the wire's own `permission_denied` and its body carries the CLI's reason
   where the result said nothing, so one refusal is one row. A refused
   mutation keeps its diff and the reason rides under it, because the diff
-  comes from the call's own input rather than from the result. It draws as
+  comes from the call's own input rather than from the result. A refused
+  tool search whose result is not an error keeps the loaded tools it listed
+  and draws the reason under them. It draws as
   the notice above only where the fold holds no call row for it - a page
   opened after the call, or a peer message drawn as a card, the one card a
   call never also draws a row for - and the refusal is never dropped. **A
