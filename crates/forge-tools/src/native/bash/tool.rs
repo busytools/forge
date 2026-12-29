@@ -3949,12 +3949,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// A snapshot creation that unwinds inside `create_snapshot` releases its
-    /// guarded slot through `snapshot_for`: the slot becomes a failed
-    /// creation and a waiter on that key returns `None` instead of waiting
-    /// forever.
+    /// A snapshot creation that unwinds inside `create_snapshot` unwinds
+    /// through `snapshot_for`'s guard: the panic reaches the caller, the
+    /// slot ends `Ready(None)` rather than stuck `Creating`, and a waiter
+    /// call for that key returns `None` within the bound. The waiter is not
+    /// observed parked before the guard drops; the guard's notification is
+    /// pinned by `dropping_the_snapshot_creation_guard_wakes_a_parked_waiter`.
     #[test]
-    fn a_panicking_snapshot_creation_releases_its_waiters() {
+    fn a_panicking_snapshot_creation_unwinds_the_guard_and_fails_the_slot() {
         let root = std::env::temp_dir().join(format!("hp-snapshot-panic-{}", Uuid::new_v4()));
         let home = root.join("home");
         let config_dir = root.join("config");
@@ -3966,8 +3968,9 @@ mod tests {
         host.config_dir = Some(config_dir);
         host.panic_on_spawn = true;
         // The creator's spawn signals `entered` and waits on `release`, so
-        // the waiter thread starts while the creation is still in flight. The
-        // waits are bounded so a missing home fails the main thread's
+        // the waiter thread starts while the creation is still in flight,
+        // but its arrival at `snapshot_for` is not observed here. The waits
+        // are bounded so a missing home fails the main thread's
         // `recv_timeout` instead of hanging the suite, and the waiter runs as
         // a detached thread so a regression fails the test rather than the
         // scope join.
@@ -3994,16 +3997,16 @@ mod tests {
             .recv_timeout(Duration::from_secs(2))
             .expect("the guarded snapshot creation reaches its spawn");
         let (waiter_sender, waiter_receiver) = std::sync::mpsc::channel();
-        let (waiting_sender, waiting_receiver) = std::sync::mpsc::channel();
+        let (waiter_started_sender, waiter_started_receiver) = std::sync::mpsc::channel();
         let waiter_host = Arc::clone(&host);
         let waiter_shell = shell.clone();
         let waiter_session = session_id.clone();
         std::thread::spawn(move || {
-            let _ = waiting_sender.send(());
+            let _ = waiter_started_sender.send(());
             let answer = snapshot_for(&waiter_shell, &waiter_session, waiter_host.as_ref());
             let _ = waiter_sender.send(answer);
         });
-        waiting_receiver
+        waiter_started_receiver
             .recv_timeout(Duration::from_secs(2))
             .expect("the waiter thread starts before the creator is released");
         let _ = release_sender.send(());
@@ -4015,7 +4018,7 @@ mod tests {
         );
         let answer = waiter_receiver
             .recv_timeout(Duration::from_secs(2))
-            .expect("the waiter returns once the guard releases the slot");
+            .expect("the waiter returns None within the bound");
         assert_eq!(answer, None);
         assert!(
             matches!(cache.slots.lock().expect("slots").get(&key), Some(SnapshotSlot::Ready(None))),
