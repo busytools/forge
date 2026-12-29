@@ -63,11 +63,13 @@
 //! persistence, the git-operation detection and the entrypoints - behind
 //! [`bash::BashHost`]. The bash module also carries the moved `bashEditDiff`
 //! engine (`bash/edit_diff.rs`): the enablement gates and the read-only
-//! snapshot gate, with `reference_read_only_command` and its wrapper and
-//! timeout helpers exposed for the connector's Bash permission analyzer, and
-//! the shadow-repository snapshot behind [`bash::BashEditDiffHost`]. The
-//! port's sandbox, shell-task registry, and the Bash child's process spawn
-//! and child environment stay connector-side.
+//! snapshot gate, with `reference_read_only_command`, its wrapper and
+//! timeout helpers and the analyzer helpers the connector's Cmr pass shares
+//! (`edit_contains_placeholder`, `edit_owe`, `edit_lat`,
+//! `EDIT_DIFF_FIND_VALUE_FLAGS`) exposed for the connector's Bash permission
+//! analyzer, and the shadow-repository snapshot behind
+//! [`bash::BashEditDiffHost`]. The port's sandbox, shell-task registry, and
+//! the Bash child's process spawn and child environment stay connector-side.
 //!
 //! [`repair`] carries the streamed tool-input repair behind
 //! [`repair::RepairHost`], [`report_findings`] carries the ReportFindings body
