@@ -54,7 +54,7 @@ pub use edit_diff::{
 };
 pub use guard::{
     GuardAsk, assignment_allowed, removal_guard, removal_guard_for_command, split_guard_commands,
-    variable_removal_guard,
+    try_split_guard_commands, variable_removal_guard,
 };
 pub use parser::{Node, Parser, ParserUnavailable};
 pub use permissions::{

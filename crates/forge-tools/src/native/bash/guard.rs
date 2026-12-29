@@ -592,9 +592,19 @@ fn split_guard_commands_checked(
     Ok(out)
 }
 
-/// `Hl`: split a command into its command texts.
+/// `Hl`: split a command into its command texts. This is the textual
+/// fallback: it answers `[source]` when the parser worker is unavailable or
+/// the parse aborts, so an unavailable parser cannot silently skip a guard.
+/// Permission callers that need the failure signal use
+/// [`try_split_guard_commands`].
 pub fn split_guard_commands(source: &str) -> Vec<String> {
-    split_guard_commands_checked(&PARSER_WORKER, source).unwrap_or_else(|_| vec![source.to_owned()])
+    try_split_guard_commands(source).unwrap_or_else(|_| vec![source.to_owned()])
+}
+
+/// `Hl`: split a command into its command texts, returning
+/// [`ParserUnavailable`] when the parser worker cannot run the job.
+pub fn try_split_guard_commands(source: &str) -> Result<Vec<String>, ParserUnavailable> {
+    split_guard_commands_checked(&PARSER_WORKER, source)
 }
 
 /// `TVe`: is the command one trailing command (no earlier statement)?
@@ -1860,7 +1870,10 @@ fn variable_removal(
 
 /// `Nvr`'s standalone `iMe` call: the guard's variable-target scan over a
 /// command whose parse aborted (the reference still runs it before `jOt`).
-/// An unavailable parser answers the fail-closed ask instead of skipping.
+/// The `$`-plus-`rm` prefilter returns before any parse; the unavailable
+/// parser ask applies only when the scan actually parses, in which case it
+/// answers the fail-closed ask instead of skipping. The standalone
+/// fail-closed entry is [`removal_guard_for_command`].
 pub fn variable_removal_guard(command: &str) -> Option<GuardAsk> {
     variable_removal_guard_with(&PARSER_WORKER, command)
 }
@@ -2754,6 +2767,28 @@ mod tests {
         unavailable_ask(
             removal_guard_with(&worker_for_jobs(3), &parse("rm -rf $DIR"), "/tmp", &[]),
             "the variable scan fails closed",
+        );
+    }
+
+    #[test]
+    fn try_split_guard_commands_and_the_variable_scan_fail_closed() {
+        let dead = ParserWorker::new(|| None);
+        assert_eq!(
+            split_guard_commands_checked(&dead, "echo hi; echo bye"),
+            Err(ParserUnavailable),
+            "the checked split returns the failure try_split_guard_commands propagates"
+        );
+        assert_eq!(
+            try_split_guard_commands("echo hi; echo bye").expect("the healthy worker runs"),
+            vec!["echo hi".to_owned(), "echo bye".to_owned()]
+        );
+        unavailable_ask(
+            variable_removal_guard_with(&dead, "rm -rf $DIR"),
+            "the variable scan fails closed",
+        );
+        assert!(
+            variable_removal_guard_with(&dead, "echo hi").is_none(),
+            "the prefilter returns before any parse"
         );
     }
 

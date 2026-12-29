@@ -857,7 +857,15 @@ pub(crate) fn spawn_parser_worker() -> Option<std::sync::mpsc::Sender<ParserJob>
         });
     match spawned {
         Ok(_handle) => Some(sender),
-        Err(_) => None,
+        Err(error) => {
+            tracing::warn!(
+                target: "forge_tools::native::bash",
+                event_name = "bash_parser_worker_unavailable",
+                %error,
+                "the bash parser worker could not start"
+            );
+            None
+        }
     }
 }
 

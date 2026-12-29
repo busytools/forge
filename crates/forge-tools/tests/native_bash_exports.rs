@@ -32,7 +32,8 @@ use forge_tools::native::bash::{
     select_shell, shape_output, shell_exit_code, shell_invocation, shell_word_boundary,
     simple_command_is_cd, simple_command_is_git, split_commands, split_guard_commands,
     split_shell_parts, spot, stdbuf_prefix_end, strip_wrapper_argv, suggestion_directory,
-    system_event, timeout_duration, timeout_prefix_end, variable_removal_guard,
+    system_event, timeout_duration, timeout_prefix_end, try_split_guard_commands,
+    variable_removal_guard,
 };
 
 /// A host over one session cwd whose path gate admits every path.
@@ -132,12 +133,17 @@ fn the_root_export_keeps_the_parser_and_analyzer() {
 fn the_root_export_keeps_the_guard_helpers() {
     let _: fn(&str) -> bool = assignment_allowed;
     let _: fn(&str) -> Vec<String> = split_guard_commands;
+    let _: fn(&str) -> Result<Vec<String>, ParserUnavailable> = try_split_guard_commands;
     let _: fn(&str) -> Option<GuardAsk> = variable_removal_guard;
     let _: fn(&Node, &str, &[String]) -> Option<GuardAsk> = removal_guard;
     let _: fn(&str, &str, &[String]) -> Option<GuardAsk> = removal_guard_for_command;
 
     assert!(assignment_allowed("GOEXPERIMENT=foo"));
     assert_eq!(split_guard_commands("echo hi"), vec!["echo hi".to_owned()]);
+    assert_eq!(
+        try_split_guard_commands("echo hi").expect("the parser worker runs"),
+        vec!["echo hi".to_owned()]
+    );
     assert!(variable_removal_guard("rm -rf $HOME/*").is_some());
     let tree: Option<Node> = Parser::parse("rm -rf /");
     assert!(tree.as_ref().and_then(|tree| removal_guard(tree, "/tmp", &[])).is_some());
