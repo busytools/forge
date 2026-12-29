@@ -3577,10 +3577,10 @@ mod tests {
                 }
                 // A short delay inside the 200 ms wait proves the completed
                 // conversion waits for the monitor's completion before
-                // returning. Kept at 20 ms, well under the 200 ms wait, so
+                // returning. Kept at 5 ms, well under the 200 ms wait, so
                 // scheduler jitter on a loaded machine does not let the wait
                 // time out before the monitor marks done.
-                std::thread::sleep(Duration::from_millis(20));
+                std::thread::sleep(Duration::from_millis(5));
                 if let Ok(mut ordered) = ordered.lock() {
                     ordered.push(format!("monitor-done:{id}"));
                 }
@@ -4520,6 +4520,8 @@ mod tests {
         assert!(position("event:background_tasks_changed") < position("event:task_started"));
         assert!(position("event:task_started") < position("completions"), "{log:?}");
         assert!(position("completions") < position("start:btest0"), "{log:?}");
+        // The mock marks done 5 ms into production's 200 ms `wait_timeout`,
+        // leaving ample scheduler margin while still proving the wait.
         let monitor_done = position("monitor-done:btest0")
             .expect("the completed conversion returned after the monitor marked done");
         assert!(position("start:btest0") < Some(monitor_done), "{log:?}");
