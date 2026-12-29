@@ -118,15 +118,23 @@ fn the_root_export_keeps_the_parser_and_analyzer() {
     assert_eq!(spot(CMDSUB_OUTPUT), "$(\u{2026})");
     assert_eq!(spot(TRACKED_VAR), "${\u{2026}}");
     assert!(awk_program_flag("-f"));
+    assert!(!awk_program_flag("prog.awk"));
     assert!(awk_program_refusal("system(\"id\")").is_some());
+    assert!(awk_program_refusal("{print}").is_none());
     assert!(gap_has_newline(b"a\nb", 0, 3));
+    assert!(!gap_has_newline(b"ab", 0, 2));
     assert!(has_glob("*.txt"));
+    assert!(!has_glob("a.txt"));
     assert!(is_standalone_assignment("FOO=bar"));
+    assert!(!is_standalone_assignment("echo hi"));
     assert_eq!(quote_word("a b", None), "'a b'");
+    assert_eq!(quote_word("ab", None), "ab");
     let subshell = Parser::parse("(echo hi)").expect("the subshell parses");
     assert!(has_subshell(&subshell));
+    assert!(!has_compound_statement(&subshell));
     let compound = Parser::parse("{ echo hi; }").expect("the compound statement parses");
     assert!(has_compound_statement(&compound));
+    assert!(!has_subshell(&compound));
 }
 
 #[test]
@@ -139,6 +147,7 @@ fn the_root_export_keeps_the_guard_helpers() {
     let _: fn(&str, &str, &[String]) -> Option<GuardAsk> = removal_guard_for_command;
 
     assert!(assignment_allowed("GOEXPERIMENT=foo"));
+    assert!(!assignment_allowed("HOME=/tmp"));
     assert_eq!(split_guard_commands("echo hi"), vec!["echo hi".to_owned()]);
     assert_eq!(
         try_split_guard_commands("echo hi").expect("the parser worker runs"),
@@ -146,8 +155,14 @@ fn the_root_export_keeps_the_guard_helpers() {
     );
     assert!(variable_removal_guard("rm -rf $HOME/*").is_some());
     let tree: Option<Node> = Parser::parse("rm -rf /");
-    assert!(tree.as_ref().and_then(|tree| removal_guard(tree, "/tmp", &[])).is_some());
-    assert!(removal_guard_for_command("rm -rf /", "/tmp", &[]).is_some());
+    let removal = tree.as_ref().and_then(|tree| removal_guard(tree, "/tmp", &[]));
+    assert!(removal.is_some(), "rm -rf / asks the guard");
+    let ask: GuardAsk = removal.expect("the guard asks");
+    assert_eq!(ask.behavior, "ask");
+    let removal = removal_guard_for_command("rm -rf /", "/tmp", &[]);
+    assert!(removal.is_some(), "the entry asks the guard");
+    let ask: GuardAsk = removal.expect("the guard asks");
+    assert_eq!(ask.behavior, "ask");
 }
 
 #[test]
