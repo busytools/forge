@@ -162,6 +162,10 @@ pub use image::ImageAttachment;
 pub use mcp_ui_sync::McpOperationError;
 pub use messages::StopHookInfo;
 pub use messages::WorkflowProgressEvent;
+pub use messages::outbound::{
+    AssistantFrame, CacheCreationUsage, ResultFrame, ServerToolUseUsage, StreamEventFrame,
+    UsageCount, UsageDetails, UsageFrame, UserContent, UserFrame, UserMessageFrame,
+};
 pub use messages::{
     AssistantEnvelope, AssistantMessageError, Message, RateLimitInfo, RateLimitStatus,
     RateLimitType, StopReason, TaskNotificationStatus, TaskUsage, Usage, UserEnvelope,

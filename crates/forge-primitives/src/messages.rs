@@ -13,6 +13,8 @@ use serde_json::Value;
 use crate::content::ContentBlock;
 use crate::runtime::TerminalReason;
 
+pub mod outbound;
+
 /// Wire fields forge does not model, kept verbatim so a decode is lossless:
 /// what the CLI sent crosses to whoever draws the raw frame even when
 /// nothing here reads it. Reachable through `Message`'s variants and the
