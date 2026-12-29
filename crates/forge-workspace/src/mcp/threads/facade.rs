@@ -1,4 +1,4 @@
-//! Narrow workspace-state surface the threads MCP Tool impls
+//! Narrow workspace-state surface the threads host-native tool impls
 //! consume. Trait + mock for unit-testing the Tool impls without
 //! spinning up a real Workspace. Mirrors `crate::mcp::peers::facade`.
 //!
@@ -77,7 +77,7 @@ pub enum ThreadSpawnError {
     /// `label` is empty after trim.
     EmptyLabel,
     /// `label` collides with the reserved `"orchestrator"` keyword
-    /// (threads MCP uses it as an addressing target for the thread's
+    /// (the threads host-native tools use it as an addressing target for the thread's
     /// own orchestrator - see [`ORCHESTRATOR_LABEL`]).
     ReservedLabel,
     /// `label` carries the `orchestrator-legacy-` prefix the reserved-label
@@ -327,7 +327,7 @@ pub struct ThreadCapacity {
     pub cap_source: ThreadCapSource,
 }
 
-/// The narrow workspace-state surface threads MCP Tool impls
+/// The narrow workspace-state surface threads host-native tool impls
 /// depend on.
 ///
 /// `spawn_thread` is async because the production impl awaits a
@@ -380,7 +380,6 @@ pub trait ThreadFacade: Send + Sync {
         resume_kick: Option<String>,
         interactive: bool,
         resume_session: bool,
-        mcp_families: Option<Vec<String>>,
         cwd: Option<String>,
         engine: Option<forge_agent::client::Engine>,
     ) -> Result<ThreadSpawnReply, ThreadSpawnError>;
@@ -400,7 +399,6 @@ pub trait ThreadFacade: Send + Sync {
         resume_kick: Option<String>,
         interactive: bool,
         resume_session: bool,
-        mcp_families: Option<Vec<String>>,
         cwd: Option<String>,
         engine: Option<forge_agent::client::Engine>,
     ) -> Result<ThreadSpawnReply, ThreadSpawnError> {
@@ -412,7 +410,6 @@ pub trait ThreadFacade: Send + Sync {
             resume_kick,
             interactive,
             resume_session,
-            mcp_families,
             cwd,
             engine,
         )
@@ -425,9 +422,6 @@ pub trait ThreadFacade: Send + Sync {
     /// update revises an existing thread, it never creates one. Takes
     /// effect on that thread's next respawn, since a session's system
     /// prompt and tool list are fixed when the session spawns.
-    /// `mcp_families` follows the same contract: `None` leaves the
-    /// stored selection alone, `Some(names)` replaces it - canonicalised
-    /// by the tool - and `Some(empty)` resets it to every family.
     fn update_thread(
         &self,
         caller: &SessionSlot,
@@ -435,7 +429,6 @@ pub trait ThreadFacade: Send + Sync {
         charter: Option<String>,
         kick: Option<String>,
         resume_kick: Option<String>,
-        mcp_families: Option<Vec<String>>,
     ) -> Result<(), ThreadUpdateError>;
 
     /// Dispatch a `Command::DespawnThread` and await its result.
@@ -614,8 +607,8 @@ impl ThreadSpawnError {
 /// reserved `orchestrator`, the `orchestrator-legacy-` prefix the
 /// reserved-label migration mints for a colliding pre-cut thread, and a
 /// slash. Shared by the tool's validation and the spawn handler so the
-/// MCP tool, the command bus and the socket cannot disagree about which
-/// labels mint a thread.
+/// host-native tool, the command bus and the socket cannot disagree about
+/// which labels mint a thread.
 pub(crate) fn validate_thread_label(label: &str) -> Result<(), ThreadSpawnError> {
     let trimmed = label.trim();
     if trimmed.is_empty() {
@@ -712,7 +705,7 @@ fn discard_refused_worktree(
 }
 
 /// Production impl. Holds a `Weak<Workspace>` so construction doesn't
-/// close a strong cycle through the Workspace -> bridge -> MCP ->
+/// close a strong cycle through the Workspace -> bridge -> host tool ->
 /// Tool -> facade -> Workspace path. Every method starts with
 /// `upgrade()` and short-circuits when the workspace has been
 /// dropped (only possible during shutdown).
@@ -738,7 +731,6 @@ impl ProdThreadFacade {
         resume_kick: Option<String>,
         interactive: bool,
         resume_session: bool,
-        mcp_families: Option<Vec<String>>,
         cwd: Option<String>,
         engine: Option<forge_agent::client::Engine>,
         check_transcript: bool,
@@ -860,7 +852,7 @@ impl ProdThreadFacade {
         };
         // The one-live-thread-per-label guard lives in the shared
         // `handle_spawn_thread` core, so a boot re-spawn is deduped
-        // against this one; a duplicate MCP spawn surfaces from there as
+        // against this one; a duplicate host-tool spawn surfaces from there as
         // a dispatch error.
         //
         // The worktree is recreated before the spawn: a despawn removes
@@ -1063,7 +1055,6 @@ impl ProdThreadFacade {
             kick,
             resume_kick,
             interactive,
-            mcp_families,
             // The resolved root, which the handler records on the row: a
             // spawn that stated no tree records none, so the row keeps
             // meaning the project's own path.
@@ -1149,7 +1140,6 @@ impl ThreadFacade for ProdThreadFacade {
         resume_kick: Option<String>,
         interactive: bool,
         resume_session: bool,
-        mcp_families: Option<Vec<String>>,
         cwd: Option<String>,
         engine: Option<forge_agent::client::Engine>,
     ) -> Result<ThreadSpawnReply, ThreadSpawnError> {
@@ -1161,7 +1151,6 @@ impl ThreadFacade for ProdThreadFacade {
             resume_kick,
             interactive,
             resume_session,
-            mcp_families,
             cwd,
             engine,
             true,
@@ -1178,7 +1167,6 @@ impl ThreadFacade for ProdThreadFacade {
         resume_kick: Option<String>,
         interactive: bool,
         resume_session: bool,
-        mcp_families: Option<Vec<String>>,
         cwd: Option<String>,
         engine: Option<forge_agent::client::Engine>,
     ) -> Result<ThreadSpawnReply, ThreadSpawnError> {
@@ -1190,7 +1178,6 @@ impl ThreadFacade for ProdThreadFacade {
             resume_kick,
             interactive,
             resume_session,
-            mcp_families,
             cwd,
             engine,
             false,
@@ -1205,14 +1192,12 @@ impl ThreadFacade for ProdThreadFacade {
         charter: Option<String>,
         kick: Option<String>,
         resume_kick: Option<String>,
-        mcp_families: Option<Vec<String>>,
     ) -> Result<(), ThreadUpdateError> {
         let cp = self.caller_project(caller).ok_or(ThreadUpdateError::UnknownCallerProject)?;
         let ws = self.workspace.upgrade().ok_or_else(|| ThreadUpdateError::StoreFailed {
             message: "workspace dropped".into(),
         })?;
-        match ws.update_thread_row(&cp.project_key, label, charter, kick, resume_kick, mcp_families)
-        {
+        match ws.update_thread_row(&cp.project_key, label, charter, kick, resume_kick) {
             Ok(true) => Ok(()),
             Ok(false) => Err(ThreadUpdateError::NoSuchThread {
                 label: label.to_owned(),
@@ -1445,7 +1430,7 @@ impl ThreadFacade for ProdThreadFacade {
 
 /// A captured `MockThreadFacade::spawn_thread` call:
 /// `(caller, label, resolved charter, kick, resume_kick, interactive,
-/// resume_session, mcp_families, cwd, engine)`.
+/// resume_session, cwd, engine)`.
 #[cfg(test)]
 type RecordedSpawnCall = (
     SessionSlot,
@@ -1455,7 +1440,6 @@ type RecordedSpawnCall = (
     Option<String>,
     bool,
     bool,
-    Option<Vec<String>>,
     Option<String>,
     Option<forge_agent::client::Engine>,
 );
@@ -1463,8 +1447,7 @@ type RecordedSpawnCall = (
 /// A captured `MockThreadFacade::update_thread` call:
 /// `(caller, label, charter, kick, resume_kick)`.
 #[cfg(test)]
-type RecordedUpdateCall =
-    (SessionSlot, String, Option<String>, Option<String>, Option<String>, Option<Vec<String>>);
+type RecordedUpdateCall = (SessionSlot, String, Option<String>, Option<String>, Option<String>);
 
 /// One captured `deliver_thread_prompt_to_project` call: the address it
 /// was given, and the prompt it carried.
@@ -1545,7 +1528,6 @@ impl ThreadFacade for MockThreadFacade {
         resume_kick: Option<String>,
         interactive: bool,
         resume_session: bool,
-        mcp_families: Option<Vec<String>>,
         cwd: Option<String>,
         engine: Option<forge_agent::client::Engine>,
     ) -> Result<ThreadSpawnReply, ThreadSpawnError> {
@@ -1559,7 +1541,6 @@ impl ThreadFacade for MockThreadFacade {
             resume_kick,
             interactive,
             resume_session,
-            mcp_families,
             cwd,
             engine,
         ));
@@ -1575,7 +1556,6 @@ impl ThreadFacade for MockThreadFacade {
         charter: Option<String>,
         kick: Option<String>,
         resume_kick: Option<String>,
-        mcp_families: Option<Vec<String>>,
     ) -> Result<(), ThreadUpdateError> {
         self.caller_project(caller).ok_or(ThreadUpdateError::UnknownCallerProject)?;
         self.update_calls.lock().push((
@@ -1584,7 +1564,6 @@ impl ThreadFacade for MockThreadFacade {
             charter,
             kick,
             resume_kick,
-            mcp_families,
         ));
         self.update_result.lock().clone().unwrap_or(Ok(()))
     }

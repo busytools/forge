@@ -10,7 +10,7 @@
 //! these methods own are `pub(crate)` for the same reason `db` is: so
 //! this sibling module can reach them without a wrapper. Stream,
 //! matching and the pump live in `forge_tools::gotify`; store IO
-//! in [`crate::store::gotify`]; the MCP tool surface in
+//! in [`crate::store::gotify`]; the host-native tool surface in
 //! [`crate::mcp::gotify`]; delivery in [`crate::spawn`].
 
 use std::collections::HashMap;
@@ -532,7 +532,7 @@ impl GotifyHost for SubsystemHost {
 
 #[cfg(any(test, feature = "testing"))]
 impl Workspace {
-    /// Register a Gotify subscription directly, bypassing the MCP
+    /// Register a Gotify subscription directly, bypassing the host-native
     /// subscribe path. Cross-crate test access so a view can exercise
     /// the Inspector's `refresh_gotify` resolution, mirroring
     /// [`Self::seed_test_cron`].

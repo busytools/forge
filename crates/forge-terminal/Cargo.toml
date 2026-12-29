@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "One terminal per seat: the PTY, the screen model, the OSC 133 scanner and the shell integration scripts, and the crate's terminal MCP family. Depends on no other forge crate but primitives and mcp."
+description = "One terminal per seat: the PTY, the screen model, the OSC 133 scanner and the shell integration scripts, and the crate's terminal host-native tool family. Depends on no other forge crate but primitives and tools."
 publish = false
 
 [lints]
@@ -17,12 +17,13 @@ workspace = true
 # scrollback, and the event types. The event loop is not used - it consumes
 # the raw bytes internally, and forge needs to tap them.
 alacritty_terminal = "0.26"
-# The terminal MCP family lives in this crate's `tools` module: the provider
-# seam and the types its host trait crosses on. Both are leaves, so the
-# crate stays free of workspace and server coupling.
+# The terminal host-native tool family lives in this crate's `tools` module:
+# the host-tool seam and the types its host trait crosses on. Both are
+# leaves, so the crate stays free of workspace and server coupling.
 async-trait = { workspace = true }
-forge-mcp = { workspace = true }
 forge-primitives = { workspace = true }
+forge-tools = { workspace = true }
+futures = { workspace = true }
 serde_json = { workspace = true }
 # Safe wrappers for poll, the process-group kill and the tests' fd-flags
 # probe; the workspace forbids unsafe code.

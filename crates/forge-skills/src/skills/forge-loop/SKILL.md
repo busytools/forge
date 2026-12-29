@@ -42,8 +42,8 @@ Convert the interval to a cron expression:
 **If the interval doesn't cleanly divide its unit** (e.g. `7m` -> `*/7 * * * *` gives uneven gaps at :56->:00; `90m` -> 1.5h which cron can't express), pick the nearest clean interval and tell the user what you rounded to before scheduling.
 
 Then:
-1. Call `mcp__forge__cron__create` with `schedule` (the 5-field expression above), `prompt` (the parsed prompt verbatim), and `description` (a short human summary). A 5-field `schedule` is recurring; a one-shot wake-up uses `run_once_at` instead. There is no recurring flag.
-2. Briefly confirm: what's scheduled, the cron expression, the human-readable cadence, that the cron expression is evaluated in the host's local timezone, and that the user can cancel with `mcp__forge__cron__delete` (find the job id with `mcp__forge__cron__list`; include it).
+1. Call `cron__create` with `schedule` (the 5-field expression above), `prompt` (the parsed prompt verbatim), and `description` (a short human summary). A 5-field `schedule` is recurring; a one-shot wake-up uses `run_once_at` instead. There is no recurring flag.
+2. Briefly confirm: what's scheduled, the cron expression, the human-readable cadence, that the cron expression is evaluated in the host's local timezone, and that the user can cancel with `cron__delete` (find the job id with `cron__list`; include it).
 3. **Then immediately execute the parsed prompt now** - don't wait for the first cron fire. If it's a slash command, invoke it via the Skill tool; otherwise act on it directly.
 
 ## Dynamic mode (rule 3 - no interval)
@@ -52,15 +52,15 @@ The user wants you to self-pace. Decide what makes the next iteration worth runn
 
 1. **Run the parsed prompt now.** If it's a slash command, invoke it via the Skill tool; otherwise act on it directly.
 2. **If the next run is gated on an event** (CI finishing, a log line matching, a file changing, a PR comment) and no watcher is already running for it: start a backgrounded Bash command with `run_in_background: true` that exits when the condition is met. Its completion notification wakes this loop immediately - you do not wait for the `run_once_at` deadline. Cap the watcher's own timeout at 30 minutes; on later iterations read the board with `tasks__list` first and re-arm only if no watcher for it is still running.
-3. **Briefly confirm**: that you're self-pacing, whether a backgrounded watcher is the primary wake signal, that you ran the task now, and what fallback delay you're about to pick. Write this as text *before* calling `mcp__forge__cron__create` - the turn ends as soon as that tool returns.
-4. **Then, as the last action of this turn, decide whether the loop continues.** If the task needs another iteration, call `mcp__forge__cron__create` with:
+3. **Briefly confirm**: that you're self-pacing, whether a backgrounded watcher is the primary wake signal, that you ran the task now, and what fallback delay you're about to pick. Write this as text *before* calling `cron__create` - the turn ends as soon as that tool returns.
+4. **Then, as the last action of this turn, decide whether the loop continues.** If the task needs another iteration, call `cron__create` with:
    - `run_once_at`: an RFC3339 timestamp for a single fire, computed as the current time plus the delay. With a watcher armed this is the **fallback heartbeat** - how long to wait if no event fires (lean 1200-1800s; idle ticks more frequent than the task needs are pure overhead). Without a watcher this is the cadence - pick based on what you observed.
    - `prompt`: the full original loop input verbatim, prefixed with `/loop ` so the next firing re-enters this skill and continues the loop. For example, if the user typed `/loop check the deploy`, pass `/loop check the deploy` as the prompt.
    - `description`: one short sentence on why you picked that delay.
    A run-once cron deletes itself after firing. There is no `noop` parameter and no `stop` parameter - re-arming is a per-turn choice, not a default.
    If it doesn't need another iteration, stop instead (step 6).
-5. **If you were woken by a backgrounded command's completion notification** rather than this prompt: handle the event in the context of the loop task, then make the same decision. If the loop should continue, call `mcp__forge__cron__create` again with the same `prompt` and the same 1200-1800s fallback delay from step 4 (the watcher remains the wake signal; the new `run_once_at` is only the fallback heartbeat). If the event means the work is finished, stop (step 6).
-6. **To stop the loop** - the task is complete, further iterations can't make progress, or the user asked you to stop - delete the loop's cron entry with `mcp__forge__cron__delete` (find its id with `mcp__forge__cron__list`) and stop any backgrounded watcher you started. Stopping is the loop's normal ending - the user can restart it anytime with the loop skill.
+5. **If you were woken by a backgrounded command's completion notification** rather than this prompt: handle the event in the context of the loop task, then make the same decision. If the loop should continue, call `cron__create` again with the same `prompt` and the same 1200-1800s fallback delay from step 4 (the watcher remains the wake signal; the new `run_once_at` is only the fallback heartbeat). If the event means the work is finished, stop (step 6).
+6. **To stop the loop** - the task is complete, further iterations can't make progress, or the user asked you to stop - delete the loop's cron entry with `cron__delete` (find its id with `cron__list`) and stop any backgrounded watcher you started. Stopping is the loop's normal ending - the user can restart it anytime with the loop skill.
 
 ## Autonomous-loop instructions (for the immediate execution and every fire)
 

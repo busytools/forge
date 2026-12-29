@@ -473,7 +473,6 @@ port = {gateway_port}
                 interactive: None,
                 seat_state: Some(forge_workspace::store::sessions::SeatState::Idle),
                 is_git_repo: None,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },

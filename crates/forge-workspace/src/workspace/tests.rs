@@ -1494,7 +1494,6 @@ fn a_stuck_cron_warns_once_then_warns_again_after_it_clears() {
         false,
         crate::threads::ThreadTree { is_git_repo: true, cwd: None },
         None,
-        None,
     )
     .expect("seed the stranded row");
 
@@ -2492,7 +2491,6 @@ fn a_taskless_resume_opens_the_window_before_it_starts() {
                 is_git_repo: false,
                 cwd: Some(project.path().to_string_lossy().into_owned()),
             },
-            None,
             None,
         )
         .expect("seed the thread row");
@@ -3547,7 +3545,6 @@ async fn a_resume_with_no_task_dispatches_the_threads_stored_spawn() {
                 is_git_repo: false,
                 cwd: Some(project.path().to_string_lossy().into_owned()),
             },
-            Some(&["tasks".to_owned(), "agents".to_owned()]),
             None,
         )
         .expect("seed the thread row");
@@ -3572,7 +3569,6 @@ async fn a_resume_with_no_task_dispatches_the_threads_stored_spawn() {
         kick,
         resume_kick,
         interactive,
-        mcp_families,
         cwd,
         from_boot_respawn,
         ..
@@ -3595,11 +3591,6 @@ async fn a_resume_with_no_task_dispatches_the_threads_stored_spawn() {
     );
     assert!(resume_kick.is_none());
     assert!(*interactive, "the row's interactive flag");
-    assert_eq!(
-        mcp_families.as_ref().map(|families| families.join(",")).as_deref(),
-        Some("tasks,agents"),
-        "the row's family selection",
-    );
     assert_eq!(cwd.as_deref(), Some(project.path().to_string_lossy().as_ref()), "the row's tree");
     assert!(*from_boot_respawn, "a restore carries the boot re-spawn's row semantics");
 }
@@ -3629,7 +3620,6 @@ async fn a_thread_resume_replaces_the_failed_tombstone() {
             None,
             false,
             crate::threads::ThreadTree { is_git_repo: false, cwd: None },
-            None,
             None,
         )
         .expect("seed the thread row");
@@ -3723,7 +3713,6 @@ async fn a_refused_taskless_resume_keeps_the_failed_tombstone() {
             false,
             crate::threads::ThreadTree { is_git_repo: false, cwd: None },
             None,
-            None,
         )
         .expect("seed the thread row");
     let slot = SessionSlot::thread("Default", "forge", "labourer");
@@ -3804,7 +3793,6 @@ async fn a_refused_thread_restore_says_so() {
             None,
             false,
             crate::threads::ThreadTree { is_git_repo: false, cwd: None },
-            None,
             None,
         )
         .expect("seed the thread row");
@@ -4040,7 +4028,6 @@ fn update_thread_row_merges_only_supplied_fields() {
         Some("original resume"),
         false,
         crate::threads::ThreadTree { is_git_repo: false, cwd: None },
-        None,
         Some(forge_agent::client::Engine::Forge),
     )
     .expect("seed the row this test then updates");
@@ -4052,7 +4039,7 @@ fn update_thread_row_merges_only_supplied_fields() {
     };
 
     assert!(
-        ws.update_thread_row(&project, "steward", Some("new charter".to_owned()), None, None, None)
+        ws.update_thread_row(&project, "steward", Some("new charter".to_owned()), None, None)
             .expect("update succeeds"),
         "an existing row reports updated",
     );
@@ -4070,7 +4057,6 @@ fn update_thread_row_merges_only_supplied_fields() {
             None,
             Some("new kick".to_owned()),
             Some("new resume".to_owned()),
-            None,
         )
         .expect("second update succeeds"),
     );
@@ -4078,24 +4064,6 @@ fn update_thread_row_merges_only_supplied_fields() {
     assert_eq!(row.charter.as_deref(), Some("new charter"), "the earlier update survived");
     assert_eq!(row.kick.as_deref(), Some("new kick"));
     assert_eq!(row.resume_kick.as_deref(), Some("new resume"));
-
-    // The family selection follows the same contract: supplied
-    // replaces, absent keeps, empty resets to every family.
-    assert!(
-        ws.update_thread_row(&project, "steward", None, None, None, Some(vec!["cron".to_owned()]))
-            .expect("families update succeeds"),
-    );
-    assert_eq!(stored(&ws).mcp_families, Some(vec!["cron".to_owned()]));
-    assert!(
-        ws.update_thread_row(&project, "steward", None, None, None, None)
-            .expect("absent families update succeeds"),
-    );
-    assert_eq!(stored(&ws).mcp_families, Some(vec!["cron".to_owned()]), "absent keeps");
-    assert!(
-        ws.update_thread_row(&project, "steward", None, None, None, Some(Vec::new()))
-            .expect("reset succeeds"),
-    );
-    assert_eq!(stored(&ws).mcp_families, None, "an empty list resets to every family");
     assert_eq!(
         stored(&ws).engine,
         Some(forge_agent::client::Engine::Forge),
@@ -4103,7 +4071,7 @@ fn update_thread_row_merges_only_supplied_fields() {
     );
 
     assert!(
-        !ws.update_thread_row(&project, "ghost", Some("c".to_owned()), None, None, None)
+        !ws.update_thread_row(&project, "ghost", Some("c".to_owned()), None, None)
             .expect("absent row is not an error"),
         "no row means not updated",
     );
@@ -4257,7 +4225,7 @@ async fn teardown_thread_drops_its_crons_and_subs_keeps_others() {
 }
 
 /// #3: persisting reports failure (rather than swallowing it) when
-/// the store is unavailable, so the MCP spawn path can warn the orchestrator
+/// the store is unavailable, so the host-native spawn path can warn the orchestrator
 /// that the thread won't survive a restart.
 #[test]
 fn record_thread_row_errors_when_store_unavailable() {
@@ -4278,7 +4246,6 @@ fn record_thread_row_errors_when_store_unavailable() {
             None,
             false,
             crate::threads::ThreadTree { is_git_repo: false, cwd: None },
-            None,
             None,
         )
         .expect_err("a closed store must surface a durability failure, not a silent no-op");
@@ -5547,7 +5514,7 @@ async fn a_watcher_reload_holds_an_adopt_until_it_settles() {
     assert_eq!(workspace.config_arc().raw_fingerprint, settings_fingerprint(&workspace));
 }
 
-/// The reported symptom at the MCP entry: after a rename-replace the
+/// The reported symptom at the host-tool entry: after a rename-replace the
 /// facade returned "call again" forever. It adopts first, so the write is
 /// validated and applied against the file now on disk, and the
 /// out-of-band change survives the save.
@@ -6966,7 +6933,6 @@ async fn booting_drops_the_retired_store_tables() {
             interactive: None,
             seat_state: Some(crate::store::sessions::SeatState::Idle),
             is_git_repo: None,
-            mcp_families: None,
             cwd: None,
             engine: None,
         },
@@ -6985,7 +6951,6 @@ async fn booting_drops_the_retired_store_tables() {
             interactive: None,
             seat_state: Some(crate::store::sessions::SeatState::Idle),
             is_git_repo: None,
-            mcp_families: None,
             cwd: None,
             engine: None,
         },
@@ -7660,7 +7625,6 @@ fn the_engine_warning_counts_a_configured_threads_recorded_forge() {
             interactive: None,
             seat_state: None,
             is_git_repo: None,
-            mcp_families: None,
             cwd: None,
             engine: Some(engine),
         };
@@ -7987,7 +7951,6 @@ fn seed_session_row(workspace: &Workspace, org: &str, project: &str, label: &str
             interactive: None,
             seat_state: None,
             is_git_repo: None,
-            mcp_families: None,
             cwd: None,
             engine: None,
         },
@@ -11214,7 +11177,7 @@ async fn a_token_mode_account_derives_the_token_auth_class() {
 }
 
 // ─────────────────────────────────────────────────────────────────
-// I3 - peer-MCP lifecycle tests
+// I3 - peer host-tool lifecycle tests
 // ─────────────────────────────────────────────────────────────────
 
 /// Resolve a project's expanded path from the workspace's view.

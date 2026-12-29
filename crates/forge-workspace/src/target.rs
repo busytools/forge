@@ -27,7 +27,7 @@ pub enum SessionTarget {
     /// and by `Workspace::spawn_session`.
     Session(SessionSlot),
     /// Spawn a FRESH session in `slot`'s project, bypassing the
-    /// orchestrator-resume path. Used by the threads MCP so a thread is always
+    /// orchestrator-resume path. Used by the threads host-native tools so a thread is always
     /// a brand-new session, not a resume of the project's existing
     /// orchestrator. The caller has already recorded the id it minted for the
     /// slot, so the child adopts exactly that one.

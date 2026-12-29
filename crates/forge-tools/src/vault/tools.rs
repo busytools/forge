@@ -1,4 +1,4 @@
-//! The vault family's MCP tools (`mcp__forge__vault__*`).
+//! The vault family's host-native tools (`vault__*`).
 //!
 //! Thirteen single tools plus `vault__batch`: every uncached call is held for
 //! the reader's approval, unless an identical repeat read by the same seat
@@ -11,19 +11,20 @@
 //! answers with the path of a private temp file, and a fill types the value
 //! into the page without it ever crossing the call.
 //!
-//! The family describes itself through `forge_mcp::ToolProvider`, so the
-//! host registers it without this crate depending on the CLI subprocess
-//! crate: the names, descriptions and schemas here are what the host
-//! advertises, unchanged from when the host owned them.
+//! The family describes itself through `HostToolProvider`, so the host
+//! registers it without this crate depending on the CLI subprocess crate:
+//! the names, descriptions and schemas here are what the host advertises,
+//! unchanged from when the host owned them.
 
 use std::sync::Arc;
 
-use forge_mcp::{ProviderFuture, ToolOutput, ToolProvider, ToolSpec};
 use forge_primitives::SessionSlot;
 use forge_primitives::vault::VaultTool;
+use futures::future::BoxFuture;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::native::host::{HostToolOutput, HostToolProvider, HostToolSpec};
 use crate::vault::facade::{
     CreateInput, CustomFieldFileInput, PatchInput, VaultFacade, VaultToolError, WriteFiles,
 };
@@ -608,7 +609,7 @@ impl VaultTools {
         }
     }
 
-    async fn invoke(&self, tool: VaultTool, input: Value) -> ToolOutput {
+    async fn invoke(&self, tool: VaultTool, input: Value) -> HostToolOutput {
         match tool {
             VaultTool::Search => {
                 let args = match parse::<SearchArgs>(input) {
@@ -733,18 +734,18 @@ impl VaultTools {
         }
     }
 
-    async fn invoke_batch(&self, input: Value) -> ToolOutput {
+    async fn invoke_batch(&self, input: Value) -> HostToolOutput {
         let args = match parse::<BatchArgs>(input) {
             Ok(args) => args,
             Err(output) => return output,
         };
         if args.actions.is_empty() {
-            return ToolOutput::error(
+            return HostToolOutput::error(
                 "invalid arguments: `actions` must contain at least one vault action",
             );
         }
         if args.actions.len() > MAX_BATCH_ACTIONS {
-            return ToolOutput::error(format!(
+            return HostToolOutput::error(format!(
                 "invalid arguments: a vault batch takes at most {MAX_BATCH_ACTIONS} actions; \
                  this one has {}",
                 args.actions.len()
@@ -761,16 +762,16 @@ impl VaultTools {
                         Some(tool) => format!("action {position} ({tool})"),
                         None => format!("action {position}"),
                     };
-                    return ToolOutput::error(format!("{prefix}: invalid arguments: {error}"));
+                    return HostToolOutput::error(format!("{prefix}: invalid arguments: {error}"));
                 }
             };
             if action.tool == BATCH_TOOL {
-                return ToolOutput::error(format!(
+                return HostToolOutput::error(format!(
                     "action {position} (vault__batch): a batch cannot contain another batch"
                 ));
             }
             let Some(tool) = VaultTool::parse(&action.tool) else {
-                return ToolOutput::error(format!(
+                return HostToolOutput::error(format!(
                     "action {position} ({}): unknown vault tool; name one of the thirteen vault \
                      tools",
                     action.tool
@@ -779,7 +780,7 @@ impl VaultTools {
             match parse_action(tool, action.args) {
                 Ok(parsed) => actions.push(parsed),
                 Err(error) => {
-                    return ToolOutput::error(format!(
+                    return HostToolOutput::error(format!(
                         "action {position} ({}): {error}",
                         tool.as_str()
                     ));
@@ -788,25 +789,27 @@ impl VaultTools {
         }
         match self.facade.batch(&self.slot, actions).await {
             Ok(outcome) => reply_batch(outcome),
-            Err(error) => ToolOutput::error(error.to_string()),
+            Err(error) => HostToolOutput::error(error.to_string()),
         }
     }
 }
 
-impl ToolProvider for VaultTools {
-    fn tools(&self) -> Vec<ToolSpec> {
-        let mut specs: Vec<ToolSpec> = VaultTool::ALL
+impl HostToolProvider for VaultTools {
+    fn tools(&self) -> Vec<HostToolSpec> {
+        let mut specs: Vec<HostToolSpec> = VaultTool::ALL
             .into_iter()
-            .map(|tool| ToolSpec {
+            .map(|tool| HostToolSpec {
                 name: tool.as_str().to_owned(),
                 description: Self::describe(tool),
-                schema: Self::schema(tool),
+                input_schema: Self::schema(tool),
+                deferred: true,
             })
             .collect();
-        specs.push(ToolSpec {
+        specs.push(HostToolSpec {
             name: BATCH_TOOL.to_owned(),
             description: Self::batch_description().to_owned(),
-            schema: Self::batch_schema(),
+            input_schema: Self::batch_schema(),
+            deferred: true,
         });
         specs
     }
@@ -815,7 +818,7 @@ impl ToolProvider for VaultTools {
         &'a self,
         name: &'a str,
         input: Value,
-    ) -> ProviderFuture<'a, Option<Result<ToolOutput, String>>> {
+    ) -> BoxFuture<'a, Option<Result<HostToolOutput, String>>> {
         Box::pin(async move {
             if name == BATCH_TOOL {
                 return Some(Ok(self.invoke_batch(input).await));
@@ -1024,7 +1027,7 @@ fn parse_action(tool: VaultTool, args: Value) -> Result<VaultAction, String> {
 /// The batch tool's result: every action in listed order with its own outcome
 /// and result or error; `is_error` is set when any action failed, while the
 /// JSON body stays the per-item list.
-fn reply_batch(outcome: VaultBatchOutcome) -> ToolOutput {
+fn reply_batch(outcome: VaultBatchOutcome) -> HostToolOutput {
     let mut any_failed = false;
     let rows: Vec<Value> = outcome
         .results
@@ -1049,11 +1052,11 @@ fn reply_batch(outcome: VaultBatchOutcome) -> ToolOutput {
         .collect();
     match serde_json::to_string_pretty(&serde_json::json!({ "results": rows })) {
         Ok(text) => {
-            let mut output = ToolOutput::text(text);
+            let mut output = HostToolOutput::text(text);
             output.is_error = any_failed;
             output
         }
-        Err(error) => ToolOutput::error(format!("the result did not serialise: {error}")),
+        Err(error) => HostToolOutput::error(format!("the result did not serialise: {error}")),
     }
 }
 
@@ -1078,18 +1081,18 @@ fn custom_fields_files_schema() -> Value {
     })
 }
 
-fn parse<T: DeserializeOwned>(value: Value) -> Result<T, ToolOutput> {
+fn parse<T: DeserializeOwned>(value: Value) -> Result<T, HostToolOutput> {
     serde_json::from_value(value)
-        .map_err(|error| ToolOutput::error(format!("invalid arguments: {error}")))
+        .map_err(|error| HostToolOutput::error(format!("invalid arguments: {error}")))
 }
 
-fn reply(result: Result<Value, VaultToolError>) -> ToolOutput {
+fn reply(result: Result<Value, VaultToolError>) -> HostToolOutput {
     match result {
         Ok(value) => match serde_json::to_string_pretty(&value) {
-            Ok(json) => ToolOutput::text(json),
-            Err(error) => ToolOutput::error(format!("the result did not serialise: {error}")),
+            Ok(json) => HostToolOutput::text(json),
+            Err(error) => HostToolOutput::error(format!("the result did not serialise: {error}")),
         },
-        Err(error) => ToolOutput::error(error.to_string()),
+        Err(error) => HostToolOutput::error(error.to_string()),
     }
 }
 
@@ -1100,7 +1103,7 @@ mod tests {
     use crate::vault::MockVaultFacade;
     use serde_json::json;
 
-    async fn call(tool: VaultTool, args: Value) -> (ToolOutput, Vec<String>) {
+    async fn call(tool: VaultTool, args: Value) -> (HostToolOutput, Vec<String>) {
         let facade = Arc::new(MockVaultFacade::new());
         let family = VaultTools::new(
             Arc::clone(&facade) as Arc<dyn VaultFacade>,
@@ -1133,7 +1136,7 @@ mod tests {
             assert_eq!(described.name, tool.as_str());
             assert!(!described.description.is_empty());
             assert_eq!(
-                described.schema["additionalProperties"],
+                described.input_schema["additionalProperties"],
                 json!(false),
                 "{} is not closed",
                 tool.as_str(),
@@ -1142,7 +1145,7 @@ mod tests {
         let batch = described.last().expect("the batch tool");
         assert_eq!(batch.name, "vault__batch");
         assert_eq!(
-            batch.schema["additionalProperties"],
+            batch.input_schema["additionalProperties"],
             json!(false),
             "vault__batch is not closed"
         );
@@ -1504,7 +1507,7 @@ mod tests {
         assert!(family.call("agents__spawn", json!({})).await.is_none());
     }
 
-    async fn call_batch(args: Value) -> (ToolOutput, Vec<String>) {
+    async fn call_batch(args: Value) -> (HostToolOutput, Vec<String>) {
         let facade = Arc::new(MockVaultFacade::new());
         let family = VaultTools::new(
             Arc::clone(&facade) as Arc<dyn VaultFacade>,
@@ -1518,8 +1521,11 @@ mod tests {
         (output, facade.calls())
     }
 
-    fn output_text(output: &ToolOutput) -> String {
-        output.to_mcp_content()[0]["text"].as_str().expect("a text block").to_owned()
+    fn output_text(output: &HostToolOutput) -> String {
+        let Some(crate::native::host::HostToolBlock::Text(text)) = output.blocks.first() else {
+            panic!("output_text: the output does not start with a text block");
+        };
+        text.clone()
     }
 
     fn outcome(results: Vec<(VaultTool, &str, Result<Value, String>)>) -> VaultBatchOutcome {
@@ -2026,9 +2032,9 @@ mod tests {
             .iter()
             .find(|spec| spec.name == "vault__search")
             .expect("the search spec is advertised");
-        assert_eq!(search.schema["properties"]["detail"]["type"], json!("boolean"));
-        assert!(search.schema["properties"].get("detail").is_some());
-        let detail_description = search.schema["properties"]["detail"]["description"]
+        assert_eq!(search.input_schema["properties"]["detail"]["type"], json!("boolean"));
+        assert!(search.input_schema["properties"].get("detail").is_some());
+        let detail_description = search.input_schema["properties"]["detail"]["description"]
             .as_str()
             .expect("the detail property carries its description");
         assert!(

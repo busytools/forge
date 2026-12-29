@@ -889,7 +889,7 @@ describe('the frames a dispatch timeline reads', () => {
       {
         messages: [
           dispatch(),
-          call('c-vault', 'mcp__forge__vault__batch', {
+          call('c-vault', 'vault__batch', {
             actions: [{ tool: 'vault__update', args: { id: 'cipher-bank' } }],
           }),
         ],

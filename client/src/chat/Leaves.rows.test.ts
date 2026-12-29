@@ -297,7 +297,7 @@ describe('a systemone decision row', () => {
     // list handing `null` instead would silently revert to a closed row.
     const leaf = leafOf(
       'tu-dec',
-      'mcp__forge__systemone__ask_noul',
+      'systemone__ask_noul',
       { state: 'a one-line import fix', instructions: 'Is this mechanical?' },
       {
         type: 'tool_result',

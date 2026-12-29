@@ -28,11 +28,13 @@ export type Family =
   | 'edit';
 
 /**
- * The forge MCP families whose results draw as a card of their own.
+ * The forge families whose results draw as a card of their own.
  *
- * One name per submodule of the `forge` server rather than a second list: the
- * family segment a tool name carries IS the family (`mcp__forge__tasks__update`
- * is tasks), so a family added on the server arrives here by being named.
+ * One name per family rather than a second list: the family segment a tool
+ * name carries IS the family (`tasks__update` is tasks), so a family added on
+ * the server arrives here by being named. Forge's own tools are native bare
+ * names now; a transcript recorded before the move carries the legacy
+ * `mcp__forge__` prefix, which `forgeToolName` resolves to the same name.
  *
  * `agents__handoff` is the one exception, named in `forgeFamilyOf`: its verb
  * ends a seat rather than acting on a thread, so its family is `handoff`.
@@ -69,24 +71,47 @@ const FORGE_FAMILIES = new Set<string>([
   'voice',
 ]);
 
+/** The prefix a bare forge tool name carries: the families plus systemone. */
+const FORGE_PREFIXES = new Set<string>([...FORGE_FAMILIES, 'systemone']);
+
+/**
+ * A forge tool's own name, for either spelling the wire carries, or `null`
+ * for every other call.
+ *
+ * Forge's tools are native bare names now (`tasks__update`, `browser_navigate`,
+ * `systemone__ask_noul`), while a transcript recorded before the move names
+ * the same tool through the in-process MCP server
+ * (`mcp__forge__tasks__update`). Both resolve to the tool's own name; a
+ * built-in and another server's MCP tool are `null`.
+ */
+export function forgeToolName(name: string): string | null {
+  const parts = mcpParts(name);
+  if (parts !== null) return parts.server === 'forge' ? parts.tool : null;
+  if (name.startsWith('browser_')) return name;
+  const cut = name.indexOf('__');
+  if (cut <= 0) return null;
+  return FORGE_PREFIXES.has(name.slice(0, cut)) ? name : null;
+}
+
 /**
  * The forge family a tool belongs to, or `null` for every other call.
  *
- * A tool name is `mcp__<server>__<family>__<verb>` for every family but the
- * decisions, so the family is the first segment under the server - read from
- * the name rather than matched against a list of 30 tool names, because the
- * verb is the card's business and the family is not.
+ * A forge tool name is `<family>__<verb>` for every family but the decisions,
+ * so the family is the first segment of its own name (`tasks__update` is
+ * tasks) - read from the name rather than matched against a list of 30 tool
+ * names, because the verb is the card's business and the family is not. A
+ * legacy `mcp__forge__` spelling resolves through `forgeToolName` first.
  */
 export function forgeFamilyOf(name: string): ForgeFamily | null {
-  const parts = mcpParts(name);
-  if (parts === null || parts.server !== 'forge') return null;
+  const tool = forgeToolName(name);
+  if (tool === null) return null;
   // **The handoff is its own family, not a thread call.** `agents__handoff`
   // ends a seat: a row that says `threads` describes the wrong thing, and the
   // handoff mark is its own.
-  if (parts.tool === 'agents__handoff') return 'handoff';
-  const cut = parts.tool.indexOf('__');
+  if (tool === 'agents__handoff') return 'handoff';
+  const cut = tool.indexOf('__');
   if (cut <= 0) return null;
-  const family = parts.tool.slice(0, cut);
+  const family = tool.slice(0, cut);
   return FORGE_FAMILIES.has(family) ? (family as ForgeFamily) : null;
 }
 
@@ -107,11 +132,12 @@ export type KindRow =
 /**
  * Whether a call drives the sessions' browser.
  *
- * **Its own kind, not the driver's.** These come over the wire under the
- * `playwright` server name, which is plumbing: the browser is the server's
+ * **Its own kind, not the driver's.** These used to come over the wire under
+ * the `playwright` server name, which is plumbing: the browser is the server's
  * own, and a row that says `playwright:` names the wrong thing. A name is a
- * browser call whatever server carried it - `mcp__playwright__browser_click`
- * and `mcp__forge__browser_navigate` alike.
+ * browser call whatever server carried it - `mcp__playwright__browser_click`,
+ * the bare `browser_navigate`, and the legacy `mcp__forge__browser_navigate`
+ * alike.
  */
 export function isBrowserTool(name: string): boolean {
   const tool = mcpParts(name)?.tool ?? name;
@@ -144,19 +170,20 @@ export function isEdit(name: string): boolean {
 
 /**
  * The System One decisions, which draw as a family of their own rather than
- * under the `forge` server every other MCP tool of forge's shares: a reader
- * scanning for what the session decided must not find the three mixed among
- * its cron and peer calls.
+ * under the forge rows every other tool of forge's shares: a reader scanning
+ * for what the session decided must not find the three mixed among its cron
+ * and peer calls.
  */
 const DECISION_TOOLS = new Set([
-  'mcp__forge__systemone__ask_noul',
-  'mcp__forge__systemone__ask_choice',
-  'mcp__forge__systemone__ask_score',
+  'systemone__ask_noul',
+  'systemone__ask_choice',
+  'systemone__ask_score',
 ]);
 
-/** Whether a call is one of the System One decisions. */
+/** Whether a call is one of the System One decisions, in either spelling. */
 export function isDecisionTool(name: string): boolean {
-  return DECISION_TOOLS.has(name);
+  const tool = forgeToolName(name);
+  return tool !== null && DECISION_TOOLS.has(tool);
 }
 
 /** A server-side tool's own parts, for a name shaped `mcp__<server>__<tool>`. */

@@ -14,7 +14,7 @@ use uuid::Uuid;
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SlackConfig {
-    /// Tells workspaces apart in the MCP tools and the Inspector.
+    /// Tells workspaces apart in the host tools and the Inspector.
     pub workspace: String,
     /// User token, `xoxp-...`.
     pub token: String,
@@ -752,7 +752,7 @@ pub struct SlackDraft {
     pub thread_ts: Option<String>,
     pub text: String,
     /// What the draft would do, which the approval prompt's verbs follow:
-    /// the MCP tool alone cannot tell an edit from a delete, and the card
+    /// the host tool alone cannot tell an edit from a delete, and the card
     /// must not say "post" for either.
     pub operation: SlackDraftOperation,
     /// The thread named for the card. `None` on a root message, and `None`

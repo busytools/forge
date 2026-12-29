@@ -65,7 +65,7 @@ pub enum SettingsEditOp {
     Remove,
 }
 
-/// One edit the settings MCP tools ask the server to apply to `forge.toml`.
+/// One edit the host-native settings tools ask the server to apply to `forge.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SettingsEditRequest {
     /// The catalogue area the key belongs to. A `Remove` routes on it: the

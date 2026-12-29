@@ -1,24 +1,27 @@
-//! Voice MCP - speak one utterance to the person listening to this seat
-//! (`mcp__forge__voice__say`).
+//! Voice host-native tools - speak one utterance to the person listening to this seat
+//! (`voice__say`).
 //!
-//! The seventh toggleable family, so an orchestrator can withhold it from a thread
-//! that should not speak. This tool is the only way the agent's words become
-//! speech: the chat it writes is never spoken.
+//! The tool is always offered, including when `[tts]` is switched off: an
+//! agent's words become speech through it, never through the chat it writes,
+//! and a disabled engine answers the refusal from the tool rather than
+//! vanishing.
 
 use std::sync::Arc;
 
-use forge_sdk::mcp::server::McpServerBuilder;
-use forge_sdk::mcp::tool::{Tool, ToolInput, ToolOutput};
+use forge_tools::native::host::{HostTool, HostToolOutput};
+use futures::future::BoxFuture;
+use serde_json::Value;
 
 use crate::SessionSlot;
+use crate::mcp::HostToolSet;
 use crate::voice::{SayError, VoiceService};
 
-/// Attach `voice__say` to an existing [`McpServerBuilder`].
+/// Attach `voice__say` to an existing [`HostToolSet`].
 pub(crate) fn add_tools(
-    builder: McpServerBuilder,
+    builder: HostToolSet,
     voice: Arc<VoiceService>,
     slot: SessionSlot,
-) -> McpServerBuilder {
+) -> HostToolSet {
     builder.tool(Say { voice, slot })
 }
 
@@ -33,8 +36,7 @@ struct Args {
     text: String,
 }
 
-#[async_trait::async_trait]
-impl Tool for Say {
+impl HostTool for Say {
     fn name(&self) -> &'static str {
         "voice__say"
     }
@@ -47,7 +49,7 @@ impl Tool for Say {
          listener` when no client has voice on for this seat."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
+    fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {
@@ -61,19 +63,23 @@ impl Tool for Say {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let Args { text } = match serde_json::from_value(input.value) {
-            Ok(args) => args,
-            Err(error) => return ToolOutput::error(format!("invalid arguments: {error}")),
-        };
-        if text.trim().is_empty() {
-            return ToolOutput::error("nothing to say: the utterance is empty");
-        }
-        match self.voice.say(&self.slot, text).await {
-            Ok(()) => ToolOutput::text("spoken: queued"),
-            Err(SayError::NoListener) => ToolOutput::text("no listener"),
-            Err(error) => ToolOutput::error(error.to_string()),
-        }
+    fn call(&self, input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            let Args { text } = match serde_json::from_value(input) {
+                Ok(args) => args,
+                Err(error) => {
+                    return HostToolOutput::error(format!("invalid arguments: {error}"));
+                }
+            };
+            if text.trim().is_empty() {
+                return HostToolOutput::error("nothing to say: the utterance is empty");
+            }
+            match self.voice.say(&self.slot, text).await {
+                Ok(()) => HostToolOutput::text("spoken: queued"),
+                Err(SayError::NoListener) => HostToolOutput::text("no listener"),
+                Err(error) => HostToolOutput::error(error.to_string()),
+            }
+        })
     }
 }
 
@@ -82,7 +88,7 @@ mod tests {
     use std::sync::Arc;
 
     use forge_primitives::SessionSlot;
-    use forge_sdk::mcp::tool::{Tool, ToolInput, ToolOutput, ToolOutputBlock};
+    use forge_tools::native::host::{HostTool, HostToolBlock, HostToolOutput};
     use forge_tts::Chunk;
 
     use super::Say;
@@ -112,17 +118,15 @@ mod tests {
         ))
     }
 
-    async fn say(text: &str) -> ToolOutput {
-        Say { voice: service(), slot: slot() }
-            .call(ToolInput { value: serde_json::json!({ "text": text }) })
-            .await
+    async fn say(text: &str) -> HostToolOutput {
+        Say { voice: service(), slot: slot() }.call(serde_json::json!({ "text": text })).await
     }
 
     #[tokio::test]
     async fn a_say_with_no_listener_answers_no_listener() {
         let output = say("Hello.").await;
         assert!(!output.is_error, "no listener is an answer, not a failure: {output:?}");
-        let ToolOutputBlock::Text { text } = &output.blocks[0] else {
+        let HostToolBlock::Text(text) = &output.blocks[0] else {
             panic!("the answer is a line of text");
         };
         assert_eq!(text, "no listener");
@@ -132,7 +136,7 @@ mod tests {
     async fn an_empty_text_is_refused() {
         let output = say("   ").await;
         assert!(output.is_error, "an empty utterance is refused");
-        let ToolOutputBlock::Text { text } = &output.blocks[0] else {
+        let HostToolBlock::Text(text) = &output.blocks[0] else {
             panic!("the refusal is a line of text");
         };
         assert_eq!(text, "nothing to say: the utterance is empty");

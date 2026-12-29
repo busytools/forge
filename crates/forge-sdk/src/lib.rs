@@ -17,7 +17,9 @@
 //! - Parsing the stream-json output into typed Rust values.
 //! - Serialising user messages into stream-json input.
 //! - Bridging the `can_use_tool` callback (when enabled) across the wire.
-//! - Hosting in-process MCP tool servers that the `claude` binary can call.
+//! - Transporting host-native tools: the host declares its tool catalogue in
+//!   the initialize control request and answers `host_tool_call` requests.
+//!   External MCP servers still ride `--mcp-config`.
 //!
 //! [`Client`] is `Clone`-able; all commands take `&self`. Internally
 //! a reader task owns the subprocess after init, decodes lines,
@@ -48,8 +50,8 @@ mod client;
 pub mod control;
 mod error;
 pub mod hooks;
+pub mod host_tools;
 pub(crate) mod logging;
-pub mod mcp;
 mod options;
 pub(crate) mod permissions;
 pub mod request_id;

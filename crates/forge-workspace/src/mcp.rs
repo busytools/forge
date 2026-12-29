@@ -1,34 +1,32 @@
-//! In-process MCP server forge exposes to every spawned `claude`
-//! subprocess.
+//! The host-native tool catalogue forge builds per session and declares to
+//! the built-in (`forge`) engine.
 //!
-//! The single MCP server is named `forge` and grouped by submodule. The
-//! modules that stay in this crate own the agents core, the task board,
-//! Gotify, the caller context, and the review and voice families; the rest
-//! live with the integration or leaf that owns them and register here
-//! through `forge-mcp`'s [`ToolProvider`](forge_mcp::ToolProvider) seam:
+//! One catalogue, grouped by submodule: the modules that stay in this crate
+//! own the agents core, the task board, Gotify, the caller context, and the
+//! review and voice families; the rest live with the integration or leaf
+//! that owns them and answer through
+//! [`forge_tools::native::host::HostToolProvider`]. The catalogue crosses to
+//! the engine through [`forge_sdk::host_tools::HostToolProvider`], which
+//! declares the instructions and every tool and answers one call in process.
 //!
 //! - `agents` - every session reaches every other by its slot: `list`,
 //!   `send_message`, `whoami` and `handoff` for any caller, plus `spawn`,
-//!   `despawn`, `update` and `capacity` for an orchestrator. Tools render as
-//!   `mcp__forge__agents__<name>`.
+//!   `despawn`, `update` and `capacity` for an orchestrator.
 //! - `tasks` - the caller's own project's live task list.
 //! - `gotify` - the caller's own Gotify subscriptions.
 //! - `review` - the review-conversation loop (list / get / reply / resolve).
-//!   Tools render as `mcp__forge__review__<name>`; the family moves to its
-//!   own crate when that crate lands.
 //! - `voice` - `say`: one utterance spoken aloud to the person listening to
-//!   the seat. Renders as `mcp__forge__voice__say`; the family moves to
-//!   `forge-voice` when that crate lands.
+//!   the seat.
 //! - `browser` (`forge-browser`) - the Playwright tool surface, forwarded to
 //!   the server's browser fleet.
 //! - `terminal` (`forge-terminal`) - the seat's own PTY, driven by bytes and
 //!   keys.
 //! - `systemone` (`forge-system-one`) - the decision tools (`ask_noul`,
-//!   `ask_choice`, `ask_score`), injected only when `[systemone]` is
-//!   configured and enabled.
+//!   `ask_choice`, `ask_score`). Always offered; an unconfigured
+//!   `[systemone]` answers the not-configured refusal from its tools.
 //! - `documents` (`forge-tools`) - the document hand-off: a session hands
 //!   the person at a client a document that opens in the client's own
-//!   viewer. Renders as `mcp__forge__documents__hand_off`.
+//!   viewer.
 //! - `settings` (`forge-tools`) - forge's own configuration (`index`, `get`,
 //!   `set`, `unset`), with every write held for the reader's approval.
 //! - `cron` (`forge-tools`) - the caller's own durable crons.
@@ -37,34 +35,35 @@
 //! - `vault` (`forge-tools`) - the Vaultwarden family: search, read with a
 //!   reveal, create, update, soft-delete and restore items, compute TOTP
 //!   codes, move attachments, and manage folders. Every call is held for
-//!   the reader's approval. Renders as `mcp__forge__vault__<name>`.
+//!   the reader's approval. Always offered; an absent `[vault]` answers the
+//!   not-configured refusal from its tools.
 //!
 //! Tool surface depends on the calling session's kind:
 //!
 //! - **Orchestrator** sessions (project orchestrators, including project
-//!   sessions another agent spawned) see all eight `agents__*` verbs. An
-//!   orchestrator is the only role that can spawn, despawn, update or read
-//!   capacity, because each of those acts on the caller's own project.
+//!   sessions another agent spawned) see all eight `agents__*` verbs and the
+//!   orchestrator-only `tasks__*` verbs. An orchestrator is the only role
+//!   that can spawn, despawn, update or read capacity, because each of
+//!   those acts on the caller's own project.
 //! - **Thread** sessions see the four shared verbs and none of the
 //!   orchestrator-only ones. The reach is the same: a thread may address any
 //!   other session by its slot, its own orchestrator and siblings included. A
 //!   handoff is shared because a seat is its own to hand over.
 //!
-//! Future submodules slot in alongside these (e.g. `worktree`,
-//! `memory`) without changing the server name or the auto-approve
-//! fast-path in `forge-sdk::control_dispatch` (which matches the
-//! `mcp__forge__` prefix at the tool-name level).
+//! The tools are named bare (`agents__whoami`, `tasks__update`,
+//! `browser_navigate`, `systemone__ask_noul`, `voice__say`), as the engine
+//! declares its own host tools.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
-
-use forge_sdk::mcp::server::{McpServer, McpServerBuilder};
 
 use forge_browser::tools::facade::BrowserFacade;
 use forge_system_one::tools::facade::SystemOneFacade;
 use forge_terminal::tools::facade::TerminalFacade;
 use forge_tools::documents::facade::DocumentFacade;
+use forge_tools::native::host::{HostTool, HostToolProvider, HostToolSpec, ToolList};
 use forge_tools::settings::facade::SettingsFacade;
+use forge_tools::vault::VaultFacade;
 
 use crate::SessionSlot;
 use crate::mcp::agents::facade::AgentDispatcher;
@@ -88,216 +87,124 @@ pub(crate) mod test_support;
 pub mod threads;
 pub mod voice;
 
-/// The toggleable MCP families. `agents` is always on and is not here:
-/// a thread without `tell`/`ask` cannot report to its orchestrator. `review` is
-/// always on too, but it is here because a selection may still name it
-/// (old calls and stored rows do) - listing it is redundant, not refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum McpFamily {
-    Review,
-    Cron,
-    Tasks,
-    Gotify,
-    Slack,
-    Systemone,
-    Voice,
-    Vault,
+/// A set of host tool providers and the instructions that ride beside them,
+/// ready to be built into one [`Catalogue`].
+pub struct HostToolSet {
+    providers: Vec<Arc<dyn HostToolProvider>>,
+    instructions: Option<String>,
 }
 
-impl McpFamily {
-    /// Every toggleable family, in wire order.
-    pub const ALL: [McpFamily; 8] = [
-        McpFamily::Review,
-        McpFamily::Cron,
-        McpFamily::Tasks,
-        McpFamily::Gotify,
-        McpFamily::Slack,
-        McpFamily::Systemone,
-        McpFamily::Voice,
-        McpFamily::Vault,
-    ];
-
-    /// The default set: a thread whose row names none gets everything.
-    pub fn all() -> BTreeSet<McpFamily> {
-        Self::ALL.into_iter().collect()
+impl HostToolSet {
+    pub(crate) fn new() -> Self {
+        Self { providers: Vec::new(), instructions: None }
     }
 
-    /// The wire spelling, also the family segment its tool names carry.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            McpFamily::Review => "review",
-            McpFamily::Cron => "cron",
-            McpFamily::Tasks => "tasks",
-            McpFamily::Gotify => "gotify",
-            McpFamily::Slack => "slack",
-            McpFamily::Systemone => "systemone",
-            McpFamily::Voice => "voice",
-            McpFamily::Vault => "vault",
+    pub(crate) fn instructions(mut self, text: &str) -> Self {
+        self.instructions = Some(text.to_owned());
+        self
+    }
+
+    pub(crate) fn tool<T: HostTool + 'static>(mut self, tool: T) -> Self {
+        self.providers.push(Arc::new(ToolList::new(vec![Arc::new(tool)])));
+        self
+    }
+
+    pub(crate) fn provider(mut self, provider: Arc<dyn HostToolProvider>) -> Self {
+        self.providers.push(provider);
+        self
+    }
+
+    /// Flatten every provider's tools in registration order, sort them by
+    /// name and keep the first of any duplicate name, warning about the
+    /// repeat. Each provider's own `deferred` flag rides through untouched;
+    /// the workspace catalogue pins every declared tool deferred in its own
+    /// test rather than overwriting the family's declaration here.
+    ///
+    /// The declaration is built once here, and the declared name to owning
+    /// provider index records the same first-wins choice the dedupe makes,
+    /// so `Catalogue::call` dispatches to the owner alone and moves the
+    /// input instead of cloning it for every provider in the set.
+    pub(crate) fn build(self) -> Arc<Catalogue> {
+        let mut specs: Vec<HostToolSpec> = Vec::new();
+        let mut owners: HashMap<String, usize> = HashMap::new();
+        for (index, provider) in self.providers.iter().enumerate() {
+            for spec in provider.tools() {
+                owners.entry(spec.name.clone()).or_insert(index);
+                specs.push(spec);
+            }
         }
-    }
-
-    /// Parse a spawn argument's spelling; `None` for anything else.
-    pub fn parse(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|family| family.as_str() == name)
-    }
-}
-
-/// A stored selection's resolved set: absent or empty means every
-/// family; names are canonicalised into wire order and de-duplicated.
-/// Unknown names cannot be written by either tool (both validate), but a
-/// hand-edited row could carry one - it is dropped loudly rather than
-/// widening or narrowing the surface silently.
-///
-/// `review` is always on for every thread and is inserted into whatever
-/// the row selects, so a review on the thread's own branch is answered by
-/// the thread that did the work. Both consumers - the server build and
-/// the prompt composer - read this set, so the rule lives here once.
-/// Listing `review` stays accepted (old calls and stored rows carry it)
-/// and is simply redundant.
-pub(crate) fn resolve_mcp_families(stored: Option<&[String]>) -> BTreeSet<McpFamily> {
-    let Some(stored) = stored else {
-        return McpFamily::all();
-    };
-    if stored.is_empty() {
-        return McpFamily::all();
-    }
-    let mut requested: BTreeSet<McpFamily> = stored
-        .iter()
-        .filter_map(|name| {
-            let parsed = McpFamily::parse(name);
-            if parsed.is_none() {
+        specs.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut seen = BTreeSet::new();
+        let mut tools = Vec::with_capacity(specs.len());
+        for spec in specs {
+            if !seen.insert(spec.name.clone()) {
                 tracing::warn!(
                     target: "forge_workspace::mcp",
-                    event_name = "unknown_mcp_family_in_row",
-                    name = %name,
-                    "a stored mcp family name is not selectable; ignoring it",
+                    event_name = "duplicate_host_tool_name",
+                    name = %spec.name,
+                    "two host tool providers declare the same tool name; keeping the first",
                 );
+                continue;
             }
-            parsed
-        })
-        .collect();
-    if requested.is_empty() {
-        // A row nothing valid survives from is corrupt, not a selection
-        // of nothing: fail open to every family the way an unreadable
-        // row does, never to agents-only beside a withheld line per family.
-        tracing::warn!(
-            target: "forge_workspace::mcp",
-            event_name = "mcp_family_row_all_unknown",
-            "every stored mcp family name was unselectable; reading the row as every family",
-        );
-        return McpFamily::all();
-    }
-    requested.insert(McpFamily::Review);
-    requested
-}
-
-/// The effective set: the stored selection resolved, then narrowed by
-/// what this forge's config can actually inject - the same gates the
-/// build applies, so the prompt's withheld lines cannot drift from the
-/// tools the session really gets. `[systemone]` and `[tts]` off are the
-/// config gates that remove a family outright. `review` has no gate: it
-/// is always on for every thread, so no config and no stored selection
-/// can remove it.
-pub(crate) fn effective_mcp_families(
-    stored: Option<&[String]>,
-    systemone_available: bool,
-    voice_available: bool,
-    vault_available: bool,
-) -> BTreeSet<McpFamily> {
-    let mut families = resolve_mcp_families(stored);
-    if !systemone_available {
-        families.remove(&McpFamily::Systemone);
-    }
-    if !voice_available {
-        families.remove(&McpFamily::Voice);
-    }
-    if !vault_available {
-        families.remove(&McpFamily::Vault);
-    }
-    families
-}
-
-/// The canonical stored form of a selection: names in wire order,
-/// de-duplicated; an empty list means every family, so it is stored as
-/// `None`.
-pub(crate) fn canonical_mcp_families(names: &[String]) -> Result<Option<Vec<String>>, String> {
-    if names.is_empty() {
-        return Ok(None);
-    }
-    let mut selected: BTreeSet<McpFamily> = BTreeSet::new();
-    for name in names {
-        if name == "agents" {
-            return Err("`agents` is always on for every thread and cannot be listed".to_owned());
+            tools.push(spec);
         }
-        // The browser is the other always-on group, for a different reason:
-        // it is one machine-global client rather than a project's scope, so
-        // there is nothing a project could withhold.
-        if name == "browser" {
-            return Err("`browser` is always on for every session and cannot be listed".to_owned());
-        }
-        let Some(family) = McpFamily::parse(name) else {
-            let selectable: Vec<&str> =
-                McpFamily::ALL.iter().map(|family| family.as_str()).collect();
-            return Err(format!(
-                "unknown MCP family `{name}`; the selectable families are: {}",
-                selectable.join(", ")
-            ));
+        let declaration = forge_sdk::host_tools::HostToolsDeclaration {
+            instructions: self.instructions,
+            tools: tools
+                .into_iter()
+                .map(|tool| forge_sdk::host_tools::HostToolDecl {
+                    name: tool.name,
+                    description: tool.description,
+                    input_schema: tool.input_schema,
+                    deferred: tool.deferred,
+                })
+                .collect(),
         };
-        selected.insert(family);
+        Arc::new(Catalogue { declaration, providers: self.providers, owners })
     }
-    Ok(Some(selected.into_iter().map(McpFamily::as_str).map(str::to_owned).collect()))
 }
 
-/// The lines a thread's prompt carries for the families it was NOT
-/// given: one per withheld family, in wire order. All families selected
-/// means no lines. This wording ships as the thread's own instruction
-/// (rule 17), so it says what is absent and what to do instead.
-pub(crate) fn withheld_family_lines(families: &BTreeSet<McpFamily>) -> Vec<&'static str> {
-    McpFamily::ALL
-        .into_iter()
-        .filter(|family| !families.contains(family))
-        .map(|family| match family {
-            // No set the spawn paths build omits review - the resolver
-            // always inserts it - so this arm cannot ship. It stays so the
-            // match is exhaustive over the enum.
-            McpFamily::Review => {
-                "This session has no `review__*` tools. Review threads for your work are \
-                 handled through your orchestrator - ask it to relay findings or to post your replies."
-            }
-            McpFamily::Cron => {
-                "This session has no `cron__*` tools. You cannot schedule durable work; ask \
-                 your orchestrator to set up any recurring task."
-            }
-            McpFamily::Tasks => {
-                "This session has no `tasks__*` tools. The project task list is not yours to \
-                 edit; report status to your orchestrator instead."
-            }
-            McpFamily::Gotify => {
-                "This session has no `gotify__*` tools. Notifications from Gotify do not \
-                 reach you; your orchestrator carries anything urgent."
-            }
-            McpFamily::Slack => {
-                "This session has no `slack__*` tools. Channel reads and posts go through \
-                 your orchestrator."
-            }
-            McpFamily::Systemone => {
-                "This session has no `systemone__*` decision tools. When a decision is \
-                 material and not obvious, route it to your orchestrator instead of guessing."
-            }
-            McpFamily::Voice => {
-                "This session has no `voice__*` tools. The person listening cannot hear this \
-                 session; put anything they should know in your message to your orchestrator."
-            }
-            McpFamily::Vault => {
-                "This session has no `vault__*` tools. Credentials in the vault are not \
-                 reachable from this session; ask your orchestrator to read or change them."
-            }
-        })
-        .collect()
+/// One session's whole host-native tool surface: the declaration built once
+/// at composition, the providers the calls are dispatched to, and the
+/// declared name to owning-provider index the dedupe selected.
+pub struct Catalogue {
+    declaration: forge_sdk::host_tools::HostToolsDeclaration,
+    providers: Vec<Arc<dyn HostToolProvider>>,
+    owners: HashMap<String, usize>,
 }
 
-/// The facades one session's server is composed from: the agents pair
-/// plus one per toggleable family.
+impl Catalogue {
+    /// Every tool name the catalogue declares, sorted alphabetically.
+    pub(crate) fn tool_names(&self) -> Vec<String> {
+        self.declaration.tools.iter().map(|tool| tool.name.clone()).collect()
+    }
+}
+
+#[async_trait::async_trait]
+impl forge_sdk::host_tools::HostToolProvider for Catalogue {
+    fn declaration(&self) -> &forge_sdk::host_tools::HostToolsDeclaration {
+        &self.declaration
+    }
+
+    async fn call(
+        &self,
+        name: &str,
+        input: serde_json::Value,
+    ) -> forge_sdk::host_tools::HostToolReply {
+        let Some(provider) = self.owners.get(name).and_then(|&owner| self.providers.get(owner))
+        else {
+            return forge_sdk::host_tools::reply_error(format!("no host tool claims `{name}`"));
+        };
+        match provider.call(name, input).await {
+            Some(Ok(output)) => output.into_reply(),
+            Some(Err(message)) => forge_sdk::host_tools::reply_error(message),
+            None => forge_sdk::host_tools::reply_error(format!("no host tool claims `{name}`")),
+        }
+    }
+}
+
+/// The facades one session's catalogue is composed from: the agents pair
+/// plus one per tool family.
 pub struct ForgeServerFacades {
     pub workspace: Arc<dyn WorkspaceFacade>,
     pub threads: Arc<dyn ThreadFacade>,
@@ -305,66 +212,50 @@ pub struct ForgeServerFacades {
     pub terminal: Arc<dyn TerminalFacade>,
     pub documents: Arc<dyn DocumentFacade>,
     pub review: Arc<dyn ReviewFacade>,
-    /// The cron family's tools. The family owns its provider; the host
-    /// registers it whenever the family is selected, and every composition
-    /// supplies one - there is no disabled-cron shape to fall through.
-    pub cron: Arc<dyn forge_mcp::ToolProvider>,
+    /// The cron family's tools. The family owns its provider and every
+    /// composition supplies one - there is no disabled-cron shape to fall
+    /// through.
+    pub cron: Arc<dyn HostToolProvider>,
     pub gotify: Arc<dyn GotifyFacade>,
-    /// The Slack family's tools. The family owns its provider; the host
-    /// registers it. Present whenever the family is selected: a file with no
-    /// `[[slack]]` entry still advertises the tools, which answer the
-    /// refusal themselves.
-    pub slack: Option<Arc<dyn forge_mcp::ToolProvider>>,
+    /// The Slack family's tools. The family owns its provider and every
+    /// composition supplies one - a file with no `[[slack]]` entry still
+    /// advertises the tools, which answer the refusal themselves.
+    pub slack: Arc<dyn HostToolProvider>,
     pub settings: Arc<dyn SettingsFacade>,
     pub tasks: Arc<dyn TasksFacade>,
     pub systemone: Option<Arc<dyn SystemOneFacade>>,
     pub voice: Arc<crate::voice::VoiceService>,
-    /// The vault family's tools, `None` when `[vault]` is absent. The tools
-    /// are doubly gated like systemone's: the family must be selected and a
-    /// session must exist. The family owns its provider; the host registers it.
-    pub vault: Option<Arc<dyn forge_mcp::ToolProvider>>,
+    /// The vault family's facade, `None` when `[vault]` is absent. The tools
+    /// are always offered; an absent session answers the not-configured
+    /// refusal from its tools.
+    pub vault: Option<Arc<dyn VaultFacade>>,
 }
 
-/// Build the per-session `forge` MCP server. ONE McpServer named
-/// `forge` carrying the coordination tool groups appropriate for the
-/// calling session's [`SessionKind`]:
+/// Build the per-session host-native tool catalogue for the calling
+/// session's [`SessionKind`]:
 ///
-/// - [`SessionKind::Orchestrator`] → agents (all eight) + the selected families.
-/// - [`SessionKind::Thread`] → agents (the shared four) + the selected
-///   families.
+/// - [`SessionKind::Orchestrator`] gets all eight `agents__*` verbs and the
+///   orchestrator-only `tasks__*` verbs.
+/// - [`SessionKind::Thread`] gets the four shared `agents__*` verbs and the
+///   any-caller `tasks__*` verbs.
 ///
-/// `families` narrows the toggleable groups: only the selected ones
-/// register. The `agents` core is unconditional, and `systemone` is
-/// doubly gated - the family and a configured client.
+/// No family is gated by configuration: `systemone` and `vault` always
+/// advertise their tools, and an unconfigured session answers the
+/// not-configured refusal from the tool itself. `review`, `cron`, `tasks`,
+/// `gotify`, `slack` and `voice` register for both kinds - unlike the four
+/// orchestrator-only `agents__*` verbs. What each acts on is scoped rather
+/// than gated on session kind: a review conversation belongs to a project
+/// and branch, crons and subscriptions to the caller that made them, and
+/// tasks to the caller's project.
 ///
-/// `review`, `cron`, `tasks`, `gotify` and `slack` are any-caller, so they
-/// register for both kinds - unlike the four orchestrator-only `agents__*` verbs. What
-/// each acts on is scoped rather than gated on session kind: a review
-/// conversation belongs to a project and branch, crons and subscriptions to
-/// the caller that made them, and tasks to the caller's project. A review
-/// nudge lands on a thread seat, so the family is always on for threads:
-/// the thread that did the work can always answer a review on its branch.
-///
-/// All submodules share the server name so the LLM sees a single
-/// namespace (`mcp__forge__<group>__*`) and the auto-approve fast-path
-/// in `forge-sdk::control_dispatch` matches every tool group with one
-/// `mcp__forge__` prefix check.
-///
-/// Building two separate `McpServer::builder("forge")` instances and
-/// pushing both into `OptionsBuilder::mcp_server` would collide on
-/// the duplicate name and the CLI would reject one - so the right
-/// shape is to combine the (selected) tool sets into a single
-/// builder here.
-///
-/// `slot` is the calling session's slot. Each tool holds its own clone
-/// of it, which is safe because a slot is stable across `/new` and
-/// `/resume` - those swap the occupant and leave the slot alone.
-pub fn build_forge_server(
+/// `slot` is the calling session's slot. Each tool holds its own clone of
+/// it, which is safe because a slot is stable across `/new` and `/resume` -
+/// those swap the occupant and leave the slot alone.
+pub fn build_forge_catalogue(
     facades: ForgeServerFacades,
-    families: &BTreeSet<McpFamily>,
     slot: &SessionSlot,
     kind: SessionKind,
-) -> McpServer {
+) -> Arc<Catalogue> {
     let ForgeServerFacades {
         workspace,
         threads,
@@ -381,7 +272,7 @@ pub fn build_forge_server(
         voice,
         vault,
     } = facades;
-    let mut builder = McpServerBuilder::new("forge", env!("CARGO_PKG_VERSION"));
+    let mut builder = HostToolSet::new();
     let dispatcher = Arc::new(AgentDispatcher::new(workspace, threads.clone()));
     builder = agents::add_shared_tools(builder, dispatcher, slot.clone());
     if matches!(kind, SessionKind::Orchestrator) {
@@ -391,8 +282,8 @@ pub fn build_forge_server(
     // than a per-project scope, so every session may drive it, and a server
     // with no host answers with its own sentence rather than a tool that
     // varies by who is running. The one exception is `browser_end_host`: every
-    // session is offered it, and only an orchestrator may use it, because it ends a
-    // host every session on the profile shares.
+    // session is offered it, and only an orchestrator may use it, because it
+    // ends a host every session on the profile shares.
     builder =
         builder.provider(Arc::new(forge_browser::tools::BrowserTools::new(browser, slot.clone())));
     // Unconditional for the same reason: the terminal is one per seat on the
@@ -402,65 +293,43 @@ pub fn build_forge_server(
         .provider(Arc::new(forge_terminal::tools::TerminalTools::new(terminal, slot.clone())));
     // Unconditional for the same reason: a hand-off reads the caller's own
     // tree, so every session may hand a document and no project has anything
-    // to withhold. The tool still takes the caller's review family, because a
-    // session without it can hand a document off but cannot read the review
-    // back, so its answer says so.
-    let review_available = families.contains(&McpFamily::Review);
-    builder = builder.provider(Arc::new(forge_tools::documents::DocumentTools::new(
-        documents,
-        slot.clone(),
-        review_available,
-    )));
+    // to withhold. Review is always offered, so the hand-off's answer can
+    // tell the reader to read the review back.
+    builder = builder
+        .provider(Arc::new(forge_tools::documents::DocumentTools::new(documents, slot.clone())));
     // Unconditional for the same reason: the config is every session's own
     // environment, so no project has anything to withhold and every write is
     // held for the reader regardless.
     builder = builder
         .provider(Arc::new(forge_tools::settings::SettingsTools::new(settings, slot.clone())));
-    if review_available {
-        builder = review::add_tools(builder, review, slot.clone());
-    }
+    builder = review::add_tools(builder, review, slot.clone());
     // The family owns its provider; the host only registers it.
-    if families.contains(&McpFamily::Cron) {
-        builder = builder.provider(cron);
-    }
-    if families.contains(&McpFamily::Gotify) {
-        builder = gotify::add_tools(builder, gotify, slot.clone());
-    }
-    if families.contains(&McpFamily::Tasks) {
-        builder = tasks::add_tools(
-            builder,
-            tasks,
-            slot.clone(),
-            matches!(kind, SessionKind::Orchestrator),
-        );
-    }
-    // Doubly gated: the family is selected AND a client exists - a
-    // disabled `[systemone]` leaves no tool a session could try.
-    if families.contains(&McpFamily::Systemone)
-        && let Some(systemone) = systemone
-    {
-        builder =
-            builder.provider(Arc::new(forge_system_one::tools::SystemOneTools::new(systemone)));
-    }
+    builder = builder.provider(cron);
+    builder = gotify::add_tools(builder, gotify, slot.clone());
+    builder =
+        tasks::add_tools(builder, tasks, slot.clone(), matches!(kind, SessionKind::Orchestrator));
+    // Always offered: an unconfigured `[systemone]` answers the
+    // not-configured refusal from its tools rather than vanishing.
+    let systemone: Arc<dyn SystemOneFacade> = match systemone {
+        Some(facade) => facade,
+        None => Arc::new(forge_system_one::tools::facade::UnavailableSystemOne::new()),
+    };
+    builder = builder.provider(Arc::new(forge_system_one::tools::SystemOneTools::new(systemone)));
     // The family owns its provider; the host only registers it.
-    if families.contains(&McpFamily::Slack)
-        && let Some(slack) = slack
-    {
-        builder = builder.provider(slack);
-    }
-    // Doubly gated like `systemone`: a switched-off `[tts]` leaves no tool a
-    // session could try, even when the family is selected.
-    if families.contains(&McpFamily::Voice) && voice.enabled() {
-        builder = voice::add_tools(builder, voice, slot.clone());
-    }
-    // Doubly gated like `systemone`: an absent `[vault]` leaves no tool a
-    // session could try, even when the family is selected.
-    if families.contains(&McpFamily::Vault)
-        && let Some(vault) = vault
-    {
-        builder = builder.provider(vault);
-    }
-    builder.instructions(TASK_BOARD_INSTRUCTIONS).build()
+    builder = builder.provider(slack);
+    // Always offered: a switched-off `[tts]` answers the refusal from its
+    // tools rather than vanishing.
+    builder = voice::add_tools(builder, voice, slot.clone());
+    // Always offered: an absent `[vault]` answers the not-configured refusal
+    // from its tools rather than vanishing.
+    let vault: Arc<dyn VaultFacade> = match vault {
+        Some(facade) => facade,
+        None => Arc::new(forge_tools::vault::facade::UnavailableVaultFacade::new()),
+    };
+    builder
+        .provider(Arc::new(forge_tools::vault::VaultTools::new(vault, slot.clone())))
+        .instructions(TASK_BOARD_INSTRUCTIONS)
+        .build()
 }
 
 /// What every session is told about the board at session start, through
@@ -503,28 +372,64 @@ mod tests {
     use crate::mcp::tasks::facade::MockTasksFacade;
     use crate::mcp::threads::facade::MockThreadFacade;
     use forge_browser::tools::facade::MockBrowserFacade;
+    use forge_sdk::host_tools::HostToolProvider;
     use forge_system_one::tools::facade::MockSystemOneFacade;
     use forge_tools::cron::facade::MockCronFacade;
     use forge_tools::documents::facade::MockDocumentFacade;
     use forge_tools::settings::facade::MockSettingsFacade;
     use forge_tools::slack::SlackTools;
     use forge_tools::slack::facade::MockSlackFacade;
+    use forge_tools::vault::VaultFacade;
+    use tracing_subscriber::layer::SubscriberExt as _;
 
     fn fake_key(s: &str) -> SessionSlot {
         SessionSlot::from_str_for_test(s)
     }
 
-    /// The configured shape: a systemone client exists, so its any-caller
-    /// tools register for both kinds.
-    fn forge_server(kind: SessionKind) -> McpServer {
-        forge_server_with(kind, Some(MockSystemOneFacade::new().into_arc()))
+    /// The configured shape: a systemone client and a vault session exist.
+    fn catalogue(kind: SessionKind) -> Arc<Catalogue> {
+        catalogue_with(
+            kind,
+            Some(MockSystemOneFacade::new().into_arc()),
+            Some(Arc::new(forge_tools::vault::MockVaultFacade::new()) as Arc<dyn VaultFacade>),
+            silent_voice(),
+        )
     }
 
-    fn forge_server_with(
+    /// One catalogue over the test facades, with the three configurable
+    /// families passed in so a test can leave any of them unconfigured.
+    fn catalogue_with(
         kind: SessionKind,
         systemone_facade: Option<Arc<dyn SystemOneFacade>>,
-    ) -> McpServer {
-        forge_server_families(kind, &McpFamily::all(), systemone_facade)
+        vault_facade: Option<Arc<dyn VaultFacade>>,
+        voice: Arc<crate::voice::VoiceService>,
+    ) -> Arc<Catalogue> {
+        build_forge_catalogue(
+            ForgeServerFacades {
+                workspace: MockWorkspaceFacade::new().into_arc(),
+                threads: MockThreadFacade::new().into_arc(),
+                browser: MockBrowserFacade::new().into_arc(),
+                terminal: forge_terminal::tools::facade::MockTerminalFacade::new().into_arc(),
+                documents: MockDocumentFacade::new().into_arc(),
+                review: MockReviewFacade::new().into_arc(),
+                cron: Arc::new(forge_tools::cron::CronTools::new(
+                    MockCronFacade::new().into_arc(),
+                    SessionSlot::from_str_for_test("caller"),
+                )),
+                gotify: MockGotifyFacade::new().into_arc(),
+                slack: Arc::new(SlackTools::new(
+                    MockSlackFacade::new().into_arc(),
+                    SessionSlot::from_str_for_test("caller"),
+                )),
+                settings: MockSettingsFacade::new().into_arc(),
+                tasks: MockTasksFacade::new().into_arc(),
+                systemone: systemone_facade,
+                voice,
+                vault: vault_facade,
+            },
+            &fake_key("test"),
+            kind,
+        )
     }
 
     /// Claude Code truncates server instructions at 2048 characters, so
@@ -539,60 +444,42 @@ mod tests {
         );
     }
 
-    /// The built server hands the contract to every session: the constant
-    /// reaches the real initialize result, not just the source.
-    #[tokio::test]
-    async fn the_built_server_carries_the_task_instructions() {
-        let server = forge_server(SessionKind::Orchestrator);
-        let request: forge_sdk::mcp::protocol::JsonRpcRequest =
-            serde_json::from_value(serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": { "protocolVersion": "2025-06-18" },
-            }))
-            .expect("an initialize request");
-        let response = server.dispatch(&request).await.expect("an id-bearing request is answered");
-        let result = serde_json::to_value(response.result.expect("initialize succeeds"))
-            .expect("serializes");
-        assert_eq!(
-            result["instructions"], TASK_BOARD_INSTRUCTIONS,
-            "the built server's initialize carries the board's contract",
-        );
+    /// The catalogue hands the board contract to every session through its
+    /// declaration's instructions slot.
+    #[test]
+    fn the_built_catalogue_carries_the_task_instructions() {
+        for kind in [SessionKind::Orchestrator, SessionKind::Thread] {
+            let catalogue = catalogue(kind);
+            let declaration = catalogue.declaration();
+            assert_eq!(
+                declaration.instructions.as_deref(),
+                Some(TASK_BOARD_INSTRUCTIONS),
+                "the catalogue declares the board's contract for {kind:?}",
+            );
+        }
     }
 
     /// **The served catalogue carries the completion claim (#3194).** A
-    /// session can only state `evidence` if the `tools/list` it receives
-    /// offers the field, so what the spawn's own builder serves is pinned
+    /// session can only state `evidence` if the catalogue it receives
+    /// offers the field, so what the spawn's own build declares is pinned
     /// here for both write tools and both session kinds: the description
     /// prose naming `evidence` while the schema omits it would leave every
     /// completion refused with nowhere to put the claim.
-    #[tokio::test]
-    async fn the_served_catalogue_offers_evidence_on_both_task_write_tools() {
+    #[test]
+    fn the_served_catalogue_offers_evidence_on_both_task_write_tools() {
         for kind in [SessionKind::Thread, SessionKind::Orchestrator] {
-            let server = forge_server(kind);
-            let request: forge_sdk::mcp::protocol::JsonRpcRequest =
-                serde_json::from_value(serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "tools/list",
-                }))
-                .expect("a tools/list request");
-            let response =
-                server.dispatch(&request).await.expect("an id-bearing request is answered");
-            let result = serde_json::to_value(response.result.expect("tools/list succeeds"))
-                .expect("serializes");
+            let catalogue = catalogue(kind);
+            let declaration = catalogue.declaration();
             for name in ["tasks__update", "tasks__create"] {
-                let entry = result["tools"]
-                    .as_array()
-                    .expect("a tools array")
+                let spec = declaration
+                    .tools
                     .iter()
-                    .find(|entry| entry["name"] == name)
+                    .find(|spec| spec.name == name)
                     .unwrap_or_else(|| panic!("{name} is served for {kind:?}"));
-                let properties = &entry["inputSchema"]["properties"];
+                let properties = &spec.input_schema["properties"];
                 let evidence = properties
                     .get("evidence")
-                    .unwrap_or_else(|| panic!("{name} serves `evidence` for {kind:?}: {entry}"));
+                    .unwrap_or_else(|| panic!("{name} serves `evidence` for {kind:?}: {spec:?}"));
                 for field in ["commit", "repo", "path", "orchestrator_verified", "excerpt"] {
                     assert!(
                         evidence["properties"].get(field).is_some(),
@@ -611,39 +498,28 @@ mod tests {
     /// carry: some are optional and a write without them lands, but the
     /// ones a shape needs - `question`, `on`, `version` - are refused with
     /// nowhere to put them, while a missing `ask` reads as a decision.
-    #[tokio::test]
-    async fn the_served_catalogue_offers_every_tasks_wait_field() {
+    #[test]
+    fn the_served_catalogue_offers_every_tasks_wait_field() {
         for kind in [SessionKind::Thread, SessionKind::Orchestrator] {
-            let server = forge_server(kind);
-            let request: forge_sdk::mcp::protocol::JsonRpcRequest =
-                serde_json::from_value(serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "tools/list",
-                }))
-                .expect("a tools/list request");
-            let response =
-                server.dispatch(&request).await.expect("an id-bearing request is answered");
-            let result = serde_json::to_value(response.result.expect("tools/list succeeds"))
-                .expect("serializes");
-            let entry = result["tools"]
-                .as_array()
-                .expect("a tools array")
+            let catalogue = catalogue(kind);
+            let declaration = catalogue.declaration();
+            let spec = declaration
+                .tools
                 .iter()
-                .find(|entry| entry["name"] == "tasks__wait")
+                .find(|spec| spec.name == "tasks__wait")
                 .unwrap_or_else(|| panic!("tasks__wait is served for {kind:?}"));
-            let properties = &entry["inputSchema"]["properties"];
+            let properties = &spec.input_schema["properties"];
             for field in [
                 "id", "kind", "detail", "on", "ask", "question", "options", "class", "due",
                 "default", "version",
             ] {
                 assert!(
                     properties.get(field).is_some(),
-                    "tasks__wait serves `{field}` for {kind:?}: {entry}",
+                    "tasks__wait serves `{field}` for {kind:?}: {spec:?}",
                 );
             }
             assert_eq!(
-                entry["inputSchema"]["required"],
+                spec.input_schema["required"],
                 serde_json::json!(["id", "kind", "version"]),
                 "what the wait requires is served too ({kind:?})",
             );
@@ -820,103 +696,34 @@ mod tests {
     }
 
     fn silent_voice() -> Arc<crate::voice::VoiceService> {
+        voice_service(true)
+    }
+
+    fn voice_service(enabled: bool) -> Arc<crate::voice::VoiceService> {
         Arc::new(crate::voice::VoiceService::new(
             Arc::new(|| Err("no model loads in this test".to_owned())),
-            crate::voice::VoiceSettings::default(),
+            crate::voice::VoiceSettings { enabled, ..crate::voice::VoiceSettings::default() },
             Arc::new(SilentSink),
             Arc::new(SilentNotes),
         ))
     }
 
-    fn forge_server_families(
-        kind: SessionKind,
-        families: &std::collections::BTreeSet<McpFamily>,
-        systemone_facade: Option<Arc<dyn SystemOneFacade>>,
-    ) -> McpServer {
-        forge_server_families_with(kind, families, systemone_facade, true)
+    /// Every tool name the catalogue declares to the engine, in sorted order.
+    fn declared_names(catalogue: &Catalogue) -> Vec<String> {
+        catalogue.declaration().tools.iter().map(|tool| tool.name.clone()).collect()
     }
 
-    fn forge_server_families_with(
-        kind: SessionKind,
-        families: &std::collections::BTreeSet<McpFamily>,
-        systemone_facade: Option<Arc<dyn SystemOneFacade>>,
-        vault_configured: bool,
-    ) -> McpServer {
-        let vault = vault_configured.then(|| {
-            Arc::new(forge_tools::vault::VaultTools::new(
-                forge_tools::vault::MockVaultFacade::new().into_arc(),
-                fake_key("test"),
-            )) as Arc<dyn forge_mcp::ToolProvider>
-        });
-        build_forge_server(
-            ForgeServerFacades {
-                workspace: MockWorkspaceFacade::new().into_arc(),
-                threads: MockThreadFacade::new().into_arc(),
-                browser: MockBrowserFacade::new().into_arc(),
-                terminal: forge_terminal::tools::facade::MockTerminalFacade::new().into_arc(),
-                documents: MockDocumentFacade::new().into_arc(),
-                review: MockReviewFacade::new().into_arc(),
-                cron: Arc::new(forge_tools::cron::CronTools::new(
-                    MockCronFacade::new().into_arc(),
-                    SessionSlot::from_str_for_test("caller"),
-                )),
-                gotify: MockGotifyFacade::new().into_arc(),
-                slack: Some(Arc::new(SlackTools::new(
-                    MockSlackFacade::new().into_arc(),
-                    SessionSlot::from_str_for_test("caller"),
-                ))),
-
-                settings: MockSettingsFacade::new().into_arc(),
-                tasks: MockTasksFacade::new().into_arc(),
-                systemone: systemone_facade,
-                voice: silent_voice(),
-                vault,
-            },
-            families,
-            &fake_key("test"),
-            kind,
-        )
-    }
-
-    /// **A switched-off `[vault]` leaves no vault tool.** The family may be
-    /// selected, but with no session behind it the family registers nothing;
-    /// a tool a session could try would tell the model credentials are
-    /// reachable when they are not.
-    #[test]
-    fn an_absent_vault_configuration_registers_no_vault_tools() {
-        let server = forge_server_families_with(
-            SessionKind::Orchestrator,
-            &McpFamily::all(),
-            Some(MockSystemOneFacade::new().into_arc()),
-            false,
-        );
-        let names = names_of(&server);
-        assert!(
-            !names.iter().any(|name| name.starts_with("vault__")),
-            "no vault tool registers without a configured session: {names:?}",
-        );
-        let configured = names_of(&forge_server(SessionKind::Orchestrator));
-        assert!(
-            configured.iter().any(|name| name.starts_with("vault__")),
-            "the control: the same build with [vault] configured does register them",
-        );
-    }
-
-    /// Every tool name the server registered, read off its debug
-    /// listing - which is exactly the set the LLM is offered.
+    /// Every tool name the catalogue declares, in sorted order.
     fn registered_names(kind: SessionKind) -> Vec<String> {
-        names_of(&forge_server(kind))
+        declared_names(&catalogue(kind))
     }
 
-    fn names_of(server: &McpServer) -> Vec<String> {
-        let debug = format!("{server:?}");
-        let (_, tools) = debug.split_once("tools: [").expect("debug lists the tool names");
-        let (tools, _) = tools.split_once(']').expect("the tool list is closed");
-        tools
-            .split(", ")
-            .map(|name| name.trim_matches('"').to_owned())
-            .filter(|name| !name.is_empty())
-            .collect()
+    /// The text of a reply's single text block.
+    fn reply_text(reply: &forge_sdk::host_tools::HostToolReply) -> &str {
+        match reply.content.first() {
+            Some(forge_sdk::host_tools::HostToolContentBlock::Text { text }) => text,
+            other => panic!("expected one text block, got {other:?}"),
+        }
     }
 
     fn agents_tools(kind: SessionKind) -> Vec<String> {
@@ -1072,8 +879,8 @@ mod tests {
     /// per-family token tests, not the golden: a rule-preserving description
     /// reword leaves this pin green. Regenerate the golden only for a
     /// deliberate name or schema change, with `BLESS_SMALL_FAMILIES=1`.
-    #[tokio::test]
-    async fn the_small_families_advertise_the_pinned_catalogue() {
+    #[test]
+    fn the_small_families_advertise_the_pinned_catalogue() {
         fn is_small_family(name: &str) -> bool {
             ["settings__", "review__", "terminal__", "documents__", "voice__", "systemone__"]
                 .iter()
@@ -1083,33 +890,19 @@ mod tests {
 
         let mut surface = serde_json::Map::new();
         for kind in [SessionKind::Orchestrator, SessionKind::Thread] {
-            let server = forge_server_families(
-                kind,
-                &McpFamily::all(),
-                Some(MockSystemOneFacade::new().into_arc()),
-            );
-            let request: forge_sdk::mcp::protocol::JsonRpcRequest = serde_json::from_value(
-                serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
-            )
-            .expect("a tools/list request");
-            let response =
-                server.dispatch(&request).await.expect("an id-bearing request is answered");
-            let result = serde_json::to_value(response.result.expect("tools/list succeeds"))
-                .expect("serializes");
-            let mut tools: Vec<serde_json::Value> = result["tools"]
-                .as_array()
-                .expect("a tools array")
+            let catalogue = catalogue(kind);
+            let declaration = catalogue.declaration();
+            let tools: Vec<serde_json::Value> = declaration
+                .tools
                 .iter()
-                .filter(|entry| entry["name"].as_str().is_some_and(is_small_family))
-                .cloned()
-                .map(|mut entry| {
-                    if let Some(object) = entry.as_object_mut() {
-                        let _ = object.remove("description");
-                    }
-                    entry
+                .filter(|spec| is_small_family(&spec.name))
+                .map(|spec| {
+                    serde_json::json!({
+                        "name": spec.name,
+                        "inputSchema": spec.input_schema.clone(),
+                    })
                 })
                 .collect();
-            tools.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
             surface.insert(format!("{kind:?}").to_lowercase(), serde_json::Value::Array(tools));
         }
         // The families are any-caller, so both kinds offer the same surface:
@@ -1179,434 +972,303 @@ mod tests {
         );
     }
 
-    /// The injection gate: without a configured `[systemone]` the decision
-    /// tools must not appear at all - a session cannot try what forge
-    /// chose not to offer.
+    /// The two session kinds carry their full catalogue: a thread sees 102
+    /// tools and an orchestrator 109 (the four orchestrator-only agents verbs
+    /// and the three orchestrator-only tasks verbs on top).
     #[test]
-    fn systemone_tools_absent_without_a_client() {
-        for kind in [SessionKind::Orchestrator, SessionKind::Thread] {
-            let names = names_of(&forge_server_with(kind, None));
-            for absent in ["systemone__ask_noul", "systemone__ask_choice", "systemone__ask_score"] {
-                assert!(
-                    !names.contains(&absent.to_owned()),
-                    "{absent} must be absent without a client for {kind:?}: {names:?}"
-                );
+    fn the_two_kinds_carry_their_tool_counts() {
+        assert_eq!(
+            registered_names(SessionKind::Thread).len(),
+            102,
+            "a thread's catalogue carries 102 tools",
+        );
+        assert_eq!(
+            registered_names(SessionKind::Orchestrator).len(),
+            109,
+            "an orchestrator's catalogue carries 109 tools",
+        );
+    }
+
+    /// Every catalogue declares its tools sorted by name, so the order the
+    /// engine receives is deterministic.
+    #[test]
+    fn tool_names_are_sorted_alphabetically() {
+        for kind in [SessionKind::Thread, SessionKind::Orchestrator] {
+            let names = registered_names(kind);
+            let mut sorted = names.clone();
+            sorted.sort();
+            assert_eq!(names, sorted, "the catalogue is sorted for {kind:?}");
+        }
+    }
+
+    /// One captured tracing record: its level, target and rendered fields.
+    #[derive(Clone, Default)]
+    struct CaughtLogs(std::sync::Arc<std::sync::Mutex<Vec<(tracing::Level, String, String)>>>);
+
+    struct CaughtFields(String);
+
+    impl tracing::field::Visit for CaughtFields {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            if !self.0.is_empty() {
+                self.0.push(' ');
+            }
+            let _ = std::fmt::write(&mut self.0, format_args!("{}={value:?}", field.name()));
+        }
+    }
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CaughtLogs {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let mut fields = CaughtFields(String::new());
+            event.record(&mut fields);
+            self.0.lock().expect("capture").push((
+                *event.metadata().level(),
+                event.metadata().target().to_owned(),
+                fields.0,
+            ));
+        }
+    }
+
+    struct StubProvider {
+        spec: HostToolSpec,
+        answer: &'static str,
+    }
+
+    impl forge_tools::native::host::HostToolProvider for StubProvider {
+        fn tools(&self) -> Vec<HostToolSpec> {
+            vec![self.spec.clone()]
+        }
+
+        fn call<'a>(
+            &'a self,
+            name: &'a str,
+            _input: serde_json::Value,
+        ) -> futures::future::BoxFuture<
+            'a,
+            Option<Result<forge_tools::native::host::HostToolOutput, String>>,
+        > {
+            let claimed = name == self.spec.name;
+            let answer = self.answer;
+            Box::pin(async move {
+                claimed.then(|| Ok(forge_tools::native::host::HostToolOutput::text(answer)))
+            })
+        }
+    }
+
+    /// The provider's own `deferred` flag is what the declaration carries,
+    /// never overwritten by the build, and two providers declaring one tool
+    /// name keep the first registered and warn about the repeat.
+    #[test]
+    fn the_build_keeps_the_providers_deferred_flag_and_the_first_duplicate() {
+        let first = StubProvider {
+            spec: HostToolSpec {
+                name: "tasks__dup".to_owned(),
+                description: "first".to_owned(),
+                input_schema: serde_json::json!({ "type": "object", "properties": {} }),
+                deferred: false,
+            },
+            answer: "first answer",
+        };
+        let second = StubProvider {
+            spec: HostToolSpec {
+                name: "tasks__dup".to_owned(),
+                description: "second".to_owned(),
+                input_schema: serde_json::json!({ "type": "object", "properties": {} }),
+                deferred: true,
+            },
+            answer: "second answer",
+        };
+        let caught = CaughtLogs::default();
+        let subscriber = tracing_subscriber::registry().with(caught.clone());
+        let catalogue = tracing::subscriber::with_default(subscriber, || {
+            HostToolSet::new().provider(Arc::new(first)).provider(Arc::new(second)).build()
+        });
+        let declaration = catalogue.declaration();
+        assert_eq!(declaration.tools.len(), 1, "the duplicate name is dropped");
+        assert_eq!(declaration.tools[0].name, "tasks__dup");
+        assert_eq!(declaration.tools[0].description, "first", "the first provider wins");
+        assert!(
+            !declaration.tools[0].deferred,
+            "the provider's deferred flag is declared as given, not overwritten",
+        );
+        let logs = caught.0.lock().expect("capture");
+        assert!(
+            logs.iter().any(|(level, target, fields)| {
+                *level == tracing::Level::WARN
+                    && target == "forge_workspace::mcp"
+                    && fields.contains("duplicate_host_tool_name")
+                    && fields.contains("name=tasks__dup")
+            }),
+            "the collision warns about the dropped duplicate: {logs:?}",
+        );
+    }
+
+    /// A call for a name two providers declare goes to the declaration's
+    /// owner - the first registered provider - not to the second one.
+    #[tokio::test]
+    async fn the_declarations_owner_answers_a_duplicate_name() {
+        let first = StubProvider {
+            spec: HostToolSpec {
+                name: "tasks__dup".to_owned(),
+                description: "first".to_owned(),
+                input_schema: serde_json::json!({ "type": "object", "properties": {} }),
+                deferred: true,
+            },
+            answer: "first answer",
+        };
+        let second = StubProvider {
+            spec: HostToolSpec {
+                name: "tasks__dup".to_owned(),
+                description: "second".to_owned(),
+                input_schema: serde_json::json!({ "type": "object", "properties": {} }),
+                deferred: true,
+            },
+            answer: "second answer",
+        };
+        let catalogue =
+            HostToolSet::new().provider(Arc::new(first)).provider(Arc::new(second)).build();
+        let reply = HostToolProvider::call(&*catalogue, "tasks__dup", serde_json::json!({})).await;
+        assert!(!reply.is_error, "the owning provider answered: {reply:?}");
+        assert_eq!(
+            reply_text(&reply),
+            "first answer",
+            "the provider that owns the declaration answers the duplicate name",
+        );
+    }
+
+    /// The orchestrator-only verbs: a thread lacks the four orchestrator
+    /// agents verbs and the three orchestrator tasks verbs; the orchestrator
+    /// carries them.
+    #[test]
+    fn orchestrator_only_verbs_are_offered_to_the_orchestrator_alone() {
+        let orchestrator = registered_names(SessionKind::Orchestrator);
+        let thread = registered_names(SessionKind::Thread);
+        for verb in [
+            "agents__capacity",
+            "agents__despawn",
+            "agents__spawn",
+            "agents__update",
+            "tasks__approve",
+            "tasks__policy",
+            "tasks__raise",
+        ] {
+            assert!(orchestrator.contains(&verb.to_owned()), "an orchestrator misses {verb}");
+            assert!(!thread.contains(&verb.to_owned()), "a thread is offered {verb}");
+        }
+    }
+
+    /// Every declared tool is deferred behind ToolSearch, as the engine
+    /// receives it in the declaration.
+    #[test]
+    fn every_declared_spec_is_deferred() {
+        for kind in [SessionKind::Thread, SessionKind::Orchestrator] {
+            let catalogue = catalogue(kind);
+            for decl in &catalogue.declaration().tools {
+                assert!(decl.deferred, "{} is declared deferred for {kind:?}", decl.name);
             }
         }
     }
 
-    /// Withhold every toggleable family and only the always-on cores
-    /// survive: the four shared verbs plus the browser surface for a
-    /// thread, all eight for an orchestrator.
-    ///
-    /// **The browser tools are here rather than in a family, and that is the
-    /// rule this test now pins**: they register for a session whose every
-    /// toggleable family was withheld, because the browser is one
-    /// machine-global client rather than a scope a project can be denied.
-    #[test]
-    fn withholding_every_family_leaves_only_the_agents_core() {
-        let none: std::collections::BTreeSet<McpFamily> = std::collections::BTreeSet::new();
-        let mut thread = names_of(&forge_server_families(
-            SessionKind::Thread,
-            &none,
-            Some(MockSystemOneFacade::new().into_arc()),
-        ));
-        thread.sort();
-        let mut expected: Vec<String> =
-            ["agents__handoff", "agents__list", "agents__send_message", "agents__whoami"]
-                .into_iter()
-                .map(str::to_owned)
-                .chain(forge_browser::tools::specs::specs().iter().map(|spec| spec.name.to_owned()))
-                // The document hand-off and the settings tools are always-on
-                // beside the browser.
-                .chain(
-                    [
-                        "documents__hand_off",
-                        "settings__index",
-                        "settings__get",
-                        "settings__set",
-                        "settings__unset",
-                    ]
-                    .into_iter()
-                    .map(str::to_owned),
-                )
-                // The terminal is any-caller and always on, like the browser.
-                .chain(
-                    [
-                        "terminal__open",
-                        "terminal__write",
-                        "terminal__read",
-                        "terminal__wait",
-                        "terminal__resize",
-                        "terminal__close",
-                        "terminal__hand_off",
-                        "terminal__run",
-                    ]
-                    .into_iter()
-                    .map(str::to_owned),
-                )
-                .collect();
-        expected.sort();
-        assert_eq!(
-            thread, expected,
-            "a withheld family leaves no trace, and the browser core is not one"
-        );
-
-        let orchestrator = names_of(&forge_server_families(SessionKind::Orchestrator, &none, None));
-        assert!(orchestrator.contains(&"agents__spawn".to_owned()), "{orchestrator:?}");
-        assert!(
-            !orchestrator.iter().any(|name| {
-                name.starts_with("cron__")
-                    || name.starts_with("systemone__")
-                    || name.starts_with("slack__")
-            }),
-            "no toggleable family registers for an orchestrator with everything withheld: {orchestrator:?}"
-        );
-    }
-
-    /// The documents tool's own tests inject the flag, so only a built
-    /// server proves it comes from the caller's families.
+    /// The unconfigured systemone family still lists its three tools, and a
+    /// call answers the not-configured sentence rather than vanishing.
     #[tokio::test]
-    async fn the_document_hand_off_knows_whether_the_session_has_review() {
-        let withheld: std::collections::BTreeSet<McpFamily> =
-            McpFamily::all().into_iter().filter(|family| *family != McpFamily::Review).collect();
-        for (families, expected) in [
-            (McpFamily::all(), "read them back with review__get"),
-            (withheld, "spawned without the `review` MCP family"),
-        ] {
-            let documents = MockDocumentFacade::new();
-            *documents.answer.lock() = Ok((
-                "/proj/docs/plan.md".to_owned(),
-                forge_primitives::document::DocumentHandOffEnding::Approve {
-                    review_id: Some("r-9".to_owned()),
-                    note: None,
-                },
-            ));
-            let server = build_forge_server(
-                ForgeServerFacades {
-                    workspace: MockWorkspaceFacade::new().into_arc(),
-                    threads: MockThreadFacade::new().into_arc(),
-                    browser: MockBrowserFacade::new().into_arc(),
-                    terminal: forge_terminal::tools::facade::MockTerminalFacade::new().into_arc(),
-                    documents: documents.into_arc(),
-                    review: MockReviewFacade::new().into_arc(),
-                    cron: Arc::new(forge_tools::cron::CronTools::new(
-                        MockCronFacade::new().into_arc(),
-                        SessionSlot::from_str_for_test("caller"),
-                    )),
-                    gotify: MockGotifyFacade::new().into_arc(),
-                    slack: Some(Arc::new(SlackTools::new(
-                        MockSlackFacade::new().into_arc(),
-                        SessionSlot::from_str_for_test("caller"),
-                    ))),
-
-                    settings: MockSettingsFacade::new().into_arc(),
-                    tasks: MockTasksFacade::new().into_arc(),
-                    systemone: None,
-                    voice: silent_voice(),
-                    vault: None,
-                },
-                &families,
-                &fake_key("test"),
-                SessionKind::Thread,
-            );
-            let answer = server
-                .dispatch(&forge_sdk::mcp::protocol::JsonRpcRequest {
-                    jsonrpc: "2.0".to_owned(),
-                    id: Some(serde_json::json!(1)),
-                    method: "tools/call".to_owned(),
-                    params: Some(serde_json::json!({
-                        "name": "documents__hand_off",
-                        "arguments": {
-                            "path": "docs/plan.md",
-                            "reviewable": true,
-                            "reason": "approve the plan before I cut it",
-                        },
-                    })),
-                })
-                .await
-                .expect("a tools/call is answered");
-            let result = serde_json::to_value(answer.result.expect("the call is answered"))
-                .expect("serializes");
+    async fn an_unconfigured_systemone_lists_its_tools_and_answers_not_configured() {
+        for kind in [SessionKind::Thread, SessionKind::Orchestrator] {
+            let catalogue = catalogue_with(kind, None, None, silent_voice());
+            let names = declared_names(&catalogue);
+            for name in ["systemone__ask_noul", "systemone__ask_choice", "systemone__ask_score"] {
+                assert!(names.contains(&name.to_owned()), "{name} listed for {kind:?}: {names:?}");
+            }
+            let reply = HostToolProvider::call(
+                &*catalogue,
+                "systemone__ask_noul",
+                serde_json::json!({ "state": "s", "instructions": "q" }),
+            )
+            .await;
+            assert!(reply.is_error, "an unconfigured systemone answers an error: {reply:?}");
             assert!(
-                result["content"][0]["text"].as_str().is_some_and(|text| text.contains(expected)),
-                "expected '{expected}' in {result}",
+                reply_text(&reply).contains("System One is not configured"),
+                "the not-configured sentence: {}",
+                reply_text(&reply),
             );
         }
     }
 
-    /// A narrow selection registers exactly the core plus the chosen
-    /// family.
-    #[test]
-    fn a_cron_only_selection_registers_the_core_and_cron() {
-        let families: std::collections::BTreeSet<McpFamily> =
-            [McpFamily::Cron].into_iter().collect();
-        let mut names = names_of(&forge_server_families(SessionKind::Thread, &families, None));
-        names.sort();
-        let mut expected: Vec<String> =
-            ["agents__handoff", "agents__list", "agents__send_message", "agents__whoami"]
-                .into_iter()
-                .map(str::to_owned)
-                .chain(forge_browser::tools::specs::specs().iter().map(|spec| spec.name.to_owned()))
-                .chain(
-                    [
-                        "documents__hand_off",
-                        "settings__index",
-                        "settings__get",
-                        "settings__set",
-                        "settings__unset",
-                    ]
-                    .into_iter()
-                    .map(str::to_owned),
-                )
-                .chain(
-                    ["cron__create", "cron__delete", "cron__list"].into_iter().map(str::to_owned),
-                )
-                // The terminal is any-caller and always on, so a cron-only
-                // selection still carries its eight tools.
-                .chain(
-                    [
-                        "terminal__open",
-                        "terminal__write",
-                        "terminal__read",
-                        "terminal__wait",
-                        "terminal__resize",
-                        "terminal__close",
-                        "terminal__hand_off",
-                        "terminal__run",
-                    ]
-                    .into_iter()
-                    .map(str::to_owned),
-                )
-                .collect();
-        expected.sort();
-        assert_eq!(names, expected, "{names:?}");
-    }
-
-    /// A stored selection resolves to the canonical set: absent and
-    /// empty both mean every family, known names land in wire order, and
-    /// a name no longer selectable is dropped rather than widening or
-    /// narrowing the surface silently.
-    #[test]
-    fn stored_family_names_resolve_to_the_canonical_set() {
-        assert_eq!(resolve_mcp_families(None), McpFamily::all(), "absent means every family");
-        assert_eq!(resolve_mcp_families(Some(&[])), McpFamily::all(), "empty means every family");
-
-        let stored = vec!["slack".to_owned(), "cron".to_owned()];
-        assert_eq!(
-            resolve_mcp_families(Some(&stored)),
-            [McpFamily::Review, McpFamily::Cron, McpFamily::Slack].into_iter().collect(),
-            "known names resolve into the set"
-        );
-
-        let with_unknown = vec!["bogus".to_owned(), "tasks".to_owned()];
-        assert_eq!(
-            resolve_mcp_families(Some(&with_unknown)),
-            [McpFamily::Review, McpFamily::Tasks].into_iter().collect(),
-            "an unknown name is dropped"
-        );
-    }
-
-    /// `review` is always on for every thread: a stored row that narrows
-    /// everything else still resolves WITH it, so a thread can answer a
-    /// review on its own branch however its orchestrator narrowed the surface.
-    /// This is the single source of the rule - the spawn's server build
-    /// and the prompt composer both read this set.
-    #[test]
-    fn review_is_always_on_however_the_row_narrows() {
-        let tasks = vec!["tasks".to_owned()];
-        assert_eq!(
-            resolve_mcp_families(Some(&tasks)),
-            [McpFamily::Review, McpFamily::Tasks].into_iter().collect(),
-            "a narrowed selection resolves with review",
-        );
-
-        let empty: Vec<String> = Vec::new();
-        let cron = vec!["cron".to_owned()];
-        let corrupt = vec!["bogus".to_owned()];
-        for stored in
-            [None, Some(empty.as_slice()), Some(cron.as_slice()), Some(corrupt.as_slice())]
-        {
+    /// The unconfigured vault family still lists its fourteen tools, and a
+    /// call answers the not-configured sentence.
+    #[tokio::test]
+    async fn an_unconfigured_vault_lists_its_tools_and_answers_not_configured() {
+        for kind in [SessionKind::Thread, SessionKind::Orchestrator] {
+            let catalogue = catalogue_with(kind, None, None, silent_voice());
+            let names = declared_names(&catalogue);
+            let vault_tools: Vec<&String> =
+                names.iter().filter(|name| name.starts_with("vault__")).collect();
+            assert_eq!(vault_tools.len(), 14, "vault lists its fourteen tools for {kind:?}");
+            let reply = HostToolProvider::call(
+                &*catalogue,
+                "vault__search",
+                serde_json::json!({ "query": "anything" }),
+            )
+            .await;
+            assert!(reply.is_error, "an unconfigured vault answers an error: {reply:?}");
             assert!(
-                resolve_mcp_families(stored).contains(&McpFamily::Review),
-                "review is in every resolved set: {stored:?}",
+                reply_text(&reply).contains("the vault is not configured"),
+                "the not-configured sentence: {}",
+                reply_text(&reply),
             );
         }
     }
 
-    /// One line per withheld family, in wire order; the present family
-    /// gets none, and nothing withheld means no lines at all.
-    #[test]
-    fn withheld_lines_are_pinned_verbatim() {
-        let none: BTreeSet<McpFamily> = BTreeSet::new();
-        assert_eq!(
-            withheld_family_lines(&none),
-            [
-                "This session has no `review__*` tools. Review threads for your work are handled through your orchestrator - ask it to relay findings or to post your replies.",
-                "This session has no `cron__*` tools. You cannot schedule durable work; ask your orchestrator to set up any recurring task.",
-                "This session has no `tasks__*` tools. The project task list is not yours to edit; report status to your orchestrator instead.",
-                "This session has no `gotify__*` tools. Notifications from Gotify do not reach you; your orchestrator carries anything urgent.",
-                "This session has no `slack__*` tools. Channel reads and posts go through your orchestrator.",
-                "This session has no `systemone__*` decision tools. When a decision is material and not obvious, route it to your orchestrator instead of guessing.",
-                "This session has no `voice__*` tools. The person listening cannot hear this session; put anything they should know in your message to your orchestrator.",
-                "This session has no `vault__*` tools. Credentials in the vault are not reachable from this session; ask your orchestrator to read or change them.",
-            ],
-        );
-
-        let slack_only: BTreeSet<McpFamily> = [McpFamily::Slack].into_iter().collect();
-        let lines = withheld_family_lines(&slack_only);
-        assert_eq!(
-            lines.len(),
-            McpFamily::ALL.len() - 1,
-            "one family is present, so every other family is withheld",
-        );
-        for line in &lines {
-            assert!(!line.contains("slack__"), "the present family gets no line: {line}");
-        }
-        assert!(withheld_family_lines(&McpFamily::all()).is_empty(), "nothing withheld, no lines");
-    }
-
-    /// The config gate reaches the EFFECTIVE set - what the build injects
-    /// and what the prompt composer sees - so a selected-but-disabled
-    /// systemone, `[tts]` off and an absent `[vault]` each read as withheld
-    /// on both, and a disabled systemone still produces its withheld line.
-    #[test]
-    fn the_config_gate_reaches_the_effective_set() {
-        let selected = vec!["systemone".to_owned(), "tasks".to_owned()];
-        assert_eq!(
-            effective_mcp_families(Some(&selected), true, true, true),
-            [McpFamily::Review, McpFamily::Tasks, McpFamily::Systemone].into_iter().collect(),
-        );
-        assert_eq!(
-            effective_mcp_families(Some(&selected), false, true, true),
-            [McpFamily::Review, McpFamily::Tasks].into_iter().collect(),
-            "a disabled [systemone] cannot be part of the effective set",
-        );
-        for (systemone, tts, vault, family, marker, why) in [
-            (
-                false,
-                true,
-                true,
-                McpFamily::Systemone,
-                "systemone__",
-                "systemone is the only family this gate removes",
-            ),
-            (
-                true,
-                false,
-                true,
-                McpFamily::Voice,
-                "voice__",
-                "voice is the only family this gate removes",
-            ),
-            (
-                true,
-                true,
-                false,
-                McpFamily::Vault,
-                "vault__",
-                "vault is the only family this gate removes",
-            ),
-        ] {
-            let effective = effective_mcp_families(None, systemone, tts, vault);
-            assert!(!effective.contains(&family), "{why}: {effective:?}");
-            assert_eq!(effective.len(), McpFamily::ALL.len() - 1, "{why}");
+    /// A switched-off `[tts]` still lists `voice__say`, and a call answers an
+    /// error instead of vanishing.
+    #[tokio::test]
+    async fn a_disabled_voice_still_lists_say_and_answers_an_error() {
+        for kind in [SessionKind::Thread, SessionKind::Orchestrator] {
+            let catalogue = catalogue_with(
+                kind,
+                Some(MockSystemOneFacade::new().into_arc()),
+                None,
+                voice_service(false),
+            );
             assert!(
-                withheld_family_lines(&effective).iter().any(|line| line.contains(marker)),
-                "the prompt says the family is absent: {marker}",
+                declared_names(&catalogue).contains(&"voice__say".to_owned()),
+                "voice__say is listed for {kind:?}",
             );
+            let reply = HostToolProvider::call(
+                &*catalogue,
+                "voice__say",
+                serde_json::json!({ "text": "hello" }),
+            )
+            .await;
+            assert!(reply.is_error, "a disabled voice answers an error: {reply:?}");
+            assert_eq!(reply_text(&reply), "speech is off");
         }
-
-        let line = "This session has no `systemone__*` decision tools. When a decision is material and not obvious, route it to your orchestrator instead of guessing.";
-        let selected_systemone = vec!["systemone".to_owned()];
-        assert!(
-            !withheld_family_lines(&effective_mcp_families(
-                Some(&selected_systemone),
-                true,
-                true,
-                true,
-            ))
-            .contains(&line),
-            "with the section on, the family is present and gets no line",
-        );
-        assert!(
-            withheld_family_lines(&effective_mcp_families(
-                Some(&selected_systemone),
-                false,
-                true,
-                true,
-            ))
-            .contains(&line),
-            "[systemone] off is withheld for the thread's prompt as well as its tools",
-        );
     }
 
-    /// The two groups a spawn CANNOT list are refused by name, saying they
-    /// are always on: a caller listing one is asking for a narrower surface
-    /// than the one it already has, and `unknown family` would send it
-    /// looking for a spelling.
+    /// `browser_end_host` is offered to both kinds; the role gate is in the
+    /// call, not in the catalogue.
     #[test]
-    fn the_always_on_groups_are_refused_by_name() {
-        for (name, why) in [("agents", "thread"), ("browser", "session")] {
-            let refused = canonical_mcp_families(&[name.to_owned()])
-                .expect_err("an always-on group cannot be listed");
-            assert!(refused.contains(name), "the refusal names it: {refused}");
+    fn browser_end_host_is_listed_for_both_kinds() {
+        for kind in [SessionKind::Thread, SessionKind::Orchestrator] {
             assert!(
-                refused.contains("always on") && refused.contains(why),
-                "and says it is always on for every {why}: {refused}",
+                registered_names(kind).contains(&"browser_end_host".to_owned()),
+                "browser_end_host is offered for {kind:?}",
             );
-            assert!(!refused.contains("unknown"), "it is not a spelling problem: {refused}");
         }
     }
 
-    /// `review` is accepted in a selection even though it is always on:
-    /// old calls and stored rows list it, and refusing it would break them
-    /// for no gain. It is the one always-on group a caller may still name.
-    #[test]
-    fn review_is_accepted_in_a_selection_as_redundant() {
-        assert_eq!(
-            canonical_mcp_families(&["review".to_owned()]),
-            Ok(Some(vec!["review".to_owned()])),
-            "listing the always-on review family is accepted, not refused",
-        );
-    }
-
-    /// A stored row holding only unselectable names is corrupt, not a
-    /// selection of nothing: it fails open to every family the way an
-    /// unreadable row does, never to agents-only beside a withheld line
-    /// per family.
-    #[test]
-    fn an_all_corrupt_selection_fails_open() {
-        let corrupt = vec!["bogus".to_owned(), "agents".to_owned()];
-        assert_eq!(
-            resolve_mcp_families(Some(&corrupt)),
-            McpFamily::all(),
-            "a row nothing valid survives from reads as absent",
-        );
-    }
-
-    /// The family set and the systemone client are independent gates: a
-    /// set naming systemone injects nothing when the section is off, and
-    /// a set omitting it injects nothing even when a client exists.
-    #[test]
-    fn the_family_set_and_the_systemone_client_gate_independently() {
-        let without_systemone: std::collections::BTreeSet<McpFamily> =
-            McpFamily::all().into_iter().filter(|family| *family != McpFamily::Systemone).collect();
-        let names = names_of(&forge_server_families(
-            SessionKind::Thread,
-            &without_systemone,
-            Some(MockSystemOneFacade::new().into_arc()),
-        ));
-        assert!(
-            !names.iter().any(|name| name.starts_with("systemone__")),
-            "a client alone does not inject the family: {names:?}"
-        );
-
-        let names = names_of(&forge_server_families(SessionKind::Thread, &McpFamily::all(), None));
-        assert!(
-            !names.iter().any(|name| name.starts_with("systemone__")),
-            "[systemone] off injects nothing however the set reads: {names:?}"
-        );
+    /// A name no provider claims answers the catalogue's own refusal.
+    #[tokio::test]
+    async fn an_unknown_tool_name_answers_no_host_tool_claims() {
+        let catalogue = catalogue(SessionKind::Orchestrator);
+        for name in ["nobody__owns_this", "no_such_tool"] {
+            let reply = HostToolProvider::call(&*catalogue, name, serde_json::json!({})).await;
+            assert!(reply.is_error, "{name} answers an error: {reply:?}");
+            assert_eq!(reply_text(&reply), format!("no host tool claims `{name}`"));
+        }
     }
 
     /// A `replay-only:` marker exempts the retired tools it NAMES, on one
@@ -1827,18 +1489,5 @@ mod tests {
             !span.contains(&(span.end() + 1)),
             "and a line past the declaration's close is not exempt",
         );
-    }
-
-    #[test]
-    fn the_server_is_named_forge_for_every_session_kind() {
-        // The SDK auto-approve fast-path matches `mcp__forge__` once, so
-        // every group has to share the server name.
-        for kind in [SessionKind::Orchestrator, SessionKind::Thread] {
-            let debug = format!("{:?}", forge_server(kind));
-            assert!(
-                debug.contains("name: \"forge\""),
-                "server name must be 'forge'; debug: {debug}"
-            );
-        }
     }
 }

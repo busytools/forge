@@ -1,5 +1,5 @@
-//! Slack MCP - read the conversations the caller's workspace offers
-//! (`mcp__forge__slack__*`).
+//! Slack host-native tools - read the conversations the caller's workspace
+//! offers (`slack__*`).
 //!
 //! No tool takes a `workspace` argument: the calling session's slot names
 //! its project, and `forge.toml`'s org or project binding names that
@@ -9,19 +9,20 @@
 //! per-workspace poll pump sweeps it and delivers matches into the
 //! owning session.
 //!
-//! The family is one [`ToolProvider`]: it names the fifteen tools and
-//! answers a call by the name the host advertised. The in-process MCP host
-//! stays in `forge-sdk`, so this crate never depends on the CLI subprocess.
+//! The family is one [`HostToolProvider`]: it names the fifteen tools and
+//! answers a call by the name the host advertised. The host-native seam
+//! keeps this crate off the CLI subprocess crate.
 
 use std::sync::Arc;
 
-use forge_mcp::{ProviderFuture, ToolOutput, ToolProvider, ToolSpec};
 use forge_primitives::SessionSlot;
 use forge_primitives::slack::{
     SlackConversation, SlackSubscription, SlackSubscriptionTarget, SlackWatchMode,
 };
+use futures::future::BoxFuture;
 use uuid::Uuid;
 
+use crate::native::host::{HostToolOutput, HostToolProvider, HostToolSpec, removed_record};
 use crate::slack::SlackHistoryMessage;
 use crate::slack::facade::{
     SlackAttachmentError, SlackChannelWatch, SlackEditError, SlackEditRequest, SlackFacade,
@@ -39,19 +40,20 @@ trait Tool {
     fn name(&self) -> &'static str;
     fn description(&self) -> &'static str;
     fn input_schema(&self) -> serde_json::Value;
-    async fn call(&self, input: serde_json::Value) -> ToolOutput;
+    async fn call(&self, input: serde_json::Value) -> HostToolOutput;
 }
 
 /// One tool as the host advertises it.
-fn spec(tool: &dyn Tool) -> ToolSpec {
-    ToolSpec {
+fn spec(tool: &dyn Tool) -> HostToolSpec {
+    HostToolSpec {
         name: tool.name().to_owned(),
         description: tool.description().to_owned(),
-        schema: tool.input_schema(),
+        input_schema: tool.input_schema(),
+        deferred: true,
     }
 }
 
-/// The Slack family's MCP tools, over one caller's facade.
+/// The Slack family's host-native tools, over one caller's facade.
 pub struct SlackTools {
     list: List,
     subscribe: Subscribe,
@@ -96,8 +98,8 @@ impl SlackTools {
     }
 }
 
-impl ToolProvider for SlackTools {
-    fn tools(&self) -> Vec<ToolSpec> {
+impl HostToolProvider for SlackTools {
+    fn tools(&self) -> Vec<HostToolSpec> {
         vec![
             spec(&self.list),
             spec(&self.subscribe),
@@ -121,7 +123,7 @@ impl ToolProvider for SlackTools {
         &'a self,
         name: &'a str,
         input: serde_json::Value,
-    ) -> ProviderFuture<'a, Option<Result<ToolOutput, String>>> {
+    ) -> BoxFuture<'a, Option<Result<HostToolOutput, String>>> {
         Box::pin(async move {
             // A name this family does not own is not its call to answer.
             let tool: &dyn Tool = match name {
@@ -147,8 +149,8 @@ impl ToolProvider for SlackTools {
     }
 }
 
-fn tool_error(text: String) -> ToolOutput {
-    ToolOutput::error(text)
+fn tool_error(text: String) -> HostToolOutput {
+    HostToolOutput::error(text)
 }
 
 /// The conversation's name, or the DM partner's user id when Slack omits
@@ -320,7 +322,7 @@ impl Tool for List {
         })
     }
 
-    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+    async fn call(&self, input: serde_json::Value) -> HostToolOutput {
         let args: ListArgs = match serde_json::from_value(input) {
             Ok(args) => args,
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
@@ -349,7 +351,7 @@ impl Tool for List {
                     "subscriptions": class_subscriptions(&own),
                 });
                 match serde_json::to_string_pretty(&listed) {
-                    Ok(json) => ToolOutput::text(json),
+                    Ok(json) => HostToolOutput::text(json),
                     Err(err) => {
                         tool_error(format!("conversation-list serialization failed: {err}"))
                     }
@@ -508,7 +510,7 @@ impl Tool for Subscribe {
         })
     }
 
-    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+    async fn call(&self, input: serde_json::Value) -> HostToolOutput {
         let args: SubscribeArgs = match serde_json::from_value(input) {
             Ok(args) => args,
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
@@ -545,7 +547,7 @@ impl Tool for Subscribe {
             }
         }
         match serde_json::to_string_pretty(&serde_json::Value::Array(rows)) {
-            Ok(json) => ToolOutput::text(json),
+            Ok(json) => HostToolOutput::text(json),
             Err(err) => tool_error(format!("response serialization failed: {err}")),
         }
     }
@@ -584,7 +586,7 @@ impl Tool for Unsubscribe {
         })
     }
 
-    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+    async fn call(&self, input: serde_json::Value) -> HostToolOutput {
         let args: UnsubscribeArgs = match serde_json::from_value(input) {
             Ok(args) => args,
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
@@ -594,9 +596,9 @@ impl Tool for Unsubscribe {
         };
         match self.facade.unsubscribe(&self.slot, id) {
             Ok(removed) => {
-                let envelope = forge_mcp::removed_record(&sub_to_row(&removed));
+                let envelope = removed_record(&sub_to_row(&removed));
                 match serde_json::to_string_pretty(&envelope) {
-                    Ok(json) => ToolOutput::text(json),
+                    Ok(json) => HostToolOutput::text(json),
                     Err(err) => tool_error(format!("response serialization failed: {err}")),
                 }
             }
@@ -784,7 +786,7 @@ impl Tool for Post {
         })
     }
 
-    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+    async fn call(&self, input: serde_json::Value) -> HostToolOutput {
         let args: PostArgs = match serde_json::from_value(input) {
             Ok(args) => args,
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
@@ -805,7 +807,7 @@ impl Tool for Post {
                 "conversation_name": outcome.conversation_name,
                 "parts": outcome.parts,
             })) {
-                Ok(json) => ToolOutput::text(json),
+                Ok(json) => HostToolOutput::text(json),
                 Err(err) => tool_error(format!("response serialization failed: {err}")),
             },
             Err(err) => tool_error(format_post_error(&err, &target)),
@@ -868,7 +870,7 @@ impl Tool for Edit {
         })
     }
 
-    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+    async fn call(&self, input: serde_json::Value) -> HostToolOutput {
         let args: EditArgs = match serde_json::from_value(input) {
             Ok(args) => args,
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
@@ -887,9 +889,11 @@ impl Tool for Edit {
             text: if delete { None } else { args.text },
         };
         match self.facade.edit(&self.slot, request).await {
-            Ok(()) => {
-                ToolOutput::text(if delete { "deleted".to_owned() } else { "updated".to_owned() })
-            }
+            Ok(()) => HostToolOutput::text(if delete {
+                "deleted".to_owned()
+            } else {
+                "updated".to_owned()
+            }),
             Err(err) => tool_error(format_edit_error(&err, &target)),
         }
     }
@@ -946,7 +950,7 @@ impl Tool for React {
         })
     }
 
-    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+    async fn call(&self, input: serde_json::Value) -> HostToolOutput {
         let args: ReactArgs = match serde_json::from_value(input) {
             Ok(args) => args,
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
@@ -962,7 +966,7 @@ impl Tool for React {
             add: !args.remove.unwrap_or(false),
         };
         match self.facade.react(&self.slot, request).await {
-            Ok(()) => ToolOutput::text("reaction applied".to_owned()),
+            Ok(()) => HostToolOutput::text("reaction applied".to_owned()),
             Err(err) => tool_error(format_react_error(&err, &target)),
         }
     }
@@ -1055,7 +1059,7 @@ impl Tool for Attachment {
         })
     }
 
-    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+    async fn call(&self, input: serde_json::Value) -> HostToolOutput {
         let args: AttachmentArgs = match serde_json::from_value(input) {
             Ok(args) => args,
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
@@ -1069,7 +1073,7 @@ impl Tool for Attachment {
                 };
                 let request = SlackFetchRequest { file_id, dir: std::path::PathBuf::from(dir) };
                 match self.facade.fetch_attachment(&self.slot, request).await {
-                    Ok(path) => ToolOutput::text(format!("fetched to {}", path.display())),
+                    Ok(path) => HostToolOutput::text(format!("fetched to {}", path.display())),
                     Err(err) => tool_error(format_attachment_error(&err, None)),
                 }
             }
@@ -1090,7 +1094,7 @@ impl Tool for Attachment {
                     title: None,
                 };
                 match self.facade.post_attachment(&self.slot, request).await {
-                    Ok(()) => ToolOutput::text("uploaded".to_owned()),
+                    Ok(()) => HostToolOutput::text("uploaded".to_owned()),
                     Err(err) => tool_error(format_attachment_error(&err, Some(&target))),
                 }
             }
@@ -1168,7 +1172,7 @@ impl Tool for Search {
         })
     }
 
-    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+    async fn call(&self, input: serde_json::Value) -> HostToolOutput {
         let args: SearchArgs = match serde_json::from_value(input) {
             Ok(args) => args,
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
@@ -1195,7 +1199,7 @@ impl Tool for Search {
                     .collect();
                 let found = serde_json::json!({ "workspace": workspace, "matches": rows });
                 match serde_json::to_string_pretty(&found) {
-                    Ok(json) => ToolOutput::text(json),
+                    Ok(json) => HostToolOutput::text(json),
                     Err(err) => tool_error(format!("search serialization failed: {err}")),
                 }
             }
@@ -1298,7 +1302,7 @@ impl Tool for History {
         })
     }
 
-    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+    async fn call(&self, input: serde_json::Value) -> HostToolOutput {
         let args: HistoryArgs = match serde_json::from_value(input) {
             Ok(args) => args,
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
@@ -1326,7 +1330,7 @@ impl Tool for History {
                     "messages": read_rows(&messages),
                 });
                 match serde_json::to_string_pretty(&page) {
-                    Ok(json) => ToolOutput::text(json),
+                    Ok(json) => HostToolOutput::text(json),
                     Err(err) => tool_error(format!("history serialization failed: {err}")),
                 }
             }
@@ -1386,7 +1390,7 @@ impl Tool for Replies {
         })
     }
 
-    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+    async fn call(&self, input: serde_json::Value) -> HostToolOutput {
         let args: RepliesArgs = match serde_json::from_value(input) {
             Ok(args) => args,
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
@@ -1404,7 +1408,7 @@ impl Tool for Replies {
                     "messages": read_rows(&messages),
                 });
                 match serde_json::to_string_pretty(&thread) {
-                    Ok(json) => ToolOutput::text(json),
+                    Ok(json) => HostToolOutput::text(json),
                     Err(err) => tool_error(format!("replies serialization failed: {err}")),
                 }
             }
@@ -1447,7 +1451,7 @@ impl Tool for User {
         })
     }
 
-    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+    async fn call(&self, input: serde_json::Value) -> HostToolOutput {
         let args: UserArgs = match serde_json::from_value(input) {
             Ok(args) => args,
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
@@ -1462,7 +1466,7 @@ impl Tool for User {
                     "tz": user.tz,
                 });
                 match serde_json::to_string_pretty(&body) {
-                    Ok(json) => ToolOutput::text(json),
+                    Ok(json) => HostToolOutput::text(json),
                     Err(err) => tool_error(format!("user serialization failed: {err}")),
                 }
             }
@@ -1503,7 +1507,7 @@ impl Tool for Me {
         })
     }
 
-    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+    async fn call(&self, input: serde_json::Value) -> HostToolOutput {
         let MeArgs {} = match serde_json::from_value(input) {
             Ok(args) => args,
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
@@ -1519,7 +1523,7 @@ impl Tool for Me {
                     "url": auth.url,
                 });
                 match serde_json::to_string_pretty(&body) {
-                    Ok(json) => ToolOutput::text(json),
+                    Ok(json) => HostToolOutput::text(json),
                     Err(err) => tool_error(format!("identity serialization failed: {err}")),
                 }
             }
@@ -1568,7 +1572,7 @@ impl Tool for Users {
         })
     }
 
-    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+    async fn call(&self, input: serde_json::Value) -> HostToolOutput {
         let args: UsersArgs = match serde_json::from_value(input) {
             Ok(args) => args,
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
@@ -1598,7 +1602,7 @@ impl Tool for Users {
                     .collect();
                 let found = serde_json::json!({ "workspace": workspace, "users": rows });
                 match serde_json::to_string_pretty(&found) {
-                    Ok(json) => ToolOutput::text(json),
+                    Ok(json) => HostToolOutput::text(json),
                     Err(err) => tool_error(format!("user-list serialization failed: {err}")),
                 }
             }
@@ -1644,7 +1648,7 @@ impl Tool for Pins {
         })
     }
 
-    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+    async fn call(&self, input: serde_json::Value) -> HostToolOutput {
         let args: PinsArgs = match serde_json::from_value(input) {
             Ok(args) => args,
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
@@ -1664,7 +1668,7 @@ impl Tool for Pins {
                     .collect();
                 let listed = serde_json::json!({ "workspace": workspace, "pins": rows });
                 match serde_json::to_string_pretty(&listed) {
-                    Ok(json) => ToolOutput::text(json),
+                    Ok(json) => HostToolOutput::text(json),
                     Err(err) => tool_error(format!("pins serialization failed: {err}")),
                 }
             }
@@ -1710,7 +1714,7 @@ impl Tool for Bookmarks {
         })
     }
 
-    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+    async fn call(&self, input: serde_json::Value) -> HostToolOutput {
         let args: BookmarksArgs = match serde_json::from_value(input) {
             Ok(args) => args,
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
@@ -1729,7 +1733,7 @@ impl Tool for Bookmarks {
                     .collect();
                 let listed = serde_json::json!({ "workspace": workspace, "bookmarks": rows });
                 match serde_json::to_string_pretty(&listed) {
-                    Ok(json) => ToolOutput::text(json),
+                    Ok(json) => HostToolOutput::text(json),
                     Err(err) => tool_error(format!("bookmarks serialization failed: {err}")),
                 }
             }
@@ -1750,13 +1754,13 @@ mod tests {
     use std::sync::Arc;
 
     /// The text the output carries, as a tool test reads it.
-    fn text_of(output: &ToolOutput) -> String {
+    fn text_of(output: &HostToolOutput) -> String {
         output
             .blocks
             .iter()
             .filter_map(|block| match block {
-                forge_mcp::ToolOutputBlock::Text { text } => Some(text.as_str()),
-                forge_mcp::ToolOutputBlock::Image { .. } => None,
+                crate::native::host::HostToolBlock::Text(text) => Some(text.as_str()),
+                crate::native::host::HostToolBlock::Image { .. } => None,
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -2426,10 +2430,10 @@ mod tests {
         assert_eq!(specs.len(), 15, "every Slack tool is registered: {specs:?}");
         for spec in &specs {
             assert!(
-                spec.schema["properties"].get("workspace").is_none(),
+                spec.input_schema["properties"].get("workspace").is_none(),
                 "{} still advertises a workspace argument: {}",
                 spec.name,
-                spec.schema,
+                spec.input_schema,
             );
         }
     }

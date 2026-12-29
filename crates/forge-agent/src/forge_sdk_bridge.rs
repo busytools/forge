@@ -114,13 +114,12 @@ pub(crate) struct BridgeInner {
     /// present, read back through the handle's `display_name()` so a
     /// view can render which forge-account the bridge is bound to.
     display_name: Option<String>,
-    /// Forge-workspace-supplied in-process MCP servers attached at
-    /// every `spawn_session` call. Today this is the per-session
-    /// `forge` MCP server, whose tool surface varies by session kind;
-    /// future modules (worktree, memory, …) slot in alongside under
-    /// the same `forge` server name. Cheap to clone - each entry
-    /// is just a name + a few `Arc<dyn Tool>`s.
-    extra_mcp_servers: Vec<(String, forge_sdk::mcp::McpServer)>,
+    /// Forge-workspace-supplied native host tools declared at every
+    /// `spawn_session` call. The catalogue varies by session kind (the
+    /// families the spawn composed), and the provider answers every
+    /// `host_tool_call` the engine sends. Cheap to clone - the provider
+    /// is one `Arc`.
+    host_tools: Option<Arc<dyn forge_sdk::host_tools::HostToolProvider>>,
     /// The session's resolved forge.toml env - `[env]` merged with
     /// `[accounts.env]` and the spawning project's
     /// env - stamped onto the spawned `claude`
@@ -183,7 +182,7 @@ impl ForgeSdkBridge {
     pub(crate) fn new(
         config_dir: PathBuf,
         display_name: Option<String>,
-        extra_mcp_servers: Vec<(String, forge_sdk::mcp::McpServer)>,
+        host_tools: Option<Arc<dyn forge_sdk::host_tools::HostToolProvider>>,
         env: HashMap<String, String>,
     ) -> Self {
         let (event_tx, events_rx) = mpsc::unbounded_channel();
@@ -197,7 +196,7 @@ impl ForgeSdkBridge {
                 session_id_slot: Arc::new(Mutex::new(String::new())),
                 config_dir,
                 display_name,
-                extra_mcp_servers,
+                host_tools,
                 env,
                 context_probes_in_flight: Mutex::new(HashMap::new()),
             }),
@@ -213,13 +212,12 @@ impl ForgeSdkBridge {
         self.inner.env.clone()
     }
 
-    /// Forge-workspace-supplied in-process MCP servers to attach to
-    /// every spawned `claude` subprocess (e.g. the `forge` server
-    /// carrying the peer-coordination tools - #114 v1). Cheap-clone
-    /// via the `McpServer`'s `Arc<dyn Tool>` internals; called once
-    /// per `spawn_session` invocation.
-    pub(crate) fn extra_mcp_servers(&self) -> Vec<(String, forge_sdk::mcp::McpServer)> {
-        self.inner.extra_mcp_servers.clone()
+    /// Forge-workspace-supplied native host tools to declare to every
+    /// spawned engine (the session's composed families - peer
+    /// coordination, tasks, browser, terminal, cron, ...). Cheap clone
+    /// of the `Arc`; called once per `spawn_session` invocation.
+    pub(crate) fn host_tools(&self) -> Option<Arc<dyn forge_sdk::host_tools::HostToolProvider>> {
+        self.inner.host_tools.clone()
     }
 
     pub(crate) fn event_tx(&self) -> &mpsc::UnboundedSender<AgentEvent> {
@@ -373,7 +371,7 @@ impl ForgeSdkBridge {
 #[cfg(any(test, feature = "testing"))]
 impl Default for ForgeSdkBridge {
     fn default() -> Self {
-        Self::new(PathBuf::from(TESTING_STUB_CONFIG_DIR), None, Vec::new(), HashMap::new())
+        Self::new(PathBuf::from(TESTING_STUB_CONFIG_DIR), None, None, HashMap::new())
     }
 }
 
@@ -1316,12 +1314,7 @@ mod tests {
     }
 
     fn test_bridge() -> ForgeSdkBridge {
-        ForgeSdkBridge::new(
-            PathBuf::from(TESTING_STUB_CONFIG_DIR),
-            None,
-            Vec::new(),
-            HashMap::new(),
-        )
+        ForgeSdkBridge::new(PathBuf::from(TESTING_STUB_CONFIG_DIR), None, None, HashMap::new())
     }
 
     #[test]

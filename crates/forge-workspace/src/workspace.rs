@@ -91,7 +91,7 @@ impl From<crate::settings_write::WriteError> for SettingsSaveError {
 
 /// The sentence the write path uses when the file on disk has moved and the
 /// loader refuses it: the loader's own words, then a recovery the caller
-/// actually has. One function so the MCP tool and the save path
+/// actually has. One function so the host-native tool and the save path
 /// cannot drift apart on the one message that must not lie about what a
 /// retry will do.
 pub(crate) fn on_disk_unloadable(error: &WorkspaceError) -> String {
@@ -461,7 +461,7 @@ already completed."
 /// Matches the shipped-prompt constants in `forge-agent`: one escaped
 /// literal, no runtime assembly.
 const ORCHESTRATOR_DELEGATION_PREAMBLE: &str = "\
-You can open thread sessions via the mcp__forge__agents__ tools. Open one with \
+You can open thread sessions via the agents__ tools. Open one with \
 agents__spawn(label=\"<name>\", charter=\"<its mission>\") - the charter is \
 required and is what defines that thread; talk to it with agents__send_message; \
 list your live threads with agents__list; revise a thread's stored charter or \
@@ -947,15 +947,15 @@ pub struct Workspace {
     #[cfg(any(test, feature = "testing"))]
     pub(crate) wall_clock: Mutex<Option<std::time::SystemTime>>,
     /// The `[systemone]` decision client, built at boot when the section
-    /// is present and enabled; the session MCP servers are handed a
-    /// facade over it. `None` keeps the systemone tools out of every
-    /// session. Rebuilt by [`Workspace::reload_config`].
+    /// is present and enabled; every session's host tool catalogue is handed
+    /// a facade over it. `None` hands every session the facade that answers
+    /// the not-configured refusal. Rebuilt by [`Workspace::reload_config`].
     pub(crate) systemone: parking_lot::RwLock<Option<Arc<forge_system_one::SystemOneClient>>>,
     /// The `[vault]` credential session, built at boot when the section is
-    /// present; the family's tools are handed a facade over it. `None` keeps
-    /// the vault tools out of every session. Rebuilt by
-    /// [`Workspace::reload_config`] only when the section itself changed, so
-    /// an unrelated settings save never locks a live vault.
+    /// present; the family's tools are handed a facade over it. `None` hands
+    /// every session the facade that answers the not-configured refusal.
+    /// Rebuilt by [`Workspace::reload_config`] only when the section itself
+    /// changed, so an unrelated settings save never locks a live vault.
     ///
     /// Shared (`Arc`) with the family's ask registry, which stamps every
     /// parked card from the live session on each read.
@@ -1040,13 +1040,13 @@ pub struct Workspace {
     /// spawn runs always.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) test_spawn_handle: Mutex<Option<forge_agent::AgentHandle>>,
-    /// The `forge` MCP server the last spawn built, kept because a stand-in
-    /// replaces `Agent::spawn`, so the server it would have been handed is
-    /// otherwise dropped unobserved -
+    /// The host-native tool catalogue the last spawn built, kept because a
+    /// stand-in replaces `Agent::spawn`, so the catalogue it would have been
+    /// handed is otherwise dropped unobserved -
     /// and a test that has to drive a tool through the spawn's OWN
     /// composition (which facade it was built with) needs it.
     #[cfg(any(test, feature = "testing"))]
-    pub(crate) test_spawn_server: Mutex<Option<forge_sdk::mcp::server::McpServer>>,
+    pub(crate) test_spawn_server: Mutex<Option<Arc<crate::mcp::Catalogue>>>,
     /// The account state map, owned by the gateway and reached through
     /// its pool. It carries account health state updated on every spawn
     /// and refreshed by the in-memory usage poller, and it is what the
@@ -1362,7 +1362,7 @@ pub struct Workspace {
     /// The seams the cron subsystem reaches this workspace through: the redb
     /// store, the update fanout and the delivery into a session.
     pub(crate) cron_ports: Arc<crate::crons::CronPorts>,
-    /// The live task list (`mcp__forge__tasks`). In-memory working set,
+    /// The live task list (`tasks__*`). In-memory working set,
     /// loaded from the machine-local store at boot and persisted back
     /// after every mutation through the one [`Workspace::with_tasks_mut`]
     /// path. `pub(crate)` so the impl block in [`crate::tasks`] can reach
@@ -1395,7 +1395,7 @@ pub struct Workspace {
     pub(crate) windows: Mutex<std::collections::HashMap<SessionSlot, crate::handoff::Window>>,
     /// Mints a swap's token, so a build that lost the seat cannot spawn.
     pub(crate) swap_epochs: std::sync::atomic::AtomicU64,
-    /// Active Gotify subscriptions (`mcp__forge__gotify`). The set the
+    /// Active Gotify subscriptions (`gotify__*`). The set the
     /// stream matches each inbound message against. Durable ones (orchestrator /
     /// team-thread) are also persisted to `db` and reloaded here
     /// at boot; ephemeral ad-hoc-thread ones live only in memory.
@@ -2212,17 +2212,39 @@ fn forge_misuse(usage: &str) -> ForgeAnswer {
 ///
 /// The child fetches this list once and keeps it for its life, so this line
 /// is the only statement of what it was given; the boot init frame's own
-/// answer is recorded beside it.
-fn record_session_tool_surface(slot: &SessionSlot, orchestrator: bool, names: &[&str]) {
-    tracing::debug!(
-        target: "forge_workspace::mcp",
-        event_name = "session_tool_surface",
-        slot = %slot.display(),
-        orchestrator,
-        count = names.len(),
-        tools = %names.join(","),
-        "the forge tool surface handed to this spawn",
-    );
+/// answer is recorded beside it. `names` is the built catalogue's names on
+/// every engine; a spawn on the CLI engine is handed no forge host tools, so
+/// its record carries an empty surface and says why rather than logging the
+/// names.
+fn record_session_tool_surface(
+    slot: &SessionSlot,
+    orchestrator: bool,
+    engine: forge_agent::client::Engine,
+    names: &[&str],
+) {
+    if engine == forge_agent::client::Engine::Forge {
+        tracing::debug!(
+            target: "forge_workspace::mcp",
+            event_name = "session_tool_surface",
+            slot = %slot.display(),
+            orchestrator,
+            engine = engine.as_stored(),
+            count = names.len(),
+            tools = %names.join(","),
+            "the forge tool surface handed to this spawn",
+        );
+    } else {
+        tracing::debug!(
+            target: "forge_workspace::mcp",
+            event_name = "session_tool_surface_withheld",
+            slot = %slot.display(),
+            orchestrator,
+            engine = engine.as_stored(),
+            count = 0,
+            "this session runs on the cli engine without forge host tools; no catalogue was \
+             attached to the spawn",
+        );
+    }
 }
 
 #[cfg(test)]
@@ -3721,7 +3743,7 @@ impl Workspace {
     /// The effective-config document as the socket holds it, built from the
     /// live config where the server has not published one yet (a test
     /// workspace, or the first moments before the greeting). The settings
-    /// MCP tools read this one document, so a key they report and the value
+    /// host-native settings tools read this one document, so a key they report and the value
     /// the document carries cannot disagree.
     #[cfg(test)]
     pub(crate) fn settings_snapshot(&self) -> Arc<forge_primitives::SettingsDocument> {
@@ -4386,11 +4408,11 @@ impl Workspace {
         domain_arc.lock().spawn_wrote_row =
             matches!(role, crate::protocol::SpawnRole::Thread { wrote_row: true, .. });
 
-        // Build the per-session `forge` MCP server. ONE server name;
-        // tool surface depends on whether this spawn is for a project
-        // orchestrator or a thread. Both kinds reach any other session by its
-        // slot; an orchestrator additionally gets the four verbs that act on its
-        // own project (spawn / despawn / update / capacity). See
+        // Build the per-session host-native tool catalogue. The tool surface
+        // depends on whether this spawn is for a project orchestrator or a
+        // thread. Both kinds reach any other session by its slot; an
+        // orchestrator additionally gets the four verbs that act on its own
+        // project (spawn / despawn / update / capacity). See
         // `crate::protocol::SessionKind` for the rationale.
         // One source for both answers: the slot's label decides the kind,
         // so a thread's tool surface and a thread's address cannot
@@ -4400,7 +4422,7 @@ impl Workspace {
         } else {
             crate::protocol::SessionKind::Thread
         };
-        let forge_server = {
+        let forge_catalogue = {
             let workspace_facade = crate::mcp::peers::facade::ProdWorkspaceFacade::from_arc(self);
             let threads_facade = crate::mcp::threads::facade::ProdThreadFacade::from_arc(self);
             let browser_facade = crate::mcp_host::browser::ProdBrowserFacade::from_workspace(self);
@@ -4418,13 +4440,7 @@ impl Workspace {
                 forge_system_one::tools::facade::ProdSystemOneFacade::new(Arc::clone(client))
                     .into_arc()
             });
-            let families = match role {
-                crate::protocol::SpawnRole::Orchestrator => crate::mcp::McpFamily::all(),
-                crate::protocol::SpawnRole::Thread { mcp_families, .. } => {
-                    crate::mcp::resolve_mcp_families(mcp_families.as_deref())
-                }
-            };
-            crate::mcp::build_forge_server(
+            crate::mcp::build_forge_catalogue(
                 crate::mcp::ForgeServerFacades {
                     workspace: workspace_facade,
                     threads: threads_facade,
@@ -4434,7 +4450,7 @@ impl Workspace {
                     review: review_facade,
                     cron: cron_tools,
                     gotify: gotify_facade,
-                    slack: Some(slack_tools),
+                    slack: slack_tools,
                     settings: settings_facade,
                     tasks: tasks_facade,
                     systemone: systemone_facade,
@@ -4445,24 +4461,31 @@ impl Workspace {
                         // its calls park in, so the family never keeps the
                         // workspace alive.
                         let host: Arc<dyn forge_tools::vault::VaultHost> = self.clone();
-                        let facade: Arc<dyn forge_tools::vault::VaultFacade> =
-                            Arc::new(forge_tools::vault::ProdVaultFacade::new(
-                                Arc::downgrade(&host),
-                                Arc::clone(&self.vault_asks),
-                            ));
-                        Arc::new(forge_tools::vault::VaultTools::new(facade, session_slot.clone()))
-                            as Arc<dyn forge_mcp::ToolProvider>
+                        Arc::new(forge_tools::vault::ProdVaultFacade::new(
+                            Arc::downgrade(&host),
+                            Arc::clone(&self.vault_asks),
+                        )) as Arc<dyn forge_tools::vault::VaultFacade>
                     }),
                 },
-                &families,
                 &session_slot,
                 session_kind,
             )
         };
+        let tool_names = forge_catalogue.tool_names();
+        let name_refs: Vec<&str> = tool_names.iter().map(String::as_str).collect();
+        // Only the built-in forge engine receives the host tool declaration:
+        // a CLI-engine session runs without forge host tools, so the helper
+        // records the attached surface (the catalogue names for forge, an
+        // empty surface and the withheld record for CLI) and the engine.
+        let effective_engine = settings
+            .engine
+            .as_ref()
+            .map_or(forge_agent::client::Engine::default(), |setting| setting.engine);
         record_session_tool_surface(
             &session_slot,
             session_slot.is_orchestrator(),
-            &forge_server.tool_names(),
+            effective_engine,
+            &name_refs,
         );
 
         #[cfg(any(test, feature = "testing"))]
@@ -4470,13 +4493,13 @@ impl Workspace {
             // The stand-in below replaces the call the server would have been
             // handed to, so this is the only way a test sees the one the spawn
             // composed.
-            *self.test_spawn_server.lock() = Some(forge_server.clone());
+            *self.test_spawn_server.lock() = Some(forge_catalogue.clone());
         }
         let spawn_agent = || {
             forge_agent::Agent::spawn(
                 account_dir.clone(),
                 Some(account_key.0.clone()),
-                vec![("forge".to_owned(), forge_server)],
+                Some(forge_catalogue.clone() as Arc<dyn forge_sdk::host_tools::HostToolProvider>),
                 session_env,
             )
         };
@@ -6995,7 +7018,6 @@ impl Workspace {
             interactive: existing.as_ref().and_then(|row| row.interactive),
             seat_state: existing.as_ref().and_then(|row| row.seat_state),
             is_git_repo: existing.as_ref().and_then(|row| row.is_git_repo),
-            mcp_families: existing.as_ref().and_then(|row| row.mcp_families.clone()),
             cwd: existing.as_ref().and_then(|row| row.cwd.clone()),
             // The thread's own engine belongs to the row, not the occupant,
             // so re-recording an id carries it. The read above turns a
@@ -7983,9 +8005,9 @@ impl Workspace {
     /// id; a resume names a transcript that already exists, so a failed start
     /// leaves a real id rather than an unrun one, and a `/new` mints the
     /// fresh one the wake then starts under. A thread goes through the spawn
-    /// its boot re-spawn uses, with the row's own charter, tree and family
-    /// selection; a fresh thread spawn mints its own id, so its window waits
-    /// for the first connect.
+    /// its boot re-spawn uses, with the row's own charter and tree; a fresh
+    /// thread spawn mints its own id, so its window waits for the first
+    /// connect.
     ///
     /// **The replacement window opens here, workspace-side.** A seat with no
     /// live task has no `SessionTask` to open one, and the first connect this
@@ -8073,7 +8095,6 @@ impl Workspace {
             kick: row.resume_kick.or_else(|| Some(DYNAMIC_THREAD_RESTART_NOTE.to_owned())),
             resume_kick: None,
             interactive: row.interactive.unwrap_or(false),
-            mcp_families: row.mcp_families,
             cwd: row.cwd,
             // The engine the thread's own record holds: an explicit
             // `/resume` of a thread spawned with one lands back on it.
@@ -8776,7 +8797,6 @@ impl Workspace {
                     kick,
                     resume_kick,
                     interactive,
-                    mcp_families,
                     cwd,
                     engine,
                     from_boot_respawn,
@@ -8799,7 +8819,6 @@ impl Workspace {
                             kick,
                             resume_kick,
                             interactive,
-                            mcp_families,
                             cwd,
                             engine,
                         },
@@ -9191,7 +9210,7 @@ impl Workspace {
                 Command::TaskAnswer { project, id, choice, text, disposition, lesson, words } => {
                     let id = TaskId::from(id.as_str());
                     // **One door, one value for the kind**, the same rule the
-                    // MCP door enforces: the board's answer carries exactly
+                    // host-tool door enforces: the board's answer carries exactly
                     // one of `choice`, `text` or `disposition`, and a
                     // disposition outside the four is refused by name rather
                     // than falling through and resuming a wait with no value
@@ -9949,9 +9968,6 @@ impl Workspace {
                 kick,
                 // The row this re-spawn is replaying already holds it.
                 resume_kick: None,
-                // And its family selection rides the same row; the spawn
-                // reads it back rather than restating it here.
-                mcp_families: thread.mcp_families.clone(),
                 interactive: thread.interactive.unwrap_or(false),
                 // The row's own tree, which is what this re-spawn
                 // restores: the handler records it back verbatim.
@@ -11348,7 +11364,6 @@ impl Workspace {
         resume_kick: Option<&str>,
         interactive: bool,
         tree: crate::threads::ThreadTree,
-        mcp_families: Option<&[String]>,
         engine: Option<forge_agent::client::Engine>,
     ) -> anyhow::Result<()> {
         let Some((org, project)) = self.project_identity_for_key(project_key) else {
@@ -11375,13 +11390,6 @@ impl Workspace {
                 label: label.to_owned(),
                 session_id: Some(id.to_owned()),
                 charter: Some(charter.to_owned()),
-                mcp_families: match mcp_families {
-                    Some(names) if !names.is_empty() => Some(names.to_vec()),
-                    // Empty resolves to every family, stored as absence;
-                    // a resume states none and carries the stored value.
-                    Some(_) => None,
-                    None => existing.as_ref().and_then(|row| row.mcp_families.clone()),
-                },
                 kick: kick
                     .map(str::to_owned)
                     .or_else(|| existing.as_ref().and_then(|row| row.kick.clone())),
@@ -11430,26 +11438,6 @@ impl Workspace {
             anyhow::bail!("the session store is unavailable this session");
         };
         Ok(crate::store::sessions::get(db, &org, &project, label)?.and_then(|row| row.is_git_repo))
-    }
-
-    /// The MCP-family selection the thread's row records, or `Ok(None)`
-    /// when there is no row or its row names none (which resolves to
-    /// every family). Same failure contract as
-    /// [`Self::recorded_thread_is_git_repo`]: an unreadable row is an
-    /// `Err`, not an absence.
-    pub(crate) fn recorded_thread_mcp_families(
-        &self,
-        project_key: &ProjectKey,
-        label: &str,
-    ) -> anyhow::Result<Option<Vec<String>>> {
-        let Some((org, project)) = self.project_identity_for_key(project_key) else {
-            return Ok(None);
-        };
-        let guard = self.db.lock();
-        let Some(db) = guard.as_ref() else {
-            anyhow::bail!("the session store is unavailable this session");
-        };
-        Ok(crate::store::sessions::get(db, &org, &project, label)?.and_then(|row| row.mcp_families))
     }
 
     /// The engine the thread's row records, or `Ok(None)` when there is no
@@ -11681,7 +11669,6 @@ impl Workspace {
         charter: Option<String>,
         kick: Option<String>,
         resume_kick: Option<String>,
-        mcp_families: Option<Vec<String>>,
     ) -> anyhow::Result<bool> {
         let Some((org, project)) = self.project_identity_for_key(project_key) else {
             anyhow::bail!("no configured project for {}", project_key.as_str());
@@ -11707,9 +11694,6 @@ impl Workspace {
                 // `update` leaves an absent field alone; the gitness is
                 // fixed at spawn and never re-decided here.
                 is_git_repo: None,
-                // Absent leaves the stored selection alone; `Some(empty)`
-                // resets it to every family.
-                mcp_families,
                 // And absent leaves the stored tree alone: the tree is
                 // fixed at spawn, the way the gitness is.
                 cwd: None,
@@ -12786,7 +12770,7 @@ impl Workspace {
     ///
     /// `None` leaves the caller to decide what an unknown cwd means:
     /// `resume_cwd_for_slot` hands claude an empty cwd, while the
-    /// review MCP reports `SessionCwdUnknown` to the caller.
+    /// review host-native tool reports `SessionCwdUnknown` to the caller.
     pub fn cwd_for_session(&self, session_key: &SessionSlot) -> Option<String> {
         if let Some(cwd) = self.session_cwd_for(session_key) {
             return Some(cwd);

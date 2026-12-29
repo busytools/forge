@@ -157,7 +157,7 @@ pub fn set_status(
 
 /// Look up one thread by its globally-unique `id` in `(project, branch)`.
 /// `None` when the branch has no such thread (or no row). `comment_id` in
-/// the review MCP maps to this `id`.
+/// the review tools maps to this `id`.
 pub fn find_thread_by_id(
     db: &Db,
     project: &str,

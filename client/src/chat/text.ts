@@ -785,8 +785,11 @@ export function searchHits(text: string): SearchHit[] | null {
  *
  * An MCP tool is named `mcp__<server>__<tool>` on the wire, and the server is
  * not this function's to drop: the row's title wears it in front of this
- * (`titleOf`), so what comes off here is the plumbing between the two, never
- * the name a reader needs.
+ * (`titleOf`) for every server other than `forge`, whose own tools are bare
+ * names now and whose legacy `mcp__forge__` spelling never wears a server
+ * prefix on the title - except a browser call, which titles as `browser`
+ * whatever server carried it. What comes off here is the plumbing between the
+ * two, never the name a reader needs.
  */
 export function toolName(name: string): string {
   if (!name.startsWith('mcp__')) return name;

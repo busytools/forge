@@ -817,7 +817,6 @@ impl Workspace {
             interactive: None,
             seat_state: Some(state),
             is_git_repo: None,
-            mcp_families: None,
             cwd: None,
             engine: None,
         };
@@ -1013,9 +1012,9 @@ impl Workspace {
         self.test_spawn_handle.lock().take()
     }
 
-    /// The `forge` MCP server the last spawn composed, so a test can drive a
+    /// The tool catalogue the last spawn composed, so a test can drive a
     /// tool through the spawn's OWN wiring rather than a copy of it.
-    pub fn test_spawn_server(&self) -> Option<forge_sdk::mcp::server::McpServer> {
+    pub fn test_spawn_server(&self) -> Option<Arc<crate::mcp::Catalogue>> {
         self.test_spawn_server.lock().clone()
     }
 
@@ -1358,7 +1357,6 @@ impl Workspace {
             // launchpad without needing a worktree on disk.
             crate::threads::ThreadTree { is_git_repo: false, cwd: None },
             None,
-            None,
         );
     }
 
@@ -1382,7 +1380,6 @@ impl Workspace {
             false,
             crate::threads::ThreadTree { is_git_repo, cwd: Some(cwd.to_owned()) },
             None,
-            None,
         );
     }
 
@@ -1402,7 +1399,6 @@ impl Workspace {
             None,
             false,
             crate::threads::ThreadTree { is_git_repo: true, cwd: None },
-            None,
             None,
         );
     }
@@ -1438,7 +1434,6 @@ impl Workspace {
                 interactive: Some(interactive),
                 seat_state: None,
                 is_git_repo: None,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },

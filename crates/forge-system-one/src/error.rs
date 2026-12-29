@@ -10,6 +10,8 @@ pub enum SystemOneError {
     Http { status: u16, body: String },
     #[error("System One returned an invalid answer: {0}")]
     InvalidResponse(String),
+    #[error("System One is not configured: add a [systemone] section to forge.toml")]
+    NotConfigured,
 }
 
 #[cfg(test)]
@@ -30,6 +32,10 @@ mod tests {
         assert_eq!(
             SystemOneError::InvalidResponse("keys".to_owned()).to_string(),
             "System One returned an invalid answer: keys"
+        );
+        assert_eq!(
+            SystemOneError::NotConfigured.to_string(),
+            "System One is not configured: add a [systemone] section to forge.toml"
         );
     }
 }

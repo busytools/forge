@@ -12,13 +12,10 @@
 //! answer, so the agent reads it back like any review. **Not now** releases
 //! it with the reader's decline.
 //! A bare open is not an answer: a reader who opens the document and
-//! decides nothing leaves the call parked. A session spawned without the
-//! `review` family still hands off, but its description and answer name the
-//! family it lacks instead of telling it to call a tool it does not have.
-//! A detached client - or no client at all - leaves the call parked, and
-//! the ask is re-readable when a client returns; the call is abandoned when
-//! the waiting call is dropped (a cancelled turn) or the seat is torn down
-//! before an answer.
+//! decides nothing leaves the call parked. A detached client - or no
+//! client at all - leaves the call parked, and the ask is re-readable when
+//! a client returns; the call is abandoned when the waiting call is dropped
+//! (a cancelled turn) or the seat is torn down before an answer.
 //!
 //! **Any-caller and not toggleable, like the browser**: every session may
 //! hand a document out of its session tree, the project's documents
@@ -28,13 +25,14 @@
 
 use std::sync::Arc;
 
-use forge_mcp::{ProviderFuture, ToolOutput, ToolOutputBlock, ToolProvider, ToolSpec};
 use forge_primitives::SessionSlot;
 use forge_primitives::document::DocumentHandOffEnding;
 use forge_primitives::review::doc_scope_ref;
+use futures::future::BoxFuture;
 use serde_json::Value;
 
 use crate::documents::facade::DocumentFacade;
+use crate::native::host::{HostToolBlock, HostToolOutput, HostToolProvider, HostToolSpec};
 
 pub mod facade;
 
@@ -44,31 +42,32 @@ trait Tool {
     fn name(&self) -> &'static str;
     fn description(&self) -> &'static str;
     fn input_schema(&self) -> Value;
-    async fn call(&self, input: Value) -> ToolOutput;
+    async fn call(&self, input: Value) -> HostToolOutput;
 }
 
 /// One tool as the host advertises it.
-fn spec(tool: &dyn Tool) -> ToolSpec {
-    ToolSpec {
+fn spec(tool: &dyn Tool) -> HostToolSpec {
+    HostToolSpec {
         name: tool.name().to_owned(),
         description: tool.description().to_owned(),
-        schema: tool.input_schema(),
+        input_schema: tool.input_schema(),
+        deferred: true,
     }
 }
 
-/// The document family's MCP tools, over one caller's facade.
+/// The document family's host-native tools, over one caller's facade.
 pub struct DocumentTools {
     hand_off: HandOffTool,
 }
 
 impl DocumentTools {
-    pub fn new(facade: Arc<dyn DocumentFacade>, slot: SessionSlot, review_available: bool) -> Self {
-        Self { hand_off: HandOffTool { facade, slot, review_available } }
+    pub fn new(facade: Arc<dyn DocumentFacade>, slot: SessionSlot) -> Self {
+        Self { hand_off: HandOffTool { facade, slot } }
     }
 }
 
-impl ToolProvider for DocumentTools {
-    fn tools(&self) -> Vec<ToolSpec> {
+impl HostToolProvider for DocumentTools {
+    fn tools(&self) -> Vec<HostToolSpec> {
         vec![spec(&self.hand_off)]
     }
 
@@ -76,7 +75,7 @@ impl ToolProvider for DocumentTools {
         &'a self,
         name: &'a str,
         input: Value,
-    ) -> ProviderFuture<'a, Option<Result<ToolOutput, String>>> {
+    ) -> BoxFuture<'a, Option<Result<HostToolOutput, String>>> {
         Box::pin(async move {
             // A name this family does not own is not its call to answer.
             let tool: &dyn Tool = match name {
@@ -137,80 +136,24 @@ nothing leaves the call parked, and **this call waits for them**. The card \
 is where the reader decides this call, so never pre-ask the same decision \
 in chat first.";
 
-/// What a session spawned without `review` reads instead, before it calls:
-/// the hand-off works and the reader may still review, but the review is
-/// the orchestrator's to read, so the plain description would promise it back. The
-/// paragraphs it shares with `DESCRIPTION` change in both.
-const DESCRIPTION_WITHOUT_REVIEW: &str = "\
-Hand the reader a document from this session's working tree, the project's \
-documents directory, or one of the project's document roots, opened in \
-their own viewer. This tool is for \
-documents - HTML (static, self-contained), SVG, Markdown, PDF and plain text; \
-an interactive page - an HTML mockup you drive, a live app or a form - or a \
-PNG goes to the browser instead: navigate to it and hand off that tab with \
-`browser_hand_off`, never this tool. Use it when a \
-document is the thing the reader should see - a plan, a report, a spec - \
-rather than part of the conversation; a document the reader is meant to \
-review goes here with `reviewable: true`, never as a path or link in \
-chat. `path` is relative to the working directory or the project's documents \
-directory, or absolute under one of the project's `document_roots` or the \
-project's documents directory. Pass `reason`: what the person should do with \
-it, in your own words; it is what they read while deciding. An HTML document \
-written for a reader uses the shipped `d-*` design vocabulary from the \
-forge-document template (a TLDR band, callouts, steps, stat tiles, tables and \
-figures): the viewer styles those classes from the one theme, so the document \
-looks designed with no author CSS. An HTML or SVG document for review should \
-be one self-contained file (inline CSS and SVG, `data:` URIs only) with \
-`data-anchor=\"<stable-key>\"` on every section, paragraph, list item, \
-figure, table, SVG group or SVG `<text>` a reader may comment on; keep the \
-keys stable across revisions. \
-Whether the page draws comment targets is the viewer's rule, not this \
-flag: Markdown, text, HTML and SVG documents draw comment targets and \
-carry comments, whoever opened them, a deep link included, so the flag \
-does not gate that; a PDF opens read-only; any other kind, such as `.rs` \
-or `.toml`, opens by name only, with no comment targets, and the flag is \
-accepted but no review can be filed on one. Set `reviewable: true` to \
-ask the reader for a review: the flag only records the request on the \
-pending ask, where the reader's card says the session asked for comments, \
-and the review the reader files arrives under the document's own scope. \
-Passing `reviewable: true` for a PDF is refused at the hand-off, before \
-any ask, with \"a PDF opens read-only; it cannot be handed reviewable\". This \
-session was spawned without the `review` MCP family, so you cannot \
-read it back; the answer names the review's id and scope, which your \
-orchestrator reads with review__get. **The reader \
-answers with one of three endings: approve, send feedback, or not now.** \
-Approve lets you proceed; send feedback sends the document back to revise \
-and hand off again, and you keep handing it off until the reader approves; \
-not now means the reader declined and is not reading it. Approval is the \
-one signal to proceed, and approve and send feedback may never be read as \
-each other; the one feedback box reaches you with either approve or send \
-feedback, though approve may leave it empty and send feedback may not. \
-A bare open answers nothing: a reader who opens the document and decides \
-nothing leaves the call parked, and **this call waits for them**. The card \
-is where the reader decides this call, so never pre-ask the same decision \
-in chat first.";
-
 /// The one tool: the hand-off itself.
 struct HandOffTool {
     facade: Arc<dyn DocumentFacade>,
     slot: SessionSlot,
-    /// Whether this session was built with the `review` family, which
-    /// decides whether its answer can send it to `review__get`.
-    review_available: bool,
 }
 
 #[async_trait::async_trait]
 impl Tool for HandOffTool {
     fn name(&self) -> &'static str {
         // The family segment is the family: every forge tool is
-        // `mcp__forge__<family>__<verb>`, and the client reads the card and
-        // glyph out of that segment - a tool without one draws as the
-        // generic MCP call (the maintainer, the look: "every tool has its own glyph").
+        // `<family>__<verb>`, and the client reads the card and glyph out of
+        // that segment - a tool without one draws as the generic call
+        // (the maintainer, the look: "every tool has its own glyph").
         "documents__hand_off"
     }
 
     fn description(&self) -> &'static str {
-        if self.review_available { DESCRIPTION } else { DESCRIPTION_WITHOUT_REVIEW }
+        DESCRIPTION
     }
 
     fn input_schema(&self) -> Value {
@@ -252,7 +195,7 @@ impl Tool for HandOffTool {
         })
     }
 
-    async fn call(&self, input: Value) -> ToolOutput {
+    async fn call(&self, input: Value) -> HostToolOutput {
         let started = std::time::Instant::now();
         let outcome = self.hand_off(input).await;
         // The record of calls: what was handed, for whom, and how it ended.
@@ -269,10 +212,8 @@ impl Tool for HandOffTool {
             "a document hand-off returned",
         );
         match outcome {
-            Ok(text) => {
-                ToolOutput { blocks: vec![ToolOutputBlock::Text { text }], is_error: false }
-            }
-            Err(why) => ToolOutput::error(why),
+            Ok(text) => HostToolOutput { blocks: vec![HostToolBlock::Text(text)], is_error: false },
+            Err(why) => HostToolOutput::error(why),
         }
     }
 }
@@ -310,7 +251,7 @@ impl HandOffTool {
                 format!(
                     "{opened}{}{}",
                     Self::note_line(note.as_deref()),
-                    Self::review_line(self.review_available, &resolved, review_id.as_deref())
+                    Self::review_line(&resolved, review_id.as_deref())
                 )
             }
             DocumentHandOffEnding::Feedback { review_id, note } => {
@@ -322,7 +263,7 @@ impl HandOffTool {
                 return Err(format!(
                     "{refused}{}{}",
                     Self::note_line(note.as_deref()),
-                    Self::review_line(self.review_available, &resolved, review_id.as_deref())
+                    Self::review_line(&resolved, review_id.as_deref())
                 ));
             }
             DocumentHandOffEnding::NotNow => {
@@ -344,27 +285,16 @@ impl HandOffTool {
 
     /// The review the document's filing produced - the viewer's Approve or
     /// send feedback, or the dock card's Approve with unsent comments - named
-    /// the way this session can act on it: the id and scope plus the call
-    /// that reads it back, or - for a session spawned without the family -
-    /// the orchestrator it hands the scope to.
-    fn review_line(review_available: bool, resolved: &str, review_id: Option<&str>) -> String {
+    /// the id and scope plus the call that reads it back.
+    fn review_line(resolved: &str, review_id: Option<&str>) -> String {
         let Some(review_id) = review_id else {
             return String::new();
         };
         let scope = doc_scope_ref(resolved);
-        if review_available {
-            format!(
-                " Their comments are filed as the review {review_id} under the document's own \
-                 scope, {scope} - read them back with review__get and pass that scope."
-            )
-        } else {
-            format!(
-                " Their comments are filed as the review {review_id} under the document's own \
-                 scope, {scope}. This session was spawned without the `review` MCP family, so \
-                 you cannot read them back - hand your orchestrator the review id and scope above, \
-                 which it reads with review__get."
-            )
-        }
+        format!(
+            " Their comments are filed as the review {review_id} under the document's own \
+             scope, {scope} - read them back with review__get and pass that scope."
+        )
     }
 }
 
@@ -383,11 +313,7 @@ mod tests {
     }
 
     fn tool(facade: Arc<dyn DocumentFacade>) -> HandOffTool {
-        tool_with_review(facade, true)
-    }
-
-    fn tool_with_review(facade: Arc<dyn DocumentFacade>, review_available: bool) -> HandOffTool {
-        HandOffTool { facade, slot: seat(), review_available }
+        HandOffTool { facade, slot: seat() }
     }
 
     /// The whole call: the path, the reviewable flag and the reason cross to
@@ -533,62 +459,6 @@ mod tests {
         assert!(text.contains("not approval"), "never read as done: {text}");
     }
 
-    /// A session spawned without the `review` family can hand a reviewable
-    /// document off, but it cannot read the review back. Its answer names
-    /// the family it lacks and routes the scope to its orchestrator instead of
-    /// sending it to a `review__get` it does not have.
-    #[tokio::test]
-    async fn a_hand_off_from_a_session_without_review_names_the_family_it_lacks() {
-        let mock = Arc::new(MockDocumentFacade::new());
-        let tool = tool_with_review(Arc::clone(&mock) as Arc<dyn DocumentFacade>, false);
-
-        *mock.answer.lock() = Ok((
-            "/proj/docs/readme.md".to_owned(),
-            DocumentHandOffEnding::Approve { review_id: Some("r-7".to_owned()), note: None },
-        ));
-        let out = tool
-            .call(json!({
-                "path": "docs/readme.md",
-                "reviewable": true,
-                "reason": "approve the plan before I cut it",
-            }))
-            .await;
-        assert!(!out.is_error, "{:?}", out.blocks);
-        let text = crate::test_support::block_text(&out.blocks[0]);
-        assert!(text.contains("r-7"), "the review is still named: {text}");
-        assert!(
-            text.contains("spawned without the `review` MCP family"),
-            "the answer names the family the session lacks: {text}",
-        );
-        assert!(
-            text.contains("your orchestrator"),
-            "and routes the scope to the orchestrator: {text}"
-        );
-        assert!(
-            !text.contains("read them back with review__get and pass that scope"),
-            "it must not send a session without review to read them itself: {text}",
-        );
-    }
-
-    /// The description is the surface read before the call, so a session
-    /// spawned without `review` learns the review will not come back to it
-    /// there, not only once the park releases.
-    #[test]
-    fn the_description_names_the_review_gap_before_the_call() {
-        let without = tool_with_review(MockDocumentFacade::new().into_arc(), false);
-        assert!(
-            without.description().contains("spawned without the `review` MCP family"),
-            "the pre-call text names the family this session lacks: {}",
-            without.description(),
-        );
-        let with = tool(MockDocumentFacade::new().into_arc());
-        assert!(
-            !with.description().contains("spawned without the `review` MCP family"),
-            "and a session that has it is not told otherwise: {}",
-            with.description(),
-        );
-    }
-
     /// The reader's decline and an abandoned hand-off are the call's
     /// failures, each with its own sentence - the agent must not read either
     /// as done.
@@ -668,26 +538,26 @@ mod tests {
     /// the tool learns the person reads it before the call.
     #[test]
     fn the_hand_off_schema_requires_a_reason() {
-        let tools = DocumentTools::new(MockDocumentFacade::new().into_arc(), seat(), true);
-        let spec = ToolProvider::tools(&tools).into_iter().next().expect("one tool");
+        let tools = DocumentTools::new(MockDocumentFacade::new().into_arc(), seat());
+        let spec = HostToolProvider::tools(&tools).into_iter().next().expect("one tool");
         assert_eq!(
-            spec.schema["properties"]["reason"]["type"], "string",
+            spec.input_schema["properties"]["reason"]["type"], "string",
             "the reason is a string property: {}",
-            spec.schema,
+            spec.input_schema,
         );
         assert_eq!(
-            spec.schema["required"],
+            spec.input_schema["required"],
             json!(["path", "reason"]),
             "and is listed as required beside path: {}",
-            spec.schema,
+            spec.input_schema,
         );
     }
 
-    /// **A PDF is refused for a review at the hand-off itself.** Both
-    /// descriptions and the schema say `reviewable: true` on a PDF is
+    /// **A PDF is refused for a review at the hand-off itself.** The
+    /// description and the schema say `reviewable: true` on a PDF is
     /// refused before any ask, with the read's own sentence.
     #[test]
-    fn both_descriptions_and_the_schema_refuse_a_reviewable_pdf() {
+    fn the_description_and_the_schema_refuse_a_reviewable_pdf() {
         let tokens = [
             "reviewable: true",
             "PDF",
@@ -696,19 +566,14 @@ mod tests {
             "read-only",
             "cannot be handed reviewable",
         ];
-        for review_available in [true, false] {
-            let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
-            let description = tool.description();
-            for token in tokens {
-                assert!(
-                    description.contains(token),
-                    "the refusal is stated (review_available: {review_available}): {description}",
-                );
-            }
+        let tool = tool(MockDocumentFacade::new().into_arc());
+        let description = tool.description();
+        for token in tokens {
+            assert!(description.contains(token), "the refusal is stated: {description}");
         }
-        let tools = DocumentTools::new(MockDocumentFacade::new().into_arc(), seat(), true);
-        let spec = ToolProvider::tools(&tools).into_iter().next().expect("one tool");
-        let reviewable = spec.schema["properties"]["reviewable"]["description"]
+        let tools = DocumentTools::new(MockDocumentFacade::new().into_arc(), seat());
+        let spec = HostToolProvider::tools(&tools).into_iter().next().expect("one tool");
+        let reviewable = spec.input_schema["properties"]["reviewable"]["description"]
             .as_str()
             .expect("the reviewable description is a string");
         for token in tokens {
@@ -723,7 +588,7 @@ mod tests {
     /// pending ask, and is accepted with no review possible on a kind that
     /// draws no comment targets, and refused for a PDF.
     #[test]
-    fn both_descriptions_and_the_schema_state_what_reviewable_means() {
+    fn the_description_and_the_schema_state_what_reviewable_means() {
         let shared = [
             "viewer's rule",
             "not this flag",
@@ -743,27 +608,17 @@ mod tests {
             "own scope",
         ];
         let request = ["reviewable: true", "ask the reader for a review"];
-        for review_available in [true, false] {
-            let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
-            let description = tool.description();
-            for token in shared {
-                assert!(
-                    description.contains(token),
-                    "the description states it (review_available: {review_available}): \
-                     {description}",
-                );
-            }
-            for token in request {
-                assert!(
-                    description.contains(token),
-                    "the request is the session's ask (review_available: {review_available}): \
-                     {description}",
-                );
-            }
+        let tool = tool(MockDocumentFacade::new().into_arc());
+        let description = tool.description();
+        for token in shared {
+            assert!(description.contains(token), "the description states it: {description}");
         }
-        let tools = DocumentTools::new(MockDocumentFacade::new().into_arc(), seat(), true);
-        let spec = ToolProvider::tools(&tools).into_iter().next().expect("one tool");
-        let reviewable = spec.schema["properties"]["reviewable"]["description"]
+        for token in request {
+            assert!(description.contains(token), "the request is the session's ask: {description}");
+        }
+        let tools = DocumentTools::new(MockDocumentFacade::new().into_arc(), seat());
+        let spec = HostToolProvider::tools(&tools).into_iter().next().expect("one tool");
+        let reviewable = spec.input_schema["properties"]["reviewable"]["description"]
             .as_str()
             .expect("the reviewable description is a string");
         for token in shared {
@@ -772,21 +627,18 @@ mod tests {
     }
 
     /// **One name for the project's documents directory, on every surface.**
-    /// Both descriptions and the schema resolve `path` and `document_roots`
+    /// The description and the schema resolve `path` and `document_roots`
     /// against the project's documents directory and none carries a stale
     /// name.
     #[test]
-    fn both_descriptions_and_the_schema_name_the_project_documents_directory() {
-        let tools = DocumentTools::new(MockDocumentFacade::new().into_arc(), seat(), true);
-        let spec = ToolProvider::tools(&tools).into_iter().next().expect("one tool");
-        let path = spec.schema["properties"]["path"]["description"]
+    fn the_description_and_the_schema_name_the_project_documents_directory() {
+        let tools = DocumentTools::new(MockDocumentFacade::new().into_arc(), seat());
+        let spec = HostToolProvider::tools(&tools).into_iter().next().expect("one tool");
+        let path = spec.input_schema["properties"]["path"]["description"]
             .as_str()
             .expect("the path description is a string");
-        let surfaces = [
-            ("description", DESCRIPTION),
-            ("description without review", DESCRIPTION_WITHOUT_REVIEW),
-            ("schema", path),
-        ];
+        let description_tool = tool(MockDocumentFacade::new().into_arc());
+        let surfaces = [("description", description_tool.description()), ("schema", path)];
         let relative = "relative to the working directory";
         let directory = "the project's documents directory";
         for (surface, text) in surfaces {
@@ -834,36 +686,31 @@ mod tests {
         }
     }
 
-    /// **Both descriptions state the reason and the design vocabulary
+    /// **The description states the reason and the design vocabulary
     /// before the call.** The reason is what the person reads while
     /// deciding, and a document written for a reader uses the shipped `d-*`
     /// classes the viewer styles from the one theme.
     #[test]
-    fn both_descriptions_state_the_reason_and_the_d_design_vocabulary() {
-        for review_available in [true, false] {
-            let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
-            let description = tool.description();
-            for token in [
-                "`reason`",
-                "what the person should do with it",
-                "in your own words",
-                "while deciding",
-                "`d-*`",
-                "design vocabulary",
-                "forge-document",
-                "TLDR band",
-                "callouts",
-                "stat tiles",
-                "tables",
-                "figures",
-                "one theme",
-                "author CSS",
-            ] {
-                assert!(
-                    description.contains(token),
-                    "the description states it (review_available: {review_available}): {description}",
-                );
-            }
+    fn the_description_states_the_reason_and_the_d_design_vocabulary() {
+        let tool = tool(MockDocumentFacade::new().into_arc());
+        let description = tool.description();
+        for token in [
+            "`reason`",
+            "what the person should do with it",
+            "in your own words",
+            "while deciding",
+            "`d-*`",
+            "design vocabulary",
+            "forge-document",
+            "TLDR band",
+            "callouts",
+            "stat tiles",
+            "tables",
+            "figures",
+            "one theme",
+            "author CSS",
+        ] {
+            assert!(description.contains(token), "the description states it: {description}");
         }
     }
 
@@ -873,37 +720,32 @@ mod tests {
     /// chat.
     #[test]
     fn the_description_sends_a_review_document_through_the_hand_off() {
-        for review_available in [true, false] {
-            let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
-            let description = tool.description();
-            for token in ["reviewable: true", "never as a path or link in chat"] {
-                assert!(
-                    description.contains(token),
-                    "the description carries the delivery rule {token:?} \
-                     (review_available: {review_available}): {description}",
-                );
-            }
+        let tool = tool(MockDocumentFacade::new().into_arc());
+        let description = tool.description();
+        for token in ["reviewable: true", "never as a path or link in chat"] {
+            assert!(
+                description.contains(token),
+                "the description carries the delivery rule {token:?}: {description}",
+            );
         }
     }
 
-    /// **The hand-off's card is where the reader decides, in both
-    /// descriptions.** The call already waits on the reader's answer, so a
-    /// chat ask for the same decision is a second ask for one hand-off.
+    /// **The hand-off's card is where the reader decides.** The call already
+    /// waits on the reader's answer, so a chat ask for the same decision is
+    /// a second ask for one hand-off.
     #[test]
-    fn both_descriptions_say_the_card_is_where_the_reader_decides() {
-        for review_available in [true, false] {
-            let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
-            let description = tool.description();
-            for token in [
-                "The card is where the reader decides",
-                "never pre-ask the same decision in chat first",
-            ] {
-                assert!(
-                    description.contains(token),
-                    "the description must say the card is where the reader decides, with {token:?} \
-                     (review_available: {review_available}): {description}",
-                );
-            }
+    fn the_description_says_the_card_is_where_the_reader_decides() {
+        let tool = tool(MockDocumentFacade::new().into_arc());
+        let description = tool.description();
+        for token in [
+            "The card is where the reader decides",
+            "never pre-ask the same decision in chat first",
+        ] {
+            assert!(
+                description.contains(token),
+                "the description must say the card is where the reader decides, with {token:?}: \
+                 {description}",
+            );
         }
     }
 
@@ -913,74 +755,67 @@ mod tests {
     /// `data-anchor` keys, while an interactive page or a PNG goes to the
     /// browser's tab hand-off instead. A PDF always opens read-only.
     #[test]
-    fn both_descriptions_route_visual_artifacts_to_the_browser() {
-        for review_available in [true, false] {
-            let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
-            let description = tool.description();
-            for token in [
-                "HTML (static, self-contained)",
-                "SVG, Markdown, PDF and plain text",
-                "interactive page",
-                "PNG",
-                "browser_hand_off",
-                "never this tool",
-                "self-contained file",
-                "inline CSS",
-                "data:",
-                "data-anchor",
-                "on every section, paragraph, list item, figure, table",
-                "SVG group or SVG `<text>`",
-                "a reader may comment on",
-                "read-only",
-            ] {
-                assert!(
-                    description.contains(token),
-                    "the routing rule is stated with {token:?} \
-                     (review_available: {review_available}): {description}",
-                );
-            }
+    fn the_description_routes_visual_artifacts_to_the_browser() {
+        let tool = tool(MockDocumentFacade::new().into_arc());
+        let description = tool.description();
+        for token in [
+            "HTML (static, self-contained)",
+            "SVG, Markdown, PDF and plain text",
+            "interactive page",
+            "PNG",
+            "browser_hand_off",
+            "never this tool",
+            "self-contained file",
+            "inline CSS",
+            "data:",
+            "data-anchor",
+            "on every section, paragraph, list item, figure, table",
+            "SVG group or SVG `<text>`",
+            "a reader may comment on",
+            "read-only",
+        ] {
+            assert!(
+                description.contains(token),
+                "the routing rule is stated with {token:?}: {description}",
+            );
         }
     }
 
-    /// **The three endings and the loop are stated before the call, in both
-    /// descriptions.** A session reads the paragraph at the moment it
-    /// reaches for the tool: the reader answers by approving, sending
-    /// feedback or saying not now; what each ending means; a bare open
-    /// answers nothing; and the note that rides approve and feedback. The
-    /// conduct block pins the same contract for a session that never opens
-    /// the tool.
+    /// **The three endings and the loop are stated before the call.** A
+    /// session reads the paragraph at the moment it reaches for the tool: the
+    /// reader answers by approving, sending feedback or saying not now; what
+    /// each ending means; a bare open answers nothing; and the note that
+    /// rides approve and feedback. The conduct block pins the same contract
+    /// for a session that never opens the tool.
     #[test]
-    fn both_descriptions_state_the_hand_offs_loop() {
-        for review_available in [true, false] {
-            let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
-            let description = tool.description();
-            for token in [
-                "approve",
-                "send feedback",
-                "not now",
-                "proceed",
-                "revise",
-                "hand off again",
-                "approves",
-                "signal",
-                "declined",
-                "not reading it",
-                "each other",
-                "feedback box",
-                "either",
-                "empty",
-                "may not",
-                "bare open",
-                "answers nothing",
-                "parked",
-                "waits for them",
-            ] {
-                assert!(
-                    description.contains(token),
-                    "the hand-off's answer contract is stated (review_available: \
-                     {review_available}): {description}",
-                );
-            }
+    fn the_description_states_the_hand_offs_loop() {
+        let tool = tool(MockDocumentFacade::new().into_arc());
+        let description = tool.description();
+        for token in [
+            "approve",
+            "send feedback",
+            "not now",
+            "proceed",
+            "revise",
+            "hand off again",
+            "approves",
+            "signal",
+            "declined",
+            "not reading it",
+            "each other",
+            "feedback box",
+            "either",
+            "empty",
+            "may not",
+            "bare open",
+            "answers nothing",
+            "parked",
+            "waits for them",
+        ] {
+            assert!(
+                description.contains(token),
+                "the hand-off's answer contract is stated: {description}",
+            );
         }
     }
 
@@ -988,9 +823,9 @@ mod tests {
     /// it by.
     #[test]
     fn the_family_registers_one_tool_named_documents_hand_off() {
-        let tools = DocumentTools::new(MockDocumentFacade::new().into_arc(), seat(), true);
+        let tools = DocumentTools::new(MockDocumentFacade::new().into_arc(), seat());
         let names: Vec<String> =
-            ToolProvider::tools(&tools).into_iter().map(|tool| tool.name).collect();
+            HostToolProvider::tools(&tools).into_iter().map(|tool| tool.name).collect();
         assert_eq!(names, ["documents__hand_off"]);
     }
 
@@ -1000,10 +835,10 @@ mod tests {
     /// redden here rather than leave a tool advertised but undispatchable.
     #[tokio::test]
     async fn every_advertised_documents_tool_is_dispatchable() {
-        let tools = DocumentTools::new(MockDocumentFacade::new().into_arc(), seat(), true);
-        for spec in ToolProvider::tools(&tools) {
+        let tools = DocumentTools::new(MockDocumentFacade::new().into_arc(), seat());
+        for spec in HostToolProvider::tools(&tools) {
             assert!(
-                ToolProvider::call(&tools, &spec.name, json!({ "path": "notes.md" }))
+                HostToolProvider::call(&tools, &spec.name, json!({ "path": "notes.md" }))
                     .await
                     .is_some(),
                 "{} is advertised but no call arm answers it",
@@ -1011,7 +846,7 @@ mod tests {
             );
         }
         assert!(
-            ToolProvider::call(&tools, "documents__not_a_tool", json!({})).await.is_none(),
+            HostToolProvider::call(&tools, "documents__not_a_tool", json!({})).await.is_none(),
             "a name this family does not own is not its call to answer",
         );
     }

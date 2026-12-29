@@ -7090,6 +7090,133 @@ fn verify_dir_path(
     Ok(())
 }
 
+/// A facade for a workspace with no `[vault]` session: the family still
+/// advertises its tools, and every call answers the not-configured refusal.
+#[derive(Default)]
+pub struct UnavailableVaultFacade;
+
+impl UnavailableVaultFacade {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+#[async_trait]
+impl VaultFacade for UnavailableVaultFacade {
+    async fn search(
+        &self,
+        _caller: &SessionSlot,
+        _query: &str,
+        _limit: Option<usize>,
+        _detail: bool,
+    ) -> Result<Value, VaultToolError> {
+        Err(VaultToolError::NotConfigured)
+    }
+
+    async fn get(
+        &self,
+        _caller: &SessionSlot,
+        _id: &str,
+        _fields: &[String],
+    ) -> Result<Value, VaultToolError> {
+        Err(VaultToolError::NotConfigured)
+    }
+
+    async fn create(
+        &self,
+        _caller: &SessionSlot,
+        _input: &CreateInput,
+    ) -> Result<Value, VaultToolError> {
+        Err(VaultToolError::NotConfigured)
+    }
+
+    async fn update(
+        &self,
+        _caller: &SessionSlot,
+        _id: &str,
+        _patch: &PatchInput,
+        _files: &WriteFiles,
+    ) -> Result<Value, VaultToolError> {
+        Err(VaultToolError::NotConfigured)
+    }
+
+    async fn trash(&self, _caller: &SessionSlot, _id: &str) -> Result<Value, VaultToolError> {
+        Err(VaultToolError::NotConfigured)
+    }
+
+    async fn restore(&self, _caller: &SessionSlot, _id: &str) -> Result<Value, VaultToolError> {
+        Err(VaultToolError::NotConfigured)
+    }
+
+    async fn fill(
+        &self,
+        _caller: &SessionSlot,
+        _item_id: &str,
+        _field: &str,
+        _target: Option<&str>,
+    ) -> Result<Value, VaultToolError> {
+        Err(VaultToolError::NotConfigured)
+    }
+
+    async fn attachment_get(
+        &self,
+        _caller: &SessionSlot,
+        _item_id: &str,
+        _attachment_id: &str,
+        _destination: &str,
+    ) -> Result<Value, VaultToolError> {
+        Err(VaultToolError::NotConfigured)
+    }
+
+    async fn attachment_put(
+        &self,
+        _caller: &SessionSlot,
+        _item_id: &str,
+        _path: &str,
+        _name: Option<&str>,
+        _replace_attachment_id: Option<&str>,
+    ) -> Result<Value, VaultToolError> {
+        Err(VaultToolError::NotConfigured)
+    }
+
+    async fn folder_list(&self, _caller: &SessionSlot) -> Result<Value, VaultToolError> {
+        Err(VaultToolError::NotConfigured)
+    }
+
+    async fn folder_create(
+        &self,
+        _caller: &SessionSlot,
+        _name: &str,
+    ) -> Result<Value, VaultToolError> {
+        Err(VaultToolError::NotConfigured)
+    }
+
+    async fn folder_update(
+        &self,
+        _caller: &SessionSlot,
+        _id: &str,
+        _name: &str,
+    ) -> Result<Value, VaultToolError> {
+        Err(VaultToolError::NotConfigured)
+    }
+
+    async fn folder_delete(
+        &self,
+        _caller: &SessionSlot,
+        _id: &str,
+    ) -> Result<Value, VaultToolError> {
+        Err(VaultToolError::NotConfigured)
+    }
+
+    async fn batch(
+        &self,
+        _caller: &SessionSlot,
+        _actions: Vec<VaultAction>,
+    ) -> Result<VaultBatchOutcome, VaultToolError> {
+        Err(VaultToolError::NotConfigured)
+    }
+}
+
 /// A mock facade for the tool tests: records each call and returns a fixed
 /// JSON acknowledgment. The error path can be armed for one call. The create
 /// input and the update file arguments are recorded so a tool test can prove

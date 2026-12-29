@@ -73,21 +73,6 @@ pub(crate) fn js_trim(text: &str) -> &str {
     text.trim_matches(is_js_space)
 }
 
-/// JavaScript's `String(number)`: a finite value formats through
-/// [`js_float_string`] (ECMAScript `Number::toString`), and a non-finite
-/// value names itself (`NaN`, `Infinity`, `-Infinity`).
-pub(crate) fn number_text(value: f64) -> String {
-    if value.is_finite() {
-        js_float_string(value)
-    } else if value.is_nan() {
-        "NaN".to_owned()
-    } else if value > 0.0 {
-        "Infinity".to_owned()
-    } else {
-        "-Infinity".to_owned()
-    }
-}
-
 /// ECMAScript `Number::toString`: decimal notation for
 /// `1e-6 <= |x| < 1e21`, exponential otherwise with a signed exponent. A
 /// non-finite value prints `null`, as `JSON.stringify` does.

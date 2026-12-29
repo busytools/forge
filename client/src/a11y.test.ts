@@ -504,7 +504,7 @@ describe('axe over the rendered pages', () => {
                   {
                     type: 'tool_use',
                     id: 's1',
-                    name: 'mcp__forge__agents__send_message',
+                    name: 'agents__send_message',
                     input: {
                       org: 'Busytools',
                       project: 'forge',
@@ -515,13 +515,13 @@ describe('axe over the rendered pages', () => {
                   {
                     type: 'tool_use',
                     id: 's2',
-                    name: 'mcp__forge__agents__whoami',
+                    name: 'agents__whoami',
                     input: {},
                   },
                   {
                     type: 'tool_use',
                     id: 's3',
-                    name: 'mcp__forge__agents__list',
+                    name: 'agents__list',
                     input: {},
                   },
                 ],

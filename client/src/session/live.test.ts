@@ -976,7 +976,7 @@ describe('the session page over a socket', () => {
           {
             type: 'tool_use',
             id: 'toolu_vault_batch',
-            name: 'mcp__forge__vault__batch',
+            name: 'vault__batch',
             input: { actions: [{ tool: 'vault__update', args: { id: 'cipher-bank' } }] },
           },
         ],
