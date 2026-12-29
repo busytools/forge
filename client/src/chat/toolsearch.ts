@@ -3,8 +3,9 @@
  *
  * The call's input is { query, max_results }: a `select:` list of deferred
  * tools, or a keyword (or regex) search. Its result is an array of
- * `tool_reference` blocks naming the tools whose definitions loaded, or a
- * string when nothing matched. Everything here is pure so the title path and
+ * `tool_reference` blocks naming the tools whose definitions loaded, a
+ * string when nothing matched, or an object whose `matches` array names
+ * them. Everything here is pure so the title path and
  * the leaf path share one answer.
  */
 
