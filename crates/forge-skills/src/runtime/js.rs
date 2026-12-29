@@ -7,7 +7,7 @@ pub(super) fn js_trim(text: &str) -> &str {
     text.trim_matches(js_whitespace)
 }
 
-fn js_whitespace(character: char) -> bool {
+pub(super) fn js_whitespace(character: char) -> bool {
     matches!(
         character,
         '\u{0009}'..='\u{000D}'

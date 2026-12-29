@@ -4,7 +4,7 @@
 
 use serde_json::Value;
 
-use super::js::js_trim;
+use super::js::{js_trim, js_whitespace};
 use super::yaml;
 
 /// The leading `---` block's lines, without the fences.
@@ -403,8 +403,8 @@ fn heading_text(line: &str) -> Option<&str> {
 /// The frontmatter `arguments` names (`wY`): a YAML array (`[target, path]`
 /// or `- target` lines) keeps string entries whole, and entries that are
 /// empty after JavaScript trimming or all digits drop; a scalar splits on
-/// whitespace only (so `a,b` is one name); booleans, numbers, null and
-/// mappings yield no names.
+/// JavaScript whitespace only (so `a,b` is one name); booleans, numbers,
+/// null and mappings yield no names.
 pub(super) fn argument_names(text: &str) -> Vec<String> {
     let keep = |name: &str| {
         !js_trim(name).is_empty() && !name.chars().all(|character| character.is_ascii_digit())
@@ -425,7 +425,7 @@ pub(super) fn argument_names(text: &str) -> Vec<String> {
             .filter(|name| keep(name))
             .collect(),
         Value::String(scalar) => {
-            scalar.split_whitespace().filter(|name| keep(name)).map(str::to_owned).collect()
+            scalar.split(js_whitespace).filter(|name| keep(name)).map(str::to_owned).collect()
         }
         Value::Bool(_) | Value::Number(_) | Value::Null | Value::Object(_) => Vec::new(),
     }
@@ -791,6 +791,16 @@ mod tests {
             argument_names("---\narguments: [\"\u{feff}\", \"x\"]\n---\n"),
             vec!["x"],
             "U+FEFF is JS whitespace, so the entry drops"
+        );
+        assert_eq!(
+            argument_names("---\narguments: a\u{feff}b\n---\n"),
+            vec!["a", "b"],
+            "U+FEFF is JS whitespace, so the scalar splits on it"
+        );
+        assert_eq!(
+            argument_names("---\narguments: a\u{85}b\n---\n"),
+            vec!["a\u{85}b"],
+            "U+0085 is not JS whitespace, so the scalar keeps it"
         );
     }
 
