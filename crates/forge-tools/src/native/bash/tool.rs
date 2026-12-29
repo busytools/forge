@@ -3091,9 +3091,11 @@ mod tests {
         sandbox_wrapped: bool,
         fail_spawn: bool,
         spawn_delay: Duration,
+        spawn_active: AtomicUsize,
+        spawn_max_active: AtomicUsize,
         home: Option<PathBuf>,
         snapshot_cleanups: Mutex<Vec<PathBuf>>,
-        interrupt_after: Option<Duration>,
+        interrupt_after: Mutex<Option<Duration>>,
         created_at: Instant,
         ordered: Arc<Mutex<Vec<String>>>,
         rows: Mutex<HashMap<String, MockConvertedRow>>,
@@ -3125,9 +3127,11 @@ mod tests {
                 sandbox_wrapped: false,
                 fail_spawn: false,
                 spawn_delay: Duration::ZERO,
+                spawn_active: AtomicUsize::new(0),
+                spawn_max_active: AtomicUsize::new(0),
                 home: std::env::var_os("HOME").map(PathBuf::from),
                 snapshot_cleanups: Mutex::new(Vec::new()),
-                interrupt_after: None,
+                interrupt_after: Mutex::new(None),
                 created_at: Instant::now(),
                 ordered: Arc::new(Mutex::new(Vec::new())),
                 rows: Mutex::new(HashMap::new()),
@@ -3247,7 +3251,11 @@ mod tests {
         }
 
         fn interrupted(&self) -> bool {
-            self.interrupt_after.is_some_and(|after| self.created_at.elapsed() >= after)
+            self.interrupt_after
+                .lock()
+                .ok()
+                .and_then(|after| *after)
+                .is_some_and(|after| self.created_at.elapsed() >= after)
         }
 
         fn record_cwd_change(&self, _change: CwdChange) {}
@@ -3344,9 +3352,12 @@ mod tests {
             if let Ok(mut cwds) = self.spawned_cwds.lock() {
                 cwds.push(spawn.cwd.to_path_buf());
             }
+            let active = self.spawn_active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.spawn_max_active.fetch_max(active, Ordering::SeqCst);
             if !self.spawn_delay.is_zero() {
                 std::thread::sleep(self.spawn_delay);
             }
+            self.spawn_active.fetch_sub(1, Ordering::SeqCst);
             if self.fail_spawn {
                 return Err("spawn failed".to_owned());
             }
@@ -3660,18 +3671,38 @@ mod tests {
         assert!(host.snapshot_cleanups.lock().expect("cleanups").is_empty());
 
         // An interrupt of the creation reports code 137 through the same
-        // rejection and removes whatever file the shell had written.
-        let interrupted_shell = fake_snapshot_shell(&root, "slow-bash", "sleep 5");
+        // rejection and removes the partial snapshot the shell had already
+        // written. The fake shell writes the snapshot, touches the marker
+        // and sleeps; the interrupt is raised only once the marker exists, so
+        // the test proves removal of a real partial file.
+        let interrupted_marker = root.join("partial-written");
+        let interrupted_tail =
+            format!("touch '{}'\nsleep 5", interrupted_marker.display());
+        let interrupted_shell = fake_snapshot_shell(&root, "slow-bash", &interrupted_tail);
         let mut interrupted_host = MockBashHost::new(&root, "snapshot-interrupted");
         interrupted_host.home = Some(home);
         interrupted_host.config_dir = Some(config_dir);
-        interrupted_host.interrupt_after = Some(Duration::ZERO);
-        assert_eq!(create_snapshot(&interrupted_shell, &interrupted_host), None);
+        let outcome = std::thread::scope(|scope| {
+            let creation = scope.spawn(|| create_snapshot(&interrupted_shell, &interrupted_host));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !interrupted_marker.exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(
+                interrupted_marker.exists(),
+                "the shell wrote the snapshot and marker before the interrupt"
+            );
+            *interrupted_host.interrupt_after.lock().expect("interrupt_after") =
+                Some(Duration::ZERO);
+            creation.join().expect("creation thread")
+        });
+        assert_eq!(outcome, None);
+        assert!(interrupted_marker.exists(), "the marker proved a partial snapshot existed");
         assert!(interrupted_host.snapshot_cleanups.lock().expect("cleanups").is_empty());
         assert_eq!(
             std::fs::read_dir(&snapshots_dir).expect("snapshot dir").count(),
             0,
-            "an interrupted creation leaves no partial snapshot"
+            "an interrupted creation removes the partial snapshot"
         );
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -3688,6 +3719,21 @@ mod tests {
         assert_eq!(create_snapshot(Path::new("/bin/bash"), &host), None);
         assert!(host.spawned_cwds.lock().expect("spawn record").is_empty());
         assert!(host.snapshot_cleanups.lock().expect("cleanups").is_empty());
+        // The rendered script embeds only the absolute fallback binary the
+        // caller derives from a known home; with no home it never falls back
+        // to a relative `.local/bin/claude`.
+        let script = snapshot_creation_script(
+            "bash",
+            Path::new("/tmp/hp-snapshot-nohome.sh"),
+            None,
+            Path::new("/opt/forge/bin/claude"),
+            &host,
+        );
+        assert!(
+            script.contains("_cc_bin=/opt/forge/bin/claude"),
+            "the absolute fallback binary is embedded: {script}"
+        );
+        assert!(!script.contains(".local/bin/claude"), "no relative fallback binary is embedded");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3717,6 +3763,178 @@ mod tests {
             2,
             "another session creates its own snapshot"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Two concurrent `snapshot_for` calls for one key share a single
+    /// successful creation: both receive the same snapshot path.
+    #[test]
+    fn concurrent_snapshot_creations_share_one_successful_snapshot() {
+        let root = std::env::temp_dir().join(format!("hp-snapshot-share-{}", Uuid::new_v4()));
+        let home = root.join("home");
+        let config_dir = root.join("config");
+        std::fs::create_dir_all(&home).expect("home");
+        std::fs::create_dir_all(&config_dir).expect("config");
+        let session_id = format!("snapshot-share-{}", Uuid::new_v4());
+        let mut host = MockBashHost::new(&root, &session_id);
+        host.home = Some(home);
+        host.config_dir = Some(config_dir.clone());
+        host.spawn_delay = Duration::from_millis(100);
+        let shell = fake_snapshot_shell(&root, "share-bash", "");
+        let (first, second) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| snapshot_for(&shell, &session_id, &host));
+            let second = scope.spawn(|| snapshot_for(&shell, &session_id, &host));
+            (first.join().expect("first creation"), second.join().expect("second creation"))
+        });
+        assert!(first.is_some(), "the shared creation succeeds");
+        assert_eq!(first, second, "both callers receive the same snapshot path");
+        let snapshot = first.expect("the shared snapshot");
+        let snapshots_dir = config_dir.join("shell-snapshots");
+        assert_eq!(snapshot.parent(), Some(snapshots_dir.as_path()));
+        assert_eq!(
+            host.spawned_cwds.lock().expect("spawn record").len(),
+            1,
+            "one creation serves both concurrent callers for the same key"
+        );
+        assert_eq!(
+            host.snapshot_cleanups.lock().expect("cleanups").clone(),
+            vec![snapshot],
+            "the shared snapshot is registered once"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Concurrent `snapshot_for` calls for different sessions run
+    /// independently: both complete and spawn their own creation.
+    #[test]
+    fn concurrent_snapshot_creations_for_different_sessions_run_independently() {
+        let root = std::env::temp_dir().join(format!("hp-snapshot-parallel-{}", Uuid::new_v4()));
+        let home = root.join("home");
+        let config_dir = root.join("config");
+        std::fs::create_dir_all(&home).expect("home");
+        std::fs::create_dir_all(&config_dir).expect("config");
+        let mut host = MockBashHost::new(&root, "snapshot-parallel");
+        host.home = Some(home);
+        host.config_dir = Some(config_dir);
+        host.spawn_delay = Duration::from_millis(150);
+        let shell = fake_snapshot_shell(&root, "parallel-bash", "");
+        let first_session = format!("parallel-a-{}", Uuid::new_v4());
+        let second_session = format!("parallel-b-{}", Uuid::new_v4());
+        let (first, second) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| snapshot_for(&shell, &first_session, &host));
+            let second = scope.spawn(|| snapshot_for(&shell, &second_session, &host));
+            (first.join().expect("first session"), second.join().expect("second session"))
+        });
+        assert!(first.is_some(), "the first session creates its snapshot");
+        assert!(second.is_some(), "the second session creates its snapshot");
+        assert_ne!(first, second, "each session gets its own snapshot path");
+        assert_eq!(
+            host.spawned_cwds.lock().expect("spawn record").len(),
+            2,
+            "each session runs its own creation"
+        );
+        assert!(
+            host.spawn_max_active.load(Ordering::SeqCst) >= 2,
+            "the two creations overlap rather than serializing on one lock"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A snapshot creation that unwinds drops its guard: the slot becomes a
+    /// failed creation and a waiter on that key returns `None` instead of
+    /// waiting forever.
+    #[test]
+    fn a_panicking_snapshot_creation_releases_its_waiters() {
+        let cache = snapshots();
+        let key = (
+            PathBuf::from("/nonexistent/panic-bash"),
+            format!("snapshot-panic-{}", Uuid::new_v4()),
+        );
+        cache.slots.lock().expect("slots").insert(key.clone(), SnapshotSlot::Creating);
+        let waiter_shell = key.0.clone();
+        let waiter_session = key.1.clone();
+        let waiter_host = MockBashHost::new(Path::new("/tmp"), &waiter_session);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            let answer = snapshot_for(&waiter_shell, &waiter_session, &waiter_host);
+            let _ = sender.send(answer);
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = SnapshotCreationGuard { cache, key: &key, finished: false };
+            panic!("snapshot creation panicked");
+        }));
+        assert!(panicked.is_err(), "the snapshot creation unwinds");
+        assert!(
+            matches!(cache.slots.lock().expect("slots").get(&key), Some(SnapshotSlot::Ready(None))),
+            "the guard releases the creating slot as a failed creation"
+        );
+        let answer = receiver
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the waiter returns once the guard releases the slot");
+        assert_eq!(answer, None);
+        waiter.join().expect("waiter thread");
+    }
+
+    /// Two sessions with distinct shells and config dirs source their own
+    /// snapshots: each invocation names the snapshot its own host created.
+    #[test]
+    fn shell_invocation_sources_each_sessions_own_snapshot() {
+        let root = std::env::temp_dir().join(format!("hp-snapshot-wire-{}", Uuid::new_v4()));
+        let first_root = root.join("first");
+        let second_root = root.join("second");
+        for dir in [&first_root, &second_root] {
+            std::fs::create_dir_all(dir.join("home")).expect("home");
+            std::fs::create_dir_all(dir.join("config")).expect("config");
+        }
+        let mut first_host = MockBashHost::new(&first_root, "wire-first");
+        first_host.home = Some(first_root.join("home"));
+        first_host.config_dir = Some(first_root.join("config"));
+        let mut second_host = MockBashHost::new(&second_root, "wire-second");
+        second_host.home = Some(second_root.join("home"));
+        second_host.config_dir = Some(second_root.join("config"));
+        let first_shell = fake_snapshot_shell(&first_root, "wire-bash-a", "");
+        let second_shell = fake_snapshot_shell(&second_root, "wire-bash-b", "");
+        let first_invocation =
+            shell_invocation(&first_shell, "echo hi", false, "wire-first", &first_host);
+        let second_invocation =
+            shell_invocation(&second_shell, "echo hi", false, "wire-second", &second_host);
+        let first_snapshot = first_host
+            .snapshot_cleanups
+            .lock()
+            .expect("cleanups")
+            .first()
+            .cloned()
+            .expect("the first session's snapshot");
+        let second_snapshot = second_host
+            .snapshot_cleanups
+            .lock()
+            .expect("cleanups")
+            .first()
+            .cloned()
+            .expect("the second session's snapshot");
+        assert_ne!(first_snapshot, second_snapshot, "each session has its own snapshot path");
+        let first_text = first_snapshot.to_string_lossy().into_owned();
+        let second_text = second_snapshot.to_string_lossy().into_owned();
+        assert!(
+            first_invocation
+                .script
+                .contains(&format!("source {} 2>/dev/null", shell_quote(&first_text))),
+            "{}",
+            first_invocation.script
+        );
+        assert!(
+            second_invocation
+                .script
+                .contains(&format!("source {} 2>/dev/null", shell_quote(&second_text))),
+            "{}",
+            second_invocation.script
+        );
+        assert!(
+            !first_invocation.script.contains(&second_text),
+            "the first session does not source the second session's snapshot"
+        );
+        assert!(!first_invocation.login && !second_invocation.login);
         let _ = std::fs::remove_dir_all(&root);
     }
 
