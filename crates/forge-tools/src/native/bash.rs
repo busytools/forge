@@ -348,7 +348,7 @@ pub struct BashBackgroundRequest<'a> {
 /// A converted foreground task's registry row, handed to
 /// [`BashHost::register_converted_task_row`] before the task's
 /// `background_tasks_changed` and `task_started` frames are pushed so the
-/// host's `live_tasks_with` sees the real row. The host owns the row's
+/// host's [`BashHost::live_tasks`] sees the real row. The host owns the row's
 /// `killed` and completion flags; [`BashHost::start_converted_task`] pairs
 /// the monitor with this row.
 pub struct BashConvertedTaskRow {
@@ -758,25 +758,16 @@ pub trait BashHost: Send + Sync {
     /// through `push_event`.
     fn emit_foreground_task_frame(&self, session_id: &str, event: Value);
 
-    /// Port `live_tasks_with(session_id, id, description, task_type)`: the
-    /// session's live task rows. [`Self::register_converted_task_row`] has
-    /// already inserted the converted task's row before this is called, so
-    /// the host returns the registry's live rows including that row and must
-    /// not append the conversion entry a second time; the same call after
-    /// [`Self::abandon_converted_task`] reports the registry's post-removal
-    /// rows.
-    fn live_tasks_with(
-        &self,
-        session_id: &str,
-        id: &str,
-        description: &str,
-        task_type: &str,
-    ) -> Value;
+    /// Port `live_tasks(session_id)`: the session's registry rows only. The
+    /// host returns the registry as it stands: after
+    /// [`Self::register_converted_task_row`] the converted task's row is
+    /// present, and after [`Self::abandon_converted_task`] it is gone.
+    fn live_tasks(&self, session_id: &str) -> Value;
 
     /// Port `move_to_background`'s registry row insert: inserts the
     /// converted task's registry row with `next_order()` before the
     /// `background_tasks_changed` and `task_started` frames are pushed, so
-    /// [`Self::live_tasks_with`] sees the real row. The host owns the row's
+    /// [`Self::live_tasks`] sees the real row. The host owns the row's
     /// `killed` flag (which the connector's TaskStop path sets) and its
     /// completion state; [`Self::start_converted_task`] pairs the monitor
     /// with this row, and [`Self::abandon_converted_task`] drops it when the

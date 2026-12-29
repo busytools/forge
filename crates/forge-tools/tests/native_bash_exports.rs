@@ -435,13 +435,7 @@ impl BashHost for TestBashHost {
 
     fn emit_foreground_task_frame(&self, _session_id: &str, _event: serde_json::Value) {}
 
-    fn live_tasks_with(
-        &self,
-        _session_id: &str,
-        _id: &str,
-        _description: &str,
-        _task_type: &str,
-    ) -> serde_json::Value {
+    fn live_tasks(&self, _session_id: &str) -> serde_json::Value {
         serde_json::json!([])
     }
 

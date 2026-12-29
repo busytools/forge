@@ -2342,18 +2342,13 @@ struct BackgroundMove<'a> {
 
 /// Pushes the whole-list `background_tasks_changed` frame the reference sends
 /// whenever a session's background task registry changes.
-fn push_background_tasks_changed(
-    host: &dyn BashHost,
-    session_id: &str,
-    id: &str,
-    description: &str,
-) {
+fn push_background_tasks_changed(host: &dyn BashHost, session_id: &str) {
     host.push_event(
         session_id,
         system_event(
             session_id,
             "background_tasks_changed",
-            &[("tasks", host.live_tasks_with(session_id, id, description, "local_bash"))],
+            &[("tasks", host.live_tasks(session_id))],
         ),
     );
 }
@@ -2377,7 +2372,7 @@ fn abandon_failed_converted_task(
     let _ = kill_group(child, pid);
     emit_foreground_task_notification(host, spec, id, "failed");
     host.abandon_converted_task(id);
-    push_background_tasks_changed(host, spec.session_id, id, spec.description);
+    push_background_tasks_changed(host, spec.session_id);
     let _ = std::fs::remove_file(output_file);
     release_call(host, tool_use_id, registered, cwd_file);
 }
@@ -2449,7 +2444,7 @@ fn move_to_background(move_: BackgroundMove<'_>, host: &dyn BashHost) -> BashOut
         cwd_file: cwd_file.clone(),
         is_main_agent,
     });
-    push_background_tasks_changed(host, session_id, &id, &description);
+    push_background_tasks_changed(host, session_id);
     host.push_event(
         session_id,
         system_event(
@@ -3492,13 +3487,7 @@ mod tests {
             self.push_event(session_id, event);
         }
 
-        fn live_tasks_with(
-            &self,
-            session_id: &str,
-            _id: &str,
-            _description: &str,
-            _task_type: &str,
-        ) -> Value {
+        fn live_tasks(&self, session_id: &str) -> Value {
             let Ok(rows) = self.rows.lock() else {
                 return json!([]);
             };
