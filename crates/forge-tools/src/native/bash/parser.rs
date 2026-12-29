@@ -902,6 +902,11 @@ pub(crate) fn with_parser_stack_on<T: Send + 'static>(
     worker.run(fallback, f)
 }
 
+/// [`Parser::parse`] on an explicit parser worker.
+pub(crate) fn parse_with(worker: &ParserWorker, source: &str) -> Option<Node> {
+    Parser::try_parse_with(worker, source).unwrap_or(None)
+}
+
 /// The parser state (`$e`'s object).
 pub struct Parser {
     lexer: Lexer,
@@ -1089,7 +1094,7 @@ impl Parser {
     /// abort. Textual callers use this; a safety gate must use
     /// [`Self::try_parse`].
     pub fn parse(source: &str) -> Option<Node> {
-        Self::try_parse(source).unwrap_or(None)
+        parse_with(&PARSER_WORKER, source)
     }
 
     /// The parser proper, on the caller's stack.
@@ -6088,6 +6093,12 @@ mod tests {
     }
 
     #[test]
+    fn parse_with_treats_an_unavailable_worker_as_a_parse_abort() {
+        let dead = ParserWorker::new(|| None);
+        assert_eq!(parse_with(&dead, "echo hi"), None);
+    }
+
+    #[test]
     fn an_unavailable_parser_worker_is_an_error() {
         // No worker can be spawned.
         let no_worker = ParserWorker::new(|| None);
@@ -6136,6 +6147,32 @@ mod tests {
     }
 
     #[test]
+    fn a_panicking_spawner_poisoning_the_slot_recovers_on_the_next_call() {
+        let attempts = std::sync::atomic::AtomicUsize::new(0);
+        let worker = ParserWorker::new(move || {
+            assert!(
+                attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) != 0,
+                "the spawner probe panics while holding the slot lock"
+            );
+            spawn_parser_worker()
+        });
+        let panicked =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.run(7, || 7)));
+        assert!(panicked.is_err(), "the spawner panic escapes the dispatch");
+        let caller = std::thread::current().id();
+        let worker_thread = worker
+            .run(caller, || std::thread::current().id())
+            .expect("the poisoned slot recovers and spawns a worker");
+        assert_ne!(worker_thread, caller, "the recovered worker runs the job");
+        assert_eq!(
+            Parser::try_parse_with(&worker, "echo hi")
+                .expect("the recovered worker parses")
+                .map(|node| node.kind.clone()),
+            Some("program".to_owned())
+        );
+    }
+
+    #[test]
     fn an_in_flight_worker_death_is_an_error_and_the_next_call_recovers() {
         let spawns = std::sync::atomic::AtomicUsize::new(0);
         let one_shot_handle: std::sync::Arc<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>> =
@@ -6171,17 +6208,33 @@ mod tests {
 
     #[test]
     fn concurrent_callers_share_a_parser_worker_without_cross_talk() {
-        let worker = ParserWorker::new(spawn_parser_worker);
-        let results: Vec<(usize, String)> = std::thread::scope(|scope| {
+        let spawns = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let spawns_in = std::sync::Arc::clone(&spawns);
+        let worker = ParserWorker::new(move || {
+            let sender = spawn_parser_worker();
+            if sender.is_some() {
+                spawns_in.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            sender
+        });
+        let results: Vec<(usize, String, std::thread::ThreadId)> = std::thread::scope(|scope| {
             let handles: Vec<_> = (0..8)
                 .map(|index| {
                     let command = format!("echo {index}");
                     let worker = &worker;
                     scope.spawn(move || {
+                        let caller = std::thread::current().id();
+                        let worker_thread = worker
+                            .run(caller, || std::thread::current().id())
+                            .expect("the worker runs");
+                        assert_ne!(
+                            worker_thread, caller,
+                            "caller {index} parses off its own thread"
+                        );
                         let tree = Parser::try_parse_with(worker, &command)
                             .expect("the worker runs")
                             .expect("the command parses");
-                        (index, tree.text.clone())
+                        (index, tree.text.clone(), worker_thread)
                     })
                 })
                 .collect();
@@ -6190,29 +6243,52 @@ mod tests {
                 .map(|handle| handle.join().expect("the caller thread finishes"))
                 .collect()
         });
-        for (index, text) in results {
+        assert_eq!(
+            spawns.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the callers share one worker thread"
+        );
+        let shared = results.first().expect("every caller reports a worker thread").2;
+        for (index, text, worker_thread) in results {
             assert_eq!(text, format!("echo {index}"), "caller {index} gets its own parse");
+            assert_eq!(worker_thread, shared, "caller {index} ran on the shared worker");
         }
     }
 
     #[test]
     fn concurrent_callers_respawn_one_dead_worker_between_them() {
-        let worker = ParserWorker::new(spawn_parser_worker);
+        let spawns = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let spawns_in = std::sync::Arc::clone(&spawns);
+        let worker = ParserWorker::new(move || {
+            let sender = spawn_parser_worker();
+            if sender.is_some() {
+                spawns_in.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            sender
+        });
         {
             let (sender, receiver) = std::sync::mpsc::channel::<ParserJob>();
             drop(receiver);
             *worker.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sender);
         }
-        let results: Vec<(usize, String)> = std::thread::scope(|scope| {
+        let results: Vec<(usize, String, std::thread::ThreadId)> = std::thread::scope(|scope| {
             let handles: Vec<_> = (0..8)
                 .map(|index| {
                     let command = format!("printf {index}");
                     let worker = &worker;
                     scope.spawn(move || {
+                        let caller = std::thread::current().id();
+                        let worker_thread = worker
+                            .run(caller, || std::thread::current().id())
+                            .expect("the respawned worker runs");
+                        assert_ne!(
+                            worker_thread, caller,
+                            "caller {index} parses off its own thread"
+                        );
                         let tree = Parser::try_parse_with(worker, &command)
                             .expect("the respawned worker runs")
                             .expect("the command parses");
-                        (index, tree.text.clone())
+                        (index, tree.text.clone(), worker_thread)
                     })
                 })
                 .collect();
@@ -6221,8 +6297,15 @@ mod tests {
                 .map(|handle| handle.join().expect("the caller thread finishes"))
                 .collect()
         });
-        for (index, text) in results {
+        assert_eq!(
+            spawns.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the dead worker is respawned once across all callers"
+        );
+        let shared = results.first().expect("every caller reports a worker thread").2;
+        for (index, text, worker_thread) in results {
             assert_eq!(text, format!("printf {index}"), "caller {index} gets its own parse");
+            assert_eq!(worker_thread, shared, "caller {index} ran on the shared worker");
         }
     }
 
@@ -6324,11 +6407,16 @@ mod tests {
                         "the alternate debug shape: {}",
                         &alternate[..alternate.len().min(80)]
                     );
-                    assert!(
-                        alternate.len() > 300 * 300,
-                        "the alternate debug covers every level: {}",
-                        alternate.len()
+                    assert_eq!(
+                        alternate.matches("kind: \"subshell\"").count(),
+                        300,
+                        "the alternate debug covers every subshell level"
                     );
+                    assert!(
+                        alternate.contains("kind: \"word\""),
+                        "the alternate debug reaches the deepest leaf"
+                    );
+                    assert!(alternate.ends_with('}'), "the alternate debug closes the tree");
                     drop(leaf_different);
                     drop(different);
                     drop(deep);

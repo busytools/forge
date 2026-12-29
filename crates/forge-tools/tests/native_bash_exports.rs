@@ -32,7 +32,7 @@ use forge_tools::native::bash::{
     select_shell, shape_output, shell_exit_code, shell_invocation, shell_word_boundary,
     simple_command_is_cd, simple_command_is_git, split_commands, split_guard_commands,
     split_shell_parts, spot, stdbuf_prefix_end, strip_wrapper_argv, suggestion_directory,
-    system_event, timeout_duration, timeout_prefix_end, try_split_guard_commands,
+    system_event, timeout_duration, timeout_prefix_end, try_classify, try_split_guard_commands,
     variable_removal_guard,
 };
 
@@ -83,11 +83,14 @@ impl BashPermissionsHost for TestHost {
     }
 }
 
+type Classified = (Complexity, Option<Node>);
+
 #[test]
 fn the_root_export_keeps_the_parser_and_analyzer() {
     let _: fn(&str) -> Option<Node> = Parser::parse;
     let _: fn(&str) -> Result<Option<Node>, ParserUnavailable> = Parser::try_parse;
-    let _: fn(&str) -> (Complexity, Option<Node>) = classify;
+    let _: fn(&str) -> Classified = classify;
+    let _: fn(&str) -> Result<Classified, ParserUnavailable> = try_classify;
     let _: fn(&str) -> String = spot;
     let _: fn(&str) -> bool = awk_program_flag;
     let _: fn(&str) -> Option<&'static str> = awk_program_refusal;

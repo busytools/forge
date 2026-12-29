@@ -856,7 +856,12 @@ static KEYWORDS: LazyLock<std::collections::HashSet<&'static str>> =
 /// worker as a parse abort. Safety gates that must fail closed call
 /// `try_classify`.
 pub fn classify(source: &str) -> (Complexity, Option<Node>) {
-    try_classify(source).unwrap_or_else(|_| (parse_aborted(), None))
+    classify_with(&PARSER_WORKER, source)
+}
+
+/// [`classify`] on an explicit parser worker.
+pub(crate) fn classify_with(worker: &ParserWorker, source: &str) -> (Complexity, Option<Node>) {
+    try_classify_with(worker, source).unwrap_or_else(|_| (parse_aborted(), None))
 }
 
 /// `Tre`: parse and classify a command, returning [`ParserUnavailable`] when
@@ -4434,6 +4439,15 @@ mod tests {
     use super::*;
 
     const INCIDENT_TRIGGER: &str = r#"ssh hub-ext 'grep -n "^## Subliminal\|^## Soulmask\|^## Scrap Mechanic\|^## Sandwich Simulator\|^## Pro Cycling Manager 26\|^## Last Epoch" /var/hub/data/steward/game_queue.md; echo ---; ssh hub-ext 'grep -in "subliminal\|soulmask\|sandwich simulator\|pro cycling manager\|last epoch" /var/hub/data/steward/game_queue.md | cut -c1-220 | head -30'"#;
+
+    #[test]
+    fn classify_with_treats_an_unavailable_worker_as_a_parse_abort() {
+        let dead = ParserWorker::new(|| None);
+        assert!(try_classify_with(&dead, "echo hi").is_err());
+        let (classification, tree) = classify_with(&dead, "echo hi");
+        assert!(tree.is_none());
+        assert_eq!(classification, parse_aborted());
+    }
 
     fn simple_commands(command: &str) -> Vec<Vec<String>> {
         let (classification, tree) = classify(command);

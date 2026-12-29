@@ -46,7 +46,7 @@ mod tool;
 pub use ast::{
     CMDSUB_OUTPUT, Complexity, SimpleCommand, TRACKED_VAR, awk_program_flag, awk_program_refusal,
     classify, gap_has_newline, has_compound_statement, has_glob, has_subshell,
-    is_standalone_assignment, quote_word, spot,
+    is_standalone_assignment, quote_word, spot, try_classify,
 };
 pub use edit_diff::{
     begin_edit_diff, reference_read_only_command, simple_command_is_cd, simple_command_is_git,
