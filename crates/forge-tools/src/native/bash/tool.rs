@@ -4563,6 +4563,34 @@ mod tests {
         finisher.join().expect("marker thread");
     }
 
+    /// `MonitorDone` reports a poisoned state as not done and treats a
+    /// timeout that overflows the clock as an unbounded wait that still wakes
+    /// on `mark_done`.
+    #[test]
+    fn monitor_done_handles_poisoned_and_overflowing_waits() {
+        let done = MonitorDone::new();
+        let poisoned = done.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoned.state.0.lock().expect("lock");
+            panic!("poison the monitor state");
+        })
+        .join();
+        assert!(done.state.0.is_poisoned());
+        assert!(!done.is_done());
+        assert!(!done.wait_timeout(Duration::from_millis(1)));
+        done.mark_done();
+        assert!(!done.is_done(), "a poisoned handle never reports done");
+
+        let overflow = MonitorDone::new();
+        let marked = overflow.clone();
+        let finisher = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            marked.mark_done();
+        });
+        assert!(overflow.wait_timeout(Duration::MAX), "an overflowing timeout waits until marked");
+        finisher.join().expect("marker thread");
+    }
+
     /// A foreground call that fails after registering its proxy releases the
     /// registration and removes the shell's cwd report file.
     #[test]
@@ -5036,12 +5064,21 @@ mod tests {
     }
 
     /// A large capture with a long blank edge is shaped in one linear pass.
+    /// The generous bound guards against a quadratic shaper; it is an output
+    /// check, not a benchmark.
     #[test]
     fn shape_output_handles_large_blank_edges_quickly() {
         let mut raw = "\n".repeat(200_000);
         raw.push_str("first\n\nlast\n");
         raw.push_str(&" \n".repeat(200_000));
-        assert_eq!(shape_output(&raw), "first\n\nlast");
+        let started = Instant::now();
+        let shaped = shape_output(&raw);
+        assert_eq!(shaped, "first\n\nlast");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "shape_output took {:?} on a large raw capture",
+            started.elapsed()
+        );
     }
 
     #[test]

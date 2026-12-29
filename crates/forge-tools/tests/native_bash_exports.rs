@@ -628,4 +628,23 @@ fn the_root_export_keeps_the_tool_body_seam() {
     host.record_cwd_change(change.clone());
     let recorded = host.cwd_changes.lock().expect("recorded cwd changes").clone();
     assert_eq!(recorded, vec![change]);
+
+    let row = BashConvertedTaskRow {
+        id: "task".to_owned(),
+        session_id: "session".to_owned(),
+        tool_use_id: "toolu".to_owned(),
+        description: "description".to_owned(),
+        command: "echo hi".to_owned(),
+        output_file: PathBuf::from("/tmp/out"),
+        cwd_file: PathBuf::from("/tmp/cwd"),
+        is_main_agent: true,
+    };
+    host.register_converted_task_row(row);
+    host.abandon_converted_task("task");
+    let done = MonitorDone::new();
+    assert!(!done.is_done());
+    assert!(!done.wait_timeout(Duration::from_millis(1)));
+    done.mark_done();
+    assert!(done.is_done());
+    assert!(done.wait_timeout(Duration::ZERO));
 }
