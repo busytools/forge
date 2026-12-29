@@ -853,10 +853,11 @@ export function leafOf(
   // body (#1836, rule 22). A clean answer that drew no line leaves one just as
   // surely as a failure does, and a call still out is the one state that has
   // an empty body and no words, because its body is not written yet.
-  // A refusal the result never spoke draws its reason beside the body; a tool
-  // search whose clean result listed loaded tools still never spoke the
-  // refusal, so its reason draws under them; every other call keeps the
-  // result's own words when it had any.
+  // A refusal whose result drew nothing (no result, or no pieces) puts its
+  // reason in the body; a tool search whose result is not an error still
+  // yields no text or error piece, so its reason draws under its loaded
+  // tools; every other call keeps what the result drew when it drew
+  // anything.
   const refusal = denied === null ? null : denied.reason;
   const spoken = drawn.some((piece) => piece.kind === 'text' || piece.kind === 'error');
   const shown =
