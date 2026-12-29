@@ -577,6 +577,7 @@ mod tests_control_types {
         match &req.request {
             ControlRequestKind::CanUseTool {
                 mcp_server,
+                permission_suggestions,
                 decision_reason_type,
                 decision_reason_code,
                 classifier_approvable,
@@ -592,6 +593,7 @@ mod tests_control_types {
                         source: "dynamic".to_owned(),
                     })
                 );
+                assert_eq!(permission_suggestions, &Some(Vec::new()));
                 assert_eq!(decision_reason_type.as_deref(), Some("safetyCheck"));
                 assert_eq!(decision_reason_code.as_deref(), Some("outside_reads_blocked"));
                 assert_eq!(*classifier_approvable, Some(false));
@@ -608,12 +610,43 @@ mod tests_control_types {
         let request = &back["request"];
         assert_eq!(request["mcp_server"]["name"], "probe");
         assert_eq!(request["mcp_server"]["source"], "dynamic");
+        assert_eq!(request["permission_suggestions"], json!([]));
         assert_eq!(request["decision_reason_type"], "safetyCheck");
         assert_eq!(request["decision_reason_code"], "outside_reads_blocked");
         assert_eq!(request["classifier_approvable"], false);
-        assert_eq!(request["matched_ask_rule"]["tool"], "Bash");
+        assert_eq!(request["matched_ask_rule"], json!({"tool": "Bash", "content": "git push:*"}));
         assert_eq!(request["suppress_always_allow_rule"], true);
         assert_eq!(request["requires_user_interaction"], true);
+    }
+
+    #[test]
+    fn can_use_tool_non_empty_permission_suggestions_survive_round_trip() {
+        let suggestion = json!({
+            "type": "addRules",
+            "rules": [{"toolName": "Bash", "ruleContent": "git status"}],
+            "behavior": "allow",
+            "destination": "session"
+        });
+        let raw = json!({
+            "type": "control_request",
+            "request_id": "req_suggestions",
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "Bash",
+                "input": {"command": "git status"},
+                "permission_suggestions": [suggestion.clone()],
+                "tool_use_id": "toolu_suggestions"
+            }
+        });
+        let req: ControlRequest = serde_json::from_value(raw).expect("parse");
+        match &req.request {
+            ControlRequestKind::CanUseTool { permission_suggestions, .. } => {
+                assert_eq!(permission_suggestions, &Some(vec![suggestion.clone()]));
+            }
+            other => panic!("expected CanUseTool, got: {other:?}"),
+        }
+        let back = serde_json::to_value(&req).expect("serialize");
+        assert_eq!(back["request"]["permission_suggestions"], json!([suggestion]));
     }
 
     #[test]
@@ -701,7 +734,7 @@ mod tests_control_types {
     }
 
     #[test]
-    fn can_use_tool_serializes_fields_in_the_reference_order() {
+    fn can_use_tool_serializes_fields_in_the_documented_order() {
         let kind = ControlRequestKind::CanUseTool {
             tool_name: "mcp__probe__echo".to_owned(),
             mcp_server: Some(McpServerAttribution {
@@ -709,7 +742,7 @@ mod tests_control_types {
                 source: "dynamic".to_owned(),
             }),
             display_name: Some("Echo".to_owned()),
-            title: None,
+            title: Some("Run tests".to_owned()),
             input: json!({"message": "hi"}),
             description: Some("Echo a message".to_owned()),
             permission_suggestions: Some(Vec::new()),
@@ -720,7 +753,7 @@ mod tests_control_types {
             classifier_approvable: Some(false),
             matched_ask_rule: Some(json!({"tool": "Bash"})),
             tool_use_id: "toolu_04".to_owned(),
-            agent_id: None,
+            agent_id: Some("agent-1".to_owned()),
             suppress_always_allow_rule: Some(true),
             requires_user_interaction: Some(true),
         };
@@ -735,6 +768,7 @@ mod tests_control_types {
                 "tool_name",
                 "mcp_server",
                 "display_name",
+                "title",
                 "input",
                 "description",
                 "permission_suggestions",
@@ -745,14 +779,77 @@ mod tests_control_types {
                 "classifier_approvable",
                 "matched_ask_rule",
                 "tool_use_id",
+                "agent_id",
                 "suppress_always_allow_rule",
                 "requires_user_interaction",
             ],
-            "the serialized key order must match the reference CLI's measured can_use_tool emission"
+            "the serialized key order must match the documented can_use_tool emission order"
         );
-        assert_eq!(value["permission_suggestions"], json!([]));
         assert_eq!(value["matched_ask_rule"], json!({"tool": "Bash"}));
         assert_eq!(value["suppress_always_allow_rule"], true);
+    }
+
+    #[test]
+    fn can_use_tool_false_suppress_always_allow_rule_round_trips() {
+        let kind = ControlRequestKind::CanUseTool {
+            tool_name: "Edit".to_owned(),
+            mcp_server: None,
+            display_name: None,
+            title: None,
+            input: json!({}),
+            description: None,
+            permission_suggestions: None,
+            blocked_path: None,
+            decision_reason: None,
+            decision_reason_type: None,
+            decision_reason_code: None,
+            classifier_approvable: None,
+            matched_ask_rule: None,
+            tool_use_id: "toolu_08".to_owned(),
+            agent_id: None,
+            suppress_always_allow_rule: Some(false),
+            requires_user_interaction: None,
+        };
+        let wire = serde_json::to_value(&kind).expect("serialize");
+        assert_eq!(
+            wire["suppress_always_allow_rule"],
+            json!(false),
+            "Some(false) must serialize as an explicit false"
+        );
+        match serde_json::from_value::<ControlRequestKind>(wire).expect("deserialize") {
+            ControlRequestKind::CanUseTool { suppress_always_allow_rule, .. } => {
+                assert_eq!(suppress_always_allow_rule, Some(false));
+            }
+            other => panic!("expected CanUseTool, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn can_use_tool_wire_null_optionals_decode_none_and_omit_on_reserialize() {
+        let raw = json!({
+            "type": "control_request",
+            "request_id": "req_null_optionals",
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "Bash",
+                "input": {},
+                "matched_ask_rule": null,
+                "permission_suggestions": null,
+                "tool_use_id": "toolu_09"
+            }
+        });
+        let req: ControlRequest = serde_json::from_value(raw).expect("parse");
+        match &req.request {
+            ControlRequestKind::CanUseTool { matched_ask_rule, permission_suggestions, .. } => {
+                assert_eq!(matched_ask_rule, &None);
+                assert_eq!(permission_suggestions, &None);
+            }
+            other => panic!("expected CanUseTool, got: {other:?}"),
+        }
+        let back = serde_json::to_value(&req).expect("serialize");
+        let request = back["request"].as_object().expect("request object");
+        assert!(!request.contains_key("matched_ask_rule"));
+        assert!(!request.contains_key("permission_suggestions"));
     }
 
     #[test]
