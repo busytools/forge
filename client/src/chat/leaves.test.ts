@@ -1216,7 +1216,12 @@ describe('a tool-search call on its row', () => {
         loaded: [{ short: 'tasks list', wire: 'mcp__forge__tasks__list' }],
         note: null,
       },
+      { kind: 'text', text: 'denied by policy' },
     ]);
+    expect(
+      leaf.body.some((piece) => piece.kind === 'text' && piece.text === 'denied by policy'),
+      'the refusal reason is drawn beside the loaded tools',
+    ).toBe(true);
   });
 
   const noneLoaded: { why: string; content: unknown; note: string | null }[] = [
