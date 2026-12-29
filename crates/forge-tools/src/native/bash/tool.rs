@@ -4717,8 +4717,12 @@ mod tests {
         std::fs::write(&tasks_dir, "blocked").expect("blocking file");
         let cwd_file = root.join("cwd-attached.txt");
         std::fs::write(&cwd_file, "/tmp\n").expect("cwd file");
+        // The child touches this marker only if it reaches the end of its
+        // 5 s sleep, so a wait-instead-of-kill regression writes it.
+        let marker = root.join("attach-fail-natural-exit");
+        let script = format!("sleep 5; touch {}", shell_word(&marker.to_string_lossy()));
         let child = Command::new("/bin/sh")
-            .args(["-c", "sleep 5"])
+            .args(["-c", &script])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -4749,14 +4753,18 @@ mod tests {
             },
             &host,
         );
+        assert!(matches!(outcome, BashOutcome::Failed { .. }), "{outcome:?}");
+        assert!(
+            !marker.exists(),
+            "the converted task's child was killed before its natural exit wrote the marker"
+        );
         // The 5 s child is killed rather than waited out: a wait-only path
         // would hold the call for the full sleep and miss this bound.
         assert!(
-            started.elapsed() < Duration::from_secs(2),
+            started.elapsed() < Duration::from_secs(4),
             "the converted task's child is killed without waiting out its 5 s sleep: {:?}",
             started.elapsed()
         );
-        assert!(matches!(outcome, BashOutcome::Failed { .. }), "{outcome:?}");
         assert_eq!(
             host.unregistered.lock().expect("unregistered").as_slice(),
             ["toolu_attached".to_owned()]
