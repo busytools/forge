@@ -252,7 +252,7 @@ history is the record.
    under the Tauri window (needs a display): use it when a person is looking.
 8. **Seed the scratch with whatever the feature needs to be exercised** - a
    test subscription, a task, a cron - through the scratch's own sessions or
-   tools (a scratch session carries the `mcp__forge__*` family; it lands in
+   tools (a scratch session carries forge's host tools; it lands in
    the scratch store only and dies with it). Two cautions: the CLI's auto-mode
    classifier can refuse a seed phrased suspiciously (a prompt carrying a
    marker plus "delete me" was refused twice; plain wording passed - n=1 per

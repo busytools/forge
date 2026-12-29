@@ -76,10 +76,16 @@ pub fn listing_budget(
 }
 
 /// The description the listing carries for one built-in skill: its declared
-/// frontmatter description, else the body's first line.
+/// frontmatter description, else the body's first line; a declared
+/// `when_to_use` is appended after a spaced hyphen (`DYe`).
 pub fn listing_description(skill: &BuiltinSkill) -> String {
     let text = skill.skill_md().unwrap_or("");
-    declared_description(text).unwrap_or_else(|| derived_description(text, skill.name))
+    let description =
+        declared_description(text).unwrap_or_else(|| derived_description(text, skill.name));
+    match &skill.when_to_use {
+        Some(when) => format!("{description} - {when}"),
+        None => description,
+    }
 }
 
 /// The description a shipped skill carries in the model-visible listing.
@@ -99,6 +105,10 @@ pub fn skill_listing_lines(
     let mut name_only: HashSet<String> = HashSet::new();
     if !options.disable_bundled {
         for skill in catalogue {
+            // A model-disabled skill stays out of the model-visible listing.
+            if skill.disable_model_invocation {
+                continue;
+            }
             let subject = OverrideSubject { name: skill.name, aliases: &[] };
             let state = override_state(&options.overrides, &subject);
             if model_unavailable(state) {
@@ -219,13 +229,16 @@ mod tests {
     use super::*;
 
     const SKILL_TEXT: &str = "---\nname: probe\ndescription: Alpha description\n---\nBody\n";
-    const CATALOGUE: &[BuiltinSkill] = &[
-        BuiltinSkill { name: "alpha", files: &[("SKILL.md", SKILL_TEXT)] },
-        BuiltinSkill {
-            name: "beta",
-            files: &[("SKILL.md", "---\nname: beta\ndescription: Beta description\n---\nBody\n")],
-        },
-    ];
+
+    fn catalogue() -> Vec<BuiltinSkill> {
+        vec![
+            BuiltinSkill::new("alpha", &[("SKILL.md", SKILL_TEXT)]),
+            BuiltinSkill::new(
+                "beta",
+                &[("SKILL.md", "---\nname: beta\ndescription: Beta description\n---\nBody\n")],
+            ),
+        ]
+    }
 
     fn options<'a>() -> ListingOptions<'a> {
         ListingOptions {
@@ -240,10 +253,55 @@ mod tests {
 
     #[test]
     fn the_listing_text_has_the_header_and_one_line_per_skill() {
-        let text = skill_listing_text(CATALOGUE, &options());
+        let text = skill_listing_text(&catalogue(), &options());
         assert_eq!(
             text,
             "The following skills are available for use with the Skill tool:\n\n- alpha: Alpha description\n- beta: Beta description"
+        );
+    }
+
+    #[test]
+    fn a_model_disabled_skill_is_left_out_of_the_listing() {
+        let catalogue = &[
+            BuiltinSkill::new(
+                "visible",
+                &[(
+                    "SKILL.md",
+                    "---\nname: visible\ndescription: Visible description\n---\nBody\n",
+                )],
+            ),
+            BuiltinSkill::new(
+                "hidden",
+                &[(
+                    "SKILL.md",
+                    "---\nname: hidden\ndescription: Hidden description\ndisable-model-invocation: true\n---\nBody\n",
+                )],
+            ),
+        ];
+        let lines = skill_listing_lines(catalogue, &options());
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].name, "visible");
+        assert_eq!(lines[0].text, "- visible: Visible description");
+        assert_eq!(
+            skill_listing_text(catalogue, &options()),
+            "The following skills are available for use with the Skill tool:\n\n- visible: Visible description"
+        );
+        // The model-disabled filter sits before `override_state`, so an
+        // explicit "on" or "name-only" override cannot bring it back.
+        for state in ["on", "name-only"] {
+            let merged = json!({"hidden": state});
+            let mut listing = options();
+            listing.overrides =
+                SkillOverrides { merged: Some(&merged), ..SkillOverrides::default() };
+            let lines = skill_listing_lines(catalogue, &listing);
+            assert_eq!(lines.len(), 1, "hidden stays out under {state}");
+            assert_eq!(lines[0].name, "visible");
+        }
+        let mut listing = options();
+        listing.disable_bundled = true;
+        assert!(
+            skill_listing_lines(catalogue, &listing).is_empty(),
+            "the model-disabled skill stays out under disable_bundled"
         );
     }
 
@@ -252,7 +310,7 @@ mod tests {
         let merged = json!({"alpha": "name-only"});
         let mut listing = options();
         listing.overrides = SkillOverrides { merged: Some(&merged), ..SkillOverrides::default() };
-        let lines = skill_listing_lines(CATALOGUE, &listing);
+        let lines = skill_listing_lines(&catalogue(), &listing);
         assert_eq!(lines[0].text, "- alpha");
         assert_eq!(lines[1].text, "- beta: Beta description");
     }
@@ -262,15 +320,16 @@ mod tests {
         let merged = json!({"alpha": "off", "beta": "user-invocable-only"});
         let mut listing = options();
         listing.overrides = SkillOverrides { merged: Some(&merged), ..SkillOverrides::default() };
-        assert!(skill_listing_lines(CATALOGUE, &listing).is_empty());
-        assert_eq!(skill_listing_text(CATALOGUE, &listing), "");
+        let catalogue = catalogue();
+        assert!(skill_listing_lines(&catalogue, &listing).is_empty());
+        assert_eq!(skill_listing_text(&catalogue, &listing), "");
     }
 
     #[test]
     fn disable_bundled_removes_every_skill() {
         let mut listing = options();
         listing.disable_bundled = true;
-        assert!(skill_listing_lines(CATALOGUE, &listing).is_empty());
+        assert!(skill_listing_lines(&catalogue(), &listing).is_empty());
     }
 
     #[test]
@@ -282,7 +341,7 @@ mod tests {
         // The fixed beta keeps its room; the bare listing is too large for
         // any description beyond it.
         listing.budget = 30;
-        let lines = skill_listing_lines(CATALOGUE, &listing);
+        let lines = skill_listing_lines(&catalogue(), &listing);
         assert_eq!(lines[0].text, "- alpha");
         assert_eq!(lines[1].text, "- beta: Beta description");
     }
@@ -291,20 +350,36 @@ mod tests {
     fn a_description_over_the_cap_is_truncated_with_an_ellipsis() {
         let mut listing = options();
         listing.cap = 10;
-        let lines = skill_listing_lines(CATALOGUE, &listing);
+        let lines = skill_listing_lines(&catalogue(), &listing);
         assert_eq!(lines[0].text, "- alpha: Alpha des\u{2026}");
     }
 
     #[test]
     fn a_non_ascii_description_truncates_on_utf16_units() {
-        let catalogue = &[BuiltinSkill {
-            name: "alpha",
-            files: &[("SKILL.md", "---\nname: alpha\ndescription: ab\u{1f600}cd\n---\nBody\n")],
-        }];
+        let catalogue = &[BuiltinSkill::new(
+            "alpha",
+            &[("SKILL.md", "---\nname: alpha\ndescription: ab\u{1f600}cd\n---\nBody\n")],
+        )];
         let mut listing = options();
         listing.cap = 5;
         let lines = skill_listing_lines(catalogue, &listing);
         assert_eq!(lines[0].text, "- alpha: ab\u{1f600}\u{2026}");
+    }
+
+    #[test]
+    fn a_declared_when_to_use_appends_to_the_listing_description() {
+        let with_when = BuiltinSkill::new(
+            "alpha",
+            &[(
+                "SKILL.md",
+                "---\nname: alpha\ndescription: Alpha description\nwhen_to_use: Use when reviewing a change\n---\nBody\n",
+            )],
+        );
+        assert_eq!(
+            listing_description(&with_when),
+            "Alpha description - Use when reviewing a change"
+        );
+        assert_eq!(listing_description(&catalogue()[0]), "Alpha description");
     }
 
     #[test]
@@ -316,7 +391,7 @@ mod tests {
         // (alpha) and 18 (beta): 33 fits beta's room first only when the
         // usage comparator runs before registration order.
         listing.budget = 33;
-        let lines = skill_listing_lines(CATALOGUE, &listing);
+        let lines = skill_listing_lines(&catalogue(), &listing);
         assert_eq!(lines[0].text, "- alpha");
         assert_eq!(lines[1].text, "- beta: Beta description");
     }
@@ -326,7 +401,7 @@ mod tests {
         let mut listing = options();
         // 26 (alpha full) + 24 (beta full) + 1 separator = 51.
         listing.budget = 51;
-        let lines = skill_listing_lines(CATALOGUE, &listing);
+        let lines = skill_listing_lines(&catalogue(), &listing);
         assert_eq!(lines[0].text, "- alpha: Alpha description");
         assert_eq!(lines[1].text, "- beta: Beta description");
     }

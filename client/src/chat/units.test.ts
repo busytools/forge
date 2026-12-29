@@ -416,7 +416,7 @@ describe('one turn folded into the units a view draws', () => {
 
     const units = fold(
       refused(
-        'mcp__forge__slack__list',
+        'slack__list',
         {},
         'no Slack workspace is bound to Granite/core-v1; add [orgs.slack] workspace = "<label>" to the org, or [orgs.projects.slack] workspace = "<label>" to the project in forge.toml',
       ),
@@ -452,7 +452,7 @@ describe('one turn folded into the units a view draws', () => {
     // shape the wire carries for the MCP tools and not the one the built-ins
     // use, which is why `parsedText` reads blocks.
     const units = fold([
-      said([use('toolu_ok', 'mcp__forge__tasks__update', { id: 't-1', status: 'in_progress' })]),
+      said([use('toolu_ok', 'tasks__update', { id: 't-1', status: 'in_progress' })]),
       heard(
         [
           {
@@ -618,9 +618,7 @@ describe('one turn folded into the units a view draws', () => {
   it('keeps a peer message from closing the calls around it, as rows of one list', () => {
     // A message is a row, not a separator: the call below it joins the list
     // the call above it opened, and every row keeps its arrival place.
-    const peer = [
-      said([use('toolu_p', 'mcp__forge__agents__send_message', { project: 'x', message: 'hi' })]),
-    ];
+    const peer = [said([use('toolu_p', 'agents__send_message', { project: 'x', message: 'hi' })])];
 
     const units = fold([call('read', 0), ...peer, call('read', 1)]);
 
@@ -632,6 +630,50 @@ describe('one turn folded into the units a view draws', () => {
     ).toEqual(['call', 'card', 'call']);
     expect(callsOf(group).length, 'and both calls drew').toBe(2);
     expect(cardsOf(group).length).toBe(1);
+  });
+
+  it('reads the legacy mcp__forge__ spelling on replay for peer cards and vault facts', () => {
+    const units = fold([
+      said([
+        use('toolu_legacy_send', 'mcp__forge__agents__send_message', {
+          project: 'x',
+          label: 'reviewer',
+          message: 'hi',
+        }),
+      ]),
+    ]);
+    const [card] = cardsOf(units[0]);
+    expect(card?.row, 'a replayed send still draws its card').toBe('sent');
+    expect(card?.peer, 'named by its target').toBe('x/reviewer');
+
+    const retired = fold([
+      said([
+        // replay-only: peers__tell_agent
+        use('toolu_legacy_tell', 'mcp__forge__peers__tell_agent', {
+          target: 'reviewer',
+          message: 'hi',
+        }),
+      ]),
+    ]);
+    expect(cardsOf(retired[0])[0]?.row, 'a retired legacy send still cards').toBe('sent');
+
+    const facts = pageFactsOf([
+      { messages: [said([use('c-legacy-vault', 'mcp__forge__vault__batch', { actions: [] })])] },
+    ]);
+    expect(facts.vaultCalls.has('c-legacy-vault'), 'a replayed vault call is collected').toBe(true);
+  });
+
+  it('does not card a tool named after an Object.prototype member', () => {
+    // The message-tool lookup is keyed by the name `forgeToolName` strips a
+    // legacy prefix to, so a plain object literal answered `constructor` with
+    // the inherited `Object` function - which is not a message tool, and the
+    // guard let it through to draw a peer card for a call that sends nothing.
+    const units = fold([said([use('toolu_proto', 'mcp__forge__constructor', { label: 'x' })])]);
+
+    expect(cardsOf(units[0]), 'no peer card is drawn for a prototype key').toEqual([]);
+    const calls = callsOf(units[0]);
+    expect(calls, 'the call draws as its own plain tool row').toHaveLength(1);
+    expect(calls[0]?.leaf.name).toBe('mcp__forge__constructor');
   });
 
   it('draws what the model thought, which the wire carries and nothing drew', () => {
@@ -1222,7 +1264,7 @@ describe('one turn folded into the units a view draws', () => {
     // this unit when the batch split.
     const tell = (n: number): unknown =>
       said([
-        use(`toolu_tell_${n}`, 'mcp__forge__agents__send_message', {
+        use(`toolu_tell_${n}`, 'agents__send_message', {
           project: 'x',
           message: `m${n}`,
         }),
@@ -1253,7 +1295,7 @@ describe('one turn folded into the units a view draws', () => {
     const call = said([
       {
         type: 'tool_use',
-        name: 'mcp__forge__agents__send_message',
+        name: 'agents__send_message',
         input: { project: 'x', message: 'm' },
       },
     ]);
@@ -1675,7 +1717,7 @@ describe('one turn folded into the units a view draws', () => {
       {
         type: 'tool_use',
         id: 'toolu_01Bg',
-        name: 'mcp__forge__agents__send_message',
+        name: 'agents__send_message',
         input: { project: 'forge', label: 'steward', message: 'hi' },
       },
     ]);
@@ -1693,7 +1735,7 @@ describe('one turn folded into the units a view draws', () => {
         {
           type: 'tool_use',
           id,
-          name: 'mcp__forge__agents__send_message',
+          name: 'agents__send_message',
           input: { project: 'forge', label: 'steward', message: 'is it filed?' },
         },
       ]);
@@ -1778,7 +1820,7 @@ describe('one turn folded into the units a view draws', () => {
     // delivery row every other forge-sourced envelope takes.
     const note = heard([
       text(
-        "[Voice]\n\nThe user is listening to this seat.\n\nSpeak what they should hear as you would say it in a live conversation: send each message's substance through mcp__forge__voice__say as well as writing it in the chat, keeping the spoken form simpler and shorter so it lands by ear. A reply that is only written is one they will not hear. When the stop note arrives, you may stop speaking.",
+        "[Voice]\n\nThe user is listening to this seat.\n\nSpeak what they should hear as you would say it in a live conversation: send each message's substance through voice__say as well as writing it in the chat, keeping the spoken form simpler and shorter so it lands by ear. A reply that is only written is one they will not hear. When the stop note arrives, you may stop speaking.",
       ),
     ]);
     const rows = inboundsOf(fold([note])[0]);
@@ -1791,7 +1833,7 @@ describe('one turn folded into the units a view draws', () => {
       'The user is listening to this seat.',
     );
     expect(rows[0]?.body, 'the whole note stays the body').toBe(
-      "The user is listening to this seat.\n\nSpeak what they should hear as you would say it in a live conversation: send each message's substance through mcp__forge__voice__say as well as writing it in the chat, keeping the spoken form simpler and shorter so it lands by ear. A reply that is only written is one they will not hear. When the stop note arrives, you may stop speaking.",
+      "The user is listening to this seat.\n\nSpeak what they should hear as you would say it in a live conversation: send each message's substance through voice__say as well as writing it in the chat, keeping the spoken form simpler and shorter so it lands by ear. A reply that is only written is one they will not hear. When the stop note arrives, you may stop speaking.",
     );
     expect(rows[0]?.elevated, 'a note is not elevated').toBe(false);
   });
@@ -2010,9 +2052,7 @@ describe('one turn folded into the units a view draws', () => {
         slot: { org: 'Busytools', project: 'companies', label: 'orchestrator' },
       },
     ];
-    const call = said([
-      { type: 'tool_use', id: 'toolu_list', name: 'mcp__forge__agents__list', input: {} },
-    ]);
+    const call = said([{ type: 'tool_use', id: 'toolu_list', name: 'agents__list', input: {} }]);
     const answer = heard([
       {
         type: 'tool_result',
@@ -2080,7 +2120,7 @@ describe('one turn folded into the units a view draws', () => {
       {
         type: 'tool_use',
         id: 'toolu_x',
-        name: 'mcp__forge__agents__send_message',
+        name: 'agents__send_message',
         input: { org: 'Gateway', project: 'companies', message: 'picking it up' },
       },
     ]);
@@ -2110,7 +2150,7 @@ describe('one turn folded into the units a view draws', () => {
         {
           type: 'tool_use',
           id: 'toolu_y',
-          name: 'mcp__forge__agents__send_message',
+          name: 'agents__send_message',
           input: { org: 'Gateway', project: 'companies', message: 'picking it up' },
         },
       ]),
@@ -2130,7 +2170,7 @@ describe('one turn folded into the units a view draws', () => {
         {
           type: 'tool_use',
           id: 'toolu_z',
-          name: 'mcp__forge__agents__send_message',
+          name: 'agents__send_message',
           input: { org: 'Gateway', project: 'companies', message: 'picking it up' },
         },
       ]),
@@ -5393,10 +5433,9 @@ describe('the frames the fold had no row for', () => {
     // surfacing as a line of its own.
     const units = fold([
       said([{ type: 'redacted_thinking', data: 'openrouter-deferred-tools.abc' }], { uuid: 'a1' }),
-      said(
-        [use('toolu_peer', 'mcp__forge__agents__send_message', { project: 'x', message: 'hi' })],
-        { uuid: 'a2' },
-      ),
+      said([use('toolu_peer', 'agents__send_message', { project: 'x', message: 'hi' })], {
+        uuid: 'a2',
+      }),
     ]);
 
     const [card] = cardsOf(units[0]);
@@ -6515,7 +6554,7 @@ describe('a page facts object kept across publishes', () => {
     const vaultTurn = (): { messages: unknown[] } => ({
       messages: [
         said([
-          use('c-vault', 'mcp__forge__vault__batch', {
+          use('c-vault', 'vault__batch', {
             actions: [{ tool: 'vault__update', args: { id: 'cipher-bank' } }],
           }),
         ]),

@@ -1578,6 +1578,31 @@ impl SessionTask {
                     agent_type,
                 });
             }
+            AgentEvent::HostToolSurfaceMissing { expected, reported, missing, .. } => {
+                let missing_count = missing.len();
+                let sample_limit = 10;
+                let sample: Vec<&str> =
+                    missing.iter().take(sample_limit).map(String::as_str).collect();
+                let listed = if missing_count > sample.len() {
+                    format!(
+                        "{} (+{} more)",
+                        sample.join(", "),
+                        missing_count.saturating_sub(sample.len()),
+                    )
+                } else {
+                    sample.join(", ")
+                };
+                let sample_note =
+                    if listed.is_empty() { String::new() } else { format!(": {listed}") };
+                let missing_verb = if missing_count == 1 { "is" } else { "are" };
+                let text = format!(
+                    "this session's engine reported {reported} of the {expected} forge host tools \
+                     declared to it; {missing_count} {missing_verb} missing{sample_note}. The \
+                     engine binary does not speak forge's hostTools/host_tool_call seam; update \
+                     the claude-headless engine binary.",
+                );
+                self.notice_to(&self.key, NoticeSeverity::Error, text);
+            }
         }
         // **The row's stored state follows the one live predicate.** One
         // sync here covers every path through this event - a turn opening

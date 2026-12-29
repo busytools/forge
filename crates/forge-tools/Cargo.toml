@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "One module per integration: the Gotify connector, the Slack and cron families' subsystems, facades and tools, the outbound Vaultwarden client, the vault family's session, tools and held asks, the settings and documents MCP families, and the native-tool seam for LSP, the web tools, Monitor, TaskStop, Skill, the worktree tools, the file tools, the bash command-analysis modules and the Bash tool body moved from the claude-headless port."
+description = "One module per integration: the Gotify connector, the Slack and cron families' subsystems, facades and tools, the outbound Vaultwarden client, the vault family's session, tools and held asks, the settings and documents host-native families, and the native-tool seam for LSP, the web tools, Monitor, TaskStop, Skill, the worktree tools, the file tools, the bash command-analysis modules, the Bash tool body, the bash edit-diff engine, ReportFindings, tool-input repair, result persistence, SendMessage and ListAgents, and the built-in tool definitions data, name tables and --tools grammar moved from the claude-headless port."
 publish = false
 
 [lints]
@@ -28,10 +28,6 @@ testing = ["forge-primitives/test-helpers"]
 aes = "0.9"
 cbc = "0.2"
 forge-primitives = { workspace = true }
-# The tool-provider seam: an owning crate describes its MCP tools and
-# answers calls through a trait the SDK host consumes, so it never depends
-# on the CLI subprocess crate.
-forge-mcp = { workspace = true }
 # The skill runtime the native Skill tool reads: the built-in catalogue,
 # prompt composition, materialisation and the skillOverrides resolver.
 forge-skills = { workspace = true }
@@ -59,6 +55,9 @@ ignore = { workspace = true }
 libc = "0.2"
 markup5ever_rcdom = "0.40"
 parking_lot = { workspace = true }
+# The bash edit-diff gate's lookahead-bearing patterns (the wrapper and
+# `Pwr` regex tables).
+fancy-regex = "0.17"
 regex = "1"
 reqwest = { workspace = true, features = ["multipart"] }
 rsa = "0.10.0"

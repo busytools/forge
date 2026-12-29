@@ -14,9 +14,11 @@ held against is [web-vault.html](./web-vault.html), beside this page.
 **A page of its own, not a settings surface.** The vault surface is a route
 like the [models page](./models.md): the Dock's existing unlock block stays
 as it is and gains no link, and the retired settings page is not revived.
-Nothing here is an MCP tool either: enrolling, the clients list and revoke
-stay in the client UI, and the wire commands behind them are described on
-the [socket page](../../socket.md).
+Nothing here is a [host tool](../../architecture.md#the-host-native-tool-families)
+either (one of forge's own tools, declared to the engine and answered by
+the host): enrolling, the clients list and revoke stay in the client UI,
+and the wire commands behind them are described on the
+[socket page](../../socket.md).
 
 **Enrolment is a person's press.** Nothing enrols on a lock frame or on a
 start; pressing the enrol action while the vault is open is the only door

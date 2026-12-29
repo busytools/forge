@@ -1,10 +1,10 @@
 //! What a browser tool call hands back from the server's browser.
 //!
 //! A call answers the parts the tool returned, in order: text, or an image
-//! whose bytes the MCP host hands to the CLI as their own content block. **The
-//! browser is the server's**, so none of this crosses the socket; and the
-//! image's bytes are not in this type's JSON form either, because a screenshot
-//! is megabytes and base64 in JSON would pay a third again for it.
+//! whose bytes the host tool reply carries to the engine as their own content
+//! block. **The browser is the server's**, so none of this crosses the socket;
+//! and the image's bytes are not in this type's JSON form either, because a
+//! screenshot is megabytes and base64 in JSON would pay a third again for it.
 
 use serde::{Deserialize, Serialize};
 

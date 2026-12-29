@@ -15,7 +15,9 @@ repository:
   forge.
 - **An SDK for the engine binary.** `forge-sdk` spawns the engine and
   speaks the CLI's stream-json protocol over stdio: the codec, the
-  transport, control-request dispatch, and an in-process MCP host.
+  transport, control-request dispatch, and the host-native tool transport
+  (`hostTools` declared at initialize, `host_tool_call` answered by the
+  host).
 - **A client that draws it.** The app under `client/` - a Svelte page
   that holds the socket on every client, with a thin Tauri OS host on
   desktop and Android - connects to the socket and renders everything:
@@ -52,10 +54,14 @@ whatever serves the rest of this workspace, and it changes when that
 need changes. If you are looking for a drop-in Rust equivalent of the
 Python SDK, this is not that.
 
-What *is* fixed is the wire. What forge writes to the CLI's stdin and
-reads from its stdout has to be what `claude` expects, and a difference
-there is a bug. The [wire contract](./wire-contract.md) page covers how
-that is enforced.
+The reference CLI's stream-json wire shapes are the baseline, and the
+certified port replicates them. forge's host-native tool transport
+(`hostTools` in the initialize control request, `host_tool_call` requests
+answered by the host) is forge's own extension of that wire, declared only
+to the built-in engine (`engine = "forge"`), and the `claude` CLI does not
+speak it. Byte-for-byte parity with the reference CLI - the exact JSON
+spelling and key order its serializer produces - is no longer required. The
+[wire contract](./wire-contract.md) page covers how that is enforced.
 
 ## Scope, honestly
 

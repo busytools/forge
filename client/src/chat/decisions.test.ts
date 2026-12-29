@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { decisionOf, decisionTitle } from './decisions';
+import { decisionOf, decisionTitle, decisionWord } from './decisions';
 
 /** A tool result as the wire delivers one: text parts, and whether it failed. */
 function result(text: string, is_error = false) {
@@ -17,7 +17,7 @@ const SCORE_INPUT = {
 
 describe('an answer the client could not read', () => {
   it('falls back to the raw text for anything that is not a decision result', () => {
-    const name = 'mcp__forge__systemone__ask_noul';
+    const name = 'systemone__ask_noul';
     // A payload that PARSES, so each fallback is its guard's doing and not a
     // malformed body every return path would refuse anyway.
     const wellFormed = '{"model":"jev-1.13.0","answer":{"type":"noul","noul":0.93}}';
@@ -30,7 +30,7 @@ describe('an answer the client could not read', () => {
       'an answer shape nothing here draws',
     ).toBeNull();
     expect(
-      decisionOf('mcp__forge__agents__list', NOUL_INPUT, result(wellFormed)),
+      decisionOf('agents__list', NOUL_INPUT, result(wellFormed)),
       'a call that is not a decision',
     ).toBeNull();
   });
@@ -44,7 +44,7 @@ describe('reading the three primitives', () => {
       answer: { type: 'noul', noul: 0.93 },
       usage: { input_tokens: 392, output_tokens: 20 },
     });
-    expect(decisionOf('mcp__forge__systemone__ask_noul', NOUL_INPUT, result(text))).toEqual({
+    expect(decisionOf('systemone__ask_noul', NOUL_INPUT, result(text))).toEqual({
       model: 'jev-1.13.0',
       usage: { input_tokens: 392, output_tokens: 20, cost: null },
       answer: { kind: 'noul', noul: 0.93 },
@@ -63,7 +63,7 @@ describe('reading the three primitives', () => {
     // the full question, even after I expand - and also full options").
     const text = JSON.stringify({ model: 'm', answer: { type: 'noul', noul: 0.93 } });
     const noul = decisionOf(
-      'mcp__forge__systemone__ask_noul',
+      'systemone__ask_noul',
       {
         state: 'a one-line import fix',
         instructions: 'Is this mechanical?\nOr does it touch the shared module?',
@@ -85,7 +85,7 @@ describe('reading the three primitives', () => {
       answer: { type: 'choice', choice: 'payments', probabilities: { payments: 0.84 } },
     });
     const choice = decisionOf(
-      'mcp__forge__systemone__ask_choice',
+      'systemone__ask_choice',
       { instructions: 'Which team?', criteria: { payments: 'owns the ledger', frontend: null } },
       result(choiceText),
     );
@@ -99,7 +99,7 @@ describe('reading the three primitives', () => {
       model: 'm',
       answer: { type: 'score', score: 1.0, probabilities: { 0: 0.5, 1: 0.5 } },
     });
-    const score = decisionOf('mcp__forge__systemone__ask_score', SCORE_INPUT, result(scoreText));
+    const score = decisionOf('systemone__ask_score', SCORE_INPUT, result(scoreText));
     expect(score?.question).toEqual({ text: 'How urgent?', raw: null });
     expect(score?.criteria).toEqual({});
   });
@@ -110,10 +110,7 @@ describe('reading the three primitives', () => {
     // it back out as null and prove nothing.
     for (const noul of ['1.5', '1e400']) {
       const text = `{"model":"m","answer":{"type":"noul","noul":${noul}}}`;
-      expect(
-        decisionOf('mcp__forge__systemone__ask_noul', NOUL_INPUT, result(text)),
-        noul,
-      ).toBeNull();
+      expect(decisionOf('systemone__ask_noul', NOUL_INPUT, result(text)), noul).toBeNull();
     }
   });
 
@@ -127,7 +124,7 @@ describe('reading the three primitives', () => {
         confidence: 0.72,
       },
     });
-    expect(decisionOf('mcp__forge__systemone__ask_choice', {}, result(text))).toEqual({
+    expect(decisionOf('systemone__ask_choice', {}, result(text))).toEqual({
       model: 'jev-1.13.0',
       usage: null,
       answer: {
@@ -150,7 +147,7 @@ describe('reading the three primitives', () => {
   it('keeps a choice whose optionals are absent or unreadable, dropping only those', () => {
     const bare = JSON.stringify({ model: 'm', answer: { type: 'choice', choice: 'payments' } });
     expect(
-      decisionOf('mcp__forge__systemone__ask_choice', {}, result(bare))?.answer,
+      decisionOf('systemone__ask_choice', {}, result(bare))?.answer,
       'absent optionals',
     ).toEqual({ kind: 'choice', choice: 'payments', probabilities: null, confidence: null });
 
@@ -163,14 +160,14 @@ describe('reading the three primitives', () => {
       },
     });
     expect(
-      decisionOf('mcp__forge__systemone__ask_choice', {}, result(drifted))?.answer,
+      decisionOf('systemone__ask_choice', {}, result(drifted))?.answer,
       'a distribution with a non-number member',
     ).toEqual({ kind: 'choice', choice: 'payments', probabilities: null, confidence: null });
   });
 
   it('refuses a choice with no option to pick', () => {
     const text = JSON.stringify({ model: 'm', answer: { type: 'choice', choice: '' } });
-    expect(decisionOf('mcp__forge__systemone__ask_choice', {}, result(text))).toBeNull();
+    expect(decisionOf('systemone__ask_choice', {}, result(text))).toBeNull();
   });
 
   it('pairs a score level with each criterion, by index', () => {
@@ -178,9 +175,7 @@ describe('reading the three primitives', () => {
       model: 'm',
       answer: { type: 'score', score: 1.79, probabilities: { 0: 0.08, 1: 0.31, 2: 0.61 } },
     });
-    expect(
-      decisionOf('mcp__forge__systemone__ask_score', SCORE_INPUT, result(text))?.answer,
-    ).toEqual({
+    expect(decisionOf('systemone__ask_score', SCORE_INPUT, result(text))?.answer).toEqual({
       kind: 'score',
       score: 1.79,
       levels: [
@@ -196,7 +191,7 @@ describe('reading the three primitives', () => {
       answer: { type: 'score', score: 1.5, probabilities: { 0: 0.5 } },
     });
     expect(
-      decisionOf('mcp__forge__systemone__ask_score', SCORE_INPUT, result(partial))?.answer,
+      decisionOf('systemone__ask_score', SCORE_INPUT, result(partial))?.answer,
       'a level with no probability keeps its name',
     ).toEqual({
       kind: 'score',
@@ -211,7 +206,7 @@ describe('reading the three primitives', () => {
 
     const bare = JSON.stringify({ model: 'm', answer: { type: 'score', score: 1.79 } });
     expect(
-      decisionOf('mcp__forge__systemone__ask_score', SCORE_INPUT, result(bare))?.answer,
+      decisionOf('systemone__ask_score', SCORE_INPUT, result(bare))?.answer,
       'no distribution at all',
     ).toEqual({ kind: 'score', score: 1.79, levels: null, confidence: null });
   });
@@ -221,7 +216,7 @@ describe('reading the three primitives', () => {
       model: 'm',
       answer: { type: 'choice', choice: 'payments', confidence: 1.2 },
     });
-    expect(decisionOf('mcp__forge__systemone__ask_choice', {}, result(text))?.answer).toEqual({
+    expect(decisionOf('systemone__ask_choice', {}, result(text))?.answer).toEqual({
       kind: 'choice',
       choice: 'payments',
       probabilities: null,
@@ -236,7 +231,7 @@ describe('reading the three primitives', () => {
       answer: { type: 'noul', noul: 0.98 },
       usage: { input_tokens: 280, output_tokens: 20, cost: 0.00001176 },
     });
-    expect(decisionOf('mcp__forge__systemone__ask_noul', NOUL_INPUT, result(text))?.usage).toEqual({
+    expect(decisionOf('systemone__ask_noul', NOUL_INPUT, result(text))?.usage).toEqual({
       input_tokens: 280,
       output_tokens: 20,
       cost: 0.00001176,
@@ -245,9 +240,7 @@ describe('reading the three primitives', () => {
 
   it('reads a result whose content is a plain string', () => {
     const text = JSON.stringify({ model: 'm', answer: { type: 'noul', noul: 0.4 } });
-    expect(
-      decisionOf('mcp__forge__systemone__ask_noul', NOUL_INPUT, { content: text })?.answer,
-    ).toEqual({
+    expect(decisionOf('systemone__ask_noul', NOUL_INPUT, { content: text })?.answer).toEqual({
       kind: 'noul',
       noul: 0.4,
     });
@@ -263,7 +256,7 @@ describe('a structured value, read the way the block draws it', () => {
   it('names its row from the naming field and keeps the value for the disclosure', () => {
     const text = JSON.stringify({ model: 'm', answer: { type: 'noul', noul: 0.93 } });
     const noul = decisionOf(
-      'mcp__forge__systemone__ask_noul',
+      'systemone__ask_noul',
       {
         state: 'a one-line import fix',
         instructions: {
@@ -294,7 +287,7 @@ describe('a structured value, read the way the block draws it', () => {
   it('falls back to the structured words when nothing names the row', () => {
     const text = JSON.stringify({ model: 'm', answer: { type: 'noul', noul: 0.52 } });
     const noul = decisionOf(
-      'mcp__forge__systemone__ask_noul',
+      'systemone__ask_noul',
       {
         state: 'a rename',
         instructions: { 'the ask': 'Should the rename touch the shared module now?' },
@@ -318,7 +311,7 @@ describe('a structured value, read the way the block draws it', () => {
   it('skips a naming field that is not a non-empty string', () => {
     const text = JSON.stringify({ model: 'm', answer: { type: 'choice', choice: 'billing' } });
     const choice = decisionOf(
-      'mcp__forge__systemone__ask_choice',
+      'systemone__ask_choice',
       {
         instructions: 'Which team?',
         criteria: {
@@ -352,7 +345,7 @@ describe('a structured value, read the way the block draws it', () => {
     // question is a label first, and the row must read that one.
     const text = JSON.stringify({ model: 'm', answer: { type: 'choice', choice: 'billing' } });
     const choice = decisionOf(
-      'mcp__forge__systemone__ask_choice',
+      'systemone__ask_choice',
       {
         instructions: 'Which team?',
         criteria: {
@@ -373,7 +366,7 @@ describe('a structured value, read the way the block draws it', () => {
     // a caller can send one, and it must not vanish.
     const text = JSON.stringify({ model: 'm', answer: { type: 'choice', choice: 'billing' } });
     const choice = decisionOf(
-      'mcp__forge__systemone__ask_choice',
+      'systemone__ask_choice',
       { instructions: 'Which team?', criteria: { billing: 7, frontend: false } },
       result(text),
     );
@@ -388,7 +381,7 @@ describe('a structured value, read the way the block draws it', () => {
       answer: { type: 'score', score: 0.5, probabilities: { 0: 0.5, 1: 0.5 } },
     });
     const score = decisionOf(
-      'mcp__forge__systemone__ask_score',
+      'systemone__ask_score',
       { instructions: 'How urgent?', criteria: [3, 'Urgent'] },
       result(scoreText),
     );
@@ -406,7 +399,7 @@ describe('a structured value, read the way the block draws it', () => {
   it('drops an empty or whitespace criterion, which names nothing', () => {
     const text = JSON.stringify({ model: 'm', answer: { type: 'choice', choice: 'billing' } });
     const choice = decisionOf(
-      'mcp__forge__systemone__ask_choice',
+      'systemone__ask_choice',
       {
         instructions: 'Which team?',
         criteria: { billing: '   ', frontend: '', infra: 'the words' },
@@ -433,7 +426,7 @@ describe('a structured value, read the way the block draws it', () => {
       },
     });
     const score = decisionOf(
-      'mcp__forge__systemone__ask_score',
+      'systemone__ask_score',
       {
         state: 'a ticket',
         instructions: 'How urgent?',
@@ -461,7 +454,7 @@ describe('a structured value, read the way the block draws it', () => {
       answer: { type: 'score', score: 1.79, probabilities: { 0: 0.08, 1: 0.31, 2: 0.61 } },
     });
     const score = decisionOf(
-      'mcp__forge__systemone__ask_score',
+      'systemone__ask_score',
       {
         state: 'a ticket',
         instructions: 'How urgent?',
@@ -501,7 +494,7 @@ describe('the state the call judged', () => {
 
   it('reads a string state as prose, with the size the fold line names', () => {
     const decision = decisionOf(
-      'mcp__forge__systemone__ask_noul',
+      'systemone__ask_noul',
       { state: 'the ticket moves to the payments team', instructions: 'Which team?' },
       result(answer('noul')),
     );
@@ -515,7 +508,7 @@ describe('the state the call judged', () => {
   it('reads an object state as its named fields, a nested value as the count of what it holds', () => {
     const state = { claim: 'the PR is ready', evidence: { ci: 'green', review: 'passed' } };
     const decision = decisionOf(
-      'mcp__forge__systemone__ask_noul',
+      'systemone__ask_noul',
       { state, instructions: 'Is it ready?' },
       result(answer('noul')),
     );
@@ -533,7 +526,7 @@ describe('the state the call judged', () => {
 
   it('reads an array state as its own rows, and a null value as the null it is', () => {
     const decision = decisionOf(
-      'mcp__forge__systemone__ask_choice',
+      'systemone__ask_choice',
       { state: ['a.rs', 'b.rs'], instructions: 'Which file?' },
       result(answer('choice')),
     );
@@ -547,7 +540,7 @@ describe('the state the call judged', () => {
     });
 
     const withNull = decisionOf(
-      'mcp__forge__systemone__ask_choice',
+      'systemone__ask_choice',
       { state: { claim: null }, instructions: 'Which file?' },
       result(answer('choice')),
     );
@@ -562,14 +555,14 @@ describe('the state the call judged', () => {
     // The schema takes any JSON, so a caller can send one; it is drawn rather
     // than dropped like everything else a call carried.
     const decision = decisionOf(
-      'mcp__forge__systemone__ask_noul',
+      'systemone__ask_noul',
       { state: 3, instructions: 'Which team?' },
       result(answer('noul')),
     );
     expect(decision?.state).toEqual({ kind: 'prose', text: '3', size: null });
 
     const nulled = decisionOf(
-      'mcp__forge__systemone__ask_noul',
+      'systemone__ask_noul',
       { state: null, instructions: 'Which team?' },
       result(answer('noul')),
     );
@@ -582,7 +575,7 @@ describe('the state the call judged', () => {
 
   it('carries no state at all where the call sent none', () => {
     const decision = decisionOf(
-      'mcp__forge__systemone__ask_noul',
+      'systemone__ask_noul',
       { instructions: 'Which team?' },
       result(answer('noul')),
     );
@@ -608,7 +601,7 @@ describe("the distribution in the caller's own order", () => {
       },
     });
     const decision = decisionOf(
-      'mcp__forge__systemone__ask_choice',
+      'systemone__ask_choice',
       {
         instructions: 'Which cause?',
         criteria: {
@@ -633,7 +626,7 @@ describe("the distribution in the caller's own order", () => {
   it("keeps a noul's two sides in their own order, which no criteria names", () => {
     const text = JSON.stringify({ model: 'm', answer: { type: 'noul', noul: 0.4 } });
     const decision = decisionOf(
-      'mcp__forge__systemone__ask_noul',
+      'systemone__ask_noul',
       { instructions: 'Is it?', criteria: { false: 'anything else', true: 'a single line' } },
       result(text),
     );
@@ -648,7 +641,7 @@ describe('the answer as the row states it', () => {
   it('chips a noul as the word it reads as, toned by how sure it is, the number as the figure', () => {
     const noul = (value: number) =>
       chipsOf(
-        'mcp__forge__systemone__ask_noul',
+        'systemone__ask_noul',
         { instructions: 'Is it?' },
         JSON.stringify({ model: 'm', answer: { type: 'noul', noul: value } }),
       );
@@ -679,14 +672,14 @@ describe('the answer as the row states it', () => {
         probabilities: { frontend: 0.16, payments: 0.84 },
       },
     });
-    expect(chipsOf('mcp__forge__systemone__ask_choice', {}, text)).toMatchObject({
+    expect(chipsOf('systemone__ask_choice', {}, text)).toMatchObject({
       chips: [{ text: 'pick: payments', tone: 'info' }],
       figure: '0.84',
     });
 
     const bare = JSON.stringify({ model: 'm', answer: { type: 'choice', choice: 'payments' } });
     expect(
-      chipsOf('mcp__forge__systemone__ask_choice', {}, bare),
+      chipsOf('systemone__ask_choice', {}, bare),
       'a result with no distribution draws no figure',
     ).toMatchObject({ chips: [{ text: 'pick: payments', tone: 'info' }], figure: null });
   });
@@ -697,7 +690,7 @@ describe('the answer as the row states it', () => {
       answer: { type: 'score', score: 2, probabilities: { 0: 0, 1: 0, 2: 1 }, confidence: 1 },
     });
     expect(
-      chipsOf('mcp__forge__systemone__ask_score', { criteria: ['low', 'mid', 'high'] }, text),
+      chipsOf('systemone__ask_score', { criteria: ['low', 'mid', 'high'] }, text),
     ).toMatchObject({
       chips: [{ text: 'score 2 of 2', tone: 'plain' }],
       figure: 'conf 1',
@@ -705,7 +698,7 @@ describe('the answer as the row states it', () => {
 
     const noLevels = JSON.stringify({ model: 'm', answer: { type: 'score', score: 2 } });
     expect(
-      chipsOf('mcp__forge__systemone__ask_score', {}, noLevels),
+      chipsOf('systemone__ask_score', {}, noLevels),
       'no levels to be a score of, and no confidence to state',
     ).toMatchObject({ chips: [{ text: 'score 2', tone: 'plain' }], figure: null });
   });
@@ -729,5 +722,23 @@ describe("the line a decision's row is titled by", () => {
     expect(decisionTitle({ instructions: '   ' })).toBeNull();
     expect(decisionTitle({ instructions: { 'the ask': 'unnamed' } })).toBeNull();
     expect(decisionTitle({ instructions: 3 })).toBeNull();
+  });
+});
+
+describe('a legacy mcp__forge__ decision on replay', () => {
+  it('reads the same call and word as the bare name', () => {
+    const text = JSON.stringify({ model: 'm', answer: { type: 'noul', noul: 0.93 } });
+    expect(
+      decisionOf('mcp__forge__systemone__ask_noul', NOUL_INPUT, result(text)),
+      'a replayed call still parses',
+    ).toEqual(decisionOf('systemone__ask_noul', NOUL_INPUT, result(text)));
+    expect(decisionWord('mcp__forge__systemone__ask_noul'), 'and keeps its fallback word').toBe(
+      'ask noul',
+    );
+    expect(decisionWord('systemone__ask_choice'), 'which the bare spelling also names').toBe(
+      'ask choice',
+    );
+    expect(decisionWord('systemone__ask_score'), 'and the third decision').toBe('ask score');
+    expect(decisionWord('mcp__forge__agents__list'), 'a non-decision has no word').toBeNull();
   });
 });

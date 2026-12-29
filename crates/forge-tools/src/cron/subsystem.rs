@@ -1,6 +1,6 @@
 //! The cron subsystem: the durable schedule set, its mutation policy, the
-//! due-fire pass, the parked-prompt fate of a fire, and the MCP tools'
-//! caller-scoped view.
+//! due-fire pass, the parked-prompt fate of a fire, and the host-native
+//! tools' caller-scoped view.
 //!
 //! The `forge.toml` project catalogue, the session pool, the Command bus and
 //! the redb store stay with the workspace; the schedule state and the

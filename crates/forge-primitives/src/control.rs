@@ -102,15 +102,17 @@ pub enum ControlRequestKind {
         /// no safety check is involved.
         classifier_approvable: Option<bool>,
     },
-    /// MCP JSON-RPC message routed in-process. See `mcp` module for the MCP
-    /// routing pipeline.
-    McpMessage {
-        /// Name of the in-process MCP server this message is addressed to
-        /// (matches `mcpServers` config key).
-        server_name: String,
-        /// The JSON-RPC request body (initialize / tools/list / tools/call /
-        /// notifications/initialized).
-        message: Value,
+    /// A host-native tool invocation. The host answers with a
+    /// `control_response` whose `response` body is a
+    /// [`crate::host_tools::HostToolReply`].
+    HostToolCall {
+        /// Tool name the model wants to invoke.
+        name: String,
+        /// The JSON input the model generated; `{}` when the request carried
+        /// none.
+        input: Value,
+        /// Identifier of this tool-use, when the request carries one.
+        tool_use_id: Option<String>,
     },
     /// Hook callback invocation. `callback_id` was registered at connect
     /// time via the `initialize` `control_request`. See Plan 3 hooks section.
@@ -226,11 +228,18 @@ impl Serialize for ControlRequestKind {
                 }
                 map.end()
             }
-            Self::McpMessage { server_name, message } => {
-                let mut map = serializer.serialize_map(Some(3))?;
-                map.serialize_entry("subtype", "mcp_message")?;
-                map.serialize_entry("server_name", server_name)?;
-                map.serialize_entry("message", message)?;
+            Self::HostToolCall { name, input, tool_use_id } => {
+                let mut field_count = 3;
+                if tool_use_id.is_some() {
+                    field_count += 1;
+                }
+                let mut map = serializer.serialize_map(Some(field_count))?;
+                map.serialize_entry("subtype", "host_tool_call")?;
+                map.serialize_entry("name", name)?;
+                map.serialize_entry("input", input)?;
+                if let Some(tid) = tool_use_id {
+                    map.serialize_entry("tool_use_id", tid)?;
+                }
                 map.end()
             }
             Self::HookCallback { callback_id, input, tool_use_id } => {
@@ -320,14 +329,19 @@ impl<'de> Deserialize<'de> for ControlRequestKind {
                     classifier_approvable,
                 })
             }
-            "mcp_message" => {
-                let server_name = raw
-                    .get("server_name")
+            "host_tool_call" => {
+                let name = raw
+                    .get("name")
                     .and_then(Value::as_str)
-                    .ok_or_else(|| serde::de::Error::missing_field("server_name"))?
+                    .ok_or_else(|| serde::de::Error::missing_field("name"))?
                     .to_string();
-                let message = raw.get("message").cloned().unwrap_or(Value::Null);
-                Ok(Self::McpMessage { server_name, message })
+                let input = match raw.get("input") {
+                    None | Some(Value::Null) => Value::Object(serde_json::Map::new()),
+                    Some(input) => input.clone(),
+                };
+                let tool_use_id =
+                    raw.get("tool_use_id").and_then(Value::as_str).map(str::to_string);
+                Ok(Self::HostToolCall { name, input, tool_use_id })
             }
             "hook_callback" => {
                 let callback_id = raw
@@ -558,6 +572,61 @@ mod tests_control_types {
         assert_eq!(request["decision_reason_code"], "outside_reads_blocked");
         assert_eq!(request["classifier_approvable"], false);
         assert_eq!(request["requires_user_interaction"], true);
+    }
+
+    #[test]
+    fn host_tool_call_round_trips_and_defaults_an_absent_input() {
+        let with_id = ControlRequestKind::HostToolCall {
+            name: "vault__search".to_owned(),
+            input: json!({ "query": "bank" }),
+            tool_use_id: Some("toolu_09".to_owned()),
+        };
+        let wire = serde_json::to_value(&with_id).expect("serialize");
+        assert_eq!(wire["subtype"], "host_tool_call");
+        assert_eq!(wire["name"], "vault__search");
+        assert_eq!(wire["input"]["query"], "bank");
+        assert_eq!(wire["tool_use_id"], "toolu_09");
+        match serde_json::from_value::<ControlRequestKind>(wire).expect("deserialize") {
+            ControlRequestKind::HostToolCall { name, input, tool_use_id } => {
+                assert_eq!(name, "vault__search");
+                assert_eq!(input, json!({ "query": "bank" }));
+                assert_eq!(tool_use_id.as_deref(), Some("toolu_09"));
+            }
+            other => panic!("expected HostToolCall, got: {other:?}"),
+        }
+
+        let without_id = ControlRequestKind::HostToolCall {
+            name: "cron__list".to_owned(),
+            input: json!({}),
+            tool_use_id: None,
+        };
+        let wire = serde_json::to_value(&without_id).expect("serialize");
+        assert!(wire.get("tool_use_id").is_none(), "absent tool_use_id must stay omitted");
+        match serde_json::from_value::<ControlRequestKind>(wire).expect("deserialize") {
+            ControlRequestKind::HostToolCall { name, tool_use_id, .. } => {
+                assert_eq!(name, "cron__list");
+                assert!(tool_use_id.is_none());
+            }
+            other => panic!("expected HostToolCall, got: {other:?}"),
+        }
+
+        for raw in [
+            json!({ "subtype": "host_tool_call", "name": "cron__list" }),
+            json!({ "subtype": "host_tool_call", "name": "cron__list", "input": null }),
+        ] {
+            match serde_json::from_value::<ControlRequestKind>(raw).expect("deserialize") {
+                ControlRequestKind::HostToolCall { name, input, tool_use_id } => {
+                    assert_eq!(name, "cron__list");
+                    assert_eq!(
+                        input,
+                        json!({}),
+                        "an absent or null input defaults to the empty object"
+                    );
+                    assert!(tool_use_id.is_none());
+                }
+                other => panic!("expected HostToolCall, got: {other:?}"),
+            }
+        }
     }
 
     #[test]

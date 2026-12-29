@@ -1,29 +1,23 @@
 //! Pure-function argv composition. Takes an [`Options`] and produces
 //! the `Vec<String>` to pass to the `claude` subprocess. Kept separate
 //! from [`transport::process`](crate::transport::process) so the
-//! transport layer doesn't import MCP orchestration types.
+//! transport layer doesn't import MCP config shapes.
 
 use crate::Error;
-use crate::mcp::orchestration::McpHosts;
 use crate::options::{Options, PermissionMode, SystemPromptKind};
 
 /// Build the subprocess argv from [`Options`], SDK's
 /// `_build_command` byte-for-byte where possible. Exposed `pub` so
 /// advanced callers can inspect the argv without spawning.
 ///
-/// In-process MCP servers do not appear here: they are declared in the
-/// initialize control_request's `sdkMcpServers`/`sdkMcpServerConfigs`
-/// instead, and only external servers ride `--mcp-config`.
+/// External MCP servers are the only ones that ride `--mcp-config`;
+/// host-native tools are declared in the initialize control_request's
+/// `hostTools` field instead.
 ///
 /// # Errors
 ///
-/// - [`Error::McpServerNameConflict`] when one MCP server name is
-///   registered more than once (repeated in-process, or both in-process and
-///   external).
+/// Propagates any error from the transport's argv composition.
 pub fn build_args(options: &Options) -> Result<Vec<String>, Error> {
-    if let Some(name) = options.conflicting_mcp_server_name() {
-        return Err(Error::McpServerNameConflict { name: name.to_owned() });
-    }
     let mut args: Vec<String> = Vec::new();
 
     // the CLI leads every invocation with these three flags
@@ -95,15 +89,11 @@ pub fn build_args(options: &Options) -> Result<Vec<String>, Error> {
     }
 
     // MCP: pass --mcp-config '<inline-json>' for EXTERNAL servers only.
-    // In-process servers are declared in the initialize control_request's
-    // `sdkMcpServers`/`sdkMcpServerConfigs` (the reference SDK contract);
-    // an engine told about the same server through both registers it
-    // twice, and the duplicate rows shadow each other - a boot dial can
-    // then land on the pending row and the session runs with zero tools.
+    // Host-native tools are declared in the initialize control_request's
+    // `hostTools` field instead, never here.
     if !options.external_mcp_servers.is_empty() {
-        let hosts = McpHosts::new(Vec::new(), options.external_mcp_servers.clone());
         args.push("--mcp-config".into());
-        args.push(hosts.config_argv());
+        args.push(serde_json::json!({"mcpServers": options.external_mcp_servers}).to_string());
     }
 
     // extra_args - arbitrary CLI flags. `None` value = bare flag.
@@ -126,7 +116,6 @@ pub fn build_args(options: &Options) -> Result<Vec<String>, Error> {
 #[cfg(test)]
 mod tests {
     use super::build_args;
-    use crate::mcp::McpServerBuilder;
     use crate::options::OptionsBuilder;
     use forge_primitives::McpServerConfig;
 
@@ -134,70 +123,21 @@ mod tests {
         build_args(options).unwrap_or_else(|error| panic!("argv builds: {error}"))
     }
 
-    /// The in-process server is declared in the initialize body
-    /// (`sdkMcpServers`), never in `--mcp-config`. An engine handed the
-    /// same server through both registers it twice: the duplicate rows
-    /// shadow each other and the boot dial can land on the pending one,
-    /// leaving the session with zero tools.
+    /// No external MCP servers means no `--mcp-config` flag.
     #[test]
-    fn sdk_servers_stay_out_of_the_mcp_config_flag() {
-        let server = McpServerBuilder::new("forge", "0.1.0").build();
-        let options = OptionsBuilder::new().mcp_server("forge", server).build();
+    fn no_external_servers_means_no_mcp_config_flag() {
+        let options = OptionsBuilder::new().build();
         let args = args_for(&options);
         assert!(
             !args.iter().any(|arg| arg == "--mcp-config"),
-            "no --mcp-config flag when every server is in-process: {args:?}"
+            "no --mcp-config flag without external servers: {args:?}"
         );
     }
 
-    /// A name repeated within the in-process set is refused, not silently
-    /// collapsed: one registration would shadow the other and leave a
-    /// server unreachable.
+    /// External servers ride `--mcp-config` as the `mcpServers` JSON map.
     #[test]
-    fn a_repeated_in_process_name_is_refused() {
-        let first = McpServerBuilder::new("dup", "0.1.0").build();
-        let second = McpServerBuilder::new("dup", "0.2.0").build();
-        let options =
-            OptionsBuilder::new().mcp_server("dup", first).mcp_server("dup", second).build();
-        match build_args(&options) {
-            Err(crate::Error::McpServerNameConflict { name }) => {
-                assert_eq!(name, "dup", "the refusal names the repeated server");
-            }
-            other => panic!("a repeated in-process name must be refused, got {other:?}"),
-        }
-    }
-
-    /// One name is one registration: a name declared on both sides is
-    /// refused before any argv is composed.
-    #[test]
-    fn a_name_declared_on_both_sides_is_refused() {
-        let server = McpServerBuilder::new("dup", "0.1.0").build();
-        let mut options = OptionsBuilder::new().mcp_server("dup", server).build();
-        options.external_mcp_servers.insert(
-            "dup".to_owned(),
-            McpServerConfig::Stdio {
-                command: "probe".to_owned(),
-                args: Vec::new(),
-                env: std::collections::HashMap::default(),
-                timeout: None,
-                display_name: None,
-                icon_url: None,
-            },
-        );
-        match build_args(&options) {
-            Err(crate::Error::McpServerNameConflict { name }) => {
-                assert_eq!(name, "dup", "the refusal names the conflicting server");
-            }
-            other => panic!("a shared name must be refused, got {other:?}"),
-        }
-    }
-
-    /// External servers still ride `--mcp-config`, and an in-process
-    /// server beside them must not.
-    #[test]
-    fn mcp_config_carries_only_external_servers() {
-        let server = McpServerBuilder::new("forge", "0.1.0").build();
-        let mut options = OptionsBuilder::new().mcp_server("forge", server).build();
+    fn mcp_config_carries_external_servers() {
+        let mut options = OptionsBuilder::new().build();
         options.external_mcp_servers.insert(
             "external-probe".to_owned(),
             McpServerConfig::Stdio {
@@ -229,6 +169,5 @@ mod tests {
         let config = args.get(at + 1).expect("the flag carries its JSON");
         assert!(config.contains("external-probe"), "first external server present: {config}");
         assert!(config.contains("external-two"), "second external server present: {config}");
-        assert!(!config.contains("forge"), "in-process server absent: {config}");
     }
 }

@@ -1,4 +1,5 @@
-//! `SlackFacade` - the seam between the Slack MCP tools and the subsystem.
+//! `SlackFacade` - the seam between the Slack host-native tools and the
+//! subsystem.
 //!
 //! The production impl ([`ProdSlackFacade`]) resolves the caller's workspace
 //! through its host's config binding and drives that workspace's client; the
@@ -534,7 +535,7 @@ pub trait SlackFacade: Send + Sync {
 }
 
 /// Production facade over the subsystem and its host, both weak to avoid a
-/// cycle with the MCP server the workspace owns.
+/// cycle with the host tool catalogue the workspace owns.
 pub struct ProdSlackFacade {
     slack: Weak<Slack>,
     host: Weak<dyn SlackFacadeHost>,

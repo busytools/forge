@@ -2,9 +2,8 @@
 //! emit, derived from the shipped skill catalogue.
 
 use super::BuiltinSkill;
-use super::frontmatter::Typed;
+use super::frontmatter::{Typed, declared_description, derived_description};
 use super::js::js_trim;
-use super::listing::listing_description;
 
 /// One built-in skill slash-command row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,11 +28,16 @@ pub fn skill_command_rows() -> Vec<SkillCommandRow> {
 pub fn skill_command_rows_for(catalogue: &[BuiltinSkill]) -> Vec<SkillCommandRow> {
     catalogue
         .iter()
-        .map(|skill| SkillCommandRow {
-            name: skill.name,
-            description: listing_description(skill),
-            argument_hint: declared_argument_hint(skill.skill_md().unwrap_or("")),
-            aliases: aliases_for(skill.name),
+        .map(|skill| {
+            let text = skill.skill_md().unwrap_or("");
+            let description =
+                declared_description(text).unwrap_or_else(|| derived_description(text, skill.name));
+            SkillCommandRow {
+                name: skill.name,
+                description,
+                argument_hint: declared_argument_hint(text),
+                aliases: aliases_for(skill.name),
+            }
         })
         .collect()
 }
@@ -64,20 +68,23 @@ mod tests {
 
     const LOOP_HINT: &str = "[interval] [prompt]";
     const LOOP_TEXT: &str = "---\nname: forge-loop\ndescription: Run something on an interval\nargument-hint: \"[interval] [prompt]\"\n---\nBody\n";
-    const CATALOGUE: &[BuiltinSkill] = &[
-        BuiltinSkill { name: "forge-loop", files: &[("SKILL.md", LOOP_TEXT)] },
-        BuiltinSkill {
-            name: "forge-tool",
-            files: &[(
-                "SKILL.md",
-                "---\nname: forge-tool\nargument_hint: \"<target>\"\n---\nTool body\n",
-            )],
-        },
-    ];
+
+    fn catalogue() -> Vec<BuiltinSkill> {
+        vec![
+            BuiltinSkill::new("forge-loop", &[("SKILL.md", LOOP_TEXT)]),
+            BuiltinSkill::new(
+                "forge-tool",
+                &[(
+                    "SKILL.md",
+                    "---\nname: forge-tool\nargument_hint: \"<target>\"\n---\nTool body\n",
+                )],
+            ),
+        ]
+    }
 
     #[test]
     fn rows_carry_name_description_hint_and_aliases() {
-        let rows = skill_command_rows_for(CATALOGUE);
+        let rows = skill_command_rows_for(&catalogue());
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].name, "forge-loop");
         assert_eq!(rows[0].description, "Run something on an interval");
@@ -107,5 +114,19 @@ mod tests {
         let rows = skill_command_rows();
         let loop_row = rows.iter().find(|row| row.name == "forge-loop").expect("forge-loop");
         assert_eq!(loop_row.aliases, &["proactive"]);
+    }
+
+    #[test]
+    fn row_descriptions_omit_the_when_to_use_suffix() {
+        let skill = BuiltinSkill::new(
+            "with-when",
+            &[(
+                "SKILL.md",
+                "---\nname: with-when\ndescription: Alpha description\nwhen_to_use: Use when reviewing a change\n---\nBody\n",
+            )],
+        );
+        let rows = skill_command_rows_for(std::slice::from_ref(&skill));
+        assert_eq!(rows[0].description, "Alpha description");
+        assert!(!rows[0].description.contains(" - Use when"), "{}", rows[0].description);
     }
 }

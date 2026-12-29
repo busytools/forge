@@ -57,7 +57,7 @@ INCLUDE_SUFFIXES = (
     ".yaml",
     # The client's own source and sheet. Not `.json`: the fixtures and the
     # lockfile are copies of somebody else's data, and forge-authored JSON
-    # carries no prose.
+    # prose is escaped.
     ".ts",
     ".svelte",
     ".js",

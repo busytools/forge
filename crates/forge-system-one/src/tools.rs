@@ -1,11 +1,11 @@
-//! System One MCP - ask the configured decision model one typed
-//! question (`mcp__forge__systemone__*`).
+//! System One host-native tools - ask the configured decision model one typed
+//! question (`systemone__*`).
 //!
 //! One tool per primitive, each asking exactly one question about one
 //! state; several questions about one state are several parallel calls.
-//! All three are any-caller, and they are injected ONLY when
-//! `[systemone]` is present and enabled - a disabled feature leaves no
-//! tool to call.
+//! All three are any-caller and always declared (deferred behind
+//! ToolSearch); an unconfigured or disabled `[systemone]` answers the
+//! not-configured refusal from its tools rather than vanishing.
 //!
 //! - [`facade`] - the `SystemOneFacade` seam (prod over the boot-built
 //!   client + a mock for tool tests).
@@ -13,7 +13,8 @@
 use std::sync::Arc;
 
 use crate::{AskOutcome, NoulCriteria, Question, SystemOneError};
-use forge_mcp::{ProviderFuture, ToolOutput, ToolProvider, ToolSpec};
+use forge_tools::native::host::{HostToolOutput, HostToolProvider, HostToolSpec};
+use futures::future::BoxFuture;
 
 use crate::tools::facade::SystemOneFacade;
 use crate::tools::types::{ChoiceArgs, NoulArgs, ScoreArgs};
@@ -27,19 +28,20 @@ trait Tool {
     fn name(&self) -> &'static str;
     fn description(&self) -> &'static str;
     fn input_schema(&self) -> serde_json::Value;
-    async fn call(&self, input: serde_json::Value) -> ToolOutput;
+    async fn call(&self, input: serde_json::Value) -> HostToolOutput;
 }
 
 /// One tool as the host advertises it.
-fn spec(tool: &dyn Tool) -> ToolSpec {
-    ToolSpec {
+fn spec(tool: &dyn Tool) -> HostToolSpec {
+    HostToolSpec {
         name: tool.name().to_owned(),
         description: tool.description().to_owned(),
-        schema: tool.input_schema(),
+        input_schema: tool.input_schema(),
+        deferred: true,
     }
 }
 
-/// The systemone family's MCP tools, over one caller's facade.
+/// The systemone family's host-native tools, over one caller's facade.
 pub struct SystemOneTools {
     noul: AskNoul,
     choice: AskChoice,
@@ -47,8 +49,9 @@ pub struct SystemOneTools {
 }
 
 impl SystemOneTools {
-    /// Called only when a configured, enabled `[systemone]` exists, for both
-    /// session kinds (any-caller).
+    /// Always declared for both session kinds (any-caller), deferred behind
+    /// ToolSearch; an unconfigured or disabled `[systemone]` answers the
+    /// not-configured refusal from its tools.
     pub fn new(facade: Arc<dyn SystemOneFacade>) -> Self {
         Self {
             noul: AskNoul { facade: Arc::clone(&facade) },
@@ -58,8 +61,8 @@ impl SystemOneTools {
     }
 }
 
-impl ToolProvider for SystemOneTools {
-    fn tools(&self) -> Vec<ToolSpec> {
+impl HostToolProvider for SystemOneTools {
+    fn tools(&self) -> Vec<HostToolSpec> {
         vec![spec(&self.noul), spec(&self.choice), spec(&self.score)]
     }
 
@@ -67,7 +70,7 @@ impl ToolProvider for SystemOneTools {
         &'a self,
         name: &'a str,
         input: serde_json::Value,
-    ) -> ProviderFuture<'a, Option<Result<ToolOutput, String>>> {
+    ) -> BoxFuture<'a, Option<Result<HostToolOutput, String>>> {
         Box::pin(async move {
             // A name this family does not own is not its call to answer.
             let tool: &dyn Tool = match name {
@@ -81,8 +84,8 @@ impl ToolProvider for SystemOneTools {
     }
 }
 
-fn tool_error(text: String) -> ToolOutput {
-    ToolOutput::error(text)
+fn tool_error(text: String) -> HostToolOutput {
+    HostToolOutput::error(text)
 }
 
 /// The tool-output shape: what answered, the typed answer, and what it
@@ -109,6 +112,7 @@ fn format_ask_error(err: &SystemOneError) -> String {
         }
         SystemOneError::Transport(message) => format!("System One request failed: {message}"),
         SystemOneError::InvalidResponse(detail) => format!("System One returned an invalid answer: {detail}"),
+        SystemOneError::NotConfigured => err.to_string(),
     }
 }
 
@@ -224,7 +228,7 @@ impl Tool for AskNoul {
         })
     }
 
-    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+    async fn call(&self, input: serde_json::Value) -> HostToolOutput {
         let args: NoulArgs = match serde_json::from_value(input) {
             Ok(args) => args,
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
@@ -234,7 +238,7 @@ impl Tool for AskNoul {
             Err(message) => return tool_error(message),
         };
         match self.facade.ask(args.state, question).await {
-            Ok(outcome) => ToolOutput::text(outcome_to_text(&outcome)),
+            Ok(outcome) => HostToolOutput::text(outcome_to_text(&outcome)),
             Err(err) => tool_error(format_ask_error(&err)),
         }
     }
@@ -298,7 +302,7 @@ impl Tool for AskChoice {
         })
     }
 
-    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+    async fn call(&self, input: serde_json::Value) -> HostToolOutput {
         let args: ChoiceArgs = match serde_json::from_value(input) {
             Ok(args) => args,
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
@@ -308,7 +312,7 @@ impl Tool for AskChoice {
             Err(message) => return tool_error(message),
         };
         match self.facade.ask(args.state, question).await {
-            Ok(outcome) => ToolOutput::text(outcome_to_text(&outcome)),
+            Ok(outcome) => HostToolOutput::text(outcome_to_text(&outcome)),
             Err(err) => tool_error(format_ask_error(&err)),
         }
     }
@@ -369,7 +373,7 @@ impl Tool for AskScore {
         })
     }
 
-    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+    async fn call(&self, input: serde_json::Value) -> HostToolOutput {
         let args: ScoreArgs = match serde_json::from_value(input) {
             Ok(args) => args,
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
@@ -379,7 +383,7 @@ impl Tool for AskScore {
             Err(message) => return tool_error(message),
         };
         match self.facade.ask(args.state, question).await {
-            Ok(outcome) => ToolOutput::text(outcome_to_text(&outcome)),
+            Ok(outcome) => HostToolOutput::text(outcome_to_text(&outcome)),
             Err(err) => tool_error(format_ask_error(&err)),
         }
     }
@@ -934,9 +938,9 @@ mod tests {
     #[tokio::test]
     async fn every_advertised_systemone_tool_is_dispatchable() {
         let tools = SystemOneTools::new(MockSystemOneFacade::new().into_arc());
-        for spec in ToolProvider::tools(&tools) {
+        for spec in HostToolProvider::tools(&tools) {
             assert!(
-                ToolProvider::call(
+                HostToolProvider::call(
                     &tools,
                     &spec.name,
                     input(serde_json::json!({"state": "x", "instructions": "y", "criteria": {"a": null}}))
@@ -948,7 +952,7 @@ mod tests {
             );
         }
         assert!(
-            ToolProvider::call(&tools, "systemone__not_a_tool", input(serde_json::json!({})))
+            HostToolProvider::call(&tools, "systemone__not_a_tool", input(serde_json::json!({})))
                 .await
                 .is_none(),
             "a name this family does not own is not its call to answer",

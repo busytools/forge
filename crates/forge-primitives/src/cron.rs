@@ -2,15 +2,15 @@
 //!
 //! A forge cron is a scheduled prompt that fires into a project's
 //! session and survives forge restarts. It lives in the
-//! `mcp__forge__cron__*` tool family alongside the agents family. The
+//! `cron__*` tool family alongside the agents family. The
 //! list persists to the machine-local redb store for restart
 //! durability; the single-instance boot guard makes one forge process
 //! per config dir the sole writer, so the in-process mutex (not the
 //! store) is the serialization point.
 //!
 //! These are pure data shapes - the parsing, due-check, and catch-up
-//! math live in `forge-workspace::mcp::cron`, and the persistence in
-//! `forge-workspace::store::cron`.
+//! math live in `forge_tools::cron`, and the persistence in
+//! `forge_store::cron` (re-exported as `forge_workspace::store::cron`).
 
 use std::time::SystemTime;
 

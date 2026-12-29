@@ -1,15 +1,15 @@
 //! One terminal per seat: the PTY, the screen model, the OSC 133 scanner and
 //! the shell integration scripts.
 //!
-//! **A leaf, but for `forge-primitives` and `forge-mcp`.** Beyond the
+//! **A leaf, but for `forge-primitives` and `forge-tools`.** Beyond the
 //! caller's slot the tools carry, it knows nothing about a seat key, a
 //! socket or a session: one value per terminal, spawned with a shell, a cwd
 //! and an environment, and a small interface - write, resize, close, read
 //! the screen, read the state, and subscribe to the output. The workspace
 //! keys it by the slot; the server carries its bytes; the client draws
-//! them. [`tools`] is the crate's own MCP family: the terminal tool
-//! provider and the facade trait its host implements, which is why the two
-//! leaf dependencies above exist.
+//! them. [`tools`] is the crate's own host-native tool family: the
+//! terminal tool provider and the facade trait its host implements, which
+//! is why the two leaf dependencies above exist.
 //!
 //! `alacritty_terminal` owns the PTY, the parser, `Term` with reflow and
 //! scrollback, and the event types. The event loop is forge's own, because

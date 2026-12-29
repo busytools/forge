@@ -1,10 +1,11 @@
 //! System One decision-model client: typed questions in, probabilities
 //! out. One endpoint and one model per `[systemone]` config section.
 //!
-//! A leaf, but for `forge-mcp`: [`tools`] is the crate's own MCP family -
-//! the decision tools, the facade trait, and that trait's production
-//! implementation (the workspace constructs it over the boot-built client).
-//! The provider seam is the one thing the family crosses on.
+//! A leaf, but for `forge-tools`: [`tools`] is the crate's own host-native
+//! tool family - the decision tools, the facade trait, and that trait's
+//! production implementation (the workspace constructs it over the
+//! boot-built client). The host-tool seam is the one thing the family
+//! crosses on.
 
 pub mod client;
 pub mod config;

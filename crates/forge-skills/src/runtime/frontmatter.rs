@@ -8,7 +8,7 @@ use super::js::js_trim;
 use super::yaml;
 
 /// The leading `---` block's lines, without the fences.
-pub(super) fn frontmatter_block(text: &str) -> Option<String> {
+pub fn frontmatter_block(text: &str) -> Option<String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = text.lines();
     if lines.next()?.trim() != "---" {
@@ -209,6 +209,153 @@ pub fn typed_string_list(text: &str, key: &str) -> Option<Vec<String>> {
         }
         Value::Bool(_) | Value::Number(_) | Value::Object(_) => Some(Vec::new()),
     }
+}
+
+/// `user-invocable: false` on a listed file: the command tables omit it. The
+/// reference treats every explicit value other than a truthy boolean as
+/// false, while an absent key defaults to true (measured 2026-11-19). One
+/// helper serves every directory source, so the gate cannot drift between
+/// them.
+pub fn user_hidden(text: &str) -> bool {
+    let Some(document) = yaml::parse_frontmatter(text) else {
+        return false;
+    };
+    yaml::map_get(&document, "user-invocable")
+        .is_some_and(|value| yaml::yaml_bool_value(value) != Some(true))
+}
+
+/// A frontmatter key read as a YAML boolean: `true`/`false`, `yes`/`no`,
+/// `on`/`off`, and the numbers 1 and 0, in any case. An unknown value is not
+/// true.
+pub fn frontmatter_bool(text: &str, key: &str) -> bool {
+    let Some(document) = yaml::parse_frontmatter(text) else {
+        return false;
+    };
+    yaml::map_get(&document, key).is_some_and(|value| yaml::yaml_bool_value(value) == Some(true))
+}
+
+/// A YAML boolean spelling, or `None` for a non-boolean scalar. A quoted
+/// scalar is a string, so only the word spellings count: `"1.0"` is not a
+/// boolean (measured 2026-11-20). An unquoted scalar is typed by YAML, and
+/// the reference's coercion reads the numbers 1 and 0, including their
+/// `1.0`/`0.0` spellings, as true and false.
+pub fn yaml_bool(value: &str, quoted: bool) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "yes" | "on" => return Some(true),
+        "false" | "no" | "off" => return Some(false),
+        _ => {}
+    }
+    if quoted {
+        // A quoted numeric scalar is a string, but the reference's reader
+        // still takes the exact spellings `1` and `0` as booleans (measured
+        // 2026-11-20: quoted "1" is true, while "1.0" and "2" are not).
+        return match value.trim() {
+            "1" => Some(true),
+            "0" => Some(false),
+            _ => None,
+        };
+    }
+    match value.trim().parse::<f64>() {
+        Ok(1.0) => Some(true),
+        Ok(0.0) => Some(false),
+        _ => None,
+    }
+}
+
+/// `oX`'s authored-description term: `_V` accepts a non-empty description,
+/// or a non-empty `when_to_use` is present.
+pub fn has_authored_description(text: &str) -> bool {
+    declared_description(text).is_some() || typed_when_to_use(text).is_some()
+}
+
+/// A frontmatter scalar rendered as JS `String(value)`: a boolean or number
+/// stringifies; null, arrays and maps have no scalar value.
+pub fn frontmatter_value(text: &str, key: &str) -> Option<String> {
+    let document = yaml::parse_frontmatter(text)?;
+    yaml::map_get(&document, key).and_then(yaml::js_scalar_string)
+}
+
+/// A frontmatter key rendered with the reference's JS `String(value)`
+/// coercion: null is empty, arrays join with commas and a map renders
+/// `[object Object]`. `None` when the key is absent.
+pub fn frontmatter_js_string(text: &str, key: &str) -> Option<String> {
+    let document = yaml::parse_frontmatter(text)?;
+    yaml::map_get(&document, key).map(yaml::js_string)
+}
+
+/// A frontmatter list: a YAML sequence, or a scalar split on commas and
+/// newlines. Non-scalar elements are skipped. Kept for the command-listing
+/// shape; test-only in the port today through its test wrapper.
+pub fn frontmatter_list(text: &str, key: &str) -> Vec<String> {
+    let Some(document) = yaml::parse_frontmatter(text) else {
+        return Vec::new();
+    };
+    let Some(value) = yaml::map_get(&document, key) else {
+        return Vec::new();
+    };
+    match value {
+        Value::Array(items) => items
+            .iter()
+            .filter_map(yaml::js_scalar_string)
+            .map(|item| item.trim().to_owned())
+            .filter(|item| !item.is_empty())
+            .collect(),
+        Value::String(scalar) => scalar
+            .split([',', '\n'])
+            .map(|item| item.trim().to_owned())
+            .filter(|item| !item.is_empty())
+            .collect(),
+        Value::Bool(_) | Value::Number(_) => yaml::js_scalar_string(value)
+            .unwrap_or_default()
+            .split([',', '\n'])
+            .map(|item| item.trim().to_owned())
+            .filter(|item| !item.is_empty())
+            .collect(),
+        Value::Null | Value::Object(_) => Vec::new(),
+    }
+}
+
+/// `oy`/`Wp`: a tool list splits on commas and spaces that sit outside a
+/// specifier's parentheses, so `Bash(git push:*)` stays one entry.
+pub fn allowed_tools(text: &str) -> Vec<String> {
+    typed_string_list(text, "allowed-tools")
+        .unwrap_or_default()
+        .into_iter()
+        .flat_map(|entry| split_tool_specifiers(&entry))
+        .collect()
+}
+
+/// Splits one `allowed-tools` entry on commas and spaces outside a
+/// specifier's parentheses.
+pub fn split_tool_specifiers(entry: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut parenthesised = false;
+    for character in entry.chars() {
+        match character {
+            '(' => {
+                parenthesised = true;
+                current.push(character);
+            }
+            ')' => {
+                parenthesised = false;
+                current.push(character);
+            }
+            ',' | ' ' if !parenthesised => {
+                let trimmed = js_trim(&current);
+                if !trimmed.is_empty() {
+                    parts.push(trimmed.to_owned());
+                }
+                current.clear();
+            }
+            _ => current.push(character),
+        }
+    }
+    let trimmed = js_trim(&current);
+    if !trimmed.is_empty() {
+        parts.push(trimmed.to_owned());
+    }
+    parts
 }
 
 /// `hhe`: a description derived from the body's first non-empty line, with a
@@ -679,5 +826,191 @@ mod tests {
                 format!("---\nname: {name}\n{before}description: {description}{extra}---\nBody\n");
             assert_eq!(declared_description(&text), expected, "{name}");
         }
+    }
+
+    /// The boolean gates on their measured edge shapes: a quoted numeric
+    /// spelling is a string and not a boolean, an unquoted one is a number
+    /// the reference coerces, and an unquoted trailing ` # ...` is a YAML
+    /// comment.
+    #[test]
+    fn the_boolean_gates_read_quoted_and_unquoted_scalars_apart() {
+        assert!(
+            user_hidden("---\nuser-invocable: \"1.0\"\n---\nBody\n"),
+            "a quoted `\"1.0\"` is a string, not a truthy boolean, so it hides"
+        );
+        assert!(
+            !user_hidden("---\nuser-invocable: 1.0\n---\nBody\n"),
+            "an unquoted 1.0 is the number 1"
+        );
+        assert!(user_hidden("---\nuser-invocable: 0\n---\nBody\n"));
+        assert!(
+            !user_hidden("---\nuser-invocable: true # a note\n---\nBody\n"),
+            "an unquoted trailing comment is not part of the value"
+        );
+        assert!(user_hidden("---\nuser-invocable: false # a note\n---\nBody\n"));
+        assert!(
+            !frontmatter_bool(
+                "---\ndisable-model-invocation: \"1.0\"\n---\n",
+                "disable-model-invocation"
+            ),
+            "a quoted numeric spelling does not disable model invocation"
+        );
+        assert!(frontmatter_bool(
+            "---\ndisable-model-invocation: 1\n---\n",
+            "disable-model-invocation"
+        ));
+        assert!(
+            frontmatter_bool(
+                "---\ndisable-model-invocation: on # yes\n---\n",
+                "disable-model-invocation"
+            ),
+            "the comment does not hide a word spelling"
+        );
+        assert!(!user_hidden("---\nuser-invocable: \"1\"\n---\nBody\n"), "a quoted `1` is true");
+        assert!(
+            !user_hidden("---\nuser-invocable: '1'\n---\nBody\n"),
+            "a single-quoted `1` is true"
+        );
+        for not_true in ["\"1.0\"", "\"0\"", "\"2\""] {
+            assert!(
+                user_hidden(&format!("---\nuser-invocable: {not_true}\n---\nBody\n")),
+                "quoted {not_true} is not true"
+            );
+        }
+        assert!(frontmatter_bool(
+            "---\ndisable-model-invocation: \"1\"\n---\n",
+            "disable-model-invocation"
+        ));
+        assert!(
+            user_hidden("---\nuser-invocable:\n  false\n---\nBody\n"),
+            "a multi-line `false` hides the item"
+        );
+        assert!(
+            !user_hidden("---\nuser-invocable:\n  true\n---\nBody\n"),
+            "a multi-line `true` keeps it"
+        );
+    }
+
+    /// A continuation line under the key is a scalar only when it is not a
+    /// nested mapping or a sequence: adopting their first line would read a
+    /// child key as the parent's value. A quoted run keeps its colons.
+    #[test]
+    fn a_continuation_line_is_a_scalar_only_outside_a_nested_shape() {
+        assert_eq!(
+            frontmatter_value("---\nuser-invocable:\n  nested: false\n---\n", "user-invocable"),
+            None,
+            "a nested mapping is not the key's scalar"
+        );
+        assert_eq!(
+            frontmatter_value("---\nuser-invocable:\n  - false\n---\n", "user-invocable"),
+            None,
+            "a sequence is not the key's scalar"
+        );
+        assert_eq!(
+            frontmatter_value("---\nuser-invocable:\n  \"a: b\"\n---\n", "user-invocable")
+                .as_deref(),
+            Some("a: b"),
+            "a quoted run keeps its colons"
+        );
+        assert_eq!(
+            frontmatter_value("---\nuser-invocable:\n  false # note\n---\n", "user-invocable")
+                .as_deref(),
+            Some("false")
+        );
+    }
+
+    #[test]
+    fn tool_specifier_trimming_uses_js_whitespace() {
+        assert_eq!(split_tool_specifiers("\u{feff}Bash"), vec!["Bash".to_owned()]);
+        assert_eq!(split_tool_specifiers("\u{85}Bash"), vec!["\u{85}Bash".to_owned()]);
+    }
+
+    /// A tool list splits on commas and spaces outside a specifier's
+    /// parentheses.
+    #[test]
+    fn allowed_tools_split_on_commas_and_whitespace() {
+        assert_eq!(
+            allowed_tools("---\nallowed-tools: Read Glob, Edit\n---\n"),
+            vec!["Read", "Glob", "Edit"]
+        );
+        assert_eq!(
+            allowed_tools("---\nallowed-tools: Bash(git push:*), Read\n---\n"),
+            vec!["Bash(git push:*)", "Read"]
+        );
+        assert_eq!(
+            allowed_tools("---\nallowed-tools:\n  - Bash(git push:*)\n  - Read\n---\n"),
+            vec!["Bash(git push:*)", "Read"]
+        );
+    }
+
+    #[test]
+    fn the_frontmatter_readers_coerce_their_shapes() {
+        use crate::runtime::yaml_bool_value;
+        use serde_json::json;
+
+        // `frontmatter_value` keeps a scalar only.
+        for text in [
+            "---\nkey: null\n---\n",
+            "---\nkey: [a]\n---\n",
+            "---\nkey:\n  a: b\n---\n",
+            "---\nname: x\n---\n",
+        ] {
+            assert_eq!(frontmatter_value(text, "key"), None, "{text:?}");
+        }
+        assert_eq!(frontmatter_value("---\nkey: a\n---\n", "key").as_deref(), Some("a"));
+        assert_eq!(frontmatter_value("---\nkey: true\n---\n", "key").as_deref(), Some("true"));
+        assert_eq!(frontmatter_value("---\nkey: 42\n---\n", "key").as_deref(), Some("42"));
+
+        // `frontmatter_js_string` follows JS `String(value)` coercion.
+        assert_eq!(frontmatter_js_string("---\nkey: null\n---\n", "key").as_deref(), Some(""));
+        assert_eq!(frontmatter_js_string("---\nkey: [a, b]\n---\n", "key").as_deref(), Some("a,b"));
+        assert_eq!(
+            frontmatter_js_string("---\nkey:\n  a: b\n---\n", "key").as_deref(),
+            Some("[object Object]")
+        );
+        assert_eq!(frontmatter_js_string("---\nname: x\n---\n", "key"), None);
+
+        // `frontmatter_list` splits scalar text and keeps a YAML sequence.
+        assert_eq!(frontmatter_list("---\ntools: a, b, , c\n---\n", "tools"), vec!["a", "b", "c"]);
+        assert_eq!(
+            frontmatter_list("---\ntools: |\n  a\n\n  b\n---\n", "tools"),
+            vec!["a", "b"],
+            "a block scalar splits on newlines and drops empty items"
+        );
+        assert_eq!(frontmatter_list("---\ntools:\n  - a\n  - b\n---\n", "tools"), vec!["a", "b"]);
+        assert_eq!(frontmatter_list("---\ntools: [a, b]\n---\n", "tools"), vec!["a", "b"]);
+        assert_eq!(
+            frontmatter_list("---\ntools: 42\n---\n", "tools"),
+            vec!["42"],
+            "a numeric scalar goes through the Bool/Number arm"
+        );
+        assert!(frontmatter_list("---\ntools:\n---\n", "tools").is_empty());
+        assert!(frontmatter_list("---\ntools:\n  a: b\n---\n", "tools").is_empty());
+
+        // `has_authored_description` accepts a non-empty description or
+        // when_to_use.
+        assert!(has_authored_description("---\ndescription: Some description\n---\n"));
+        assert!(has_authored_description("---\nwhen_to_use: Use it\n---\n"));
+        assert!(!has_authored_description("---\ndescription: null\n---\n"));
+        assert!(!has_authored_description("---\ndescription: \"\"\n---\n"));
+        assert!(!has_authored_description("---\nname: x\n---\n"));
+
+        // `yaml_bool_value` reads booleans, 1/0 and the string spellings.
+        assert_eq!(yaml_bool_value(&Value::Null), None);
+        assert_eq!(yaml_bool_value(&json!([true])), None);
+        assert_eq!(yaml_bool_value(&json!({"a": true})), None);
+        assert_eq!(yaml_bool_value(&json!(true)), Some(true));
+        assert_eq!(yaml_bool_value(&json!(false)), Some(false));
+        assert_eq!(yaml_bool_value(&json!(1)), Some(true));
+        assert_eq!(yaml_bool_value(&json!(0)), Some(false));
+        assert_eq!(yaml_bool_value(&json!(1.0)), Some(true));
+        assert_eq!(yaml_bool_value(&json!(0.0)), Some(false));
+        assert_eq!(yaml_bool_value(&json!(2)), None);
+        assert_eq!(yaml_bool_value(&json!("yes")), Some(true));
+        assert_eq!(yaml_bool_value(&json!("off")), Some(false));
+        assert_eq!(yaml_bool_value(&json!("1")), Some(true));
+        assert_eq!(yaml_bool_value(&json!("0")), Some(false));
+        assert_eq!(yaml_bool_value(&json!("2")), None);
+        assert_eq!(yaml_bool_value(&json!("1.0")), None);
     }
 }

@@ -1,9 +1,9 @@
 //! Review-conversation tools (Phase 2).
 //!
-//! Thread-facing MCP tools that turn a submitted review set into a
+//! Thread-facing host-native tools that turn a submitted review set into a
 //! two-way conversation. The reviewer submits comments via `/diff`; the
 //! thread reads them, replies, and resolves through
-//! `mcp__forge__review__*`, and each reply appends to the comment thread
+//! `review__*`, and each reply appends to the comment thread
 //! and flips it `Open` -> `Addressed`.
 //!
 //! This module holds the `Tool` impls and their caller resolution. The
@@ -14,27 +14,27 @@
 
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
-
-use forge_sdk::mcp::server::McpServerBuilder;
-use forge_sdk::mcp::tool::{Tool, ToolInput, ToolOutput, ToolOutputBlock};
-
 use forge_primitives::review::{is_doc_scope, is_tree_scope, tree_scope_ref};
+use forge_tools::native::host::{HostTool, HostToolBlock, HostToolOutput};
+use futures::future::BoxFuture;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::SessionSlot;
+use crate::mcp::HostToolSet;
 use crate::mcp::review::facade::{ReviewFacade, ReviewScope};
 use crate::review::ReviewSummary;
 
 pub mod facade;
 
-/// Attach the four review-conversation tools to an existing builder. The
-/// parent module's `build_forge_server` calls this so they share the
-/// `forge` server name with the agents tools.
+/// Attach the four review-conversation tools to an existing [`HostToolSet`].
+/// The parent module's `build_forge_catalogue` calls this so every session
+/// carries the review family.
 pub(crate) fn add_tools(
-    builder: McpServerBuilder,
+    builder: HostToolSet,
     facade: Arc<dyn ReviewFacade>,
     slot: SessionSlot,
-) -> McpServerBuilder {
+) -> HostToolSet {
     builder
         .tool(ReviewList { facade: facade.clone(), slot: slot.clone() })
         .tool(ReviewGet { facade: facade.clone(), slot: slot.clone() })
@@ -42,13 +42,13 @@ pub(crate) fn add_tools(
         .tool(ReviewResolve { facade, slot })
 }
 
-fn tool_error(text: String) -> ToolOutput {
-    ToolOutput::error(text)
+fn tool_error(text: String) -> HostToolOutput {
+    HostToolOutput::error(text)
 }
 
-fn json_or_error<T: Serialize>(value: &T) -> ToolOutput {
+fn json_or_error<T: Serialize>(value: &T) -> HostToolOutput {
     match serde_json::to_string_pretty(value) {
-        Ok(json) => ToolOutput::text(json),
+        Ok(json) => HostToolOutput::text(json),
         Err(err) => tool_error(format!("response serialization failed: {err}")),
     }
 }
@@ -69,7 +69,7 @@ async fn scope_or_error(
     facade: &Arc<dyn ReviewFacade>,
     slot: &SessionSlot,
     scope: Option<&str>,
-) -> Result<ReviewScope, ToolOutput> {
+) -> Result<ReviewScope, HostToolOutput> {
     facade.resolve_scope(slot, scope).await.map_err(|err| tool_error(err.message()))
 }
 
@@ -113,8 +113,7 @@ struct ListArgs {
     scope: Option<String>,
 }
 
-#[async_trait::async_trait]
-impl Tool for ReviewList {
+impl HostTool for ReviewList {
     fn name(&self) -> &'static str {
         "review__list"
     }
@@ -132,7 +131,7 @@ impl Tool for ReviewList {
          doc:<resolved path>, which the hand-off answer names."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
+    fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {
@@ -147,52 +146,56 @@ impl Tool for ReviewList {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let args: ListArgs = match serde_json::from_value(input.value) {
-            Ok(a) => a,
-            Err(err) => return tool_error(format!("invalid arguments: {err}")),
-        };
-        let scope = match scope_or_error(&self.facade, &self.slot, args.scope.as_deref()).await {
-            Ok(s) => s,
-            Err(out) => return out,
-        };
-        match self.facade.list(&scope) {
-            Ok(rows) => {
-                // The seat's tree rides beside the branch (files-page
-                // reviews follow the seat), unless an explicit scope asked
-                // for one scope alone. A tree read that failed never folds
-                // into an empty answer: the branch rows still return, with
-                // the failure stated beside them.
-                let mut note = None;
-                let rows = match args.scope.is_none().then(|| seat_tree_scope(&scope)) {
-                    Some(tree) => match self.facade.list(&tree) {
-                        Ok(tree_rows) => {
-                            if !tree_rows.is_empty() {
-                                note = Some(format!(
-                                    "your seat tree's reviews are included (scope {}).",
-                                    tree.branch,
-                                ));
+    fn call(&self, input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            let args: ListArgs = match serde_json::from_value(input) {
+                Ok(a) => a,
+                Err(err) => return tool_error(format!("invalid arguments: {err}")),
+            };
+            let scope = match scope_or_error(&self.facade, &self.slot, args.scope.as_deref()).await
+            {
+                Ok(s) => s,
+                Err(out) => return out,
+            };
+            match self.facade.list(&scope) {
+                Ok(rows) => {
+                    // The seat's tree rides beside the branch (files-page
+                    // reviews follow the seat), unless an explicit scope asked
+                    // for one scope alone. A tree read that failed never folds
+                    // into an empty answer: the branch rows still return, with
+                    // the failure stated beside them.
+                    let mut note = None;
+                    let rows = match args.scope.is_none().then(|| seat_tree_scope(&scope)) {
+                        Some(tree) => match self.facade.list(&tree) {
+                            Ok(tree_rows) => {
+                                if !tree_rows.is_empty() {
+                                    note = Some(format!(
+                                        "your seat tree's reviews are included (scope {}).",
+                                        tree.branch,
+                                    ));
+                                }
+                                merge_newest(rows, tree_rows)
                             }
-                            merge_newest(rows, tree_rows)
-                        }
-                        Err(err) => {
-                            note =
-                                Some(format!("your seat tree's reviews could not be read: {err}"));
-                            rows
-                        }
-                    },
-                    None => rows,
-                };
-                let mut out = list_output(&self.facade, &scope, &rows);
-                if !out.is_error
-                    && let Some(note) = note
-                {
-                    out.blocks.push(ToolOutputBlock::Text { text: note });
+                            Err(err) => {
+                                note = Some(format!(
+                                    "your seat tree's reviews could not be read: {err}"
+                                ));
+                                rows
+                            }
+                        },
+                        None => rows,
+                    };
+                    let mut out = list_output(&self.facade, &scope, &rows);
+                    if !out.is_error
+                        && let Some(note) = note
+                    {
+                        out.blocks.push(HostToolBlock::Text(note));
+                    }
+                    out
                 }
-                out
+                Err(err) => tool_error(err),
             }
-            Err(err) => tool_error(err),
-        }
+        })
     }
 }
 
@@ -204,7 +207,7 @@ fn list_output(
     facade: &Arc<dyn ReviewFacade>,
     scope: &ReviewScope,
     rows: &[ReviewSummary],
-) -> ToolOutput {
+) -> HostToolOutput {
     let others: Vec<String> = facade
         .branches_with_reviews(scope)
         .into_iter()
@@ -228,9 +231,10 @@ fn list_output(
     if out.is_error {
         return out;
     }
-    out.blocks.push(ToolOutputBlock::Text {
-        text: format!("this project also has reviews on: {}.", others.join(", ")),
-    });
+    out.blocks.push(HostToolBlock::Text(format!(
+        "this project also has reviews on: {}.",
+        others.join(", ")
+    )));
     out
 }
 
@@ -246,8 +250,7 @@ struct GetArgs {
     scope: Option<String>,
 }
 
-#[async_trait::async_trait]
-impl Tool for ReviewGet {
+impl HostTool for ReviewGet {
     fn name(&self) -> &'static str {
         "review__get"
     }
@@ -268,7 +271,7 @@ impl Tool for ReviewGet {
          under a document's scope rather than your branch."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
+    fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {
@@ -288,40 +291,43 @@ impl Tool for ReviewGet {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let args: GetArgs = match serde_json::from_value(input.value) {
-            Ok(a) => a,
-            Err(err) => return tool_error(format!("invalid arguments: {err}")),
-        };
-        let scope = match scope_or_error(&self.facade, &self.slot, args.scope.as_deref()).await {
-            Ok(s) => s,
-            Err(out) => return out,
-        };
-        match self.facade.get(&scope, &args.review_id) {
-            Ok(Some(detail)) => json_or_error(&detail),
-            Ok(None) => {
-                // An id the branch does not hold may live on the seat's
-                // tree (the files page); the fallback runs only on the
-                // default path, so an explicit scope still means that
-                // scope alone.
-                match args.scope.is_none().then(|| seat_tree_scope(&scope)) {
-                    Some(tree) => match self.facade.get(&tree, &args.review_id) {
-                        Ok(Some(detail)) => json_or_error(&detail),
-                        Ok(None) => tool_error(format!(
-                            "no review {} on your branch or your seat tree - call \
-                             review__list for the valid ids.",
+    fn call(&self, input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            let args: GetArgs = match serde_json::from_value(input) {
+                Ok(a) => a,
+                Err(err) => return tool_error(format!("invalid arguments: {err}")),
+            };
+            let scope = match scope_or_error(&self.facade, &self.slot, args.scope.as_deref()).await
+            {
+                Ok(s) => s,
+                Err(out) => return out,
+            };
+            match self.facade.get(&scope, &args.review_id) {
+                Ok(Some(detail)) => json_or_error(&detail),
+                Ok(None) => {
+                    // An id the branch does not hold may live on the seat's
+                    // tree (the files page); the fallback runs only on the
+                    // default path, so an explicit scope still means that
+                    // scope alone.
+                    match args.scope.is_none().then(|| seat_tree_scope(&scope)) {
+                        Some(tree) => match self.facade.get(&tree, &args.review_id) {
+                            Ok(Some(detail)) => json_or_error(&detail),
+                            Ok(None) => tool_error(format!(
+                                "no review {} on your branch or your seat tree - call \
+                                 review__list for the valid ids.",
+                                args.review_id,
+                            )),
+                            Err(err) => tool_error(err),
+                        },
+                        None => tool_error(format!(
+                            "no review {} on your branch - call review__list for the valid ids.",
                             args.review_id,
                         )),
-                        Err(err) => tool_error(err),
-                    },
-                    None => tool_error(format!(
-                        "no review {} on your branch - call review__list for the valid ids.",
-                        args.review_id,
-                    )),
+                    }
                 }
+                Err(err) => tool_error(err),
             }
-            Err(err) => tool_error(err),
-        }
+        })
     }
 }
 
@@ -339,8 +345,7 @@ struct ReplyArgs {
     scope: Option<String>,
 }
 
-#[async_trait::async_trait]
-impl Tool for ReviewReply {
+impl HostTool for ReviewReply {
     fn name(&self) -> &'static str {
         "review__reply"
     }
@@ -358,7 +363,7 @@ impl Tool for ReviewReply {
          branch, pass `scope`."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
+    fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {
@@ -382,30 +387,33 @@ impl Tool for ReviewReply {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let args: ReplyArgs = match serde_json::from_value(input.value) {
-            Ok(a) => a,
-            Err(err) => return tool_error(format!("invalid arguments: {err}")),
-        };
-        let scope = match scope_or_error(&self.facade, &self.slot, args.scope.as_deref()).await {
-            Ok(s) => s,
-            Err(out) => return out,
-        };
-        match self.facade.reply(&scope, &args.comment_id, &args.text, &rfc3339_now()) {
-            Ok(anchor) => json_or_error(&anchor),
-            Err(err) => {
-                // A comment the branch's scope does not hold may live on
-                // the seat's tree (the files page); the branch's own error
-                // is what returns when the tree does not hold it either.
-                if let Some(tree) = args.scope.is_none().then(|| seat_tree_scope(&scope))
-                    && let Ok(anchor) =
-                        self.facade.reply(&tree, &args.comment_id, &args.text, &rfc3339_now())
-                {
-                    return json_or_error(&anchor);
+    fn call(&self, input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            let args: ReplyArgs = match serde_json::from_value(input) {
+                Ok(a) => a,
+                Err(err) => return tool_error(format!("invalid arguments: {err}")),
+            };
+            let scope = match scope_or_error(&self.facade, &self.slot, args.scope.as_deref()).await
+            {
+                Ok(s) => s,
+                Err(out) => return out,
+            };
+            match self.facade.reply(&scope, &args.comment_id, &args.text, &rfc3339_now()) {
+                Ok(anchor) => json_or_error(&anchor),
+                Err(err) => {
+                    // A comment the branch's scope does not hold may live on
+                    // the seat's tree (the files page); the branch's own error
+                    // is what returns when the tree does not hold it either.
+                    if let Some(tree) = args.scope.is_none().then(|| seat_tree_scope(&scope))
+                        && let Ok(anchor) =
+                            self.facade.reply(&tree, &args.comment_id, &args.text, &rfc3339_now())
+                    {
+                        return json_or_error(&anchor);
+                    }
+                    tool_error(err)
                 }
-                tool_error(err)
             }
-        }
+        })
     }
 }
 
@@ -421,8 +429,7 @@ struct ResolveArgs {
     scope: Option<String>,
 }
 
-#[async_trait::async_trait]
-impl Tool for ReviewResolve {
+impl HostTool for ReviewResolve {
     fn name(&self) -> &'static str {
         "review__resolve"
     }
@@ -437,7 +444,7 @@ impl Tool for ReviewResolve {
          than your branch, pass `scope`."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
+    fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {
@@ -457,29 +464,32 @@ impl Tool for ReviewResolve {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let args: ResolveArgs = match serde_json::from_value(input.value) {
-            Ok(a) => a,
-            Err(err) => return tool_error(format!("invalid arguments: {err}")),
-        };
-        let scope = match scope_or_error(&self.facade, &self.slot, args.scope.as_deref()).await {
-            Ok(s) => s,
-            Err(out) => return out,
-        };
-        match self.facade.resolve(&scope, &args.comment_id) {
-            Ok(anchor) => json_or_error(&anchor),
-            Err(err) => {
-                // The seat-tree fallback, as in review__reply: the
-                // branch's own error returns when the tree does not hold
-                // the comment either.
-                if let Some(tree) = args.scope.is_none().then(|| seat_tree_scope(&scope))
-                    && let Ok(anchor) = self.facade.resolve(&tree, &args.comment_id)
-                {
-                    return json_or_error(&anchor);
+    fn call(&self, input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            let args: ResolveArgs = match serde_json::from_value(input) {
+                Ok(a) => a,
+                Err(err) => return tool_error(format!("invalid arguments: {err}")),
+            };
+            let scope = match scope_or_error(&self.facade, &self.slot, args.scope.as_deref()).await
+            {
+                Ok(s) => s,
+                Err(out) => return out,
+            };
+            match self.facade.resolve(&scope, &args.comment_id) {
+                Ok(anchor) => json_or_error(&anchor),
+                Err(err) => {
+                    // The seat-tree fallback, as in review__reply: the
+                    // branch's own error returns when the tree does not hold
+                    // the comment either.
+                    if let Some(tree) = args.scope.is_none().then(|| seat_tree_scope(&scope))
+                        && let Ok(anchor) = self.facade.resolve(&tree, &args.comment_id)
+                    {
+                        return json_or_error(&anchor);
+                    }
+                    tool_error(err)
                 }
-                tool_error(err)
             }
-        }
+        })
     }
 }
 
@@ -554,7 +564,7 @@ mod tests {
         mock.summaries.lock().push(summary("r1", 1));
         let facade: Arc<dyn ReviewFacade> = mock;
         let tool = ReviewList { facade, slot: caller_slot() };
-        let out = tool.call(ToolInput { value: serde_json::json!({}) }).await;
+        let out = tool.call(serde_json::json!({})).await;
         assert!(!out.is_error, "list happy path: {:?}", out.blocks);
         let parsed: serde_json::Value = serde_json::from_str(text_of(&out)).expect("json");
         assert_eq!(parsed[0]["review_id"], "r1");
@@ -567,7 +577,7 @@ mod tests {
         *mock.scope.lock() = Err(ScopeError::SessionCwdUnknown);
         let facade: Arc<dyn ReviewFacade> = mock;
         let tool = ReviewList { facade, slot: caller_slot() };
-        let out = tool.call(ToolInput { value: serde_json::json!({}) }).await;
+        let out = tool.call(serde_json::json!({})).await;
         assert!(out.is_error, "an unresolved scope must surface as an error");
         assert_eq!(text_of(&out), ScopeError::SessionCwdUnknown.message());
         assert!(
@@ -584,7 +594,7 @@ mod tests {
             vec!["feat".to_owned(), "main".to_owned(), "worktree-impl".to_owned()];
         let facade: Arc<dyn ReviewFacade> = mock;
         let tool = ReviewList { facade, slot: caller_slot() };
-        let out = tool.call(ToolInput { value: serde_json::json!({}) }).await;
+        let out = tool.call(serde_json::json!({})).await;
         assert!(out.is_error, "a review filed against another branch must not read as 'none'");
         let text = text_of(&out);
         assert!(text.contains("no reviews on feat"), "{text}");
@@ -602,7 +612,7 @@ mod tests {
         *mock.review_branches.lock() = vec!["feat".to_owned(), "worktree-impl".to_owned()];
         let facade: Arc<dyn ReviewFacade> = mock;
         let tool = ReviewList { facade, slot: caller_slot() };
-        let out = tool.call(ToolInput { value: serde_json::json!({}) }).await;
+        let out = tool.call(serde_json::json!({})).await;
         assert!(!out.is_error, "a populated list is not an error: {:?}", out.blocks);
         let parsed: serde_json::Value = serde_json::from_str(text_of(&out)).expect("json");
         assert_eq!(parsed[0]["review_id"], "r1", "the rows stay the first block, still json");
@@ -623,7 +633,7 @@ mod tests {
         mock.tree_summaries.lock().push(summary("tree-r1", 1));
         let facade: Arc<dyn ReviewFacade> = mock.clone();
         let tool = ReviewList { facade, slot: caller_slot() };
-        let out = tool.call(ToolInput { value: serde_json::json!({}) }).await;
+        let out = tool.call(serde_json::json!({})).await;
         assert!(!out.is_error, "both scopes' rows are a healthy list: {:?}", out.blocks);
         let parsed: serde_json::Value = serde_json::from_str(text_of(&out)).expect("json");
         let ids: Vec<&str> = parsed
@@ -652,9 +662,7 @@ mod tests {
         let mock = Arc::new(MockReviewFacade::new());
         let facade: Arc<dyn ReviewFacade> = mock.clone();
         let tool = ReviewList { facade, slot: caller_slot() };
-        let out = tool
-            .call(ToolInput { value: serde_json::json!({ "scope": "doc:/proj/plan.md" }) })
-            .await;
+        let out = tool.call(serde_json::json!({ "scope": "doc:/proj/plan.md" })).await;
         assert!(!out.is_error, "an empty document scope is a healthy empty list");
         assert_eq!(
             mock.scopes_seen.lock().clone(),
@@ -672,7 +680,7 @@ mod tests {
         *mock.tree_list_error.lock() = Some("the store row would not decode".to_owned());
         let facade: Arc<dyn ReviewFacade> = mock;
         let tool = ReviewList { facade, slot: caller_slot() };
-        let out = tool.call(ToolInput { value: serde_json::json!({}) }).await;
+        let out = tool.call(serde_json::json!({})).await;
         assert!(!out.is_error, "the branch's rows still return: {:?}", out.blocks);
         let parsed: serde_json::Value = serde_json::from_str(text_of(&out)).expect("json");
         assert_eq!(parsed[0]["review_id"], "branch-r1");
@@ -688,8 +696,7 @@ mod tests {
         *mock.tree_detail.lock() = detail(&[review("tree-r1", 1, None)], &[], "tree-r1");
         let facade: Arc<dyn ReviewFacade> = mock.clone();
         let tool = ReviewGet { facade, slot: caller_slot() };
-        let out =
-            tool.call(ToolInput { value: serde_json::json!({ "review_id": "tree-r1" }) }).await;
+        let out = tool.call(serde_json::json!({ "review_id": "tree-r1" })).await;
         assert!(!out.is_error, "the tree's review is found: {:?}", out.blocks);
         assert!(text_of(&out).contains("tree-r1"), "{}", text_of(&out));
         assert_eq!(
@@ -706,7 +713,7 @@ mod tests {
         let mock = Arc::new(MockReviewFacade::new());
         let facade: Arc<dyn ReviewFacade> = mock;
         let tool = ReviewGet { facade, slot: caller_slot() };
-        let out = tool.call(ToolInput { value: serde_json::json!({ "review_id": "nope" }) }).await;
+        let out = tool.call(serde_json::json!({ "review_id": "nope" })).await;
         assert!(out.is_error);
         assert!(text_of(&out).contains("or your seat tree"), "{}", text_of(&out));
     }
@@ -720,9 +727,7 @@ mod tests {
         *mock.fail_non_tree.lock() = true;
         let facade: Arc<dyn ReviewFacade> = mock.clone();
         let tool = ReviewReply { facade, slot: caller_slot() };
-        let out = tool
-            .call(ToolInput { value: serde_json::json!({ "comment_id": "c1", "text": "done" }) })
-            .await;
+        let out = tool.call(serde_json::json!({ "comment_id": "c1", "text": "done" })).await;
         assert!(!out.is_error, "the tree holds the comment: {:?}", out.blocks);
         assert_eq!(mock.reply_calls.lock().clone(), vec![("c1".to_owned(), "done".to_owned())],);
         assert_eq!(
@@ -739,7 +744,7 @@ mod tests {
         *mock.fail_non_tree.lock() = true;
         let facade: Arc<dyn ReviewFacade> = mock.clone();
         let tool = ReviewResolve { facade, slot: caller_slot() };
-        let out = tool.call(ToolInput { value: serde_json::json!({ "comment_id": "c1" }) }).await;
+        let out = tool.call(serde_json::json!({ "comment_id": "c1" })).await;
         assert!(!out.is_error, "the tree holds the comment: {:?}", out.blocks);
         assert_eq!(mock.resolve_calls.lock().clone(), vec!["c1".to_owned()]);
 
@@ -748,7 +753,7 @@ mod tests {
         mock.force_error.lock().replace("comment c9 is not in this scope".to_owned());
         let facade: Arc<dyn ReviewFacade> = mock;
         let tool = ReviewResolve { facade, slot: caller_slot() };
-        let out = tool.call(ToolInput { value: serde_json::json!({ "comment_id": "c9" }) }).await;
+        let out = tool.call(serde_json::json!({ "comment_id": "c9" })).await;
         assert!(out.is_error);
         assert!(text_of(&out).contains("not in this scope"), "{}", text_of(&out));
     }
@@ -766,7 +771,7 @@ mod tests {
         ];
         let facade: Arc<dyn ReviewFacade> = mock;
         let tool = ReviewList { facade, slot: caller_slot() };
-        let out = tool.call(ToolInput { value: serde_json::json!({}) }).await;
+        let out = tool.call(serde_json::json!({})).await;
         let text = text_of(&out);
         assert!(text.contains("worktree-impl"), "{text}");
         assert!(!text.contains("tree:"), "a scope key is not a branch: {text}");
@@ -780,7 +785,7 @@ mod tests {
         *mock.review_branches.lock() = vec!["feat".to_owned()];
         let facade: Arc<dyn ReviewFacade> = mock;
         let tool = ReviewList { facade, slot: caller_slot() };
-        let out = tool.call(ToolInput { value: serde_json::json!({}) }).await;
+        let out = tool.call(serde_json::json!({})).await;
         assert_eq!(out.blocks.len(), 1, "a normal list stays one json block: {:?}", out.blocks);
     }
 
@@ -789,7 +794,7 @@ mod tests {
         let mock = Arc::new(MockReviewFacade::new());
         let facade: Arc<dyn ReviewFacade> = mock;
         let tool = ReviewList { facade, slot: caller_slot() };
-        let out = tool.call(ToolInput { value: serde_json::json!({}) }).await;
+        let out = tool.call(serde_json::json!({})).await;
         assert!(!out.is_error, "a project with no reviews anywhere is not an error");
         let parsed: serde_json::Value = serde_json::from_str(text_of(&out)).expect("json");
         assert_eq!(parsed, serde_json::json!([]));
@@ -806,11 +811,11 @@ mod tests {
         });
         let facade: Arc<dyn ReviewFacade> = mock;
         let tool = ReviewGet { facade, slot: caller_slot() };
-        let hit = tool.call(ToolInput { value: serde_json::json!({ "review_id": "r1" }) }).await;
+        let hit = tool.call(serde_json::json!({ "review_id": "r1" })).await;
         assert!(!hit.is_error);
         let parsed: serde_json::Value = serde_json::from_str(text_of(&hit)).expect("json");
         assert_eq!(parsed["review_id"], "r1");
-        let miss = tool.call(ToolInput { value: serde_json::json!({ "review_id": "r9" }) }).await;
+        let miss = tool.call(serde_json::json!({ "review_id": "r9" })).await;
         assert!(miss.is_error, "an unknown review_id is an error");
     }
 
@@ -846,7 +851,7 @@ mod tests {
         *mock.detail.lock() = detail(&reviews, &[anchor], "r1");
         let facade: Arc<dyn ReviewFacade> = mock;
         let tool = ReviewGet { facade, slot: caller_slot() };
-        let out = tool.call(ToolInput { value: serde_json::json!({ "review_id": "r1" }) }).await;
+        let out = tool.call(serde_json::json!({ "review_id": "r1" })).await;
         assert!(!out.is_error, "the document thread's review is found: {:?}", out.blocks);
         let parsed: serde_json::Value = serde_json::from_str(text_of(&out)).expect("json");
         assert_eq!(parsed["comments"][0]["context"][0], "Pricing starts at $10");
@@ -873,9 +878,7 @@ mod tests {
         let facade: Arc<dyn ReviewFacade> = mock.clone();
         let tool = ReviewReply { facade, slot: caller_slot() };
 
-        let out = tool
-            .call(ToolInput { value: serde_json::json!({ "comment_id": "c-71", "text": "fixed" }) })
-            .await;
+        let out = tool.call(serde_json::json!({ "comment_id": "c-71", "text": "fixed" })).await;
         assert!(!out.is_error, "reply happy path: {:?}", out.blocks);
         assert_eq!(out.blocks.len(), 1, "the anchor stays one text block: {out:?}");
         let parsed: serde_json::Value = serde_json::from_str(text_of(&out)).expect("json");
@@ -905,9 +908,7 @@ mod tests {
         let facade: Arc<dyn ReviewFacade> = mock.clone();
         let tool = ReviewReply { facade, slot: caller_slot() };
 
-        let out = tool
-            .call(ToolInput { value: serde_json::json!({ "comment_id": "c-9", "text": "x" }) })
-            .await;
+        let out = tool.call(serde_json::json!({ "comment_id": "c-9", "text": "x" })).await;
         assert!(!out.is_error, "reply happy path: {:?}", out.blocks);
         let parsed: serde_json::Value = serde_json::from_str(text_of(&out)).expect("json");
         assert_eq!(parsed["number"], serde_json::Value::Null, "the key is present and null");
@@ -931,7 +932,7 @@ mod tests {
         let facade: Arc<dyn ReviewFacade> = mock.clone();
         let tool = ReviewResolve { facade, slot: caller_slot() };
 
-        let out = tool.call(ToolInput { value: serde_json::json!({ "comment_id": "c-68" }) }).await;
+        let out = tool.call(serde_json::json!({ "comment_id": "c-68" })).await;
         assert!(!out.is_error, "resolve happy path: {:?}", out.blocks);
         assert_eq!(out.blocks.len(), 1, "the anchor stays one text block: {out:?}");
         let parsed: serde_json::Value = serde_json::from_str(text_of(&out)).expect("json");
@@ -949,9 +950,7 @@ mod tests {
         *mock.force_error.lock() = Some("no review comment c1 on (forge, feat)".to_owned());
         let facade: Arc<dyn ReviewFacade> = mock.clone();
         let tool = ReviewReply { facade, slot: caller_slot() };
-        let out = tool
-            .call(ToolInput { value: serde_json::json!({ "comment_id": "c1", "text": "x" }) })
-            .await;
+        let out = tool.call(serde_json::json!({ "comment_id": "c1", "text": "x" })).await;
         assert!(out.is_error, "a cross-scope / unknown comment id must error");
         assert!(text_of(&out).contains("no review comment"));
         assert_eq!(mock.reply_calls.lock().len(), 0, "a rejected reply captures no call");
@@ -962,7 +961,7 @@ mod tests {
         let mock = Arc::new(MockReviewFacade::new());
         let facade: Arc<dyn ReviewFacade> = mock;
         let tool = ReviewReply { facade, slot: caller_slot() };
-        let out = tool.call(ToolInput { value: serde_json::json!({ "comment_id": "c1" }) }).await;
+        let out = tool.call(serde_json::json!({ "comment_id": "c1" })).await;
         assert!(out.is_error, "missing 'text' is an error");
         assert!(text_of(&out).to_lowercase().contains("invalid"));
     }
@@ -1022,16 +1021,14 @@ mod tests {
         let slot = SessionSlot::orchestrator("TestOrg", "myproj");
 
         let list = ReviewList { facade: Arc::clone(&facade), slot: slot.clone() }
-            .call(ToolInput { value: serde_json::json!({ "scope": scope }) })
+            .call(serde_json::json!({ "scope": scope }))
             .await;
         assert!(!list.is_error, "{:?}", list.blocks);
         let rows: serde_json::Value = serde_json::from_str(text_of(&list)).expect("list json");
         let review_id = rows[0]["review_id"].as_str().expect("a review id").to_owned();
 
         let get = ReviewGet { facade: Arc::clone(&facade), slot: slot.clone() }
-            .call(ToolInput {
-                value: serde_json::json!({ "review_id": review_id, "scope": scope }),
-            })
+            .call(serde_json::json!({ "review_id": review_id, "scope": scope }))
             .await;
         assert!(!get.is_error, "{:?}", get.blocks);
         let detail: serde_json::Value = serde_json::from_str(text_of(&get)).expect("get json");
@@ -1040,18 +1037,14 @@ mod tests {
         assert_eq!(detail["comments"][0]["status"], "open", "the viewer's comment starts open");
 
         let reply = ReviewReply { facade: Arc::clone(&facade), slot: slot.clone() }
-            .call(ToolInput {
-                value: serde_json::json!({ "comment_id": comment_id, "text": "done", "scope": scope }),
-            })
+            .call(serde_json::json!({ "comment_id": comment_id, "text": "done", "scope": scope }))
             .await;
         assert!(!reply.is_error, "{:?}", reply.blocks);
         let echoed: serde_json::Value = serde_json::from_str(text_of(&reply)).expect("reply json");
         assert_eq!(echoed["status"], "addressed", "a reply flips the comment");
 
         let resolve = ReviewResolve { facade: Arc::clone(&facade), slot }
-            .call(ToolInput {
-                value: serde_json::json!({ "comment_id": comment_id, "scope": scope }),
-            })
+            .call(serde_json::json!({ "comment_id": comment_id, "scope": scope }))
             .await;
         assert!(!resolve.is_error, "{:?}", resolve.blocks);
 

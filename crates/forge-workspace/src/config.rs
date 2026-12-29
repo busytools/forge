@@ -140,11 +140,12 @@ struct ForgeToml {
     gotify: Option<GotifyConfig>,
     /// Optional `[systemone]` section - the decision-model endpoint the
     /// session tools ask. Absent or `enabled = false` → `None` → the
-    /// tools are never injected.
+    /// always-declared tools answer the not-configured refusal.
     #[serde(default)]
     systemone: Option<forge_system_one::SystemOneSection>,
     /// Optional `[vault]` section - the Vaultwarden account the vault
-    /// family talks to. Absent -> the family is not injected.
+    /// family talks to. Absent -> the always-declared tools answer the
+    /// not-configured refusal.
     #[serde(default)]
     vault: Option<VaultSection>,
     /// Optional `[[slack]]` sections - one entry per workspace. Absent or
@@ -993,10 +994,11 @@ pub(crate) struct LoadedConfig {
     /// absent (Gotify disabled).
     pub gotify: Option<GotifyConfig>,
     /// `[systemone]` decision-model endpoint, or `None` when the
-    /// section is absent or disabled (the tools are not injected).
+    /// section is absent or disabled (the always-declared tools answer
+    /// the not-configured refusal).
     pub systemone: Option<forge_system_one::SystemOneConfig>,
-    /// `[vault]` account, or `None` when the section is absent (the family
-    /// is not injected).
+    /// `[vault]` account, or `None` when the section is absent (the
+    /// always-declared tools answer the not-configured refusal).
     pub vault: Option<VaultConfig>,
     /// `[[slack]]` workspaces. An absent or empty list leaves the
     /// connector dormant, the way an absent `[gotify]` does.

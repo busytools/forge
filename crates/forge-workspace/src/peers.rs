@@ -1,4 +1,4 @@
-//! Wire-shape types for the peer-coordination MCP feature.
+//! Wire-shape types for the peer-coordination host-native tool feature.
 //!
 //! These types are workspace-owned - `forge-workspace` (the tool impls and
 //! the spawn-routing handlers) builds them. Other crates read them through
@@ -14,7 +14,8 @@
 //! project belongs to, and a label, with `orchestrator` naming the project's own
 //! agent and a thread's label naming it. One project therefore holds many
 //! addressable seats. All messages between sessions go through forge's
-//! in-process MCP server (named `forge`) with the `agents__*` tools.
+//! host-native `agents__*` tools, declared in every session's host tool
+//! catalogue.
 //!
 //! ## Wire wrapping
 //!

@@ -95,7 +95,7 @@ pub enum HandoffError {
 /// Production impl. Holds a `Weak<Workspace>` rather than
 /// `Arc<Workspace>` so the construction sites
 /// (`Arc::new(weak) as Arc<dyn WorkspaceFacade>`) don't close the
-/// Workspace → pool → AgentHandle → bridge → MCP → Tool → facade
+/// Workspace → pool → AgentHandle → bridge → host tool → facade
 /// → Workspace strong cycle. Audit C7.
 ///
 /// Every trait method starts with `upgrade()`. When the workspace

@@ -1,6 +1,6 @@
-//! Settings MCP - forge's configuration, read through the same catalogue the
-//! settings document is built from and written through the same validated
-//! writer (`mcp__forge__settings__*`).
+//! Settings host-native tools - forge's configuration, read through the same
+//! catalogue the settings document is built from and written through the
+//! same validated writer (`settings__*`).
 //!
 //! The four tools are ANY-CALLER and always on for every session. The
 //! config is what the session itself runs under, so no project can
@@ -22,9 +22,10 @@
 
 use std::sync::Arc;
 
-use forge_mcp::{ProviderFuture, ToolOutput, ToolProvider, ToolSpec};
 use forge_primitives::SessionSlot;
+use futures::future::BoxFuture;
 
+use crate::native::host::{HostToolOutput, HostToolProvider, HostToolSpec};
 use crate::settings::facade::{
     SettingsError, SettingsFacade, SettingsSetItem, SettingsWriteOutcome,
 };
@@ -37,19 +38,20 @@ trait Tool {
     fn name(&self) -> &'static str;
     fn description(&self) -> &'static str;
     fn input_schema(&self) -> serde_json::Value;
-    async fn call(&self, input: serde_json::Value) -> ToolOutput;
+    async fn call(&self, input: serde_json::Value) -> HostToolOutput;
 }
 
 /// One tool as the host advertises it.
-fn spec(tool: &dyn Tool) -> ToolSpec {
-    ToolSpec {
+fn spec(tool: &dyn Tool) -> HostToolSpec {
+    HostToolSpec {
         name: tool.name().to_owned(),
         description: tool.description().to_owned(),
-        schema: tool.input_schema(),
+        input_schema: tool.input_schema(),
+        deferred: true,
     }
 }
 
-/// The settings family's MCP tools, over one caller's facade.
+/// The settings family's host-native tools, over one caller's facade.
 pub struct SettingsTools {
     index: Index,
     get: Get,
@@ -70,8 +72,8 @@ impl SettingsTools {
     }
 }
 
-impl ToolProvider for SettingsTools {
-    fn tools(&self) -> Vec<ToolSpec> {
+impl HostToolProvider for SettingsTools {
+    fn tools(&self) -> Vec<HostToolSpec> {
         vec![spec(&self.index), spec(&self.get), spec(&self.set), spec(&self.unset)]
     }
 
@@ -79,7 +81,7 @@ impl ToolProvider for SettingsTools {
         &'a self,
         name: &'a str,
         input: serde_json::Value,
-    ) -> ProviderFuture<'a, Option<Result<ToolOutput, String>>> {
+    ) -> BoxFuture<'a, Option<Result<HostToolOutput, String>>> {
         Box::pin(async move {
             // A name this family does not own is not its call to answer.
             let tool: &dyn Tool = match name {
@@ -94,8 +96,8 @@ impl ToolProvider for SettingsTools {
     }
 }
 
-fn tool_error(error: &SettingsError) -> ToolOutput {
-    ToolOutput::error(error.message())
+fn tool_error(error: &SettingsError) -> HostToolOutput {
+    HostToolOutput::error(error.message())
 }
 
 fn effect_name(effect: forge_primitives::EffectClass) -> &'static str {
@@ -138,9 +140,9 @@ impl Tool for Index {
         })
     }
 
-    async fn call(&self, _input: serde_json::Value) -> ToolOutput {
+    async fn call(&self, _input: serde_json::Value) -> HostToolOutput {
         match self.facade.index(&self.slot).await {
-            Ok(text) => ToolOutput::text(text),
+            Ok(text) => HostToolOutput::text(text),
             Err(error) => tool_error(&error),
         }
     }
@@ -195,10 +197,10 @@ impl Tool for Get {
         })
     }
 
-    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+    async fn call(&self, input: serde_json::Value) -> HostToolOutput {
         let args: KeyArgs = match serde_json::from_value(input) {
             Ok(args) => args,
-            Err(err) => return ToolOutput::error(format!("invalid arguments: {err}")),
+            Err(err) => return HostToolOutput::error(format!("invalid arguments: {err}")),
         };
         match self.facade.get(&self.slot, &args.key).await {
             Ok(value) => {
@@ -210,8 +212,10 @@ impl Tool for Get {
                     "value": value.value,
                 });
                 match serde_json::to_string_pretty(&body) {
-                    Ok(text) => ToolOutput::text(text),
-                    Err(err) => ToolOutput::error(format!("response serialization failed: {err}")),
+                    Ok(text) => HostToolOutput::text(text),
+                    Err(err) => {
+                        HostToolOutput::error(format!("response serialization failed: {err}"))
+                    }
                 }
             }
             Err(error) => tool_error(&error),
@@ -313,25 +317,25 @@ impl Tool for Set {
         })
     }
 
-    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+    async fn call(&self, input: serde_json::Value) -> HostToolOutput {
         let args: SetArgs = match serde_json::from_value(input) {
             Ok(args) => args,
-            Err(err) => return ToolOutput::error(format!("invalid arguments: {err}")),
+            Err(err) => return HostToolOutput::error(format!("invalid arguments: {err}")),
         };
         if args.edits.is_empty() {
-            return ToolOutput::error("a write needs at least one edit; nothing was written");
+            return HostToolOutput::error("a write needs at least one edit; nothing was written");
         }
         let keys: Vec<String> = args.edits.iter().map(|item| item.key.clone()).collect();
         let named = keys.iter().map(|key| format!("`{key}`")).collect::<Vec<_>>().join(", ");
         match self.facade.set(&self.slot, args.edits).await {
             Ok(SettingsWriteOutcome::Applied { effects, .. }) => {
                 if let [key] = keys.as_slice() {
-                    ToolOutput::text(format!(
+                    HostToolOutput::text(format!(
                         "the reader approved; `{key}` was written and takes effect {}",
                         effect_names(&effects),
                     ))
                 } else {
-                    ToolOutput::text(format!(
+                    HostToolOutput::text(format!(
                         "the reader approved; {} keys were written and take effect {}: {named}",
                         keys.len(),
                         effect_names(&effects),
@@ -340,11 +344,11 @@ impl Tool for Set {
             }
             Ok(SettingsWriteOutcome::Declined) => {
                 if let [key] = keys.as_slice() {
-                    ToolOutput::text(format!(
+                    HostToolOutput::text(format!(
                         "the reader declined; `{key}` is unchanged and nothing was written",
                     ))
                 } else {
-                    ToolOutput::text(format!(
+                    HostToolOutput::text(format!(
                         "the reader declined; none of the {} keys changed and nothing was \
                          written: {named}",
                         keys.len(),
@@ -420,21 +424,21 @@ impl Tool for Unset {
         })
     }
 
-    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+    async fn call(&self, input: serde_json::Value) -> HostToolOutput {
         let args: KeyArgs = match serde_json::from_value(input) {
             Ok(args) => args,
-            Err(err) => return ToolOutput::error(format!("invalid arguments: {err}")),
+            Err(err) => return HostToolOutput::error(format!("invalid arguments: {err}")),
         };
         match self.facade.unset(&self.slot, &args.key).await {
             Ok(SettingsWriteOutcome::Applied { effects, removed }) => {
                 let what = if removed { "was removed" } else { "was cleared" };
-                ToolOutput::text(format!(
+                HostToolOutput::text(format!(
                     "the reader approved; `{}` {what} and takes effect {}",
                     args.key,
                     effect_names(&effects),
                 ))
             }
-            Ok(SettingsWriteOutcome::Declined) => ToolOutput::text(format!(
+            Ok(SettingsWriteOutcome::Declined) => HostToolOutput::text(format!(
                 "the reader declined; `{}` is unchanged and nothing was written",
                 args.key,
             )),
@@ -463,7 +467,7 @@ mod tests {
     }
 
     async fn call(tools: &SettingsTools, name: &str, args: serde_json::Value) -> (String, bool) {
-        let output = ToolProvider::call(tools, name, args)
+        let output = HostToolProvider::call(tools, name, args)
             .await
             .expect("the family answers a tools/call")
             .expect("the name is one the family owns");
@@ -477,15 +481,15 @@ mod tests {
     #[tokio::test]
     async fn every_advertised_settings_tool_is_dispatchable() {
         let tools = tools(MockSettingsFacade::new().into_arc());
-        for spec in ToolProvider::tools(&tools) {
+        for spec in HostToolProvider::tools(&tools) {
             assert!(
-                ToolProvider::call(&tools, &spec.name, serde_json::json!({})).await.is_some(),
+                HostToolProvider::call(&tools, &spec.name, serde_json::json!({})).await.is_some(),
                 "{} is advertised but no call arm answers it",
                 spec.name,
             );
         }
         assert!(
-            ToolProvider::call(&tools, "settings__not_a_tool", serde_json::json!({}))
+            HostToolProvider::call(&tools, "settings__not_a_tool", serde_json::json!({}))
                 .await
                 .is_none(),
             "a name this family does not own is not its call to answer",

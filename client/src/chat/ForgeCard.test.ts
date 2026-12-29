@@ -118,7 +118,7 @@ describe('the forge card body', () => {
               where: 'src/chat/units.ts:919',
               side: 'new side',
               state: { text: 'open', tone: 'bad' },
-              context: ["mcp__forge__agents__send_message: { body: 'message' },"],
+              context: ["agents__send_message: { body: 'message' },"],
               turns: [
                 { author: 'you', text: 'Reading this fresh - is it thread-only?', you: true },
                 { author: 'thread', text: 'Right - that is the shipped shape.', you: false },

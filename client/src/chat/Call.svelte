@@ -13,7 +13,7 @@
   import MarkdownDiff from './MarkdownDiff.svelte';
   import MarkdownPanel from './MarkdownPanel.svelte';
   import Notice from './Notice.svelte';
-  import { iconOf, isBrowserTool, isEdit, mcpParts } from './families';
+  import { forgeToolName, iconOf, isBrowserTool, isEdit, mcpParts } from './families';
   import { omittedText, opensByDefault, type CallBody, type ToolLeaf } from './leaves';
   import { formatOf } from '../format/policy';
   import { hasDefinitionChange, patchLines } from '../format/markdown-diff';
@@ -185,7 +185,7 @@
    */
   const commandOutput = $derived.by(() => {
     if (call.row.kind !== 'forge' || call.row.family !== 'terminal') return false;
-    if (mcpParts(call.name)?.tool !== 'terminal__run') return false;
+    if (forgeToolName(call.name) !== 'terminal__run') return false;
     const text = call.body.find(
       (piece): piece is Extract<CallBody, { kind: 'text' }> => piece.kind === 'text',
     );
@@ -1103,14 +1103,16 @@
       <div class="panel bodytext">{#if piece.query !== ''}<span class="dim">query</span>{'\u{20}\u{20}'}{piece.query}{/if}{#each piece.loaded as tool, at (at)}{#if at > 0 || piece.query !== ''}<br />{/if}<span class="tsn">{tool.short}</span>{' \u{b7} '}<span class="dim">{tool.wire}</span>{/each}{#if toolNote(piece.note) !== null}{#if piece.query !== '' || piece.loaded.length > 0}<br />{/if}{toolNote(piece.note)}{/if}{#if piece.query === '' && piece.loaded.length === 0 && toolNote(piece.note) === null}ToolSearch{/if}</div>
     {:else if asProse}
       <Prose text={stripEscapes(textOf(piece))} preserveLines />
-    {:else if (mcpParts(call.name) !== null || isBrowserTool(call.name)) && !commandOutput}
+    {:else if (mcpParts(call.name) !== null || isBrowserTool(call.name) || forgeToolName(call.name) !== null) && !commandOutput}
       <!-- **An MCP result is markdown, one style for every call, the peer
            card's own.** What a server wrote arrives as markdown - headings,
            lists, fences - and drew raw as itself until this branch (the maintainer,
            live round 2026-10-07); forced line breaks stayed until the next
            one, where they asked the browser's body to follow peer messaging
            (the maintainer: the peer pattern is "showing the style when it is expanded" -
-           the lane a peer message's body sits in). Soft breaks flow; a fence
+           the lane a peer message's body sits in). A forge host-native tool
+           result - bare or legacy `mcp__forge__` spelling - draws as markdown
+           in this lane too. Soft breaks flow; a fence
            is where literal lines live. A local command's OUTPUT is not prose -
            and neither is a failed terminal run's, whose lines are the
            compiler's or the test's - so both stay in the terminal box below. -->

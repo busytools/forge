@@ -3923,7 +3923,7 @@ impl Workspace {
 
 #[cfg(any(test, feature = "testing"))]
 impl Workspace {
-    /// Register a task directly, bypassing the MCP create path.
+    /// Register a task directly, bypassing the host-native create path.
     /// Cross-crate test access to the otherwise `pub(crate)` task store
     /// so a view can exercise the Inspector's `refresh_tasks`
     /// resolution against a seeded task.

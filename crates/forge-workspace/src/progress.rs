@@ -375,7 +375,6 @@ mod tests {
                     kick: None,
                     resume_kick: None,
                     interactive: false,
-                    mcp_families: None,
                     cwd: None,
                     engine: None,
                     from_boot_respawn: false,
