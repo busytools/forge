@@ -910,6 +910,25 @@ describe('a tool-search call on its row', () => {
     ]);
   });
 
+  it('names a singular loaded select on the row and lists it in the body', () => {
+    const leaf = leafOf(
+      't-singular-select',
+      'ToolSearch',
+      { query: 'select:mcp__forge__vault__get' },
+      refs('mcp__forge__vault__get'),
+    );
+    expect(leaf.status).toBe('completed');
+    expect(leaf.title).toBe('loaded 1 tool \u{b7} vault get');
+    expect(leaf.body).toEqual([
+      {
+        kind: 'tools',
+        query: 'select:mcp__forge__vault__get',
+        loaded: [{ short: 'vault get', wire: 'mcp__forge__vault__get' }],
+        note: null,
+      },
+    ]);
+  });
+
   it('gives a running keyword search no suffix and nothing to open onto', () => {
     const pending = leafOf('t2', 'ToolSearch', { query: 'rust regex', max_results: 5 }, undefined);
     expect(pending.status).toBe('pending');
