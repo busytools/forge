@@ -90,10 +90,12 @@ of its own.
   agents 3, cron 1`, `loaded 5 of 7 tools · vault 2, tasks 3`), a
   select still pending or in progress or one that failed, was denied or
   was killed reads `select 2 tools · tasks approve, list` and claims no
-  load, a keyword search reads `tool search · 'busymail' · 8 matched`
-  (`no match` when none matched), and the open row states the query and
-  each loaded tool as `short name · wire name` (a bare tool's name once,
-  `TaskStop`).
+  load, a keyword search that completed cleanly reads `tool search ·
+  'busymail' · 8 matched` (`no match` when none matched) while a pending,
+  in-progress, failed, denied or killed one reads `tool search ·
+  'busymail'` with no suffix, and when a tool-search result is not an
+  error its open body states the query and each loaded tool as
+  `short name · wire name` (a bare tool's name once, `TaskStop`).
 - **A forge call** draws a card for its family - tasks, agents, cron,
   documents, gotify, handoff, review, settings, slack, terminal, vault, voice - and
   the
