@@ -3110,6 +3110,7 @@ mod tests {
         ordered: Arc<Mutex<Vec<String>>>,
         rows: Mutex<HashMap<String, MockConvertedRow>>,
         stop_on_task_started: bool,
+        stall_monitor: bool,
         task_counter: AtomicUsize,
     }
 
@@ -3186,6 +3187,7 @@ mod tests {
                 ordered: Arc::new(Mutex::new(Vec::new())),
                 rows: Mutex::new(HashMap::new()),
                 stop_on_task_started: false,
+                stall_monitor: false,
                 task_counter: AtomicUsize::new(0),
             }
         }
@@ -3565,6 +3567,15 @@ mod tests {
                     ordered.push(format!("start:{}", task.id));
                 }
             }
+            if self.stall_monitor {
+                // The monitor starts but never marks its handle done: the
+                // conversion's bounded wait must still return.
+                let BashConvertedTask { mut child, .. } = task;
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                return MonitorDone::new();
+            }
             let id = task.id.clone();
             let ordered = Arc::clone(&self.ordered);
             let done = MonitorDone::new();
@@ -3575,11 +3586,11 @@ mod tests {
                 while !reader_done.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                // A short delay inside the 200 ms wait proves the completed
-                // conversion waits for the monitor's completion before
-                // returning. Kept at 5 ms, well under the 200 ms wait, so
-                // scheduler jitter on a loaded machine does not let the wait
-                // time out before the monitor marks done.
+                // This short delay keeps the completed conversion's ordering
+                // deterministic: the monitor marks done a few milliseconds
+                // into production's 200 ms wait budget. The budget itself is
+                // pinned by `a_completed_conversion_waits_for_the_monitor_to_finish`
+                // with a stalled monitor.
                 std::thread::sleep(Duration::from_millis(5));
                 if let Ok(mut ordered) = ordered.lock() {
                     ordered.push(format!("monitor-done:{id}"));
@@ -4555,7 +4566,9 @@ mod tests {
 
     /// A converted task's registry row exists before the first task frame is
     /// pushed, and a child that completed inside the settle window still
-    /// reports its completed result after the monitor marks done.
+    /// reports its completed result after the monitor marks done. The short
+    /// monitor delay pins this ordering only; the wait budget itself is
+    /// pinned by `a_completed_conversion_waits_for_the_monitor_to_finish`.
     #[test]
     fn a_converted_task_registers_its_row_before_its_frames() {
         let root = std::env::temp_dir().join(format!("hp-converted-row-{}", Uuid::new_v4()));
@@ -4583,12 +4596,77 @@ mod tests {
         assert!(position("event:background_tasks_changed") < position("event:task_started"));
         assert!(position("event:task_started") < position("completions"), "{log:?}");
         assert!(position("completions") < position("start:btest0"), "{log:?}");
-        // The mock marks done 5 ms into production's 200 ms `wait_timeout`,
-        // leaving ample scheduler margin while still proving the wait.
+        // The mock marks done 5 ms into production's 200 ms `wait_timeout`.
+        // This proves ordering only; the wait budget is proven by
+        // `a_completed_conversion_waits_for_the_monitor_to_finish` with a
+        // stalled monitor that never marks done.
         let monitor_done = position("monitor-done:btest0")
             .expect("the completed conversion returned after the monitor marked done");
         assert!(position("start:btest0") < Some(monitor_done), "{log:?}");
         assert_eq!(log.last().map(String::as_str), Some("monitor-done:btest0"));
+        let _ = std::fs::remove_dir_all(host.tasks_dir(&root, &session_id));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A completed conversion waits out the monitor's wait budget: with a
+    /// monitor that never marks its handle done, `move_to_background` still
+    /// returns, and only after the bounded wait rather than immediately.
+    #[test]
+    fn a_completed_conversion_waits_for_the_monitor_to_finish() {
+        let root = std::env::temp_dir().join(format!("hp-converted-stall-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let session_id = format!("converted-stall-{}", Uuid::new_v4());
+        let mut host = MockBashHost::new(&root, &session_id);
+        host.stall_monitor = true;
+        let host = Arc::new(host);
+        let worker_host = Arc::clone(&host);
+        let worker_root = root.clone();
+        let worker_session = session_id.clone();
+        let (result_sender, result_receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let cwd_file = worker_root.join("cwd-stalled.txt");
+            std::fs::write(&cwd_file, "/tmp\n").expect("cwd file");
+            let child = Command::new("/bin/sh")
+                .args(["-c", "echo hi"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(0)
+                .spawn()
+                .expect("child");
+            let input = json!({"command": "echo hi"});
+            let started = Instant::now();
+            let outcome = move_to_background(
+                BackgroundMove {
+                    running: Backgrounded {
+                        child,
+                        sink: Arc::new(Mutex::new(CaptureSink::new())),
+                        reader_done: Arc::new(AtomicBool::new(true)),
+                        started: Instant::now(),
+                    },
+                    session_id: &worker_session,
+                    cwd: &worker_root,
+                    tool_use_id: "toolu_stalled",
+                    is_main_agent: true,
+                    input: &input,
+                    command: "echo hi",
+                    timeout_ms: 1000.0,
+                    prompt_shell: false,
+                    registered: false,
+                    cwd_file,
+                },
+                worker_host.as_ref(),
+            );
+            let _ = result_sender.send((outcome, started.elapsed()));
+        });
+        let (outcome, elapsed) = result_receiver
+            .recv_timeout(Duration::from_secs(1))
+            .expect("the stalled monitor wait is bounded and does not hang the conversion");
+        assert!(matches!(outcome, BashOutcome::Ok { .. }), "{outcome:?}");
+        assert!(
+            elapsed >= Duration::from_millis(150),
+            "the conversion waited for the monitor instead of returning immediately: {elapsed:?}"
+        );
         let _ = std::fs::remove_dir_all(host.tasks_dir(&root, &session_id));
         let _ = std::fs::remove_dir_all(&root);
     }
