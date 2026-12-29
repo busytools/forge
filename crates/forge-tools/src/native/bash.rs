@@ -759,7 +759,10 @@ pub trait BashHost: Send + Sync {
     fn emit_foreground_task_frame(&self, session_id: &str, event: Value);
 
     /// Port `live_tasks_with(session_id, id, description, task_type)`: the
-    /// session's live task rows plus the one this conversion starts.
+    /// session's live task rows. [`Self::register_converted_task_row`] has
+    /// already inserted the converted task's row before this is called, so
+    /// the host returns the registry's live rows including that row and must
+    /// not append the conversion entry a second time.
     fn live_tasks_with(
         &self,
         session_id: &str,
@@ -774,8 +777,15 @@ pub trait BashHost: Send + Sync {
     /// [`Self::live_tasks_with`] sees the real row. The host owns the row's
     /// `killed` flag (which the connector's TaskStop path sets) and its
     /// completion state; [`Self::start_converted_task`] pairs the monitor
-    /// with this row.
+    /// with this row, and [`Self::abandon_converted_task`] drops it when the
+    /// settle loop fails before a monitor starts.
     fn register_converted_task_row(&self, task: BashConvertedTaskRow);
+
+    /// Removes the registered converted-task row when the settle loop fails
+    /// before [`Self::start_converted_task`] runs: the host owns the
+    /// registry, and no monitor will run for this task, so nothing else will
+    /// remove the row.
+    fn abandon_converted_task(&self, task_id: &str);
 
     /// Port `spawn_backgrounded_monitor`: starts the monitor for the row
     /// [`Self::register_converted_task_row`] inserted. The monitor waits the

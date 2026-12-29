@@ -447,6 +447,8 @@ impl BashHost for TestBashHost {
 
     fn register_converted_task_row(&self, _task: BashConvertedTaskRow) {}
 
+    fn abandon_converted_task(&self, _task_id: &str) {}
+
     fn start_converted_task(&self, _task: BashConvertedTask) -> MonitorDone {
         let done = MonitorDone::new();
         done.mark_done();

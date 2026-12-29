@@ -2281,6 +2281,28 @@ struct BackgroundMove<'a> {
     cwd_file: PathBuf,
 }
 
+/// Cleans up a converted task that failed before its monitor started: kills
+/// the child group, closes the emitted task frame with a `failed`
+/// notification, drops the registered row, removes the partial output file
+/// and releases the call's proxy registration and cwd report file.
+fn abandon_failed_converted_task(
+    host: &dyn BashHost,
+    child: &mut std::process::Child,
+    id: &str,
+    spec: &ForegroundTaskSpec<'_>,
+    output_file: &Path,
+    tool_use_id: &str,
+    registered: bool,
+    cwd_file: &Path,
+) {
+    let pid = child.id().cast_signed();
+    let _ = kill_group(child, pid);
+    emit_foreground_task_notification(host, spec, id, "failed");
+    host.abandon_converted_task(id);
+    let _ = std::fs::remove_file(output_file);
+    release_call(host, tool_use_id, registered, cwd_file);
+}
+
 /// Gives the pipe reader a short grace to see EOF after the child exited,
 /// then returns the bytes in the task's output file.
 fn read_completed_output(output_file: &Path, reader_done: &AtomicBool) -> Vec<u8> {
@@ -2387,9 +2409,21 @@ fn move_to_background(move_: BackgroundMove<'_>, host: &dyn BashHost) -> BashOut
             }
             Ok(None) => {}
             Err(error) => {
-                let pid = child.id().cast_signed();
-                let _ = kill_group(&mut child, pid);
-                release_call(host, tool_use_id, registered, &cwd_file);
+                let spec = ForegroundTaskSpec {
+                    session_id,
+                    tool_use_id,
+                    description: &description,
+                };
+                abandon_failed_converted_task(
+                    host,
+                    &mut child,
+                    &id,
+                    &spec,
+                    &output_file,
+                    tool_use_id,
+                    registered,
+                    &cwd_file,
+                );
                 return BashOutcome::Failed { message: error.to_string() };
             }
         }
@@ -3349,6 +3383,15 @@ mod tests {
             }
         }
 
+        fn abandon_converted_task(&self, task_id: &str) {
+            if let Ok(mut rows) = self.rows.lock() {
+                rows.remove(task_id);
+            }
+            if let Ok(mut ordered) = self.ordered.lock() {
+                ordered.push(format!("abandon:{task_id}"));
+            }
+        }
+
         fn start_converted_task(&self, task: BashConvertedTask) -> MonitorDone {
             let killed = self
                 .rows
@@ -4035,6 +4078,75 @@ mod tests {
             .is_some_and(|row| row.monitored && row.killed);
         assert!(monitored, "the monitor start read the row's killed flag");
         let _ = std::fs::remove_dir_all(host.tasks_dir(&root, &session_id));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A converted task whose settle loop fails before its monitor starts is
+    /// killed, its emitted frames close with a failed notification, its
+    /// registry row is abandoned, and its partial output file, proxy
+    /// registration and cwd report file are cleaned up.
+    #[test]
+    fn a_failed_settle_loop_abandons_the_converted_task() {
+        let root = std::env::temp_dir().join(format!("hp-abandon-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let session_id = format!("abandon-{}", Uuid::new_v4());
+        let host = MockBashHost::new(&root, &session_id);
+        let output_file = root.join("btest0.output");
+        let cwd_file = root.join("cwd-abandon.txt");
+        host.register_converted_task_row(BashConvertedTaskRow {
+            id: "btest0".to_owned(),
+            session_id: session_id.clone(),
+            tool_use_id: "toolu_abandon".to_owned(),
+            description: "sleep".to_owned(),
+            command: "sleep 5".to_owned(),
+            output_file: output_file.clone(),
+            cwd_file: cwd_file.clone(),
+            is_main_agent: true,
+        });
+        std::fs::write(&output_file, "partial").expect("partial output");
+        std::fs::write(&cwd_file, "/tmp\n").expect("cwd file");
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "sleep 5"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .expect("child");
+        let spec = ForegroundTaskSpec {
+            session_id: &session_id,
+            tool_use_id: "toolu_abandon",
+            description: "sleep",
+        };
+        abandon_failed_converted_task(
+            &host,
+            &mut child,
+            "btest0",
+            &spec,
+            &output_file,
+            "toolu_abandon",
+            true,
+            &cwd_file,
+        );
+        assert!(!host.rows.lock().expect("rows").contains_key("btest0"));
+        assert_eq!(
+            host.unregistered.lock().expect("unregistered").as_slice(),
+            ["toolu_abandon".to_owned()]
+        );
+        assert!(!output_file.exists(), "the partial output file is removed");
+        assert!(!cwd_file.exists(), "the cwd report file is removed");
+        let events = host.events.lock().expect("events").clone();
+        let notification = events
+            .iter()
+            .find(|(_, event)| event["subtype"] == "task_notification")
+            .expect("a task_notification frame");
+        assert_eq!(notification.1["task_id"], "btest0");
+        assert_eq!(notification.1["tool_use_id"], "toolu_abandon");
+        assert_eq!(notification.1["status"], "failed");
+        assert_eq!(notification.1["summary"], "sleep");
+        let log = host.ordered.lock().expect("ordered").clone();
+        assert!(log.contains(&"abandon:btest0".to_owned()), "{log:?}");
+        assert!(child.try_wait().expect("reaped").is_some(), "the child is killed and reaped");
         let _ = std::fs::remove_dir_all(&root);
     }
 
