@@ -3954,7 +3954,7 @@ mod tests {
     /// slot ends `Ready(None)` rather than stuck `Creating`, and a waiter
     /// call for that key returns `None` within the bound. The waiter is not
     /// observed parked before the guard drops; the guard's notification is
-    /// pinned by `dropping_the_snapshot_creation_guard_wakes_a_parked_waiter`.
+    /// pinned by `dropping_the_snapshot_creation_guard_wakes_every_parked_waiter`.
     #[test]
     fn a_panicking_snapshot_creation_unwinds_the_guard_and_fails_the_slot() {
         let root = std::env::temp_dir().join(format!("hp-snapshot-panic-{}", Uuid::new_v4()));
@@ -4031,7 +4031,7 @@ mod tests {
     /// and wakes every waiter parked on the cache's condvar: two waiters on
     /// the same key both observe `Ready(None)`, pinning `notify_all`.
     #[test]
-    fn dropping_the_snapshot_creation_guard_wakes_a_parked_waiter() {
+    fn dropping_the_snapshot_creation_guard_wakes_every_parked_waiter() {
         let cache = Arc::new(SnapshotCache::new());
         let key = (PathBuf::from("/nonexistent/guard-bash"), format!("guard-{}", Uuid::new_v4()));
         cache.slots.lock().expect("slots").insert(key.clone(), SnapshotSlot::Creating);
