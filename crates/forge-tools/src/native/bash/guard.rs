@@ -2597,8 +2597,7 @@ mod tests {
 
     /// The guard walks the parsed tree on the caller's stack; forge's workers
     /// run on a 2 MiB stack, so a deeply nested command must not overflow it.
-    /// The tree's recursive drop also needs a large stack, so the test drops
-    /// it there and isolates the guard's own walk.
+    /// The tree's drop is iterative, so it can drop on that same small stack.
     #[test]
     fn removal_guard_walks_a_deeply_nested_command_without_overflowing() {
         let command = format!("{}rm -rf /{}", "(".repeat(13_500), ")".repeat(13_500));
@@ -2607,19 +2606,14 @@ mod tests {
             std::thread::Builder::new()
                 .name("removal-guard-nested".to_owned())
                 .stack_size(2 * 1024 * 1024)
-                .spawn_scoped(scope, || removal_guard(&tree, "/tmp", &[]))
+                .spawn_scoped(scope, move || {
+                    let answer = removal_guard(&tree, "/tmp", &[]);
+                    drop(tree);
+                    answer
+                })
                 .expect("the worker thread spawns")
                 .join()
-                .expect("the guard returns without overflowing the 2 MiB stack")
-        });
-        std::thread::scope(|scope| {
-            std::thread::Builder::new()
-                .name("removal-guard-drop".to_owned())
-                .stack_size(16 * 1024 * 1024)
-                .spawn_scoped(scope, move || drop(tree))
-                .expect("the drop thread spawns")
-                .join()
-                .expect("the tree drops");
+                .expect("the guard and the tree drop without overflowing the 2 MiB stack")
         });
         // The command is over the analyzer's 10,000-unit gate, so the guard
         // answers no ask; the point is that the walk itself completes.

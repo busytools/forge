@@ -572,13 +572,182 @@ fn is_number_text(value: &str) -> bool {
 
 /// A parsed node (`a`'s object): the JS kind string, the text between the
 /// byte offsets, and the children.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// `Drop`, `Clone`, `PartialEq` and `Debug` are iterative over an explicit
+/// stack: a deeply nested command produces thousands of nested nodes, which
+/// would overflow a 2 MiB worker stack in the derived recursive impls.
 pub struct Node {
     pub kind: String,
     pub text: String,
     pub start: usize,
     pub end: usize,
     pub children: Vec<Node>,
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        let mut stack = std::mem::take(&mut self.children);
+        while let Some(mut node) = stack.pop() {
+            stack.append(&mut node.children);
+            drop(node);
+        }
+    }
+}
+
+impl Clone for Node {
+    fn clone(&self) -> Self {
+        fn shell(node: &Node) -> Node {
+            Node {
+                kind: node.kind.clone(),
+                text: node.text.clone(),
+                start: node.start,
+                end: node.end,
+                children: Vec::new(),
+            }
+        }
+        let mut nodes: Vec<Option<Node>> = vec![Some(shell(self))];
+        let mut links: Vec<Vec<usize>> = vec![Vec::new()];
+        let mut pending: Vec<(&Node, usize)> = vec![(self, 0)];
+        while let Some((source, index)) = pending.pop() {
+            let mut children = Vec::with_capacity(source.children.len());
+            for child in &source.children {
+                let child_index = nodes.len();
+                nodes.push(Some(shell(child)));
+                links.push(Vec::new());
+                children.push(child_index);
+                pending.push((child, child_index));
+            }
+            links[index] = children;
+        }
+        // Rebuild bottom-up: every child's index is larger than its parent's,
+        // so processing in reverse moves each finished subtree into its one
+        // parent exactly once.
+        for index in (0..nodes.len()).rev() {
+            let mut children = Vec::with_capacity(links[index].len());
+            for child_index in links[index].iter().copied() {
+                if let Some(child) = nodes[child_index].take() {
+                    children.push(child);
+                }
+            }
+            if let Some(node) = nodes[index].as_mut() {
+                node.children = children;
+            }
+        }
+        match nodes.first_mut().and_then(Option::take) {
+            Some(node) => node,
+            None => shell(self),
+        }
+    }
+}
+
+impl PartialEq for Node {
+    fn eq(&self, other: &Self) -> bool {
+        let mut stack = vec![(self, other)];
+        while let Some((left, right)) = stack.pop() {
+            if left.kind != right.kind
+                || left.text != right.text
+                || left.start != right.start
+                || left.end != right.end
+                || left.children.len() != right.children.len()
+            {
+                return false;
+            }
+            for (left_child, right_child) in left.children.iter().zip(&right.children) {
+                stack.push((left_child, right_child));
+            }
+        }
+        true
+    }
+}
+
+enum DebugTask<'a> {
+    Node(&'a Node, usize),
+    InlineList(&'a [Node], usize),
+    InlineClose,
+    AlternateList(&'a [Node], usize, usize),
+    AlternateCloseChildren(usize),
+}
+
+fn debug_indent(f: &mut std::fmt::Formatter<'_>, depth: usize) -> std::fmt::Result {
+    for _ in 0..depth {
+        f.write_str("    ")?;
+    }
+    Ok(())
+}
+
+impl std::fmt::Debug for Node {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let alternate = f.alternate();
+        let mut stack = vec![DebugTask::Node(self, 0)];
+        while let Some(task) = stack.pop() {
+            match task {
+                DebugTask::Node(node, depth) => {
+                    if alternate {
+                        f.write_str("Node {\n")?;
+                        debug_indent(f, depth + 1)?;
+                        writeln!(f, "kind: {:?},", node.kind)?;
+                        debug_indent(f, depth + 1)?;
+                        writeln!(f, "text: {:?},", node.text)?;
+                        debug_indent(f, depth + 1)?;
+                        writeln!(f, "start: {},", node.start)?;
+                        debug_indent(f, depth + 1)?;
+                        writeln!(f, "end: {},", node.end)?;
+                        debug_indent(f, depth + 1)?;
+                        if node.children.is_empty() {
+                            f.write_str("children: [],\n")?;
+                            debug_indent(f, depth)?;
+                            f.write_str("}")?;
+                        } else {
+                            f.write_str("children: [\n")?;
+                            stack.push(DebugTask::AlternateCloseChildren(depth));
+                            stack.push(DebugTask::AlternateList(&node.children, depth + 2, 0));
+                        }
+                    } else {
+                        write!(
+                            f,
+                            "Node {{ kind: {:?}, text: {:?}, start: {}, end: {}, children: [",
+                            node.kind, node.text, node.start, node.end
+                        )?;
+                        stack.push(DebugTask::InlineClose);
+                        stack.push(DebugTask::InlineList(&node.children, 0));
+                    }
+                }
+                DebugTask::InlineList(children, index) => {
+                    if let Some(child) = children.get(index) {
+                        if index > 0 {
+                            f.write_str(", ")?;
+                        }
+                        if index + 1 < children.len() {
+                            stack.push(DebugTask::InlineList(children, index + 1));
+                        }
+                        stack.push(DebugTask::Node(child, 0));
+                    }
+                }
+                DebugTask::InlineClose => f.write_str("] }")?,
+                DebugTask::AlternateList(children, depth, index) => {
+                    if index == 0 {
+                        debug_indent(f, depth)?;
+                    } else {
+                        f.write_str(",\n")?;
+                        if index < children.len() {
+                            debug_indent(f, depth)?;
+                        }
+                    }
+                    if let Some(child) = children.get(index) {
+                        stack.push(DebugTask::AlternateList(children, depth, index + 1));
+                        stack.push(DebugTask::Node(child, depth));
+                    }
+                }
+                DebugTask::AlternateCloseChildren(depth) => {
+                    debug_indent(f, depth + 1)?;
+                    f.write_str("],\n")?;
+                    debug_indent(f, depth)?;
+                    f.write_str("}")?;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The stack the recursive parser and analyzer run on. The reference's JS
@@ -1927,11 +2096,11 @@ impl Parser {
             if !first && patterns.len() > 1 {
                 let mapped: Vec<Node> = patterns
                     .into_iter()
-                    .map(|pattern| {
+                    .map(|mut pattern| {
                         if pattern.kind == "extglob_pattern" {
                             Node {
                                 kind: "word".to_owned(),
-                                text: pattern.text,
+                                text: std::mem::take(&mut pattern.text),
                                 start: pattern.start,
                                 end: pattern.end,
                                 children: Vec::new(),
@@ -5826,7 +5995,7 @@ mod tests {
         // The persistent worker survives the caught panic and serves the
         // next job on the same thread.
         assert_eq!(
-            Parser::parse("echo hi").map(|node| node.kind),
+            Parser::parse("echo hi").map(|node| node.kind.clone()),
             Some("program".to_owned()),
             "the parser worker keeps serving after a caught panic"
         );
@@ -5890,8 +6059,7 @@ mod tests {
 
     /// Deep nesting still parses and classifies: both run on the persistent
     /// parser worker's large stack, so a depth that would overflow a 2 MiB
-    /// caller stack completes. The returned trees are dropped on a larger
-    /// stack until the node's drop is iterative.
+    /// caller stack completes. The trees drop iteratively on this thread now.
     #[test]
     fn deep_nesting_parses_and_classifies_on_the_parser_worker() {
         let command = format!("{}echo hi{}", "(".repeat(4_000), ")".repeat(4_000));
@@ -5901,18 +6069,90 @@ mod tests {
         let (classification, classified) = super::super::ast::classify(&command);
         assert!(classified.is_some(), "the deep command classifies");
         drop(classification);
-        std::thread::scope(|scope| {
+        drop(tree);
+        drop(classified);
+    }
+
+    /// `Node`'s `Clone`, `PartialEq`, `Debug` and `Drop` are iterative, so a
+    /// deeply nested tree that overflows the derived recursive impls on a
+    /// 2 MiB stack completes there.
+    #[test]
+    fn deep_tree_clone_eq_debug_and_drop_run_on_a_small_stack() {
+        let mut deep = Node {
+            kind: "word".to_owned(),
+            text: "x".to_owned(),
+            start: 0,
+            end: 1,
+            children: Vec::new(),
+        };
+        for _ in 0..13_500 {
+            deep = Node {
+                kind: "subshell".to_owned(),
+                text: "x".to_owned(),
+                start: 0,
+                end: 1,
+                children: vec![deep],
+            };
+        }
+        let clone = std::thread::scope(|scope| {
             std::thread::Builder::new()
-                .name("deep-tree-drop".to_owned())
-                .stack_size(16 * 1024 * 1024)
+                .name("deep-tree-small-stack".to_owned())
+                .stack_size(2 * 1024 * 1024)
                 .spawn_scoped(scope, move || {
-                    drop(tree);
-                    drop(classified);
+                    let clone = deep.clone();
+                    assert!(deep == clone, "a deep clone compares equal to its source");
+                    let mut different = clone.clone();
+                    different.end += 1;
+                    assert!(deep != different, "a changed field fails equality");
+                    let debug = format!("{deep:?}");
+                    assert!(
+                        debug.starts_with("Node { kind: \"subshell\""),
+                        "the deep tree debugs: {}",
+                        &debug[..debug.len().min(80)]
+                    );
+                    drop(deep);
+                    clone
                 })
-                .expect("the drop thread spawns")
+                .expect("the small-stack thread spawns")
                 .join()
-                .expect("the deep trees drop");
+                .expect("clone, eq, debug and drop finish inside 2 MiB")
         });
+        assert_eq!(clone.kind, "subshell");
+        assert_eq!(clone.children.len(), 1);
+    }
+
+    #[test]
+    fn node_debug_matches_the_derived_shape() {
+        let node = Node {
+            kind: "list".to_owned(),
+            text: "a; b".to_owned(),
+            start: 0,
+            end: 4,
+            children: vec![
+                Node {
+                    kind: "word".to_owned(),
+                    text: "a".to_owned(),
+                    start: 0,
+                    end: 1,
+                    children: Vec::new(),
+                },
+                Node {
+                    kind: "word".to_owned(),
+                    text: "b".to_owned(),
+                    start: 3,
+                    end: 4,
+                    children: Vec::new(),
+                },
+            ],
+        };
+        assert_eq!(
+            format!("{node:?}"),
+            "Node { kind: \"list\", text: \"a; b\", start: 0, end: 4, children: [Node { kind: \"word\", text: \"a\", start: 0, end: 1, children: [] }, Node { kind: \"word\", text: \"b\", start: 3, end: 4, children: [] }] }"
+        );
+        assert_eq!(
+            format!("{node:#?}"),
+            "Node {\n    kind: \"list\",\n    text: \"a; b\",\n    start: 0,\n    end: 4,\n    children: [\n        Node {\n            kind: \"word\",\n            text: \"a\",\n            start: 0,\n            end: 1,\n            children: [],\n        },\n        Node {\n            kind: \"word\",\n            text: \"b\",\n            start: 3,\n            end: 4,\n            children: [],\n        },\n    ],\n}"
+        );
     }
 
     fn shape(node: &Node) -> String {

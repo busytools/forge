@@ -2796,13 +2796,25 @@ fn declaration_and_command(e: &Node) -> Option<Complexity> {
             if !command_v && declaration && XE.is_match(&name) {
                 let integer = name == "integer" || name == "float";
                 let children: Vec<Node> = head
-                    .clone()
                     .children
+                    .clone()
                     .into_iter()
-                    .chain(integer.then(|| Node { text: "-i".to_owned(), ..head.clone() }))
+                    .chain(integer.then(|| Node {
+                        kind: head.kind.clone(),
+                        text: "-i".to_owned(),
+                        start: head.start,
+                        end: head.end,
+                        children: head.children.clone(),
+                    }))
                     .chain(rest.iter().map(|child| (*child).clone()))
                     .collect();
-                let adapted = Node { children, ..e.clone() };
+                let adapted = Node {
+                    kind: e.kind.clone(),
+                    text: e.text.clone(),
+                    start: e.start,
+                    end: e.end,
+                    children,
+                };
                 let flags: String = rest
                     .iter()
                     .map(|child| flag_value(&child.text))
