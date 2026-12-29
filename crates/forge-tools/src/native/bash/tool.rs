@@ -1078,9 +1078,10 @@ fn create_snapshot(shell: &Path, host: &dyn BashHost) -> Option<PathBuf> {
     ) {
         // A healthy creation script ends in `cat >>`, so it exits 0.
         Ok(ForegroundOutcome::Finished(capture)) => !capture.timed_out && capture.code == 0,
-        // `auto_background` is off, so a run cannot hand one back; any other
-        // outcome is a failed creation.
-        _ => false,
+        // `auto_background` is off, so a run cannot hand one back today; the
+        // arm stays explicit so changing that flag cannot silently treat a
+        // moved creation as a success. A spawn error is a failed creation.
+        Ok(ForegroundOutcome::Backgrounded(_)) | Err(_) => false,
     };
     if !completed || !snapshot.is_file() {
         // A partial file from a timed-out, interrupted or failed creation
