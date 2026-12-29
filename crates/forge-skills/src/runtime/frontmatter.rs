@@ -747,6 +747,11 @@ mod tests {
             "a scalar splits on whitespace only"
         );
         assert_eq!(
+            argument_names("---\narguments: target 42\n---\n"),
+            vec!["target"],
+            "the scalar arm applies the name filter to every token"
+        );
+        assert_eq!(
             argument_names("---\narguments: a,b\n---\n"),
             vec!["a,b"],
             "a scalar comma is not a separator"
@@ -779,9 +784,14 @@ mod tests {
             "a number yields no names"
         );
         assert_eq!(
-            argument_names("---\narguments: [\"  \", \"x\", \"42\", 7]\n---\n"),
+            argument_names("---\narguments: [\"  \", \"x\", true]\n---\n"),
             vec!["x"],
-            "whitespace-only, all-digit and non-string entries drop"
+            "whitespace-only and non-string entries drop"
+        );
+        assert_eq!(
+            argument_names("---\narguments: [\" x \", \" 42 \"]\n---\n"),
+            vec![" x ", " 42 "],
+            "array entries stay untrimmed and the digit test runs on the raw entry"
         );
         assert_eq!(
             argument_names("---\narguments: [\"a\", \"2\"]\n---\n"),
