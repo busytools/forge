@@ -1,6 +1,6 @@
 ---
 name: forge-wizard
-description: Generate an interactive bash wizard that walks a person through steps only they can perform - provisioning infrastructure, setting up credentials or CI secrets, walking an unfamiliar third-party dashboard, or running a one-off migration or cutover - driven through this seat's terminal, opening dashboards in the forge browser, finding a credential in settings or, when the session carries that family, the vault before asking, and recording the stage so a handoff can resume it. Use this skill whenever a person must perform manual steps only they can do - a password, a sudo confirmation, a dashboard walk - and invoke it instead of writing the steps in prose. Don't invoke this for steps the agent can perform itself.
+description: Generate an interactive bash wizard that walks a person through steps only they can perform - provisioning infrastructure, setting up credentials or CI secrets, walking an unfamiliar third-party dashboard, or running a one-off migration or cutover - driven through this seat's terminal, opening dashboards in the forge browser, finding a credential in settings or, when the session carries the vault tools, the vault before asking, and recording the stage so a handoff can resume it. Use this skill whenever a person must perform manual steps only they can do - a password, a sudo confirmation, a dashboard walk - and invoke it instead of writing the steps in prose. Don't invoke this for steps the agent can perform itself.
 disable-model-invocation: false
 ---
 
@@ -67,13 +67,15 @@ Before a stage asks the person for a value, look for it in this order:
    exists and `settings__get` answers the effective value; use it for anything forge itself is
    configured with.
 2. **`vault__search`, then `vault__get`**, when it is a stored credential and your tool list
-   carries the vault family. The search answers metadata only; `vault__get` writes the field you
+   carries the vault tools. The search answers metadata only; `vault__get` writes the field you
    name to a private temp file and answers its path. The answer is a path, never a value: hand
    it to the stage that needs it, and never open, cat or print the file yourself - anything you
    read enters the conversation and is recorded. When a page needs the value typed, `vault__fill`
-   types it in place. If the family was withheld from this session, ask your orchestrator for it. If
-   forge has no `[vault]` configured, the vault is not a path for this value at all and hidden
-   entry is.
+   types it in place. If this session has no vault tools - a `cli`-engine session carries no
+   forge host tools, and your orchestrator cannot add them to a live thread - ask an
+   orchestrator that carries the vault tools to read or change the vault instead of guessing (a
+   `cli`-engine orchestrator has none either). If forge has no `[vault]` configured, the vault
+   is not a path for this value at all and hidden entry is.
 3. **`ask_secret` in the terminal** when it is in neither. Hidden entry, in the seat's terminal,
    written straight to where it belongs.
 

@@ -37,7 +37,6 @@ fn seed_project_with_one_thread_row(workspace: &Arc<Workspace>, label: &str) -> 
             false,
             crate::threads::ThreadTree { is_git_repo: false, cwd: None },
             None,
-            None,
         )
         .expect("seed the thread row");
     dir
@@ -122,7 +121,6 @@ fn orchestrator_connected_without_a_thread_row_does_nothing() {
             false,
             crate::threads::ThreadTree { is_git_repo: false, cwd: None },
             None,
-            None,
         )
         .expect("seed another project's thread row");
 
@@ -192,7 +190,6 @@ fn thread_connected_does_not_trigger_respawn() {
             None,
             false,
             crate::threads::ThreadTree { is_git_repo: false, cwd: None },
-            None,
             None,
         )
         .expect("seed the thread row");

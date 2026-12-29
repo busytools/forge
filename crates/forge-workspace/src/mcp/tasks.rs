@@ -1,4 +1,4 @@
-//! Task MCP - the project's live task list (`mcp__forge__tasks__*`).
+//! Task host-native tools - the project's live task list (`tasks__*`).
 //!
 //! forge owns the task list its sessions work from: a task is a declared
 //! piece of work in flight, stored in the machine-local redb store (see
@@ -23,14 +23,15 @@
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use forge_sdk::mcp::server::McpServerBuilder;
-use forge_sdk::mcp::tool::{Tool, ToolInput, ToolOutput, ToolOutputBlock};
-
 use forge_primitives::tasks::{
     LinkKind, SnoozeUntil, Task, TaskId, TaskStatus, Waiting, WaitingKind,
 };
+use forge_tools::native::host::{HostTool, HostToolBlock, HostToolOutput, removed_record};
+use futures::future::BoxFuture;
+use serde_json::Value;
 
 use crate::SessionSlot;
+use crate::mcp::HostToolSet;
 use crate::mcp::tasks::facade::{AskDraft, TaskDraft, TaskPatch, TasksError, TasksFacade};
 use crate::tasks::{
     DEPENDENCY_WAIT_TIMER_REFUSAL, ORCHESTRATOR_WAIT_TIMER_REFUSAL, RESOURCE_WAIT_TIMER_REFUSAL,
@@ -38,15 +39,15 @@ use crate::tasks::{
 
 pub(crate) mod facade;
 
-/// Attach the task tools to an existing [`McpServerBuilder`]. Called for
+/// Attach the task tools to an existing [`HostToolSet`]. Called for
 /// BOTH orchestrator and thread sessions (tasks are any-caller), so
-/// `build_forge_server` invokes this unconditionally.
+/// `build_forge_catalogue` invokes this unconditionally.
 pub(crate) fn add_tools(
-    builder: McpServerBuilder,
+    builder: HostToolSet,
     facade: Arc<dyn TasksFacade>,
     slot: SessionSlot,
     orchestrator: bool,
-) -> McpServerBuilder {
+) -> HostToolSet {
     let create = Create { facade: facade.clone(), slot: slot.clone() };
     let update = Update { facade: facade.clone(), slot: slot.clone() };
     let list = List { facade: facade.clone(), slot: slot.clone() };
@@ -79,8 +80,8 @@ pub(crate) fn add_tools(
     }
 }
 
-fn tool_error(text: String) -> ToolOutput {
-    ToolOutput::error(text)
+fn tool_error(text: String) -> HostToolOutput {
+    HostToolOutput::error(text)
 }
 
 /// Format a `SystemTime` as a UTC RFC3339 string for tool output.
@@ -335,8 +336,7 @@ struct Create {
     slot: SessionSlot,
 }
 
-#[async_trait::async_trait]
-impl Tool for Create {
+impl HostTool for Create {
     fn name(&self) -> &'static str {
         "tasks__create"
     }
@@ -376,7 +376,7 @@ impl Tool for Create {
          may call this."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
+    fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {
@@ -508,18 +508,20 @@ impl Tool for Create {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let draft: TaskDraft = match serde_json::from_value(input.value) {
-            Ok(draft) => draft,
-            Err(err) => return tool_error(format!("invalid arguments: {err}")),
-        };
-        match self.facade.create_task(&self.slot, draft) {
-            Ok(task) => match serde_json::to_string_pretty(&task_to_json(&task)) {
-                Ok(json) => ToolOutput::text(json),
-                Err(err) => tool_error(format!("response serialization failed: {err}")),
-            },
-            Err(err) => tool_error(format_tasks_error(&err)),
-        }
+    fn call(&self, input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            let draft: TaskDraft = match serde_json::from_value(input) {
+                Ok(draft) => draft,
+                Err(err) => return tool_error(format!("invalid arguments: {err}")),
+            };
+            match self.facade.create_task(&self.slot, draft) {
+                Ok(task) => match serde_json::to_string_pretty(&task_to_json(&task)) {
+                    Ok(json) => HostToolOutput::text(json),
+                    Err(err) => tool_error(format!("response serialization failed: {err}")),
+                },
+                Err(err) => tool_error(format_tasks_error(&err)),
+            }
+        })
     }
 }
 
@@ -540,8 +542,7 @@ struct UpdateArgs {
     patch: TaskPatch,
 }
 
-#[async_trait::async_trait]
-impl Tool for Update {
+impl HostTool for Update {
     fn name(&self) -> &'static str {
         "tasks__update"
     }
@@ -659,7 +660,7 @@ impl Tool for Update {
          write left it."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
+    fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {
@@ -856,27 +857,29 @@ impl Tool for Update {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let args: UpdateArgs = match serde_json::from_value(input.value) {
-            Ok(args) => args,
-            Err(err) => return tool_error(format!("invalid arguments: {err}")),
-        };
-        // Every write names the version it read: an update that skipped
-        // the check could silently overwrite another writer's move.
-        if args.patch.version.is_none() {
-            return tool_error(
-                "a write names the version it read: pass `version`, the row's version as \
+    fn call(&self, input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            let args: UpdateArgs = match serde_json::from_value(input) {
+                Ok(args) => args,
+                Err(err) => return tool_error(format!("invalid arguments: {err}")),
+            };
+            // Every write names the version it read: an update that skipped
+            // the check could silently overwrite another writer's move.
+            if args.patch.version.is_none() {
+                return tool_error(
+                    "a write names the version it read: pass `version`, the row's version as \
                  tasks__list or tasks__get returned it"
-                    .to_owned(),
-            );
-        }
-        match self.facade.update_task(&self.slot, &TaskId::from(args.id.as_str()), args.patch) {
-            Ok(task) => match serde_json::to_string_pretty(&task_to_json(&task)) {
-                Ok(json) => ToolOutput::text(json),
-                Err(err) => tool_error(format!("response serialization failed: {err}")),
-            },
-            Err(err) => tool_error(format_tasks_error(&err)),
-        }
+                        .to_owned(),
+                );
+            }
+            match self.facade.update_task(&self.slot, &TaskId::from(args.id.as_str()), args.patch) {
+                Ok(task) => match serde_json::to_string_pretty(&task_to_json(&task)) {
+                    Ok(json) => HostToolOutput::text(json),
+                    Err(err) => tool_error(format!("response serialization failed: {err}")),
+                },
+                Err(err) => tool_error(format_tasks_error(&err)),
+            }
+        })
     }
 }
 
@@ -1150,8 +1153,7 @@ fn evidence_state(evidence: &forge_primitives::tasks::Evidence) -> &'static str 
     }
 }
 
-#[async_trait::async_trait]
-impl Tool for List {
+impl HostTool for List {
     fn name(&self) -> &'static str {
         "tasks__list"
     }
@@ -1185,7 +1187,7 @@ impl Tool for List {
          this."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
+    fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {
@@ -1235,68 +1237,71 @@ impl Tool for List {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let args: ListArgs = match serde_json::from_value(input.value) {
-            Ok(args) => args,
-            Err(err) => return tool_error(format!("invalid arguments: {err}")),
-        };
-        let parent = args.parent.as_deref().map(TaskId::from);
-        let rows = match self.facade.list_tasks(
-            &self.slot,
-            args.owner.as_deref(),
-            parent.as_ref(),
-            args.status,
-            args.kind,
-            args.ready,
-        ) {
-            Ok(rows) => rows,
-            Err(err) => return tool_error(format_tasks_error(&err)),
-        };
-        // A first orientation read has to fit (#3030), so the default is
-        // the rows still in play, and each is compact. A stated `status`
-        // is the caller naming exactly the rows it wants, so it overrides
-        // the terminal exclusion; otherwise the closing line says what was
-        // withheld, so nothing is dropped silently.
-        let (rows, withheld) = match args.status {
-            Some(_) => (rows, Vec::new()),
-            None => rows.into_iter().partition(|row| !is_finished(row.task.status)),
-        };
-        // The envelope: how many came back of how many there are, whether
-        // the answer was cut, and the doors that narrow it. A caller never
-        // has to infer a truncation from a row count.
-        let total = rows.len();
-        let limit = args.limit.unwrap_or(DEFAULT_LIST_LIMIT).clamp(1, MAX_LIST_LIMIT);
-        let full = args.detail.unwrap_or(false);
-        let shown: Vec<serde_json::Value> = rows
-            .iter()
-            .take(limit)
-            .map(|row| if full { board_row_to_json(row) } else { board_row_compact(row) })
-            .collect();
-        let truncated = total > shown.len();
-        let envelope = serde_json::json!({
-            "rows": shown,
-            "returned": shown.len(),
-            "total": total,
-            "truncated": truncated,
-            "narrow": "narrow with `owner`, `parent`, `status`, `kind` or `ready`, or raise \
-                       `limit` (max 100); `tasks__get` reads one row whole",
-        });
-        match serde_json::to_string_pretty(&envelope) {
-            Ok(json) => {
-                let mut blocks = vec![ToolOutputBlock::Text {
-                    text: format!("now {}\n{json}", fmt_rfc3339(SystemTime::now())),
-                }];
-                // The closing line is its OWN block: the first block stays
-                // the clock line plus the envelope, which is what a card
-                // parses, and the extra block is drawn beside it rather
-                // than swallowed.
-                if let Some(line) = withheld_line(&withheld) {
-                    blocks.push(ToolOutputBlock::Text { text: line });
+    fn call(&self, input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            let args: ListArgs = match serde_json::from_value(input) {
+                Ok(args) => args,
+                Err(err) => return tool_error(format!("invalid arguments: {err}")),
+            };
+            let parent = args.parent.as_deref().map(TaskId::from);
+            let rows = match self.facade.list_tasks(
+                &self.slot,
+                args.owner.as_deref(),
+                parent.as_ref(),
+                args.status,
+                args.kind,
+                args.ready,
+            ) {
+                Ok(rows) => rows,
+                Err(err) => return tool_error(format_tasks_error(&err)),
+            };
+            // A first orientation read has to fit (#3030), so the default is
+            // the rows still in play, and each is compact. A stated `status`
+            // is the caller naming exactly the rows it wants, so it overrides
+            // the terminal exclusion; otherwise the closing line says what was
+            // withheld, so nothing is dropped silently.
+            let (rows, withheld) = match args.status {
+                Some(_) => (rows, Vec::new()),
+                None => rows.into_iter().partition(|row| !is_finished(row.task.status)),
+            };
+            // The envelope: how many came back of how many there are, whether
+            // the answer was cut, and the doors that narrow it. A caller never
+            // has to infer a truncation from a row count.
+            let total = rows.len();
+            let limit = args.limit.unwrap_or(DEFAULT_LIST_LIMIT).clamp(1, MAX_LIST_LIMIT);
+            let full = args.detail.unwrap_or(false);
+            let shown: Vec<serde_json::Value> = rows
+                .iter()
+                .take(limit)
+                .map(|row| if full { board_row_to_json(row) } else { board_row_compact(row) })
+                .collect();
+            let truncated = total > shown.len();
+            let envelope = serde_json::json!({
+                "rows": shown,
+                "returned": shown.len(),
+                "total": total,
+                "truncated": truncated,
+                "narrow": "narrow with `owner`, `parent`, `status`, `kind` or `ready`, or raise \
+                           `limit` (max 100); `tasks__get` reads one row whole",
+            });
+            match serde_json::to_string_pretty(&envelope) {
+                Ok(json) => {
+                    let mut blocks = vec![HostToolBlock::Text(format!(
+                        "now {}\n{json}",
+                        fmt_rfc3339(SystemTime::now())
+                    ))];
+                    // The closing line is its OWN block: the first block stays
+                    // the clock line plus the envelope, which is what a card
+                    // parses, and the extra block is drawn beside it rather
+                    // than swallowed.
+                    if let Some(line) = withheld_line(&withheld) {
+                        blocks.push(HostToolBlock::Text(line));
+                    }
+                    HostToolOutput { blocks, is_error: false }
                 }
-                ToolOutput { blocks, is_error: false }
+                Err(err) => tool_error(format!("task-list serialization failed: {err}")),
             }
-            Err(err) => tool_error(format!("task-list serialization failed: {err}")),
-        }
+        })
     }
 }
 
@@ -1311,8 +1316,7 @@ struct GetArgs {
     id: String,
 }
 
-#[async_trait::async_trait]
-impl Tool for Get {
+impl HostTool for Get {
     fn name(&self) -> &'static str {
         "tasks__get"
     }
@@ -1337,7 +1341,7 @@ impl Tool for Get {
          Any session in the project may call this."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
+    fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {
@@ -1351,25 +1355,30 @@ impl Tool for Get {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let args: GetArgs = match serde_json::from_value(input.value) {
-            Ok(args) => args,
-            Err(err) => return tool_error(format!("invalid arguments: {err}")),
-        };
-        match self.facade.get_task(&self.slot, &TaskId::from(args.id.as_str())) {
-            Ok(row) => {
-                let mut body = board_row_to_json(&row);
-                if let serde_json::Value::Object(map) = &mut body {
-                    map.insert("history".to_owned(), serde_json::json!(row.history));
-                    map.insert("history_total".to_owned(), serde_json::json!(row.history_total));
+    fn call(&self, input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            let args: GetArgs = match serde_json::from_value(input) {
+                Ok(args) => args,
+                Err(err) => return tool_error(format!("invalid arguments: {err}")),
+            };
+            match self.facade.get_task(&self.slot, &TaskId::from(args.id.as_str())) {
+                Ok(row) => {
+                    let mut body = board_row_to_json(&row);
+                    if let serde_json::Value::Object(map) = &mut body {
+                        map.insert("history".to_owned(), serde_json::json!(row.history));
+                        map.insert(
+                            "history_total".to_owned(),
+                            serde_json::json!(row.history_total),
+                        );
+                    }
+                    match serde_json::to_string_pretty(&body) {
+                        Ok(json) => HostToolOutput::text(json),
+                        Err(err) => tool_error(format!("response serialization failed: {err}")),
+                    }
                 }
-                match serde_json::to_string_pretty(&body) {
-                    Ok(json) => ToolOutput::text(json),
-                    Err(err) => tool_error(format!("response serialization failed: {err}")),
-                }
+                Err(err) => tool_error(format_tasks_error(&err)),
             }
-            Err(err) => tool_error(format_tasks_error(&err)),
-        }
+        })
     }
 }
 
@@ -1385,8 +1394,7 @@ struct DeleteArgs {
     version: u64,
 }
 
-#[async_trait::async_trait]
-impl Tool for Delete {
+impl HostTool for Delete {
     fn name(&self) -> &'static str {
         "tasks__delete"
     }
@@ -1417,7 +1425,7 @@ impl Tool for Delete {
          session in the project may call this."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
+    fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {
@@ -1437,22 +1445,26 @@ impl Tool for Delete {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let args: DeleteArgs = match serde_json::from_value(input.value) {
-            Ok(args) => args,
-            Err(err) => return tool_error(format!("invalid arguments: {err}")),
-        };
-        match self.facade.delete_task(&self.slot, &TaskId::from(args.id.as_str()), args.version) {
-            Ok(removed) => {
-                let mut envelope = forge_mcp::removed_record(&task_to_json(&removed.task));
-                envelope["descendants_removed"] = serde_json::json!(removed.descendants_removed);
-                match serde_json::to_string_pretty(&envelope) {
-                    Ok(json) => ToolOutput::text(json),
-                    Err(err) => tool_error(format!("response serialization failed: {err}")),
+    fn call(&self, input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            let args: DeleteArgs = match serde_json::from_value(input) {
+                Ok(args) => args,
+                Err(err) => return tool_error(format!("invalid arguments: {err}")),
+            };
+            match self.facade.delete_task(&self.slot, &TaskId::from(args.id.as_str()), args.version)
+            {
+                Ok(removed) => {
+                    let mut envelope = removed_record(&task_to_json(&removed.task));
+                    envelope["descendants_removed"] =
+                        serde_json::json!(removed.descendants_removed);
+                    match serde_json::to_string_pretty(&envelope) {
+                        Ok(json) => HostToolOutput::text(json),
+                        Err(err) => tool_error(format!("response serialization failed: {err}")),
+                    }
                 }
+                Err(err) => tool_error(format_tasks_error(&err)),
             }
-            Err(err) => tool_error(format_tasks_error(&err)),
-        }
+        })
     }
 }
 
@@ -1468,8 +1480,7 @@ struct ClaimArgs {
     version: u64,
 }
 
-#[async_trait::async_trait]
-impl Tool for Claim {
+impl HostTool for Claim {
     fn name(&self) -> &'static str {
         "tasks__claim"
     }
@@ -1487,7 +1498,7 @@ impl Tool for Claim {
          Returns the claimed record."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
+    fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {
@@ -1507,18 +1518,20 @@ impl Tool for Claim {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let args: ClaimArgs = match serde_json::from_value(input.value) {
-            Ok(args) => args,
-            Err(err) => return tool_error(format!("invalid arguments: {err}")),
-        };
-        match self.facade.claim_task(&self.slot, &args.id, args.version) {
-            Ok(task) => match serde_json::to_string_pretty(&task_to_json(&task)) {
-                Ok(json) => ToolOutput::text(json),
-                Err(err) => tool_error(format!("response serialization failed: {err}")),
-            },
-            Err(err) => tool_error(format_tasks_error(&err)),
-        }
+    fn call(&self, input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            let args: ClaimArgs = match serde_json::from_value(input) {
+                Ok(args) => args,
+                Err(err) => return tool_error(format!("invalid arguments: {err}")),
+            };
+            match self.facade.claim_task(&self.slot, &args.id, args.version) {
+                Ok(task) => match serde_json::to_string_pretty(&task_to_json(&task)) {
+                    Ok(json) => HostToolOutput::text(json),
+                    Err(err) => tool_error(format!("response serialization failed: {err}")),
+                },
+                Err(err) => tool_error(format_tasks_error(&err)),
+            }
+        })
     }
 }
 
@@ -1560,8 +1573,7 @@ struct WaitArgs {
     version: u64,
 }
 
-#[async_trait::async_trait]
-impl Tool for Wait {
+impl HostTool for Wait {
     fn name(&self) -> &'static str {
         "tasks__wait"
     }
@@ -1736,7 +1748,7 @@ impl Tool for Wait {
          row itself, or a cycle. Returns the record in waiting."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
+    fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {
@@ -1849,43 +1861,44 @@ impl Tool for Wait {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        // **A string `on` is the pre-array catalogue.** A session resumed
-        // across the tool-list change keeps its old schema and sends one id;
-        // decoding would fail with a bare type error, so handle it before
-        // decoding. A dependency call hears the shape shift and the way out;
-        // any other stated kind keeps its own kind-naming refusal, the same
-        // sentence the array form gets, and a missing or unknown kind falls
-        // back to the shape hint.
-        if let Some(object) = input.value.as_object()
-            && object.get("on").is_some_and(serde_json::Value::is_string)
-        {
-            let kind = object.get("kind").and_then(serde_json::Value::as_str).and_then(|raw| {
-                serde_json::from_value::<WaitingKind>(serde_json::Value::String(raw.to_owned()))
-                    .ok()
-            });
-            if let Some(kind) = kind.filter(|kind| *kind != WaitingKind::Dependency) {
-                return tool_error(crate::tasks::blockers_need_a_dependency(kind));
-            }
-            return tool_error(
-                "`on` is now an array of one or more task ids, not a single id: re-issue \
+    fn call(&self, input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            // **A string `on` is the pre-array catalogue.** A session resumed
+            // across the tool-list change keeps its old schema and sends one id;
+            // decoding would fail with a bare type error, so handle it before
+            // decoding. A dependency call hears the shape shift and the way out;
+            // any other stated kind keeps its own kind-naming refusal, the same
+            // sentence the array form gets, and a missing or unknown kind falls
+            // back to the shape hint.
+            if let Some(object) = input.as_object()
+                && object.get("on").is_some_and(serde_json::Value::is_string)
+            {
+                let kind = object.get("kind").and_then(serde_json::Value::as_str).and_then(|raw| {
+                    serde_json::from_value::<WaitingKind>(serde_json::Value::String(raw.to_owned()))
+                        .ok()
+                });
+                if let Some(kind) = kind.filter(|kind| *kind != WaitingKind::Dependency) {
+                    return tool_error(crate::tasks::blockers_need_a_dependency(kind));
+                }
+                return tool_error(
+                    "`on` is now an array of one or more task ids, not a single id: re-issue \
                  the call with `on: [\"<id>\"]`. If this session's catalogue still offers a \
                  string `on`, it was resumed across the tool-list change and keeps the \
                  catalogue it was spawned with: have the user restart the session, then \
                  re-issue the wait"
-                    .to_owned(),
-            );
-        }
-        let args: WaitArgs = match serde_json::from_value(input.value) {
-            Ok(args) => args,
-            Err(err) => return tool_error(format!("invalid arguments: {err}")),
-        };
-        let blocks_on = args.on.unwrap_or_default();
-        if args.kind != WaitingKind::Dependency && !blocks_on.is_empty() {
-            return tool_error(crate::tasks::blockers_need_a_dependency(args.kind));
-        }
-        if args.kind == WaitingKind::Dependency && blocks_on.is_empty() {
-            return tool_error(
+                        .to_owned(),
+                );
+            }
+            let args: WaitArgs = match serde_json::from_value(input) {
+                Ok(args) => args,
+                Err(err) => return tool_error(format!("invalid arguments: {err}")),
+            };
+            let blocks_on = args.on.unwrap_or_default();
+            if args.kind != WaitingKind::Dependency && !blocks_on.is_empty() {
+                return tool_error(crate::tasks::blockers_need_a_dependency(args.kind));
+            }
+            if args.kind == WaitingKind::Dependency && blocks_on.is_empty() {
+                return tool_error(
                 "a dependency wait needs `on`, one or more task ids it waits on. If you stated \
                  it, this call arrived without it: re-issue the call, and if it keeps \
                  vanishing, have the user respawn the session - a seat resumed across a \
@@ -1893,115 +1906,116 @@ impl Tool for Wait {
                  catalogue does not offer is dropped before forge reads it"
                     .to_owned(),
             );
-        }
-        // **The raw-id cap is checked before any id resolves**, after a
-        // cheap dedupe of the stated strings, so an oversized array never
-        // reaches the engine's resolve loop.
-        if args.kind == WaitingKind::Dependency {
-            let distinct = blocks_on
-                .iter()
-                .map(String::as_str)
-                .collect::<std::collections::HashSet<_>>()
-                .len();
-            if distinct > crate::tasks::MAX_DEPENDENCY_BLOCKERS {
-                return tool_error(
-                    crate::tasks::MoveError::TooManyBlockers {
-                        count: distinct,
-                        max: crate::tasks::MAX_DEPENDENCY_BLOCKERS,
-                    }
-                    .to_string(),
-                );
             }
-        }
-        let on: Vec<TaskId> = blocks_on.into_iter().map(TaskId::from).collect();
-        // **A orchestrator wait is answered, not timed or routed.** Its question is
-        // the ask; the timer fields only ride an ask on the person, so a
-        // orchestrator wait naming one is refused rather than silently dropped.
-        if args.kind == WaitingKind::Orchestrator
-            && (args.ask.is_some() || args.due.is_some() || args.default.is_some())
-        {
-            return tool_error(ORCHESTRATOR_WAIT_TIMER_REFUSAL.to_owned());
-        }
-        // **The drive times only a wait on the person.** A timer on a
-        // dependency or resource wait would be a deadline nothing
-        // consults, so it is refused by name rather than dropped behind
-        // a success.
-        let timer_refusal = match args.kind {
-            WaitingKind::Dependency => Some(DEPENDENCY_WAIT_TIMER_REFUSAL),
-            WaitingKind::Resource => Some(RESOURCE_WAIT_TIMER_REFUSAL),
-            WaitingKind::User | WaitingKind::Orchestrator => None,
-        };
-        if let Some(refusal) = timer_refusal
-            && (args.due.is_some() || args.default.is_some())
-        {
-            return tool_error(refusal.to_owned());
-        }
-        // **A orchestrator wait's question is the whole ask, or none for a
-        // hand-over.** The ask-shaped fields are refused rather than silently
-        // dropped, and `detail` rides only the hand-over shape: beside a
-        // question it would be a second statement no surface draws, so a
-        // caller that supplied one would believe it reached the orchestrator.
-        let hand_over = args.kind == WaitingKind::Orchestrator
-            && args.question.as_deref().is_none_or(|question| question.trim().is_empty());
-        if args.kind == WaitingKind::Orchestrator
-            && (!args.options.is_empty()
-                || args.class.is_some()
-                || (args.detail.is_some() && !hand_over))
-        {
-            return tool_error(
+            // **The raw-id cap is checked before any id resolves**, after a
+            // cheap dedupe of the stated strings, so an oversized array never
+            // reaches the engine's resolve loop.
+            if args.kind == WaitingKind::Dependency {
+                let distinct = blocks_on
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<std::collections::HashSet<_>>()
+                    .len();
+                if distinct > crate::tasks::MAX_DEPENDENCY_BLOCKERS {
+                    return tool_error(
+                        crate::tasks::MoveError::TooManyBlockers {
+                            count: distinct,
+                            max: crate::tasks::MAX_DEPENDENCY_BLOCKERS,
+                        }
+                        .to_string(),
+                    );
+                }
+            }
+            let on: Vec<TaskId> = blocks_on.into_iter().map(TaskId::from).collect();
+            // **A orchestrator wait is answered, not timed or routed.** Its question is
+            // the ask; the timer fields only ride an ask on the person, so a
+            // orchestrator wait naming one is refused rather than silently dropped.
+            if args.kind == WaitingKind::Orchestrator
+                && (args.ask.is_some() || args.due.is_some() || args.default.is_some())
+            {
+                return tool_error(ORCHESTRATOR_WAIT_TIMER_REFUSAL.to_owned());
+            }
+            // **The drive times only a wait on the person.** A timer on a
+            // dependency or resource wait would be a deadline nothing
+            // consults, so it is refused by name rather than dropped behind
+            // a success.
+            let timer_refusal = match args.kind {
+                WaitingKind::Dependency => Some(DEPENDENCY_WAIT_TIMER_REFUSAL),
+                WaitingKind::Resource => Some(RESOURCE_WAIT_TIMER_REFUSAL),
+                WaitingKind::User | WaitingKind::Orchestrator => None,
+            };
+            if let Some(refusal) = timer_refusal
+                && (args.due.is_some() || args.default.is_some())
+            {
+                return tool_error(refusal.to_owned());
+            }
+            // **A orchestrator wait's question is the whole ask, or none for a
+            // hand-over.** The ask-shaped fields are refused rather than silently
+            // dropped, and `detail` rides only the hand-over shape: beside a
+            // question it would be a second statement no surface draws, so a
+            // caller that supplied one would believe it reached the orchestrator.
+            let hand_over = args.kind == WaitingKind::Orchestrator
+                && args.question.as_deref().is_none_or(|question| question.trim().is_empty());
+            if args.kind == WaitingKind::Orchestrator
+                && (!args.options.is_empty()
+                    || args.class.is_some()
+                    || (args.detail.is_some() && !hand_over))
+            {
+                return tool_error(
                 "a orchestrator wait carries no `options` or `class`, and no `detail` beside a \
                  `question`: its `question` is the whole ask, while a hand-over wait (no \
                  question) may state its `detail`"
                     .to_owned(),
             );
-        }
-        // **A question is a orchestrator wait's or an ask on the person's.** It is
-        // refused here for a dependency or resource wait, so the description
-        // is true rather than silently folding the wait into a user ask.
-        if args.question.is_some()
-            && !matches!(args.kind, WaitingKind::Orchestrator | WaitingKind::User)
-        {
-            return tool_error(
+            }
+            // **A question is a orchestrator wait's or an ask on the person's.** It is
+            // refused here for a dependency or resource wait, so the description
+            // is true rather than silently folding the wait into a user ask.
+            if args.question.is_some()
+                && !matches!(args.kind, WaitingKind::Orchestrator | WaitingKind::User)
+            {
+                return tool_error(
                 "a `question` belongs to a orchestrator wait or an ask on the person; a dependency or \
                  resource wait states its `detail`"
                     .to_owned(),
             );
-        }
-        let question =
-            if args.kind == WaitingKind::Orchestrator { args.question.clone() } else { None };
-        // A orchestrator wait's question is the whole ask; a hand-over wait
-        // carries no question, and its detail rides through as the cut's own
-        // words. A detail beside a question is refused above.
-        // An ask on the person needs a kind; a decision without one is the
-        // historical shape and reads as a decision.
-        let ask = match (args.ask, args.question) {
-            _ if args.kind == WaitingKind::Orchestrator => None,
-            (None, None) => None,
-            (kind, question) => Some(AskDraft {
-                kind: kind.unwrap_or_default(),
-                question: question.unwrap_or_default(),
-                options: args.options,
-                class: args.class,
-                due: args.due,
-                default: args.default,
-            }),
-        };
-        match self.facade.wait_task(
-            &self.slot,
-            &TaskId::from(args.id.as_str()),
-            args.kind,
-            args.detail,
-            question,
-            &on,
-            ask,
-            args.version,
-        ) {
-            Ok(task) => match serde_json::to_string_pretty(&task_to_json(&task)) {
-                Ok(json) => ToolOutput::text(json),
-                Err(err) => tool_error(format!("response serialization failed: {err}")),
-            },
-            Err(err) => tool_error(format_tasks_error(&err)),
-        }
+            }
+            let question =
+                if args.kind == WaitingKind::Orchestrator { args.question.clone() } else { None };
+            // A orchestrator wait's question is the whole ask; a hand-over wait
+            // carries no question, and its detail rides through as the cut's own
+            // words. A detail beside a question is refused above.
+            // An ask on the person needs a kind; a decision without one is the
+            // historical shape and reads as a decision.
+            let ask = match (args.ask, args.question) {
+                _ if args.kind == WaitingKind::Orchestrator => None,
+                (None, None) => None,
+                (kind, question) => Some(AskDraft {
+                    kind: kind.unwrap_or_default(),
+                    question: question.unwrap_or_default(),
+                    options: args.options,
+                    class: args.class,
+                    due: args.due,
+                    default: args.default,
+                }),
+            };
+            match self.facade.wait_task(
+                &self.slot,
+                &TaskId::from(args.id.as_str()),
+                args.kind,
+                args.detail,
+                question,
+                &on,
+                ask,
+                args.version,
+            ) {
+                Ok(task) => match serde_json::to_string_pretty(&task_to_json(&task)) {
+                    Ok(json) => HostToolOutput::text(json),
+                    Err(err) => tool_error(format!("response serialization failed: {err}")),
+                },
+                Err(err) => tool_error(format_tasks_error(&err)),
+            }
+        })
     }
 }
 
@@ -2019,8 +2033,7 @@ struct ApproveArgs {
     version: u64,
 }
 
-#[async_trait::async_trait]
-impl Tool for Approve {
+impl HostTool for Approve {
     fn name(&self) -> &'static str {
         "tasks__approve"
     }
@@ -2060,7 +2073,7 @@ impl Tool for Approve {
          is refused by the same gate."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
+    fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {
@@ -2085,31 +2098,33 @@ impl Tool for Approve {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let args: ApproveArgs = match serde_json::from_value(input.value) {
-            Ok(args) => args,
-            Err(err) => return tool_error(format!("invalid arguments: {err}")),
-        };
-        let approval = args.approval.trim();
-        if approval.is_empty() {
-            return tool_error(
+    fn call(&self, input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            let args: ApproveArgs = match serde_json::from_value(input) {
+                Ok(args) => args,
+                Err(err) => return tool_error(format!("invalid arguments: {err}")),
+            };
+            let approval = args.approval.trim();
+            if approval.is_empty() {
+                return tool_error(
                 "an attestation needs the user's approval quoted in `approval`; it must not be \
                  empty"
                     .to_owned(),
             );
-        }
-        match self.facade.attest_task(
-            &self.slot,
-            &TaskId::from(args.id.as_str()),
-            approval,
-            args.version,
-        ) {
-            Ok(task) => match serde_json::to_string_pretty(&task_to_json(&task)) {
-                Ok(json) => ToolOutput::text(json),
-                Err(err) => tool_error(format!("response serialization failed: {err}")),
-            },
-            Err(err) => tool_error(format_tasks_error(&err)),
-        }
+            }
+            match self.facade.attest_task(
+                &self.slot,
+                &TaskId::from(args.id.as_str()),
+                approval,
+                args.version,
+            ) {
+                Ok(task) => match serde_json::to_string_pretty(&task_to_json(&task)) {
+                    Ok(json) => HostToolOutput::text(json),
+                    Err(err) => tool_error(format!("response serialization failed: {err}")),
+                },
+                Err(err) => tool_error(format_tasks_error(&err)),
+            }
+        })
     }
 }
 
@@ -2140,8 +2155,7 @@ struct AnswerArgs {
     version: u64,
 }
 
-#[async_trait::async_trait]
-impl Tool for Answer {
+impl HostTool for Answer {
     fn name(&self) -> &'static str {
         "tasks__answer"
     }
@@ -2175,7 +2189,7 @@ impl Tool for Answer {
          caller is neither the orchestrator nor the row's holder."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
+    fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {
@@ -2219,38 +2233,40 @@ impl Tool for Answer {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let args: AnswerArgs = match serde_json::from_value(input.value) {
-            Ok(args) => args,
-            Err(err) => return tool_error(format!("invalid arguments: {err}")),
-        };
-        // One door, one value: the ask's kind decides which, and the shape
-        // is refused here where the caller can see all three fields.
-        let stated = [args.choice.is_some(), args.text.is_some(), args.disposition.is_some()]
-            .iter()
-            .filter(|stated| **stated)
-            .count();
-        if stated != 1 {
-            return tool_error(
-                "an answer states exactly one of `choice`, `text` or `disposition`".to_owned(),
-            );
-        }
-        match self.facade.answer_task(
-            &self.slot,
-            &TaskId::from(args.id.as_str()),
-            args.choice.as_deref(),
-            args.text.as_deref(),
-            args.disposition.as_deref(),
-            args.note.as_deref(),
-            args.lesson.as_deref(),
-            args.version,
-        ) {
-            Ok(task) => match serde_json::to_string_pretty(&task_to_json(&task)) {
-                Ok(json) => ToolOutput::text(json),
-                Err(err) => tool_error(format!("response serialization failed: {err}")),
-            },
-            Err(err) => tool_error(format_tasks_error(&err)),
-        }
+    fn call(&self, input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            let args: AnswerArgs = match serde_json::from_value(input) {
+                Ok(args) => args,
+                Err(err) => return tool_error(format!("invalid arguments: {err}")),
+            };
+            // One door, one value: the ask's kind decides which, and the shape
+            // is refused here where the caller can see all three fields.
+            let stated = [args.choice.is_some(), args.text.is_some(), args.disposition.is_some()]
+                .iter()
+                .filter(|stated| **stated)
+                .count();
+            if stated != 1 {
+                return tool_error(
+                    "an answer states exactly one of `choice`, `text` or `disposition`".to_owned(),
+                );
+            }
+            match self.facade.answer_task(
+                &self.slot,
+                &TaskId::from(args.id.as_str()),
+                args.choice.as_deref(),
+                args.text.as_deref(),
+                args.disposition.as_deref(),
+                args.note.as_deref(),
+                args.lesson.as_deref(),
+                args.version,
+            ) {
+                Ok(task) => match serde_json::to_string_pretty(&task_to_json(&task)) {
+                    Ok(json) => HostToolOutput::text(json),
+                    Err(err) => tool_error(format!("response serialization failed: {err}")),
+                },
+                Err(err) => tool_error(format_tasks_error(&err)),
+            }
+        })
     }
 }
 
@@ -2266,8 +2282,7 @@ struct RaiseArgs {
     version: u64,
 }
 
-#[async_trait::async_trait]
-impl Tool for Raise {
+impl HostTool for Raise {
     fn name(&self) -> &'static str {
         "tasks__raise"
     }
@@ -2320,7 +2335,7 @@ impl Tool for Raise {
          the caller is not the orchestrator. Returns the record in waiting."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
+    fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {
@@ -2340,24 +2355,27 @@ impl Tool for Raise {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        if self.slot.label() != crate::ORCHESTRATOR_LABEL {
-            return tool_error(
-                "only the project orchestrator re-raises a user wait; this session is a thread"
-                    .to_owned(),
-            );
-        }
-        let args: RaiseArgs = match serde_json::from_value(input.value) {
-            Ok(args) => args,
-            Err(err) => return tool_error(format!("invalid arguments: {err}")),
-        };
-        match self.facade.raise_task(&self.slot, &TaskId::from(args.id.as_str()), args.version) {
-            Ok(task) => match serde_json::to_string_pretty(&task_to_json(&task)) {
-                Ok(json) => ToolOutput::text(json),
-                Err(err) => tool_error(format!("response serialization failed: {err}")),
-            },
-            Err(err) => tool_error(format_tasks_error(&err)),
-        }
+    fn call(&self, input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            if self.slot.label() != crate::ORCHESTRATOR_LABEL {
+                return tool_error(
+                    "only the project orchestrator re-raises a user wait; this session is a thread"
+                        .to_owned(),
+                );
+            }
+            let args: RaiseArgs = match serde_json::from_value(input) {
+                Ok(args) => args,
+                Err(err) => return tool_error(format!("invalid arguments: {err}")),
+            };
+            match self.facade.raise_task(&self.slot, &TaskId::from(args.id.as_str()), args.version)
+            {
+                Ok(task) => match serde_json::to_string_pretty(&task_to_json(&task)) {
+                    Ok(json) => HostToolOutput::text(json),
+                    Err(err) => tool_error(format!("response serialization failed: {err}")),
+                },
+                Err(err) => tool_error(format_tasks_error(&err)),
+            }
+        })
     }
 }
 
@@ -2375,8 +2393,7 @@ struct PolicyArgs {
     text: Option<String>,
 }
 
-#[async_trait::async_trait]
-impl Tool for Policy {
+impl HostTool for Policy {
     fn name(&self) -> &'static str {
         "tasks__policy"
     }
@@ -2390,7 +2407,7 @@ impl Tool for Policy {
          this read.** Call with neither argument to list; with both to write."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
+    fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {
@@ -2407,48 +2424,53 @@ impl Tool for Policy {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let args: PolicyArgs = match serde_json::from_value(input.value) {
-            Ok(args) => args,
-            Err(err) => return tool_error(format!("invalid arguments: {err}")),
-        };
-        let note_json = |note: &crate::store::policy::PolicyNote| {
-            serde_json::json!({
-                "class": note.class,
-                "text": note.text,
-                "source_task": note.source_task,
-                "at": fmt_rfc3339(note.at),
-            })
-        };
-        match (args.class.as_deref(), args.text.as_deref()) {
-            (None, None) => match self.facade.policy_notes(&self.slot) {
-                Ok(notes) => {
-                    let notes: Vec<serde_json::Value> = notes.iter().map(note_json).collect();
-                    match serde_json::to_string_pretty(&serde_json::json!({ "notes": notes })) {
-                        Ok(json) => ToolOutput::text(json),
-                        Err(err) => tool_error(format!("response serialization failed: {err}")),
+    fn call(&self, input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            let args: PolicyArgs = match serde_json::from_value(input) {
+                Ok(args) => args,
+                Err(err) => return tool_error(format!("invalid arguments: {err}")),
+            };
+            let note_json = |note: &crate::store::policy::PolicyNote| {
+                serde_json::json!({
+                    "class": note.class,
+                    "text": note.text,
+                    "source_task": note.source_task,
+                    "at": fmt_rfc3339(note.at),
+                })
+            };
+            match (args.class.as_deref(), args.text.as_deref()) {
+                (None, None) => match self.facade.policy_notes(&self.slot) {
+                    Ok(notes) => {
+                        let notes: Vec<serde_json::Value> = notes.iter().map(note_json).collect();
+                        match serde_json::to_string_pretty(&serde_json::json!({ "notes": notes })) {
+                            Ok(json) => HostToolOutput::text(json),
+                            Err(err) => tool_error(format!("response serialization failed: {err}")),
+                        }
+                    }
+                    Err(err) => tool_error(format_tasks_error(&err)),
+                },
+                (Some(class), Some(text)) => {
+                    match self.facade.add_policy_note(&self.slot, class, text) {
+                        Ok(note) => match serde_json::to_string_pretty(&note_json(&note)) {
+                            Ok(json) => HostToolOutput::text(json),
+                            Err(err) => tool_error(format!("response serialization failed: {err}")),
+                        },
+                        Err(err) => tool_error(format_tasks_error(&err)),
                     }
                 }
-                Err(err) => tool_error(format_tasks_error(&err)),
-            },
-            (Some(class), Some(text)) => match self.facade.add_policy_note(&self.slot, class, text)
-            {
-                Ok(note) => match serde_json::to_string_pretty(&note_json(&note)) {
-                    Ok(json) => ToolOutput::text(json),
-                    Err(err) => tool_error(format!("response serialization failed: {err}")),
-                },
-                Err(err) => tool_error(format_tasks_error(&err)),
-            },
-            _ => tool_error(
-                "a policy write states both `class` and `text`; a read states neither".to_owned(),
-            ),
-        }
+                _ => tool_error(
+                    "a policy write states both `class` and `text`; a read states neither"
+                        .to_owned(),
+                ),
+            }
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp::Catalogue;
     use crate::mcp::tasks::facade::{
         AskDraft, MockTasksFacade, ProdTasksFacade, RemovedTaskTree, TaskDraft, TaskPatch,
     };
@@ -2457,6 +2479,7 @@ mod tests {
         AskKind, Attestation, Deadline, DefaultIfIgnored, Estimate, ReservedBy, Snooze,
         SnoozeUntil, TaskLink, Verify, Waiting,
     };
+    use forge_sdk::host_tools::HostToolProvider;
     use std::time::Duration;
 
     fn orchestrator_slot() -> SessionSlot {
@@ -2472,8 +2495,8 @@ mod tests {
         }
     }
 
-    fn input(value: serde_json::Value) -> ToolInput {
-        ToolInput { value }
+    fn input(value: serde_json::Value) -> serde_json::Value {
+        value
     }
 
     /// A `TaskDraft` with only the optional fields the test states, and an
@@ -2802,7 +2825,7 @@ mod tests {
             door: &str,
             facade: Arc<MockTasksFacade>,
             payload: serde_json::Value,
-        ) -> ToolOutput {
+        ) -> HostToolOutput {
             let slot = orchestrator_slot();
             match door {
                 "tasks__update" => Update { facade, slot }.call(input(payload)).await,
@@ -3258,42 +3281,19 @@ mod tests {
         assert_eq!(patch.owner, None, "an unstated field is left alone");
     }
 
-    /// The catalogue a built server serves, read from its own `tools/list` -
-    /// the same answer a session receives, so the sweep below reads what a
-    /// caller is actually offered.
-    async fn listed_tools(server: &forge_sdk::mcp::server::McpServer) -> Vec<serde_json::Value> {
-        let request = forge_sdk::mcp::protocol::JsonRpcRequest {
-            jsonrpc: "2.0".to_owned(),
-            id: Some(serde_json::json!(1)),
-            method: "tools/list".to_owned(),
-            params: None,
-        };
-        let response = server.dispatch(&request).await.expect("a tools/list is answered");
-        let result = serde_json::to_value(response.result.expect("tools/list succeeds"))
-            .expect("serializes");
-        result["tools"].as_array().expect("a tools array").clone()
-    }
-
-    /// One call through the served door, answered as the text and error flag
+    /// One call through the catalogue, answered as the text and error flag
     /// the sweep reads.
     async fn call_listed_tool(
-        server: &forge_sdk::mcp::server::McpServer,
+        catalogue: &Catalogue,
         name: &str,
         arguments: serde_json::Value,
     ) -> (String, bool) {
-        let request = forge_sdk::mcp::protocol::JsonRpcRequest {
-            jsonrpc: "2.0".to_owned(),
-            id: Some(serde_json::json!(1)),
-            method: "tools/call".to_owned(),
-            params: Some(serde_json::json!({ "name": name, "arguments": arguments })),
+        let reply = forge_sdk::host_tools::HostToolProvider::call(catalogue, name, arguments).await;
+        let text = match reply.content.first() {
+            Some(forge_sdk::host_tools::HostToolContentBlock::Text { text }) => text.clone(),
+            _ => String::new(),
         };
-        let response = server.dispatch(&request).await.expect("a tools/call is answered");
-        let result = serde_json::to_value(response.result.expect("the call is answered"))
-            .expect("serializes");
-        (
-            result["content"][0]["text"].as_str().unwrap_or_default().to_owned(),
-            result["isError"].as_bool().unwrap_or(false),
-        )
+        (text, reply.is_error)
     }
 
     /// A value of the advertised shape, so a property the schema names
@@ -3346,15 +3346,20 @@ mod tests {
     /// accepts. Business refusals word themselves differently and are not
     /// this sweep's question; the control call keys on the same wording, so
     /// a tool that words its parse refusal otherwise fails here rather than
-    /// leaving the property loop silently blind.
-    async fn schema_property_violations(server: &forge_sdk::mcp::server::McpServer) -> Vec<String> {
+    /// leaving the property loop silently blind. The sweep reads the
+    /// declaration the engine receives and returns the names it checked
+    /// beside the violations, so an empty or partial read cannot pass as
+    /// clean.
+    async fn schema_property_violations(catalogue: &Catalogue) -> (Vec<String>, Vec<String>) {
+        let mut checked = Vec::new();
         let mut violations = Vec::new();
-        for entry in listed_tools(server).await {
-            let name = entry["name"].as_str().expect("a listed tool is named").to_owned();
-            let schema = &entry["inputSchema"];
+        for spec in &catalogue.declaration().tools {
+            let name = spec.name.clone();
+            checked.push(name.clone());
+            let schema = &spec.input_schema;
             let properties = schema["properties"]
                 .as_object()
-                .unwrap_or_else(|| panic!("{name} serves no properties object: {entry}"));
+                .unwrap_or_else(|| panic!("{name} serves no properties object: {spec:?}"));
             let required: Vec<&str> = schema["required"]
                 .as_array()
                 .map(|names| names.iter().filter_map(|name| name.as_str()).collect())
@@ -3375,7 +3380,7 @@ mod tests {
             // accepts it, so only this seeded field shows the refusal
             // exists at all.
             let (text, _) = call_listed_tool(
-                server,
+                catalogue,
                 &name,
                 arguments("seeded_invented_field", serde_json::json!("x")),
             )
@@ -3397,7 +3402,7 @@ mod tests {
                 };
                 for member in members {
                     let (text, _) =
-                        call_listed_tool(server, &name, arguments(property, member)).await;
+                        call_listed_tool(catalogue, &name, arguments(property, member)).await;
                     if text.starts_with("invalid arguments:") {
                         violations.push(format!(
                             "{name} advertises `{property}` but its args struct refuses it: {text}"
@@ -3407,7 +3412,7 @@ mod tests {
                 }
             }
         }
-        violations
+        (checked, violations)
     }
 
     /// **The sweep is shown to reject before its clean answer is
@@ -3432,8 +3437,7 @@ mod tests {
             behavior: Behavior,
         }
 
-        #[async_trait::async_trait]
-        impl Tool for Synthetic {
+        impl HostTool for Synthetic {
             fn name(&self) -> &'static str {
                 self.name
             }
@@ -3442,64 +3446,67 @@ mod tests {
                 "a synthetic task door for the sweep's negative control"
             }
 
-            fn input_schema(&self) -> serde_json::Value {
+            fn input_schema(&self) -> Value {
                 self.schema.clone()
             }
 
-            async fn call(&self, input: ToolInput) -> ToolOutput {
-                match self.behavior {
-                    // A schema advertising a property its args struct refuses,
-                    // a parse refusal worded off the sweep's predicate (a
-                    // substring control would pass it while the property loop
-                    // sat blind), and one carrying the predicate mid-string
-                    // rather than leading (a `contains` loosening would pass it
-                    // while the prefix-keyed loop sat blind).
-                    Behavior::Deny(prefix) => {
-                        #[derive(serde::Deserialize)]
-                        #[serde(deny_unknown_fields)]
-                        struct Args {}
-                        match serde_json::from_value::<Args>(input.value) {
-                            Ok(_) => ToolOutput::text("accepted"),
-                            Err(err) => tool_error(format!("{prefix}{err}")),
-                        }
-                    }
-                    // An args struct that refuses no field.
-                    Behavior::Tolerant => {
-                        #[derive(serde::Deserialize)]
-                        struct Args {
-                            #[serde(flatten)]
-                            rest: std::collections::BTreeMap<String, serde_json::Value>,
-                        }
-                        match serde_json::from_value::<Args>(input.value) {
-                            Ok(args) => {
-                                ToolOutput::text(format!("accepted {} fields", args.rest.len()))
+            fn call(&self, input: Value) -> BoxFuture<'_, HostToolOutput> {
+                Box::pin(async move {
+                    match self.behavior {
+                        // A schema advertising a property its args struct refuses,
+                        // a parse refusal worded off the sweep's predicate (a
+                        // substring control would pass it while the property loop
+                        // sat blind), and one carrying the predicate mid-string
+                        // rather than leading (a `contains` loosening would pass it
+                        // while the prefix-keyed loop sat blind).
+                        Behavior::Deny(prefix) => {
+                            #[derive(serde::Deserialize)]
+                            #[serde(deny_unknown_fields)]
+                            struct Args {}
+                            match serde_json::from_value::<Args>(input) {
+                                Ok(_) => HostToolOutput::text("accepted"),
+                                Err(err) => tool_error(format!("{prefix}{err}")),
                             }
-                            Err(err) => tool_error(format!("invalid arguments: {err}")),
                         }
-                    }
-                    // A schema enum whose second member no Rust variant backs:
-                    // a first-member-only sweep would stay green here.
-                    Behavior::SecondMember => {
-                        #[derive(serde::Deserialize)]
-                        #[serde(rename_all = "lowercase")]
-                        enum Mode {
-                            Backed,
-                        }
-                        #[derive(serde::Deserialize)]
-                        #[serde(deny_unknown_fields)]
-                        struct Args {
-                            #[serde(default)]
-                            mode: Option<Mode>,
-                        }
-                        match serde_json::from_value::<Args>(input.value) {
-                            Ok(args) => {
-                                let _ = args.mode;
-                                ToolOutput::text("accepted")
+                        // An args struct that refuses no field.
+                        Behavior::Tolerant => {
+                            #[derive(serde::Deserialize)]
+                            struct Args {
+                                #[serde(flatten)]
+                                rest: std::collections::BTreeMap<String, serde_json::Value>,
                             }
-                            Err(err) => tool_error(format!("invalid arguments: {err}")),
+                            match serde_json::from_value::<Args>(input) {
+                                Ok(args) => HostToolOutput::text(format!(
+                                    "accepted {} fields",
+                                    args.rest.len()
+                                )),
+                                Err(err) => tool_error(format!("invalid arguments: {err}")),
+                            }
+                        }
+                        // A schema enum whose second member no Rust variant backs:
+                        // a first-member-only sweep would stay green here.
+                        Behavior::SecondMember => {
+                            #[derive(serde::Deserialize)]
+                            #[serde(rename_all = "lowercase")]
+                            enum Mode {
+                                Backed,
+                            }
+                            #[derive(serde::Deserialize)]
+                            #[serde(deny_unknown_fields)]
+                            struct Args {
+                                #[serde(default)]
+                                mode: Option<Mode>,
+                            }
+                            match serde_json::from_value::<Args>(input) {
+                                Ok(args) => {
+                                    let _ = args.mode;
+                                    HostToolOutput::text("accepted")
+                                }
+                                Err(err) => tool_error(format!("invalid arguments: {err}")),
+                            }
                         }
                     }
-                }
+                })
             }
         }
 
@@ -3513,7 +3520,7 @@ mod tests {
             "properties": {},
             "additionalProperties": false,
         });
-        let server = McpServerBuilder::new("forge", "test")
+        let server = HostToolSet::new()
             .tool(tool(
                 "tasks__phantom_property",
                 serde_json::json!({
@@ -3548,7 +3555,8 @@ mod tests {
                 Behavior::Deny("note: invalid arguments: "),
             ))
             .build();
-        let violations = schema_property_violations(&server).await;
+        let (checked, violations) = schema_property_violations(&server).await;
+        assert_eq!(checked.len(), 5, "the sweep read every synthetic tool: {checked:?}");
         // The phantom is optional, so the seeded control call is clean and
         // only the property loop can produce this violation: deleting that
         // loop would leave the sweep blind to the drift, and this fails.
@@ -3588,40 +3596,42 @@ mod tests {
     }
 
     /// **The served task catalogues pass the sweep, and the sweep reads all
-    /// of each.** Both surfaces `add_tools` builds are swept, so a verb
-    /// registered in either arm is covered; `tools/list` and the builder's
-    /// own `tool_names` are two reads of the same surface and must agree
-    /// before the verdict is believed; the floor keeps an empty or narrowed
-    /// catalogue from passing as clean.
+    /// of each.** Both kinds `add_tools` builds are swept, so a verb
+    /// registered in either arm is covered; the declaration the engine
+    /// receives and the builder's own `tool_names` must agree, and the
+    /// names the sweep checked must cover the declared tools before the
+    /// verdict is believed; the floor keeps an empty or narrowed catalogue
+    /// from passing as clean.
     #[tokio::test]
     async fn every_advertised_task_schema_property_parses_into_its_args_struct() {
         for (orchestrator, floor) in [(true, 11), (false, 7)] {
-            let server = add_tools(
-                McpServerBuilder::new("forge", "test"),
+            let catalogue = add_tools(
+                HostToolSet::new(),
                 MockTasksFacade::new().into_arc(),
                 orchestrator_slot(),
                 orchestrator,
             )
             .build();
-            let listed: Vec<String> = listed_tools(&server)
-                .await
-                .iter()
-                .map(|entry| entry["name"].as_str().expect("a listed tool is named").to_owned())
-                .collect();
-            let registered: Vec<String> =
-                server.tool_names().into_iter().map(str::to_owned).collect();
+            let advertised: Vec<String> =
+                catalogue.declaration().tools.iter().map(|decl| decl.name.clone()).collect();
+            let registered: Vec<String> = catalogue.tool_names();
             assert_eq!(
-                listed, registered,
-                "the sweep reads the catalogue the builder registered, no subset of it \
+                advertised, registered,
+                "the declaration the engine receives carries every name the builder registered \
                  (orchestrator={orchestrator})",
             );
             assert!(
-                listed.len() >= floor,
+                advertised.len() >= floor,
                 "the sweep read {} task tools for orchestrator={orchestrator}, fewer than the \
                  {floor} verbs that exist there",
-                listed.len(),
+                advertised.len(),
             );
-            let violations = schema_property_violations(&server).await;
+            let (checked, violations) = schema_property_violations(&catalogue).await;
+            assert_eq!(
+                checked, advertised,
+                "the sweep checked every declared task tool, no subset of it \
+                 (orchestrator={orchestrator})",
+            );
             assert!(
                 violations.is_empty(),
                 "a served schema property and its args struct have drifted apart \
@@ -4891,7 +4901,7 @@ mod tests {
     /// The rows array under the dated header line in the FIRST block, and
     /// the closing line as its own second block when the default withheld
     /// finished rows.
-    fn listed(out: &ToolOutput) -> (serde_json::Value, Option<String>) {
+    fn listed(out: &HostToolOutput) -> (serde_json::Value, Option<String>) {
         let text = text_of(out);
         let body = text.split_once('\n').expect("a header line then the envelope").1;
         let json = serde_json::from_str(body).expect("the body is the list envelope");
@@ -4900,7 +4910,7 @@ mod tests {
     }
 
     /// The envelope's `rows`, which is what a card draws.
-    fn listed_json(out: &ToolOutput) -> serde_json::Value {
+    fn listed_json(out: &HostToolOutput) -> serde_json::Value {
         listed(out).0["rows"].clone()
     }
 
@@ -6452,11 +6462,9 @@ mod tests {
 
     #[test]
     fn tool_names_are_the_task_family() {
-        // Assert the base tool names only. Combined with the `forge`
-        // server name (proven in mcp::tests::build_forge_server_*) they
-        // render as `mcp__forge__tasks__<x>` on the LLM side, which the SDK
-        // auto-approve fast-path covers via the `mcp__forge__` prefix
-        // (asserted in forge-sdk options.rs).
+        // Assert the base tool names only. These are host-native tools
+        // declared under their bare names, and the auto-approve predicate
+        // matches the declared host-tool names exactly.
         let facade = MockTasksFacade::new().into_arc();
         let slot = orchestrator_slot();
         let create = Create { facade: facade.clone(), slot: slot.clone() };

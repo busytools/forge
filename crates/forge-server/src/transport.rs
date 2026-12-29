@@ -717,10 +717,17 @@ pub mod wire;
 /// misnames the action. `baselines/socket/66/` is the record a v66 server
 /// emits.
 ///
+/// **v67 removes `mcp_families` from a thread spawn command and its
+/// thread-spawn reply.** Families are host-native tools declared to the
+/// engine, so a thread gets the whole catalogue and there is no family
+/// selection to send or echo. A v66 client's `mcp_families` field is
+/// ignored, and a v67 client reads the reply without expecting the field.
+/// `baselines/socket/67/` is the record a v67 server emits.
+///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 66;
+pub const PROTOCOL_VERSION: u32 = 67;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long

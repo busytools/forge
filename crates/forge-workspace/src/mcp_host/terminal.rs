@@ -518,7 +518,7 @@ async fn wait_pattern(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use forge_mcp::ToolProvider as _;
+    use forge_tools::native::host::HostToolProvider as _;
     use serde_json::json;
 
     /// The last non-empty line the shell drew, used as a pattern already

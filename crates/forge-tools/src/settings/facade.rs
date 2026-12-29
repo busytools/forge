@@ -1,4 +1,4 @@
-//! `SettingsFacade` - the seam between the settings MCP tools and the
+//! `SettingsFacade` - the seam between the settings host-native tools and the
 //! config machinery, with a mock that returns preloaded results so the
 //! tool tests can assert argument handling and error surfacing without a
 //! config. The production impl lives in the workspace's `mcp_host`: it

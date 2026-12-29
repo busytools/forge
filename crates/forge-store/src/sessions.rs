@@ -103,13 +103,6 @@ pub struct SessionRecord {
     /// own.
     #[serde(default)]
     pub is_git_repo: Option<bool>,
-    /// The MCP families the spawn's allowlist restricted this thread to,
-    /// canonicalised by the tool that wrote it (wire order, no
-    /// duplicates - both `agents__spawn` and `agents__update` validate).
-    /// `None` means every family, so a row written before the field
-    /// existed keeps its full surface.
-    #[serde(default)]
-    pub mcp_families: Option<Vec<String>>,
     /// The tree the thread runs in, when the spawn pointed it somewhere
     /// other than the project's own directory: the resolved repo root,
     /// which is the only handle on where its JSONL lives once the session
@@ -466,11 +459,6 @@ pub fn update(db: &Db, fields: &SessionRecord) -> anyhow::Result<bool> {
     if fields.is_git_repo.is_some() {
         row.is_git_repo = fields.is_git_repo;
     }
-    // An empty list is the reset: it means every family, which the row
-    // stores as absence.
-    if let Some(families) = &fields.mcp_families {
-        row.mcp_families = if families.is_empty() { None } else { Some(families.clone()) };
-    }
     // `cwd` has no arm on purpose: a thread's tree is fixed at spawn, so
     // nothing that merges onto a row moves it.
     put(db, &row)?;
@@ -636,7 +624,6 @@ mod tests {
             interactive: None,
             seat_state: None,
             is_git_repo: None,
-            mcp_families: None,
             cwd: None,
             engine: None,
         }
@@ -654,31 +641,18 @@ mod tests {
         SessionRecord { kick: kick.map(str::to_owned), ..record(org, project, label, session_id) }
     }
 
-    /// The family selection survives the store: written as spawned, read
-    /// back whole; a row written before the field existed decodes as
-    /// absent, which resolves to every family.
+    /// A row written before the family selection was removed still
+    /// decodes: serde ignores the retired `mcp_families` key and keeps
+    /// the fields the record still carries.
     #[test]
-    fn the_family_selection_round_trips_and_old_rows_stay_absent() {
-        let dir = tempdir().expect("tempdir");
-        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
-
-        let mut row = record("Personal", "forge", "steward", None);
-        row.mcp_families = Some(vec!["slack".to_owned(), "tasks".to_owned()]);
-        put(&db, &row).expect("write");
-
-        let read = get(&db, "Personal", "forge", "steward").expect("read").expect("row");
-        assert_eq!(
-            read.mcp_families,
-            Some(vec!["slack".to_owned(), "tasks".to_owned()]),
-            "the stored selection reads back whole"
-        );
-
-        let legacy = br#"{"session_id":null}"#;
+    fn a_legacy_family_selection_row_still_decodes() {
+        let legacy = br#"{"session_id":"steward-id","mcp_families":["slack","tasks"]}"#;
         let decoded =
             decode("Personal", "forge", "old", legacy).expect("a legacy body still decodes");
         assert_eq!(
-            decoded.mcp_families, None,
-            "an absent field stays absent, never an invented set"
+            decoded.session_id.as_deref(),
+            Some("steward-id"),
+            "a retired field does not cost the row its live fields",
         );
     }
 

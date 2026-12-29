@@ -15,7 +15,7 @@ use crate::target::ProjectKey;
 use crate::views::ProjectView;
 use crate::workspace::Workspace;
 
-/// Resolved context for an incoming MCP caller.
+/// Resolved context for an incoming host-tool caller.
 #[derive(Debug)]
 pub(crate) struct CallerContext {
     /// The project the caller belongs to.

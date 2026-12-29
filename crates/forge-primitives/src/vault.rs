@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroize;
 
-/// One vault tool a held call can name. The wire spelling is the MCP tool
+/// One vault tool a held call can name. The wire spelling is the host tool
 /// name, so the card and the agent's request cannot disagree about which
 /// operation is being approved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -80,7 +80,7 @@ impl VaultTool {
         Self::FolderDelete,
     ];
 
-    /// The MCP tool name this operation answers to.
+    /// The host tool name this operation answers to.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -124,8 +124,8 @@ pub struct VaultAttachmentDraft {
 
 /// One vault call held for the reader's approval.
 ///
-/// The blocked MCP handler awaits the answer; no operation runs in the vault
-/// unless the answer approved it. Every field here is safe to draw: no
+/// The blocked host-tool handler awaits the answer; no operation runs in the
+/// vault unless the answer approved it. Every field here is safe to draw: no
 /// secret value, no key, no TOTP seed, no card number.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VaultDraft {

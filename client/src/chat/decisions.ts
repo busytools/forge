@@ -7,7 +7,7 @@
  * never dropped, only left undressed as a decision.
  */
 
-import { isDecisionTool } from './families';
+import { forgeToolName, isDecisionTool } from './families';
 import type { ForgeChip } from './forge';
 import { firstLine } from './text';
 
@@ -110,17 +110,19 @@ interface Level {
 
 /**
  * The word a decision's row falls back to, by tool: what the call is called
- * where it named no question.
+ * where it named no question. Keyed by the tool's own bare name; a legacy
+ * `mcp__forge__` spelling resolves through `forgeToolName` first.
  */
-const DECISION_WORDS: Readonly<Record<string, string>> = {
-  mcp__forge__systemone__ask_noul: 'ask noul',
-  mcp__forge__systemone__ask_choice: 'ask choice',
-  mcp__forge__systemone__ask_score: 'ask score',
-};
+const DECISION_WORDS = new Map<string, string>([
+  ['systemone__ask_noul', 'ask noul'],
+  ['systemone__ask_choice', 'ask choice'],
+  ['systemone__ask_score', 'ask score'],
+]);
 
 /** What the tool is called on its own row, or null for every other call. */
 export function decisionWord(name: string): string | null {
-  return DECISION_WORDS[name] ?? null;
+  const tool = forgeToolName(name);
+  return tool === null ? null : (DECISION_WORDS.get(tool) ?? null);
 }
 
 /**

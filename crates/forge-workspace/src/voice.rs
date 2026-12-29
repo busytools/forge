@@ -55,7 +55,7 @@ pub trait NoteDispatch: Send + Sync {
 }
 
 /// The note the first client's turn-on puts into the seat.
-pub const LISTENING_NOTE: &str = "The user is listening to this seat.\n\nSpeak what they should hear as you would say it in a live conversation: send each message's substance through mcp__forge__voice__say as well as writing it in the chat, keeping the spoken form simpler and shorter so it lands by ear. A reply that is only written is one they will not hear. When the stop note arrives, you may stop speaking.";
+pub const LISTENING_NOTE: &str = "The user is listening to this seat.\n\nSpeak what they should hear as you would say it in a live conversation: send each message's substance through voice__say as well as writing it in the chat, keeping the spoken form simpler and shorter so it lands by ear. A reply that is only written is one they will not hear. When the stop note arrives, you may stop speaking.";
 
 /// What the session is told when the last client leaves.
 pub const NOT_LISTENING_NOTE: &str =
@@ -259,8 +259,8 @@ impl VoiceService {
         changed
     }
 
-    /// Whether `[tts] enabled` is set. A disabled service registers no tool
-    /// and refuses every `say`.
+    /// Whether `[tts] enabled` is set. A disabled service still advertises
+    /// `voice__say` and refuses every `say` with `speech is off`.
     pub fn enabled(&self) -> bool {
         self.settings.enabled
     }
@@ -988,7 +988,7 @@ mod tests {
             "the note names the register",
         );
         assert!(
-            LISTENING_NOTE.contains("send each message's substance through mcp__forge__voice__say"),
+            LISTENING_NOTE.contains("send each message's substance through voice__say"),
             "the note names the tool that makes it heard",
         );
         assert!(

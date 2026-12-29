@@ -101,12 +101,9 @@ impl Client {
         Ok(())
     }
 
-    /// Replace the CLI's dynamically managed MCP server set. Sdk servers
-    /// are entries of `{"type":"sdk","name":<n>}`; the CLI re-handshakes
-    /// everything it adds, so this is the one lever that revives an sdk
-    /// server whose boot-time handshake was abandoned (the CLI reports
-    /// such a server `connected` with zero tools and never re-runs the
-    /// handshake itself).
+    /// Replace the CLI's dynamically managed MCP server set. External
+    /// servers are entries of the CLI's server-set schema; the CLI
+    /// re-handshakes everything it adds.
     ///
     /// # Errors
     ///

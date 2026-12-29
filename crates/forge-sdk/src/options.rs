@@ -8,7 +8,6 @@ use std::sync::Arc;
 use crate::hooks::Hooks;
 use std::collections::HashMap;
 
-use crate::mcp::McpServer;
 use crate::permissions::CanUseToolCallback;
 pub use forge_primitives::{PermissionMode, SystemPromptKind};
 
@@ -19,8 +18,8 @@ pub use forge_primitives::{PermissionMode, SystemPromptKind};
 pub type WireTee = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Predicate used by [`Options::auto_approve_tool`] to short-circuit
-/// the permission flow for trusted tool names (e.g. forge's own
-/// in-process MCP server prefixes).
+/// the permission flow for trusted tool names (e.g. forge's host-native
+/// tools).
 pub type AutoApproveToolPredicate = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// Configuration for one `Client` invocation.
@@ -46,23 +45,16 @@ pub struct Options {
     /// consults this predicate first; tools that match are
     /// auto-approved without invoking the `can_use_tool` callback.
     /// Caller (forge-workspace via forge-agent) typically supplies a
-    /// closure that auto-approves any tool whose name starts with the
-    /// `mcp__<server>__` prefix of one of its in-process MCP servers
-    /// (e.g. `mcp__forge__agents__whoami`) - those servers are
-    /// already opted into by the user's forge.toml so a permission
-    /// prompt would just be noise.
+    /// closure that auto-approves any tool it already opted into, so a
+    /// permission prompt would just be noise.
     pub auto_approve_tool: Option<AutoApproveToolPredicate>,
-    /// In-process MCP servers. Each entry maps a server name (used in the
-    /// `mcp__<server>__<tool>` prefix the model sees) to a built
-    /// [`McpServer`]. Declared to the engine in the initialize
-    /// control_request's `sdkMcpServers`/`sdkMcpServerConfigs`, never in
-    /// `--mcp-config`. A name must not repeat within this list, and must
-    /// not also appear in [`Options::external_mcp_servers`].
-    pub mcp_servers: Vec<(String, McpServer)>,
+    /// Host-native tools. When set, the host's catalogue is declared to the
+    /// engine in the initialize control_request's `hostTools` field, and
+    /// `host_tool_call` requests are answered by [`crate::host_tools::HostToolProvider::call`].
+    pub host_tools: Option<Arc<dyn crate::host_tools::HostToolProvider>>,
     /// External MCP servers - stdio / SSE / HTTP. Mirrors the non-SDK
-    /// variants of the CLI's `ClaudeAgentOptions.mcp_servers`. These, and
-    /// only these, ride the `--mcp-config` JSON; a name must not also
-    /// appear in [`Options::mcp_servers`].
+    /// variants of the CLI's `ClaudeAgentOptions` MCP servers option.
+    /// These ride the `--mcp-config` JSON.
     pub external_mcp_servers: std::collections::HashMap<String, forge_primitives::McpServerConfig>,
     /// Registered hooks. Empty by default.
     pub hooks: Hooks,
@@ -101,26 +93,6 @@ pub struct Options {
     pub tee_outbound: Option<WireTee>,
 }
 
-impl Options {
-    /// The first MCP server name declared more than once, if any. Each
-    /// name is one registration in one place - in-process servers in the
-    /// initialize declaration, external ones in `--mcp-config` - so a name
-    /// repeated within `mcp_servers`, or present in both sets, is refused.
-    /// A repeated in-process name would otherwise be silently collapsed:
-    /// one entry would shadow the other and one server would be
-    /// unreachable. Shared by the argv and spawn doors so the rule is
-    /// enforced and documented once.
-    pub(crate) fn conflicting_mcp_server_name(&self) -> Option<&str> {
-        let mut seen = std::collections::HashSet::with_capacity(self.mcp_servers.len());
-        for (name, _) in &self.mcp_servers {
-            if !seen.insert(name.as_str()) || self.external_mcp_servers.contains_key(name) {
-                return Some(name.as_str());
-            }
-        }
-        None
-    }
-}
-
 impl Default for Options {
     fn default() -> Self {
         Self {
@@ -131,7 +103,7 @@ impl Default for Options {
             permission_mode: PermissionMode::Ask,
             can_use_tool: None,
             auto_approve_tool: None,
-            mcp_servers: Vec::new(),
+            host_tools: None,
             external_mcp_servers: HashMap::new(),
             hooks: Hooks::default(),
             allowed_tools: Vec::new(),
@@ -157,7 +129,7 @@ impl std::fmt::Debug for Options {
             .field("permission_mode", &self.permission_mode)
             .field("can_use_tool", &self.can_use_tool.as_ref().map(|_| "<callback>"))
             .field("auto_approve_tool", &self.auto_approve_tool.as_ref().map(|_| "<predicate>"))
-            .field("mcp_servers", &format!("<{} servers>", self.mcp_servers.len()))
+            .field("host_tools", &self.host_tools.as_ref().map(|_| "<provider>"))
             .field(
                 "external_mcp_servers",
                 &format!("<{} external>", self.external_mcp_servers.len()),
@@ -238,8 +210,8 @@ impl OptionsBuilder {
     /// Auto-approve any tool whose name satisfies the predicate.
     /// forge-sdk consults this before invoking `can_use_tool`; the
     /// permission flow short-circuits with an allow decision for
-    /// matches. Caller typically passes a closure that checks
-    /// `mcp__<server>__` prefixes for its in-process MCP servers.
+    /// matches. Caller typically passes a closure over its own
+    /// host-native tool names.
     pub fn auto_approve_tool<F>(mut self, predicate: F) -> Self
     where
         F: Fn(&str) -> bool + Send + Sync + 'static,
@@ -248,10 +220,11 @@ impl OptionsBuilder {
         self
     }
 
-    /// Register an in-process MCP server under the given name. The model
-    /// sees tools as `mcp__<name>__<tool>`.
-    pub fn mcp_server(mut self, name: impl Into<String>, server: McpServer) -> Self {
-        self.inner.mcp_servers.push((name.into(), server));
+    /// Register the host-native tool provider. Its catalogue is declared in
+    /// the initialize control_request's `hostTools` field, and its `call`
+    /// answers every `host_tool_call` the engine sends.
+    pub fn host_tools(mut self, provider: Arc<dyn crate::host_tools::HostToolProvider>) -> Self {
+        self.inner.host_tools = Some(provider);
         self
     }
 

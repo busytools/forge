@@ -1,5 +1,5 @@
-//! `GotifyFacade` - the seam between the Gotify MCP tools and workspace
-//! state. The production impl ([`ProdGotifyFacade`]) resolves the
+//! `GotifyFacade` - the seam between the Gotify host-native tools and
+//! workspace state. The production impl ([`ProdGotifyFacade`]) resolves the
 //! caller's project + durable identity and drives the direct
 //! `Workspace` subscription methods; the mock records calls for tool
 //! tests.
@@ -114,7 +114,7 @@ pub(crate) trait GotifyFacade: Send + Sync {
 }
 
 /// Production facade over `Weak<Workspace>` (weak to avoid a cycle with
-/// the MCP server the workspace owns).
+/// the host tool catalogue the workspace owns).
 pub(crate) struct ProdGotifyFacade {
     workspace: Weak<Workspace>,
 }
@@ -326,8 +326,8 @@ mod tests {
     use crate::mcp::test_support::text_of;
     use crate::target::ProjectKey;
     use forge_primitives::ThreadLiveness;
-    use forge_sdk::mcp::tool::{Tool as _, ToolInput};
     use forge_tools::gotify::GotifyHost as _;
+    use forge_tools::native::host::HostTool as _;
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -673,9 +673,7 @@ client_token = "Ctest"
         let orchestrator_id = seed_sub(&ws, None);
         let tool = Unsubscribe { facade, slot: thread };
 
-        let not_yours = tool
-            .call(ToolInput { value: serde_json::json!({ "id": orchestrator_id.to_string() }) })
-            .await;
+        let not_yours = tool.call(serde_json::json!({ "id": orchestrator_id.to_string() })).await;
         assert!(not_yours.is_error, "a refused unsubscribe is an error");
         assert_eq!(
             text_of(&not_yours),
@@ -686,8 +684,7 @@ client_token = "Ctest"
         );
 
         let ghost = Uuid::from_u128(0xdead);
-        let not_there =
-            tool.call(ToolInput { value: serde_json::json!({ "id": ghost.to_string() }) }).await;
+        let not_there = tool.call(serde_json::json!({ "id": ghost.to_string() })).await;
         assert!(not_there.is_error, "an unknown id is an error");
         assert_eq!(
             text_of(&not_there),
@@ -696,9 +693,9 @@ client_token = "Ctest"
         );
     }
 
-    /// Ownership is enforced at the MCP facade, NOT in the workspace
+    /// Ownership is enforced at the host-native facade, NOT in the workspace
     /// teardown method, so a despawn still clears a departing thread's
-    /// subscriptions with no MCP caller involved.
+    /// subscriptions with no host-tool caller involved.
     #[test]
     fn thread_teardown_clears_subscriptions_without_going_through_the_facade() {
         let (ws, _facade, key, _orchestrator, _thread) = fixture();

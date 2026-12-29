@@ -5,12 +5,12 @@
 //! the test's own failure to say which: reaching for text and finding a
 //! picture is the wrong question, not a value to return.
 
-use forge_mcp::ToolOutputBlock;
+use forge_tools::native::host::HostToolBlock;
 
 /// The text of one block.
-pub(crate) fn block_text(block: &ToolOutputBlock) -> &str {
+pub(crate) fn block_text(block: &HostToolBlock) -> &str {
     match block {
-        ToolOutputBlock::Text { text } => text,
-        ToolOutputBlock::Image { .. } => panic!("block_text: this block is an image"),
+        HostToolBlock::Text(text) => text,
+        HostToolBlock::Image { .. } => panic!("block_text: this block is an image"),
     }
 }

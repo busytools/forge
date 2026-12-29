@@ -12,7 +12,8 @@
 //!    response, captures any pre-init Messages).
 //! 2. Once init completes, [`spawn_reader_task`] takes ownership of
 //!    the [`Subprocess`], the dispatch handle, the events channel,
-//!    and any pre-init Messages.
+//!    and any pre-init Messages. The in-flight dispatch map is built in
+//!    `Client::spawn` and shared with it so cancels cross the handshake.
 //! 3. The reader task pre-pumps the buffered messages, then loops on
 //!    `subprocess.read_line()` until shutdown / EOF / I/O error.
 //! 4. On exit, the reader task closes the subprocess and drains
@@ -21,6 +22,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use parking_lot::{Mutex as ParkingMutex, RwLock};
 use tokio::sync::{Mutex, mpsc, oneshot};
@@ -28,6 +30,7 @@ use tokio::task::JoinHandle;
 
 use crate::Error;
 use crate::client::ControlDispatchHandle;
+use crate::control::ControlRequest;
 use crate::transport::codec::{DecodedLine, decode_dispatch};
 use crate::transport::process::Subprocess;
 use forge_primitives::Message;
@@ -75,13 +78,166 @@ fn take_abandoned(abandoned: &AbandonedControls, request_id: &str) -> bool {
     }
 }
 
-/// In-flight inbound `control_request` dispatch tasks. Keyed by
+/// A dispatch task registered during the initialize handshake or the
+/// post-init reader loop: its handle and the token identifying this
+/// registration, so a finishing task removes only its own entry.
+pub(crate) struct InflightDispatch {
+    handle: JoinHandle<()>,
+    token: u64,
+}
+
+/// Every in-flight inbound `control_request` dispatch task. Keyed by
 /// `request_id` so a subsequent `control_cancel_request` can abort
 /// the matching task instead of letting the slow callback finish and
 /// write back a `control_response` the CLI has already moved past.
-/// A frame carrying no `request_id` has no id to cancel it by, so its
-/// task is not tracked here.
-pub(crate) type InflightDispatches = Arc<Mutex<HashMap<String, JoinHandle<()>>>>;
+/// A frame carrying no `request_id` cannot be cancelled by id, so its
+/// task is registered under a synthetic key derived from its token that
+/// no wire id can name; the initialize handshake guard still drains and
+/// aborts it if the handshake fails.
+///
+/// Locked synchronously (parking_lot) so registration and cleanup never
+/// await: a spawned task's handle is entered before its gate opens, and a
+/// cancelled spawning path cannot leave the task untracked.
+///
+/// Shared by the init handshake in [`Client::spawn`](crate::Client::spawn)
+/// and the post-init reader loop, so a request dispatched on either side
+/// of the handshake is cancellable from either side.
+pub(crate) type InflightDispatches = Arc<ParkingMutex<HashMap<String, InflightDispatch>>>;
+
+/// Key prefix for a request-less dispatch. No wire request id carries a NUL
+/// byte, so a request-less task's key cannot collide with an id a
+/// `control_cancel_request` could name.
+const REQUEST_LESS_KEY_PREFIX: &str = "\u{0}request-less:";
+
+/// Token source for dispatch registrations: every spawned task gets its own
+/// token so cleanup can tell its entry from a duplicate id's replacement.
+static NEXT_INFLIGHT_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+/// Register a dispatch task under its request id. A duplicate id aborts the
+/// earlier task rather than orphaning its handle, and the newer task owns
+/// the key from here on.
+fn register_inflight(
+    inflight: &InflightDispatches,
+    key: &str,
+    handle: JoinHandle<()>,
+    token: u64,
+    session_id: &str,
+) {
+    let previous = inflight.lock().insert(key.to_owned(), InflightDispatch { handle, token });
+    if let Some(previous) = previous {
+        previous.handle.abort();
+        tracing::warn!(
+            target: crate::logging::targets::SDK_READER,
+            event_name = "duplicate_control_request_id",
+            session_id = %session_id,
+            request_id = %key,
+            "duplicate control_request id - aborted the earlier dispatch task",
+        );
+    }
+}
+
+/// Remove the registration for `key` only when it still belongs to the task
+/// holding `token`; a duplicate id can replace the entry while this task
+/// finishes, and removing the replacement would orphan it.
+fn remove_inflight_if_owner(inflight: &InflightDispatches, key: &str, token: u64) {
+    let mut map = inflight.lock();
+    if map.get(key).is_some_and(|entry| entry.token == token) {
+        map.remove(key);
+    }
+}
+
+/// Aborts every dispatch task registered while the initialize handshake
+/// runs if the handshake does not complete. Disarmed only once the reader
+/// task takes the in-flight map over.
+pub(crate) struct HandshakeInflightGuard {
+    inflight: InflightDispatches,
+    armed: bool,
+}
+
+impl HandshakeInflightGuard {
+    pub(crate) fn new(inflight: InflightDispatches) -> Self {
+        Self { inflight, armed: true }
+    }
+
+    /// Hand the map to the reader task; its dispatches live for the session.
+    pub(crate) fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for HandshakeInflightGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut map = self.inflight.lock();
+        for (_, dispatch) in map.drain() {
+            dispatch.handle.abort();
+        }
+    }
+}
+
+/// Spawn a detached dispatch for one inbound `control_request`, parked on a
+/// oneshot gate until its [`JoinHandle`] is registered in `inflight`.
+///
+/// Shared by the init handshake and the reader task: a slow callback never
+/// blocks reading the next line, and a `control_cancel_request` arriving
+/// afterwards can abort the matching task. Registration is synchronous, so
+/// there is no await point between spawning and recording the handle and a
+/// duplicate id aborts the earlier task.
+pub(crate) fn spawn_control_dispatch(
+    dispatch: ControlDispatchHandle,
+    inflight: &InflightDispatches,
+    req: ControlRequest,
+) {
+    let inflight_clone = Arc::clone(inflight);
+    let session_id = dispatch.session_id();
+    let token = NEXT_INFLIGHT_TOKEN.fetch_add(1, Ordering::Relaxed);
+    // A frame with no request_id cannot be cancelled by id, but it still
+    // needs a registration so the handshake guard can abort it: the
+    // synthetic key is derived from the per-task token and carries a NUL
+    // byte, which no wire id can match.
+    let key = req.request_id.clone().unwrap_or_else(|| format!("{REQUEST_LESS_KEY_PREFIX}{token}"));
+    let inflight_key = key.clone();
+    // Park the task on a oneshot before doing work so the parent can
+    // register the JoinHandle in `inflight` before the task races ahead and
+    // removes itself from a still-empty map (which would leak a completed
+    // handle permanently). Once the parent releases the gate, the task
+    // drains it and runs.
+    let (gate_tx, gate_rx) = oneshot::channel::<()>();
+    let handle = tokio::spawn(async move {
+        let _ = gate_rx.await;
+        // The dispatch logs a failure with the session and request it
+        // belongs to, which this task cannot name; the result is dropped
+        // here rather than logged twice without them.
+        let _ = dispatch.dispatch(req).await;
+        remove_inflight_if_owner(&inflight_clone, &inflight_key, token);
+    });
+    register_inflight(inflight, &key, handle, token, &session_id);
+    // Release the gate after the registration is visible.
+    let _ = gate_tx.send(());
+}
+
+/// Abort the in-flight dispatch task for `request_id`, when one is still
+/// running, because the CLI sent `control_cancel_request`.
+pub(crate) fn cancel_control_dispatch(inflight: &InflightDispatches, request_id: &str) {
+    if let Some(dispatch) = inflight.lock().remove(request_id) {
+        dispatch.handle.abort();
+        tracing::debug!(
+            target: crate::logging::targets::SDK_READER,
+            event_name = "control_cancel_aborted",
+            %request_id,
+            "control_cancel_request: dispatch task aborted",
+        );
+    } else {
+        tracing::debug!(
+            target: crate::logging::targets::SDK_READER,
+            event_name = "control_cancel_unmatched",
+            %request_id,
+            "control_cancel_request: no in-flight dispatch (already completed)",
+        );
+    }
+}
 
 /// Consecutive skips of unparsable lines. At
 /// [`UNPARSABLE_ESCALATE_AFTER`] in a row the stream is not speaking
@@ -119,12 +275,12 @@ pub(crate) fn spawn_reader_task(
     dispatch: ControlDispatchHandle,
     pending_controls: PendingControls,
     abandoned_controls: AbandonedControls,
+    inflight: InflightDispatches,
     events_tx: mpsc::UnboundedSender<Result<Message, Error>>,
     pre_init_messages: Vec<Message>,
     mut shutdown_rx: oneshot::Receiver<()>,
 ) -> JoinHandle<()> {
     use tracing::Instrument;
-    let inflight: InflightDispatches = Arc::new(Mutex::new(HashMap::new()));
     let span = tracing::info_span!("forge_sdk::control_reader");
     tokio::spawn(
         async move {
@@ -253,50 +409,11 @@ async fn handle_line_with_abandoned(
             LineOutcome::Skipped
         }
         DecodedLine::Control(req) => {
-            let dispatch_clone = dispatch.clone();
-            let inflight_clone = Arc::clone(inflight);
-            let req = *req;
-            let request_id = req.request_id.clone();
-            let inflight_key = request_id.clone();
-            // Park the task on a oneshot before doing work so the
-            // parent can register the JoinHandle in `inflight` before
-            // the task races ahead and removes itself from a still-
-            // empty map (which would leak a completed handle
-            // permanently). Once the parent releases the gate, the
-            // task drains it and runs.
-            let (gate_tx, gate_rx) = oneshot::channel::<()>();
-            let handle = tokio::spawn(async move {
-                let _ = gate_rx.await;
-                // The dispatch logs a failure with the session and request it
-                // belongs to, which this task cannot name; the result is
-                // dropped here rather than logged twice without them.
-                let _ = dispatch_clone.dispatch(req).await;
-                if let Some(key) = inflight_key {
-                    inflight_clone.lock().await.remove(&key);
-                }
-            });
-            if let Some(key) = request_id {
-                inflight.lock().await.insert(key, handle);
-            }
-            // Release the gate after the registration is visible.
-            let _ = gate_tx.send(());
+            spawn_control_dispatch(dispatch.clone(), inflight, *req);
             LineOutcome::Continue
         }
         DecodedLine::ControlCancel { request_id } => {
-            if let Some(handle) = inflight.lock().await.remove(&request_id) {
-                handle.abort();
-                tracing::debug!(
-                    target: crate::logging::targets::SDK_READER,
-                    %request_id,
-                    "control_cancel_request: dispatch task aborted",
-                );
-            } else {
-                tracing::debug!(
-                    target: crate::logging::targets::SDK_READER,
-                    %request_id,
-                    "control_cancel_request: no in-flight dispatch (already completed)",
-                );
-            }
+            cancel_control_dispatch(inflight, &request_id);
             LineOutcome::Continue
         }
         DecodedLine::ControlResponse { request_id, raw: value } => {
@@ -506,14 +623,14 @@ mod tests {
             Arc::new(writer),
             None,
             None,
-            crate::mcp::orchestration::McpHosts::new(Vec::new(), HashMap::new()),
+            None,
             HashMap::new(),
             new_shared_session_id(),
         );
         let pending: PendingControls = Arc::new(Mutex::new(HashMap::new()));
         let abandoned: AbandonedControls = Arc::default();
         record_abandoned(&abandoned, "req-late");
-        let inflight: InflightDispatches = Arc::new(Mutex::new(HashMap::new()));
+        let inflight: InflightDispatches = Arc::default();
         let (events_tx, _events_rx) = mpsc::unbounded_channel();
         let mut counters = SkipCounters::default();
         let line = r#"{"type":"control_response","response":{"subtype":"success","request_id":"req-late","response":{}}}"#;
@@ -567,7 +684,7 @@ mod tests {
             Arc::new(writer),
             None,
             None,
-            crate::mcp::orchestration::McpHosts::new(Vec::new(), HashMap::new()),
+            None,
             HashMap::new(),
             new_shared_session_id(),
         );
@@ -576,7 +693,7 @@ mod tests {
         pending.lock().await.insert("req-both".to_owned(), tx);
         let abandoned: AbandonedControls = Arc::default();
         record_abandoned(&abandoned, "req-both");
-        let inflight: InflightDispatches = Arc::new(Mutex::new(HashMap::new()));
+        let inflight: InflightDispatches = Arc::default();
         let (events_tx, _events_rx) = mpsc::unbounded_channel();
         let mut counters = SkipCounters::default();
         let line = r#"{"type":"control_response","response":{"subtype":"success","request_id":"req-both","response":{}}}"#;
@@ -612,13 +729,13 @@ mod tests {
             Arc::new(writer),
             None,
             None,
-            crate::mcp::orchestration::McpHosts::new(Vec::new(), HashMap::new()),
+            None,
             HashMap::new(),
             new_shared_session_id(),
         );
         let pending: PendingControls = Arc::new(Mutex::new(HashMap::new()));
         let abandoned: AbandonedControls = Arc::default();
-        let inflight: InflightDispatches = Arc::new(Mutex::new(HashMap::new()));
+        let inflight: InflightDispatches = Arc::default();
         let (events_tx, _events_rx) = mpsc::unbounded_channel();
         let mut counters = SkipCounters::default();
         let line = r#"{"type":"control_response","response":{"subtype":"success","request_id":"req-stray","response":{}}}"#;
@@ -665,12 +782,12 @@ mod tests {
             Arc::new(writer),
             None,
             None,
-            crate::mcp::orchestration::McpHosts::new(Vec::new(), HashMap::new()),
+            None,
             HashMap::new(),
             new_shared_session_id(),
         );
         let pending: PendingControls = Arc::new(Mutex::new(HashMap::new()));
-        let inflight: InflightDispatches = Arc::new(Mutex::new(HashMap::new()));
+        let inflight: InflightDispatches = Arc::default();
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
 
         let line = r#"{"type":"tool_progress","tool_use_id":"toolu_01QhFqNDEgKeskhhiYpzeHnL-heartbeat-0","tool_name":"Bash","parent_tool_use_id":"toolu_01QhFqNDEgKeskhhiYpzeHnL","elapsed_time_seconds":30,"heartbeat":true,"session_id":"s","uuid":"u"}"#;
@@ -729,12 +846,12 @@ mod tests {
             Arc::new(writer),
             Some(Arc::new(callback)),
             None,
-            crate::mcp::orchestration::McpHosts::new(Vec::new(), HashMap::new()),
+            None,
             HashMap::new(),
             new_shared_session_id(),
         );
         let pending: PendingControls = Arc::new(Mutex::new(HashMap::new()));
-        let inflight: InflightDispatches = Arc::new(Mutex::new(HashMap::new()));
+        let inflight: InflightDispatches = Arc::default();
         let (events_tx, _events_rx) = mpsc::unbounded_channel();
         let mut counters = SkipCounters::default();
         let line = r#"{"type":"control_request","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{},"tool_use_id":"tu_1"}}"#;
@@ -754,10 +871,15 @@ mod tests {
         }
 
         let _both_started = entered.acquire_many(2).await.expect("both dispatches started");
-        assert!(
-            inflight.lock().await.is_empty(),
-            "request-less dispatches are not tracked under a shared id"
-        );
+        {
+            let map = inflight.lock();
+            assert_eq!(map.len(), 2, "each request-less dispatch is tracked under its own key");
+            assert!(
+                map.keys().all(|key| key.starts_with('\u{0}')),
+                "request-less dispatches use synthetic keys, never an empty or wire-shaped id: {:?}",
+                map.keys().collect::<Vec<_>>(),
+            );
+        }
         gate.add_permits(2);
     }
 
@@ -772,12 +894,12 @@ mod tests {
             Arc::new(writer),
             None,
             None,
-            crate::mcp::orchestration::McpHosts::new(Vec::new(), HashMap::new()),
+            None,
             HashMap::new(),
             new_shared_session_id(),
         );
         let pending: PendingControls = Arc::new(Mutex::new(HashMap::new()));
-        let inflight: InflightDispatches = Arc::new(Mutex::new(HashMap::new()));
+        let inflight: InflightDispatches = Arc::default();
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
 
         let corrupt = r#"{"type":"stream_event""#;
@@ -839,12 +961,12 @@ mod tests {
             Arc::new(writer),
             None,
             None,
-            crate::mcp::orchestration::McpHosts::new(Vec::new(), HashMap::new()),
+            None,
             HashMap::new(),
             new_shared_session_id(),
         );
         let pending: PendingControls = Arc::new(Mutex::new(HashMap::new()));
-        let inflight: InflightDispatches = Arc::new(Mutex::new(HashMap::new()));
+        let inflight: InflightDispatches = Arc::default();
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
 
         // `can_use_tool` without `tool_use_id` fails the custom
@@ -889,12 +1011,12 @@ mod tests {
             Arc::new(writer),
             None,
             None,
-            crate::mcp::orchestration::McpHosts::new(Vec::new(), HashMap::new()),
+            None,
             HashMap::new(),
             new_shared_session_id(),
         );
         let pending: PendingControls = Arc::new(Mutex::new(HashMap::new()));
-        let inflight: InflightDispatches = Arc::new(Mutex::new(HashMap::new()));
+        let inflight: InflightDispatches = Arc::default();
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
         let mut counters = SkipCounters::default();
         let corrupt = r#"{"type":"stream_event""#;
@@ -942,12 +1064,12 @@ mod tests {
             Arc::new(writer),
             None,
             None,
-            crate::mcp::orchestration::McpHosts::new(Vec::new(), HashMap::new()),
+            None,
             HashMap::new(),
             new_shared_session_id(),
         );
         let pending: PendingControls = Arc::new(Mutex::new(HashMap::new()));
-        let inflight: InflightDispatches = Arc::new(Mutex::new(HashMap::new()));
+        let inflight: InflightDispatches = Arc::default();
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
         let mut counters = SkipCounters::default();
         let corrupt = r#"{"type":"stream_event""#;
@@ -992,5 +1114,211 @@ mod tests {
             events_rx.try_recv().is_err(),
             "a good line between runs of corrupt lines must reset the escalation count"
         );
+    }
+
+    /// Dropping this future flips the shared flag; the dispatch-task abort
+    /// tests use it to observe that a parked callback's future was dropped.
+    struct DropFlag(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// A duplicate `request_id` aborts the earlier dispatch task instead of
+    /// orphaning its handle, and the newer task owns the key from then on.
+    #[tokio::test]
+    async fn a_duplicate_request_id_aborts_the_earlier_dispatch_and_keeps_the_newer_one() {
+        use forge_primitives::{PermissionDecision, ToolPermissionContext};
+        use tokio::sync::Semaphore;
+
+        let (writer_one, _lines_one) = SharedWriter::test_stub();
+        let (writer_two, _lines_two) = SharedWriter::test_stub();
+        let entered_one = Arc::new(Semaphore::new(0));
+        let entered_two = Arc::new(Semaphore::new(0));
+        let gate_one = Arc::new(Semaphore::new(0));
+        let gate_two = Arc::new(Semaphore::new(0));
+        let dropped_one = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let dropped_two = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        let make_dispatch =
+            |writer: SharedWriter,
+             entered: Arc<Semaphore>,
+             gate: Arc<Semaphore>,
+             dropped: Arc<std::sync::atomic::AtomicBool>| {
+                let callback = move |_ctx: ToolPermissionContext| {
+                    let entered = Arc::clone(&entered);
+                    let gate = Arc::clone(&gate);
+                    let dropped = Arc::clone(&dropped);
+                    async move {
+                        let _flag = DropFlag(dropped);
+                        entered.add_permits(1);
+                        let _permit = gate.acquire().await;
+                        PermissionDecision::allow()
+                    }
+                };
+                ControlDispatchHandle::new(
+                    Arc::new(writer),
+                    Some(Arc::new(callback)),
+                    None,
+                    None,
+                    HashMap::new(),
+                    new_shared_session_id(),
+                )
+            };
+        let request = || -> crate::control::ControlRequest {
+            serde_json::from_value(serde_json::json!({
+                "type": "control_request",
+                "request_id": "dup",
+                "request": {
+                    "subtype": "can_use_tool",
+                    "tool_name": "Edit",
+                    "input": {},
+                    "tool_use_id": "tu_dup"
+                }
+            }))
+            .expect("the duplicate-id request decodes")
+        };
+
+        let dispatch_one =
+            make_dispatch(writer_one, entered_one.clone(), gate_one, dropped_one.clone());
+        let dispatch_two = make_dispatch(
+            writer_two,
+            entered_two.clone(),
+            Arc::clone(&gate_two),
+            dropped_two.clone(),
+        );
+        let inflight: InflightDispatches = Arc::default();
+
+        spawn_control_dispatch(dispatch_one, &inflight, request());
+        let _started_one =
+            tokio::time::timeout(std::time::Duration::from_secs(5), entered_one.acquire())
+                .await
+                .expect("the first dispatch started");
+        assert_eq!(inflight.lock().len(), 1, "the first dispatch is registered");
+
+        spawn_control_dispatch(dispatch_two, &inflight, request());
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !dropped_one.load(std::sync::atomic::Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the duplicate id aborted the earlier dispatch task");
+        let _started_two =
+            tokio::time::timeout(std::time::Duration::from_secs(5), entered_two.acquire())
+                .await
+                .expect("the newer dispatch started");
+        assert_eq!(inflight.lock().len(), 1, "the map holds only the newer dispatch");
+        assert!(
+            !dropped_two.load(std::sync::atomic::Ordering::SeqCst),
+            "the newer dispatch is still running"
+        );
+
+        gate_two.add_permits(1);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !inflight.lock().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the newer dispatch removes its own registration when it finishes");
+    }
+
+    /// Cleanup removes only the entry its own task registered: when a
+    /// duplicate id replaces the map entry while the earlier task finishes,
+    /// its cleanup must leave the newer handle in place.
+    #[tokio::test]
+    async fn dispatch_cleanup_removes_only_its_own_registration() {
+        let inflight: InflightDispatches = Arc::default();
+        let earlier = tokio::spawn(std::future::pending::<()>());
+        register_inflight(&inflight, "dup", earlier, 1, "sess-1");
+        let newer = tokio::spawn(std::future::pending::<()>());
+        let replaced =
+            inflight.lock().insert("dup".to_owned(), InflightDispatch { handle: newer, token: 2 });
+        if let Some(replaced) = replaced {
+            replaced.handle.abort();
+        }
+
+        remove_inflight_if_owner(&inflight, "dup", 1);
+        assert!(
+            inflight.lock().contains_key("dup"),
+            "a finishing task cannot remove a newer registration under the same id"
+        );
+        remove_inflight_if_owner(&inflight, "dup", 2);
+        assert!(inflight.lock().is_empty(), "the owning task removes its own registration");
+    }
+
+    /// A request-less dispatch spawned during the initialize handshake is
+    /// registered like an id-bearing one, so `HandshakeInflightGuard` aborts
+    /// it when the handshake never completes.
+    #[tokio::test]
+    async fn a_request_less_dispatch_is_aborted_when_the_handshake_guard_drops() {
+        use forge_primitives::{PermissionDecision, ToolPermissionContext};
+        use tokio::sync::Semaphore;
+
+        let (writer, _lines) = SharedWriter::test_stub();
+        let entered = Arc::new(Semaphore::new(0));
+        let gate = Arc::new(Semaphore::new(0));
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let callback = {
+            let entered = Arc::clone(&entered);
+            let gate = Arc::clone(&gate);
+            let dropped = Arc::clone(&dropped);
+            move |_ctx: ToolPermissionContext| {
+                let entered = Arc::clone(&entered);
+                let gate = Arc::clone(&gate);
+                let dropped = Arc::clone(&dropped);
+                async move {
+                    let _flag = DropFlag(dropped);
+                    entered.add_permits(1);
+                    let _permit = gate.acquire().await;
+                    PermissionDecision::allow()
+                }
+            }
+        };
+        let dispatch = ControlDispatchHandle::new(
+            Arc::new(writer),
+            Some(Arc::new(callback)),
+            None,
+            None,
+            HashMap::new(),
+            new_shared_session_id(),
+        );
+        let inflight: InflightDispatches = Arc::default();
+        let guard = HandshakeInflightGuard::new(Arc::clone(&inflight));
+        let req: crate::control::ControlRequest = serde_json::from_value(serde_json::json!({
+            "type": "control_request",
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "Edit",
+                "input": {},
+                "tool_use_id": "tu_request_less"
+            }
+        }))
+        .expect("the request-less request decodes");
+        assert!(req.request_id.is_none(), "the request carries no request_id");
+
+        spawn_control_dispatch(dispatch, &inflight, req);
+        let _started = tokio::time::timeout(std::time::Duration::from_secs(5), entered.acquire())
+            .await
+            .expect("the request-less dispatch started");
+        assert_eq!(
+            inflight.lock().len(),
+            1,
+            "a request-less dispatch is registered so the handshake guard can drain it",
+        );
+
+        drop(guard);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !dropped.load(std::sync::atomic::Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the armed handshake guard aborted the request-less dispatch");
+        assert!(inflight.lock().is_empty(), "the guard drained the registration");
+        gate.add_permits(1);
     }
 }

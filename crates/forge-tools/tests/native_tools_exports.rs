@@ -21,10 +21,22 @@ impl repair::RepairHost for TestRepairHost {
     }
 }
 
-/// A host whose only configured value is `BASH_MAX_OUTPUT_LENGTH`, so the
-/// Bash window exercises the host seam without touching the process
-/// environment.
-struct TestResultPersistHost;
+/// A host whose only configured value is `BASH_MAX_OUTPUT_LENGTH` unless a
+/// test supplies a tool-results directory, so the persist seam is exercised
+/// without touching the process environment.
+struct TestResultPersistHost {
+    tool_results_dir: Option<PathBuf>,
+}
+
+impl TestResultPersistHost {
+    fn new() -> Self {
+        Self { tool_results_dir: None }
+    }
+
+    fn with_tool_results_dir(dir: PathBuf) -> Self {
+        Self { tool_results_dir: Some(dir) }
+    }
+}
 
 impl result_persist::ResultPersistHost for TestResultPersistHost {
     fn env_value(&self, name: &str) -> Option<String> {
@@ -36,15 +48,11 @@ impl result_persist::ResultPersistHost for TestResultPersistHost {
     }
 
     fn tool_results_dir(&self, _cwd: &Path, _session_id: &str) -> Option<PathBuf> {
-        None
+        self.tool_results_dir.clone()
     }
 
     fn to_string_pretty_js(&self, value: &Value) -> Option<String> {
         serde_json::to_string_pretty(value).ok()
-    }
-
-    fn encode_units(&self, units: &[u16]) -> String {
-        String::from_utf16_lossy(units)
     }
 }
 
@@ -142,7 +150,7 @@ fn repair_repairs_encoded_values_and_keeps_plain_input() {
 
 #[test]
 fn result_persist_reaches_its_values_through_a_host() {
-    let host = TestResultPersistHost;
+    let host = TestResultPersistHost::new();
     let cwd = Path::new("/tmp");
     assert_eq!(result_persist::lc_number("2,500"), 2_500.0);
     assert_eq!(result_persist::lc_number("1.5e1"), 15.0);
@@ -157,6 +165,57 @@ fn result_persist_reaches_its_values_through_a_host() {
 }
 
 #[test]
+fn result_persist_preview_stops_before_a_split_astral_character_through_the_root() {
+    let dir = tempfile::tempdir().expect("the temp results dir");
+    let host = TestResultPersistHost::with_tool_results_dir(dir.path().to_path_buf());
+    let text = format!("a\u{1f600}{}{}", "b".repeat(2_000), "c".repeat(10));
+    let mut block = json!({
+        "type": "tool_result",
+        "content": text,
+        "tool_use_id": "toolu_astral",
+    });
+    assert!(result_persist::apply(
+        &host,
+        "ReportFindings",
+        false,
+        false,
+        None,
+        &mut block,
+        Path::new("/tmp"),
+        "session"
+    ));
+    let content = block["content"].as_str().expect("string content");
+    let preview = format!("a\u{1f600}{}", "b".repeat(1_997));
+    assert!(
+        content.contains(&format!("Preview (first 2KB):\n{preview}\n...\n</persisted-output>")),
+        "{content}"
+    );
+
+    let split = format!("{}\u{1f600}{}", "a".repeat(1_999), "b".repeat(10));
+    let mut block = json!({
+        "type": "tool_result",
+        "content": split,
+        "tool_use_id": "toolu_split",
+    });
+    assert!(result_persist::apply(
+        &host,
+        "ReportFindings",
+        false,
+        false,
+        None,
+        &mut block,
+        Path::new("/tmp"),
+        "session"
+    ));
+    let content = block["content"].as_str().expect("string content");
+    let head = "a".repeat(1_999);
+    assert!(
+        content.contains(&format!("Preview (first 2KB):\n{head}\n...\n</persisted-output>")),
+        "{content}"
+    );
+}
+
+#[test]
 fn report_finding_and_result_persist_apply_are_reachable_through_the_root() {
     let parsed = report_findings::report_finding(&json!({
         "file": "src/lib.rs",
@@ -168,7 +227,7 @@ fn report_finding_and_result_persist_apply_are_reachable_through_the_root() {
         r#"{"file":"src/lib.rs","short_summary":"short"}"#
     );
 
-    let host = TestResultPersistHost;
+    let host = TestResultPersistHost::new();
     let mut block = json!({
         "type": "tool_result",
         "content": "short",

@@ -464,7 +464,7 @@ describe('the call row, mounted', () => {
   it('draws an abandoned forge call as its failure tail, with no pending card', () => {
     const call = leafOf(
       'toolu_v',
-      'mcp__forge__vault__update',
+      'vault__update',
       { id: 'cipher-bank', name: 'bank' },
       undefined,
       undefined,
@@ -505,7 +505,7 @@ describe('the call row, mounted', () => {
   it('keeps the results card and chips on a partially failed vault batch row', () => {
     const call = leafOf(
       'toolu_vault_batch',
-      'mcp__forge__vault__batch',
+      'vault__batch',
       {
         actions: [
           { tool: 'vault__update', args: {} },
@@ -606,7 +606,7 @@ describe('the call row, mounted', () => {
         call: {
           ...backgrounded,
           row: { kind: 'forge', family: 'terminal' },
-          name: 'mcp__forge__terminal__run',
+          name: 'terminal__run',
           title: 'run the tests',
           command: 'cargo test',
           status: 'failed',
@@ -632,13 +632,14 @@ describe('the call row, mounted', () => {
 
   /**
    * A failed terminal run's output is a command's output, not prose: it keeps
-   * its lines in the terminal box, under the command that wrote them.
+   * its lines in the terminal box, under the command that wrote them. The
+   * legacy `mcp__forge__` spelling on replay reads the same.
    */
   it("keeps a failed terminal run's lines in the terminal box", () => {
     const failed: ToolLeaf = {
       id: 'toolu_run',
       row: { kind: 'forge', family: 'terminal' },
-      name: 'mcp__forge__terminal__run',
+      name: 'terminal__run',
       title: 'run the tests',
       command: 'cargo test',
       status: 'failed',
@@ -653,19 +654,24 @@ describe('the call row, mounted', () => {
       image: null,
       imageNote: null,
     };
-    const app = mount(Call, {
-      target: document.body,
-      props: { k: 'f-failed-run', call: failed, open: true },
-    });
-    try {
-      flushSync();
-      expect(document.querySelector('.pbody'), 'not the prose lane').toBeNull();
-      const box = document.querySelector('.panel.bodytext');
-      expect(box).not.toBeNull();
-      expect(box?.textContent, 'the command that wrote it').toContain('cargo test');
-      expect(box?.textContent, 'the lines are kept').toContain('line one\nline two');
-    } finally {
-      void unmount(app);
+    for (const [k, name] of [
+      ['f-failed-run', 'terminal__run'],
+      ['f-failed-run-legacy', 'mcp__forge__terminal__run'],
+    ] as const) {
+      const app = mount(Call, {
+        target: document.body,
+        props: { k, call: { ...failed, name }, open: true },
+      });
+      try {
+        flushSync();
+        expect(document.querySelector('.pbody'), `${name}: not the prose lane`).toBeNull();
+        const box = document.querySelector('.panel.bodytext');
+        expect(box).not.toBeNull();
+        expect(box?.textContent, `${name}: the command that wrote it`).toContain('cargo test');
+        expect(box?.textContent, `${name}: the lines are kept`).toContain('line one\nline two');
+      } finally {
+        void unmount(app);
+      }
     }
   });
 
@@ -729,7 +735,7 @@ describe('the call row, mounted', () => {
             {
               type: 'tool_use',
               id: 'c-vault',
-              name: 'mcp__forge__vault__batch',
+              name: 'vault__batch',
               input: { actions: [{ tool: 'vault__update', args: { id: 'cipher-bank' } }] },
             },
           ],

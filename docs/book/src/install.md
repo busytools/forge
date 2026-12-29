@@ -40,7 +40,16 @@
   engine - or on an `engine` key or `agents__spawn` argument that names
   `forge` - fails with an error naming the binary and what chose it rather
   than falling back to `claude`; a session whose resolved engine is `cli`
-  runs without it.
+  runs without it. The build must also speak forge's `hostTools` and
+  `host_tool_call` seam: `engine = "forge"` (the default) declares its
+  host-native tool catalogue to the engine over it, and an older
+  `claude-headless` ignores the field, so the session runs without forge's
+  host tools. forge logs a warning and posts a session notice naming the
+  missing surface; update the engine binary to a build that speaks the
+  seam, and update `claude-headless` before upgrading forge. Roll
+  `claude-headless` and forge back together: a reverted forge against the
+  newer engine has no working tool surface, so restore the previous engine
+  binary or set `engine = "cli"` and expect no forge host tools.
 - **`cargo-nextest`**, for the test suite. `just check` uses it rather
   than `cargo test`.
 - **`mdbook`**, for the book. CI pins `0.5.4`; rule 11's workflow
@@ -326,7 +335,7 @@ macOS clippy job serves the same paths as the Linux one, because it lints
 the same source on the second platform. The client's CEF job serves every
 crate in `forge-server`'s dependency graph -
 `forge-browser`, `forge-server`, `forge-workspace`, `forge-store`, `forge-agent`,
-`forge-env`, `forge-userdata`, `forge-gateway`, `forge-tools`, `forge-mcp`,
+`forge-env`, `forge-userdata`, `forge-gateway`, `forge-tools`,
 `forge-dictate`, `forge-tts`, `forge-terminal`, `forge-capture`,
 `forge-skills`, `forge-system-one`, `forge-supervise`, `forge-sdk`,
 `forge-paths` and `forge-primitives` -

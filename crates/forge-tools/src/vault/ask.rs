@@ -1,9 +1,9 @@
 //! The held vault call.
 //!
 //! A vault operation an agent asks for parks here, in the vault family's own
-//! registry, until the person at a client answers it: the blocked MCP handler
-//! awaits a oneshot this module hands back, and no operation runs in the vault
-//! unless that answer approved it.
+//! registry, until the person at a client answers it: the blocked host-tool
+//! handler awaits a oneshot this module hands back, and no operation runs in
+//! the vault unless that answer approved it.
 //!
 //! The registry is both halves of the ask seam. It is the [`AskSource`] the
 //! host reads for its needs-you mark and its dock, and it reports every
@@ -421,10 +421,10 @@ impl VaultAsks {
     /// seat's live call intents so no call begun before the teardown can park
     /// a card for it afterwards.
     ///
-    /// **A parked call outlives its own future.** The blocked MCP handler's
-    /// future is dropped when the session's task goes, but a detached control
-    /// task is not aborted by the client's disconnect, so the registry sweep
-    /// is what tells every other view the dock is over.
+    /// **A parked call outlives its own future.** The blocked host-tool
+    /// handler's future is dropped when the session's task goes, but a
+    /// detached control task is not aborted by the client's disconnect, so
+    /// the registry sweep is what tells every other view the dock is over.
     pub fn abandon(&self, slot: &SessionSlot) {
         let ids: Vec<Uuid> = {
             let mut registry = self.registry.lock();

@@ -39,7 +39,7 @@ pub(crate) enum Routed {
 ///   snippets, run below as the driver's own `browser_run_code_unsafe`.
 /// - `browser_challenge_state` is composed in `service::driver_call` as an
 ///   evaluate.
-/// - `browser_hand_off` parks on the person at the MCP tool layer
+/// - `browser_hand_off` parks on the person at the host-tool layer
 ///   (`forge-workspace`), so it never reaches this crate.
 /// - `browser_end_host` ends the profile's host at the fleet, never at a
 ///   driver.

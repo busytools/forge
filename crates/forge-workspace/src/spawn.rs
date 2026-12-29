@@ -42,7 +42,7 @@ pub(crate) fn send_dispatch_turn_error(
 }
 
 /// The `claude` CLI's tools forge has replaced with its own surfaces: the
-/// task quartet (`mcp__forge__tasks__*` over forge's own store), the cron
+/// task quartet (`tasks__*` over forge's own store), the cron
 /// trio (forge's durable crons), `SendMessage` / `ListAgents` (the
 /// `agents__*` group), `Workflow` (forge's threads) and `RemoteTrigger`
 /// (cloud routines, which forge has no equivalent for and nothing here
@@ -1407,9 +1407,6 @@ pub(crate) struct ThreadSpawnArgs {
     pub kick: Option<String>,
     pub resume_kick: Option<String>,
     pub interactive: bool,
-    /// The validated MCP-family allowlist from `agents__spawn`; `None`
-    /// or empty means every family.
-    pub mcp_families: Option<Vec<String>>,
     /// The tree this spawn runs the thread in, resolved to its repo root
     /// by the facade (or, on a boot re-spawn, taken from the row): `None`
     /// means the project's own path.
@@ -1419,65 +1416,6 @@ pub(crate) struct ThreadSpawnArgs {
     /// them, or - on a resume of a thread whose row records one - to the
     /// engine that thread was spawned with.
     pub engine: Option<forge_agent::client::Engine>,
-}
-
-/// The charter a spawned thread's prompt carries: the stored text plus
-/// the withheld-family lines for the EFFECTIVE set - the same config
-/// gate the tool build applies, so the prompt and the tools cannot
-/// disagree about a family.
-fn spawn_prompt_charter(
-    charter: &str,
-    families: Option<&[String]>,
-    systemone_available: bool,
-    voice_available: bool,
-    vault_available: bool,
-) -> String {
-    charter_with_withheld_families(
-        charter,
-        &crate::mcp::effective_mcp_families(
-            families,
-            systemone_available,
-            voice_available,
-            vault_available,
-        ),
-    )
-}
-
-/// The thread's prompt charter: the stored text plus one line per
-/// withheld MCP family. The row keeps the RAW charter - these lines are
-/// composed per spawn from the current selection, so they can neither
-/// duplicate across re-spawns nor outlive a revision.
-fn charter_with_withheld_families(
-    charter: &str,
-    families: &std::collections::BTreeSet<crate::mcp::McpFamily>,
-) -> String {
-    let lines = crate::mcp::withheld_family_lines(families);
-    if lines.is_empty() {
-        return charter.to_owned();
-    }
-    let mut text = String::with_capacity(
-        charter.len() + lines.iter().map(|line| line.len() + 1).sum::<usize>(),
-    );
-    text.push_str(charter);
-    for line in lines {
-        text.push('\n');
-        text.push_str(line);
-    }
-    text
-}
-
-/// What the spawn reply echoes as the thread's families: the selection
-/// resolved (which always carries `review`), canonicalised into wire
-/// order. `None` when it means every family, the wire's own spelling of
-/// that - so a narrowed thread's reply names review beside the families
-/// its row listed, and an unnarrowed one still reads as every family.
-fn granted_families(stored: Option<&[String]>) -> Option<Vec<String>> {
-    let stored = stored?;
-    let resolved = crate::mcp::resolve_mcp_families(Some(stored));
-    if resolved == crate::mcp::McpFamily::all() {
-        return None;
-    }
-    Some(resolved.into_iter().map(|family| family.as_str().to_owned()).collect())
 }
 
 /// Handle a `Command::SpawnThread`: insert a `Spawning` thread entry
@@ -1501,21 +1439,12 @@ pub(crate) fn handle_spawn_thread(
     from_boot_respawn: bool,
     return_to: tokio::sync::oneshot::Sender<Result<ThreadSpawnReply, String>>,
 ) {
-    let ThreadSpawnArgs {
-        label,
-        charter,
-        kick,
-        resume_kick,
-        interactive,
-        mcp_families,
-        cwd,
-        engine,
-    } = args;
+    let ThreadSpawnArgs { label, charter, kick, resume_kick, interactive, cwd, engine } = args;
     let label = label.as_str();
     let resume_kick = resume_kick.as_deref();
     // **The label rules belong to this handler, not only to the tool.** The
-    // command bus and the socket pass-through reach it without the MCP
-    // facade's own validation, and a `orchestrator` label there collides with the
+    // command bus and the socket pass-through reach it without the host-native
+    // tool facade's own validation, and a `orchestrator` label there collides with the
     // orchestrator's slot while a slash desynchronises forge's worktree path and
     // branch from claude's rewritten pair (#1682, #1603). Nothing is minted
     // or probed before this refusal.
@@ -1716,7 +1645,7 @@ pub(crate) fn handle_spawn_thread(
     };
     // Label uniqueness AND the project's thread cap, enforced atomically
     // at this shared core so neither dispatch source - the boot
-    // re-spawn or an MCP `agents__spawn` - can double-insert and fork
+    // re-spawn or a host-native `agents__spawn` - can double-insert and fork
     // two subprocesses onto one worktree, or overshoot the cap on
     // genuinely-concurrent dispatches. The cap is per project: the
     // project's `max_threads` override, else the
@@ -1836,7 +1765,7 @@ pub(crate) fn handle_spawn_thread(
         // built, so the seat's cached vault approvals clear here, fenced on
         // a live replacement being absent.
         workspace.clear_vault_seat_approvals_after_failed_attempt(&slot);
-        // The obstacle text reads as one sentence, so the MCP tool's
+        // The obstacle text reads as one sentence, so the host-native tool's
         // "worktree creation failed:" label lands on top of it as one
         // statement rather than two.
         let _ = return_to.send(Err(obstacle));
@@ -1861,11 +1790,6 @@ pub(crate) fn handle_spawn_thread(
     // - and writing that here would make it the thread's opening turn on
     // every later `--new` re-spawn.
     let kick_field = if is_resume { None } else { entry.kick.as_deref() };
-    // The stored-selection contract, mirrored exactly by `families`
-    // below so the reply, the running surface and the row cannot
-    // disagree: a re-spawn stating nothing adopts the stored value; a
-    // stated list is a revision; a fresh spawn stating nothing means
-    // every family, which writes as absence.
     let resume_like = is_resume || from_boot_respawn;
     // The thread's engine, in precedence order: what this spawn stated,
     // else - on a resume or boot re-spawn - the engine its row already
@@ -1891,11 +1815,6 @@ pub(crate) fn handle_spawn_thread(
         }
         None => None,
     };
-    let families_field: Option<&[String]> = if resume_like && mcp_families.is_none() {
-        None
-    } else {
-        Some(mcp_families.as_deref().unwrap_or(&[]))
-    };
     let durability_warning = match workspace.record_thread_row(
         &project_key,
         label,
@@ -1911,7 +1830,6 @@ pub(crate) fn handle_spawn_thread(
             // spawn that stated none records none.
             cwd: cwd.clone(),
         },
-        families_field,
         resolved_engine,
     ) {
         Ok(()) => None,
@@ -1940,8 +1858,12 @@ pub(crate) fn handle_spawn_thread(
 
     // Spawn the fresh session under the picked account. The charter
     // is threaded onto SessionLaunchSettings.charter; the spawn path
-    // (forge_sdk_worker::build_options_with_callback) appends it to
-    // the system prompt via --append-system-prompt. `extra_args`
+    // (forge_sdk_worker::build_options_with_callback) appends the forge
+    // system prompt via --append-system-prompt on every engine: the
+    // conduct, documents, delegation-preamble and charter sections always,
+    // and the host-tool sections only when host tools are attached on the
+    // forge engine (a cli-engine session gets the non-tool sections
+    // alone). `extra_args`
     // carries `("worktree", Some(label))` for git-repo projects so
     // claude forks a worktree at `<base>/.claude/worktrees/<label>/`,
     // `base` being the repo's canonical root (#2460).
@@ -1953,36 +1875,8 @@ pub(crate) fn handle_spawn_thread(
     // existing ConnectionFailed surface (workspace.rs:570) reports
     // it - we don't silently fall back to fresh-spawn (that would
     // lose state without warning).
-    // The selection this spawn composes from: a stated argument wins (a
-    // resume stating one is a revision); otherwise a resume or boot
-    // re-spawn adopts the row; a fresh spawn with nothing stated means
-    // every family.
-    let families = if mcp_families.is_some() {
-        mcp_families.clone()
-    } else if resume_like {
-        workspace.recorded_thread_mcp_families(&project_key, label).unwrap_or_else(|error| {
-            tracing::warn!(
-                target: "forge_workspace::spawn",
-                event_name = "thread_row_families_unreadable",
-                project = %project_key.as_str(),
-                label = %label,
-                %error,
-                "reading the thread's recorded mcp families failed; \
-                 composing the full surface",
-            );
-            None
-        })
-    } else {
-        None
-    };
     let settings = SessionLaunchSettings {
-        charter: Some(spawn_prompt_charter(
-            &charter,
-            families.as_deref(),
-            workspace.systemone.read().is_some(),
-            workspace.voice_enabled(),
-            workspace.vault.read().is_some(),
-        )),
+        charter: Some(charter.clone()),
         extra_args: build_thread_extra_args(is_git, label, interactive),
         ..Default::default()
     };
@@ -2020,7 +1914,6 @@ pub(crate) fn handle_spawn_thread(
             // already there, so only a spawn that minted this one may
             // take it away.
             wrote_row: !is_resume && !from_boot_respawn,
-            mcp_families: families.clone(),
             // What this thread's launch runs on when its own record named
             // an engine: the cold spawn stamp reads it in place of the
             // project's key.
@@ -2055,7 +1948,6 @@ pub(crate) fn handle_spawn_thread(
             let _ = return_to.send(Ok(ThreadSpawnReply {
                 session_id: session_id.as_str().to_owned(),
                 tag,
-                mcp_families: granted_families(families.as_deref()),
                 rate_limited_account,
                 // Set when the row could not be written above; the boot
                 // re-spawn paths drop the reply, so they read the warn
@@ -2138,7 +2030,7 @@ pub(crate) fn handle_spawn_thread(
 }
 
 /// Shared thread teardown used by both `handle_close_thread` (a view's
-/// X-button) and `handle_despawn_thread` (the `agents__despawn` MCP
+/// X-button) and `handle_despawn_thread` (the `agents__despawn` host-native
 /// tool): remove the exact thread entry `expected` names from
 /// `live_threads[project_key]` and release its session (terminates the
 /// claude subprocess on drop). The entry is matched by slot and stable
@@ -2164,7 +2056,7 @@ fn teardown_thread(
         expected.spawn_nonce,
     )?;
     // Both entry points into this routine (the Projects-pane close and
-    // the `agents__despawn` MCP tool) delete the persisted thread row so
+    // the `agents__despawn` host-native tool) delete the persisted thread row so
     // it never re-spawns. Cancel and the orchestrator-close cascade go through
     // other paths and deliberately leave the row intact.
     let _ = workspace.delete_thread_row(project_key, label);
@@ -2351,7 +2243,7 @@ fn warm_browser_seat(workspace: &Arc<Workspace>, seat: &forge_primitives::Sessio
     tokio::spawn(async move { host.warm(&seat).await });
 }
 
-/// Handle a `Command::DespawnThread` (the `agents__despawn` MCP
+/// Handle a `Command::DespawnThread` (the `agents__despawn` host-native
 /// tool): the orchestrator's clean-close gesture. Unlike `handle_close_thread`
 /// it also cleans up the thread's git worktree.
 ///
@@ -2655,7 +2547,7 @@ pub(crate) fn handle_despawn_thread_within(
         // working for the whole cleanup without this (#1930). Every refusal
         // path returned above, so a blocked or absent despawn marks nothing.
         workspace.announce_release(&expected.slot);
-        // Spawn and despawn handlers run inline from concurrent MCP
+        // Spawn and despawn handlers run inline from concurrent host-tool
         // dispatch tasks as well as the socket loop, so the registry can
         // move between the peek and here; the re-read under the cleanup
         // mark named the exact occupant, and it is removed by that
@@ -3657,7 +3549,6 @@ provider = "anthropic"
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -3698,7 +3589,7 @@ provider = "anthropic"
         );
     }
 
-    /// The label rules are the spawn handler's, not only the MCP tool's:
+    /// The label rules are the spawn handler's, not only the host-native tool's:
     /// the command bus and the socket pass-through reach this handler
     /// directly. A `orchestrator` label there collides with the orchestrator's slot (#1682),
     /// and a slash desynchronises forge's worktree path and branch from
@@ -3725,7 +3616,6 @@ provider = "anthropic"
                     kick: None,
                     resume_kick: None,
                     interactive: false,
-                    mcp_families: None,
                     cwd: None,
                     engine: None,
                 },
@@ -4805,7 +4695,6 @@ provider = "anthropic"
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -4901,7 +4790,6 @@ provider = "anthropic"
                     interactive: None,
                     seat_state: None,
                     is_git_repo: seeded_is_git,
-                    mcp_families: None,
                     cwd: None,
                     engine: None,
                 },
@@ -4918,7 +4806,6 @@ provider = "anthropic"
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -5001,7 +4888,6 @@ provider = "anthropic"
             false,
             crate::threads::ThreadTree { is_git_repo: false, cwd: None },
             None,
-            None,
         )
         .expect("seed the row the resume re-writes");
 
@@ -5016,7 +4902,6 @@ provider = "anthropic"
                 kick: Some("This session was restarted by forge; continue.".to_owned()),
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -5090,7 +4975,6 @@ provider = "anthropic"
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: Some(inside.to_string_lossy().into_owned()),
                 engine: None,
             },
@@ -5180,7 +5064,6 @@ provider = "anthropic"
                     is_git_repo: true,
                     cwd: Some(sibling_root.to_string_lossy().into_owned()),
                 },
-                None,
                 None,
             )
             .expect("record the row the despawn reads");
@@ -5501,7 +5384,6 @@ provider = "anthropic"
             false,
             crate::threads::ThreadTree { is_git_repo: true, cwd: None },
             None,
-            None,
         )
         .expect("record proj-b's parked row");
         let err = spawn_reply(&ws, &key_of("proj-a"), "parked", false)
@@ -5552,7 +5434,6 @@ provider = "anthropic"
                 interactive: None,
                 seat_state: None,
                 is_git_repo: None,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -5857,7 +5738,6 @@ provider = "anthropic"
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -6384,7 +6264,6 @@ heal_stable = "30s"
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -6635,67 +6514,12 @@ heal_stable = "30s"
         );
     }
 
-    /// A fresh spawn that omits `mcp_families` states "every family", so
-    /// a stale stored selection must not survive it: reply, running
-    /// surface and row have to agree.
-    #[tokio::test]
-    async fn a_fresh_spawn_without_families_clears_a_stale_selection() {
-        let (ws, key, _dir) = spawn_scaffold();
-        ws.record_thread_row(
-            &key,
-            "tester",
-            "tester-id",
-            "charter",
-            None,
-            None,
-            false,
-            crate::threads::ThreadTree { is_git_repo: false, cwd: None },
-            Some(&["cron".to_owned()]),
-            None,
-        )
-        .expect("seed a stale selection");
-
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_thread(
-            &ws,
-            key.clone(),
-            ThreadSpawnArgs {
-                label: "tester".to_owned(),
-                charter: "charter".to_owned(),
-                kick: None,
-                resume_kick: None,
-                interactive: false,
-                mcp_families: None,
-                cwd: None,
-                engine: None,
-            },
-            SessionSlot::from_str_for_test("orchestrator"),
-            None,
-            false,
-            tx,
-        );
-        let reply = rx.await.expect("spawn replies");
-        assert!(reply.is_ok(), "the fresh spawn succeeds: {reply:?}");
-        assert_eq!(reply.expect("ok").mcp_families, None, "the reply says every family");
-
-        let stored = ws
-            .thread_rows_for_project(&key)
-            .into_iter()
-            .find(|row| row.label == "tester")
-            .expect("the row the spawn wrote");
-        assert_eq!(
-            stored.mcp_families, None,
-            "the row cannot keep a selection the running surface does not have; a restart \
-             would silently narrow the thread",
-        );
-    }
-
     /// A spawn that states a tree writes it to the row AND the live
     /// entry. The row is the durable handle every read-back composes
     /// from - resume, the boot wave, the launchpad, the cron wake and
     /// the despawn - and the entry is what a seat read answers from, so
     /// a regression writing `None` (or carrying a stale tree forward,
-    /// the way the row's kick and family fields deliberately do) leaves
+    /// the way the row's kick field deliberately does) leaves
     /// the feature half-working with the suite green.
     #[tokio::test]
     async fn a_stated_cwd_is_recorded_on_the_row_and_the_entry() {
@@ -6713,7 +6537,6 @@ heal_stable = "30s"
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: Some(root.to_string_lossy().into_owned()),
                 engine: None,
             },
@@ -6768,7 +6591,6 @@ heal_stable = "30s"
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -6792,140 +6614,11 @@ heal_stable = "30s"
         );
     }
 
-    /// A re-spawn that states no selection adopts the row's; one that
-    /// states a selection is a revision and both the reply and the row
-    /// carry it.
+    /// A spawn's own catalogue build carries the review, task and cron
+    /// tools. This drives the spawn path itself, so a regression there
+    /// fails here rather than only in the catalogue's unit tests.
     #[tokio::test]
-    async fn a_respawn_adopts_the_rows_selection_or_honours_a_stated_one() {
-        let (ws, key, _dir) = spawn_scaffold();
-        ws.record_thread_row(
-            &key,
-            "tester",
-            "tester-id",
-            "charter",
-            None,
-            None,
-            false,
-            crate::threads::ThreadTree { is_git_repo: false, cwd: None },
-            Some(&["cron".to_owned()]),
-            None,
-        )
-        .expect("seed the stored selection");
-
-        // Adopt: no argument, boot re-spawn reads the row.
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_thread(
-            &ws,
-            key.clone(),
-            ThreadSpawnArgs {
-                label: "tester".to_owned(),
-                charter: "charter".to_owned(),
-                kick: None,
-                resume_kick: None,
-                interactive: false,
-                mcp_families: None,
-                cwd: None,
-                engine: None,
-            },
-            SessionSlot::from_str_for_test("orchestrator"),
-            None,
-            true,
-            tx,
-        );
-        let reply = rx.await.expect("spawn replies");
-        assert_eq!(
-            reply.expect("ok").mcp_families,
-            Some(vec!["review".to_owned(), "cron".to_owned()]),
-            "a re-spawn with nothing stated adopts the row's selection, plus the always-on review",
-        );
-
-        // State one: it wins, and the row is revised. Clear the live
-        // entry the first re-spawn left, or the one-live-thread guard
-        // refuses this second spawn for a reason unrelated to families.
-        ws.remove_latest_thread(&key, "tester");
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_thread(
-            &ws,
-            key.clone(),
-            ThreadSpawnArgs {
-                label: "tester".to_owned(),
-                charter: "charter".to_owned(),
-                kick: None,
-                resume_kick: None,
-                interactive: false,
-                mcp_families: Some(vec!["tasks".to_owned()]),
-                cwd: None,
-                engine: None,
-            },
-            SessionSlot::from_str_for_test("orchestrator"),
-            None,
-            true,
-            tx,
-        );
-        let reply = rx.await.expect("spawn replies");
-        assert_eq!(
-            reply.expect("ok").mcp_families,
-            Some(vec!["review".to_owned(), "tasks".to_owned()]),
-            "a stated selection wins on a re-spawn, and the reply says review came with it",
-        );
-        let stored = ws
-            .thread_rows_for_project(&key)
-            .into_iter()
-            .find(|row| row.label == "tester")
-            .expect("the row");
-        assert_eq!(stored.mcp_families, Some(vec!["tasks".to_owned()]), "and is written");
-    }
-
-    /// The prompt charter carries one line per withheld family; the ROW
-    /// keeps the raw charter, so the lines are recomposed per spawn and
-    /// can neither duplicate nor outlive a revision.
-    #[tokio::test]
-    async fn a_narrowed_spawn_keeps_its_rows_charter_raw() {
-        let (ws, key, _dir) = spawn_scaffold();
-
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_thread(
-            &ws,
-            key.clone(),
-            ThreadSpawnArgs {
-                label: "tester".to_owned(),
-                charter: "charter".to_owned(),
-                kick: None,
-                resume_kick: None,
-                interactive: false,
-                mcp_families: Some(vec!["slack".to_owned()]),
-                cwd: None,
-                engine: None,
-            },
-            SessionSlot::from_str_for_test("orchestrator"),
-            None,
-            false,
-            tx,
-        );
-        let reply = rx.await.expect("spawn replies");
-        assert!(reply.is_ok(), "the narrowed spawn succeeds: {reply:?}");
-
-        let stored = ws
-            .thread_rows_for_project(&key)
-            .into_iter()
-            .find(|row| row.label == "tester")
-            .expect("the row the spawn wrote");
-        assert_eq!(
-            stored.charter.as_deref(),
-            Some("charter"),
-            "the row keeps the raw charter; a later revision compares against this text, \
-             so composed lines here would compound on every re-spawn",
-        );
-        assert_eq!(stored.mcp_families, Some(vec!["slack".to_owned()]));
-    }
-
-    /// A narrowed spawn's own server build still carries the review tools.
-    /// This drives the spawn path itself - the role match in
-    /// `get_agent_handle_at_key` that resolves the stored selection - so a
-    /// regression there fails here rather than only in the resolver's unit
-    /// test.
-    #[tokio::test]
-    async fn a_narrowed_spawn_still_gets_the_review_tools() {
+    async fn a_spawn_gets_the_review_task_and_cron_tools() {
         let (ws, key, _dir) = spawn_scaffold();
 
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -6933,12 +6626,11 @@ heal_stable = "30s"
             &ws,
             key,
             ThreadSpawnArgs {
-                label: "narrowed".to_owned(),
+                label: "steward".to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: Some(vec!["tasks".to_owned()]),
                 cwd: None,
                 engine: None,
             },
@@ -6948,85 +6640,22 @@ heal_stable = "30s"
             tx,
         );
         let reply = rx.await.expect("spawn replies");
-        assert!(reply.is_ok(), "the narrowed spawn succeeds: {reply:?}");
+        assert!(reply.is_ok(), "the spawn succeeds: {reply:?}");
 
-        let server = ws.test_spawn_server().expect("the spawn composed its forge server");
-        let names = server.tool_names();
+        let catalogue = ws.test_spawn_server().expect("the spawn composed its tool catalogue");
+        let names = catalogue.tool_names();
         assert!(
             names.iter().any(|name| name.starts_with("review__")),
-            "a narrowed spawn still carries the review family: {names:?}",
+            "a spawn carries the review family: {names:?}",
         );
         assert!(
             names.iter().any(|name| name.starts_with("tasks__")),
-            "and the family its row did name: {names:?}",
+            "and the task family: {names:?}",
         );
         assert!(
-            !names.iter().any(|name| name.starts_with("cron__")),
-            "while a family the row did not name stays withheld: {names:?}",
+            names.iter().any(|name| name.starts_with("cron__")),
+            "and the cron family: {names:?}",
         );
-    }
-
-    /// The reply echoes what the thread got, not the row: a narrowed
-    /// selection answers with review beside its own families, and a
-    /// selection that means every family answers `None`.
-    #[test]
-    fn the_reply_names_review_beside_a_narrowed_selection() {
-        assert_eq!(
-            granted_families(Some(&["tasks".to_owned()])),
-            Some(vec!["review".to_owned(), "tasks".to_owned()]),
-            "the reply carries the always-on review beside the listed family",
-        );
-        assert_eq!(granted_families(None), None, "no selection means every family");
-        let every: Vec<String> =
-            crate::mcp::McpFamily::ALL.iter().map(|family| family.as_str().to_owned()).collect();
-        assert_eq!(
-            granted_families(Some(&every)),
-            None,
-            "listing every family reads as every family, not as a list",
-        );
-    }
-
-    /// The prompt composer half of the rule: a thread narrowed to `tasks`
-    /// is never told it lacks the review family, because it never does.
-    #[test]
-    fn a_narrowed_charter_never_withholds_review() {
-        let text = spawn_prompt_charter("charter", Some(&["tasks".to_owned()]), true, true, true);
-        assert!(
-            !text.contains("This session has no `review__*` tools"),
-            "a narrowed thread is never told review is absent: {text}",
-        );
-        assert!(
-            text.contains("This session has no `cron__*` tools"),
-            "while a family it really lacks is still named: {text}",
-        );
-    }
-
-    /// The wiring the round-2 axis probed: an argument-less spawn on a
-    /// systemone-less workspace composes the systemone withheld line,
-    /// and the same spawn with the section on does not.
-    #[test]
-    fn the_spawn_prompt_charter_follows_the_config_gate() {
-        let line = "This session has no `systemone__*` decision tools. When a decision is material and not obvious, route it to your orchestrator instead of guessing.";
-        let without = spawn_prompt_charter("charter", None, false, true, true);
-        assert!(without.contains(line), "[systemone] off composes the line: {without}");
-        let with = spawn_prompt_charter("charter", None, true, true, true);
-        assert!(!with.contains(line), "the section on composes none: {with}");
-    }
-
-    /// The composer's contract: nothing withheld means the charter is
-    /// untouched; a withheld family appends its line exactly once; the
-    /// present family appends nothing.
-    #[test]
-    fn the_prompt_charter_carries_only_the_withheld_lines() {
-        let all = crate::mcp::McpFamily::all();
-        assert_eq!(charter_with_withheld_families("charter", &all), "charter");
-
-        let slack_only: std::collections::BTreeSet<crate::mcp::McpFamily> =
-            [crate::mcp::McpFamily::Slack].into_iter().collect();
-        let text = charter_with_withheld_families("charter", &slack_only);
-        assert!(text.starts_with("charter\n"), "{text}");
-        assert!(text.contains("no `systemone__*` decision tools"), "{text}");
-        assert!(!text.contains("no `slack__*` tools"), "the present family gets no line: {text}");
     }
 
     /// A first spawn writes the kick it opened the thread with: the row's
@@ -7046,7 +6675,6 @@ heal_stable = "30s"
                 kick: Some("opening turn".to_owned()),
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -7127,7 +6755,6 @@ heal_stable = "30s"
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -7177,7 +6804,6 @@ heal_stable = "30s"
             &crate::protocol::SpawnRole::Thread {
                 label: "reviewer".to_owned(),
                 wrote_row: false,
-                mcp_families: None,
                 engine: None,
             },
             true,
@@ -7422,7 +7048,7 @@ heal_stable = "30s"
 
     /// #1: the at-most-one-live-per-label guard lives in the shared
     /// `handle_spawn_thread` core, so a second dispatch for an
-    /// already-live label - a boot re-spawn racing an MCP spawn for the
+    /// already-live label - a boot re-spawn racing a host-tool spawn for the
     /// same label - inserts no duplicate entry and never reaches the
     /// subprocess spawn.
     #[tokio::test]
@@ -7450,7 +7076,6 @@ heal_stable = "30s"
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -7494,7 +7119,6 @@ heal_stable = "30s"
                     kick: None,
                     resume_kick: None,
                     interactive: false,
-                    mcp_families: None,
                     cwd: None,
                     engine: None,
                 },
@@ -7586,7 +7210,6 @@ heal_stable = "30s"
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -7833,7 +7456,6 @@ heal_stable = "30s"
                 false,
                 None,
                 None,
-                None,
             )
             .await
             .expect("the fresh spawn is admitted");
@@ -7863,7 +7485,6 @@ heal_stable = "30s"
                 None,
                 false,
                 true,
-                None,
                 None,
                 None,
             ),
@@ -7911,7 +7532,6 @@ heal_stable = "30s"
                 false,
                 None,
                 None,
-                None,
             )
             .await
             .expect("a Failed label accepts a fresh spawn");
@@ -7950,7 +7570,6 @@ heal_stable = "30s"
                 None,
                 false,
                 true,
-                None,
                 None,
                 None,
             )
@@ -8139,7 +7758,6 @@ provider = "anthropic"
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -8171,7 +7789,6 @@ provider = "anthropic"
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -8213,7 +7830,6 @@ provider = "anthropic"
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -8264,7 +7880,6 @@ provider = "anthropic"
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -8295,7 +7910,6 @@ provider = "anthropic"
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -8323,7 +7937,6 @@ provider = "anthropic"
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -8361,7 +7974,6 @@ provider = "anthropic"
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -8411,7 +8023,6 @@ provider = "anthropic"
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -8517,7 +8128,6 @@ provider = "anthropic"
                         kick: None,
                         resume_kick: None,
                         interactive: false,
-                        mcp_families: None,
                         cwd: None,
                         engine: None,
                     },
@@ -8580,7 +8190,6 @@ provider = "anthropic"
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -8620,7 +8229,6 @@ provider = "anthropic"
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -8650,7 +8258,6 @@ provider = "anthropic"
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -8687,7 +8294,6 @@ provider = "anthropic"
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -8834,7 +8440,6 @@ provider = "anthropic"
                 None,
                 false,
                 crate::threads::ThreadTree { is_git_repo: false, cwd: None },
-                None,
                 None,
             )
             .expect("seed the row whose live thread is gone");
@@ -9150,7 +8755,6 @@ provider = "anthropic"
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -9228,7 +8832,6 @@ provider = "anthropic"
                     kick: None,
                     resume_kick: None,
                     interactive: false,
-                    mcp_families: None,
                     cwd: None,
                     engine: None,
                 },
@@ -9376,7 +8979,6 @@ provider = "anthropic"
                     kick: None,
                     resume_kick: None,
                     interactive: false,
-                    mcp_families: None,
                     cwd: None,
                     engine: None,
                 },
@@ -9734,7 +9336,6 @@ provider = "anthropic"
                                 false,
                                 crate::threads::ThreadTree { is_git_repo: false, cwd: None },
                                 None,
-                                None,
                             )
                             .expect("seed the thread row the heal resumes");
                     } else {
@@ -9784,7 +9385,6 @@ provider = "anthropic"
                             kick: None,
                             resume_kick: None,
                             interactive: false,
-                            mcp_families: None,
                             cwd: None,
                             engine: None,
                         },
@@ -10110,7 +9710,6 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -10490,7 +10089,6 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
                 false,
                 crate::threads::ThreadTree { is_git_repo: false, cwd: None },
                 None,
-                None,
             )
             .expect("seed the row whose live thread is gone");
 
@@ -10531,7 +10129,6 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
                 None,
                 false,
                 crate::threads::ThreadTree { is_git_repo: false, cwd: None },
-                None,
                 None,
             )
             .expect("seed the stranded row");
@@ -10595,7 +10192,6 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
                 false,
                 crate::threads::ThreadTree { is_git_repo: false, cwd: None },
                 None,
-                None,
             )
             .expect("seed the orchestrator's row");
 
@@ -10650,7 +10246,6 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
                 None,
                 false,
                 crate::threads::ThreadTree { is_git_repo: false, cwd: None },
-                None,
                 None,
             )
             .expect("seed a row the despawn must leave alone");
@@ -11149,7 +10744,6 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -11205,7 +10799,6 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
                 None,
                 false,
                 true,
-                None,
                 None,
                 None,
             )
@@ -11333,7 +10926,6 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
                 // it is what the despawn has to read the gitness from.
                 crate::threads::ThreadTree { is_git_repo: true, cwd: None },
                 None,
-                None,
             )
             .expect("seed the row that outlived its thread");
         (workspace, project_key, wt, repo, config)
@@ -11398,7 +10990,6 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
                     seat_state: None,
                     // A row written before gitness was probed and recorded.
                     is_git_repo: None,
-                    mcp_families: None,
                     cwd: None,
                     engine: None,
                 },
@@ -11752,7 +11343,6 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -12082,7 +11672,6 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
                 false,
                 crate::threads::ThreadTree { is_git_repo: true, cwd: None },
                 None,
-                None,
             )
             .expect("the thread's durable row");
         let mut failed =
@@ -12132,7 +11721,6 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
                 None,
                 false,
                 crate::threads::ThreadTree { is_git_repo: true, cwd: None },
-                None,
                 None,
             )
             .expect("the thread's durable row");
@@ -12203,7 +11791,6 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
                 None,
                 false,
                 crate::threads::ThreadTree { is_git_repo: true, cwd: None },
-                None,
                 None,
             )
             .expect("the thread's durable row");
@@ -13310,7 +12897,6 @@ provider = "anthropic"
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -13361,7 +12947,6 @@ provider = "anthropic"
         let fresh_role = crate::protocol::SpawnRole::Thread {
             label: fresh_label.to_owned(),
             wrote_row: false,
-            mcp_families: None,
             engine: None,
         };
         let (handle, mut agent_rx) = Workspace::testing_stub_handle();
@@ -13391,7 +12976,6 @@ provider = "anthropic"
         let resume_role = crate::protocol::SpawnRole::Thread {
             label: resume_label.to_owned(),
             wrote_row: false,
-            mcp_families: None,
             engine: None,
         };
         let project_key =
@@ -13577,7 +13161,6 @@ provider = "anthropic"
             kick: None,
             resume_kick: None,
             interactive: false,
-            mcp_families: None,
             cwd: None,
             engine: stated,
             from_boot_respawn: false,
@@ -13725,7 +13308,6 @@ provider = "anthropic"
             None,
             false,
             crate::threads::ThreadTree { is_git_repo: false, cwd: None },
-            None,
             Some(Engine::Forge),
         )
         .expect("seed the thread's row");
@@ -13746,7 +13328,6 @@ provider = "anthropic"
                 kick: None,
                 resume_kick: None,
                 interactive: false,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -13814,7 +13395,6 @@ provider = "anthropic"
             None,
             false,
             crate::threads::ThreadTree { is_git_repo: false, cwd: None },
-            None,
             Some(Engine::Forge),
         )
         .expect("seed the thread's row");
@@ -13831,7 +13411,6 @@ provider = "anthropic"
             kick: None,
             resume_kick: None,
             interactive: false,
-            mcp_families: None,
             cwd: None,
             engine: Some(Engine::Cli),
             from_boot_respawn: false,

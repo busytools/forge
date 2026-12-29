@@ -15,10 +15,11 @@
 use std::sync::Arc;
 
 use crate::Key;
-use forge_mcp::{ProviderFuture, ToolOutput, ToolOutputBlock, ToolProvider, ToolSpec};
 use forge_primitives::SessionSlot;
 use forge_primitives::browser::HandOffEnding;
 use forge_primitives::terminal::TerminalExit;
+use forge_tools::native::host::{HostToolBlock, HostToolOutput, HostToolProvider, HostToolSpec};
+use futures::future::BoxFuture;
 use serde_json::Value;
 
 use crate::tools::facade::{OpenRequest, TerminalFacade, WaitUntil};
@@ -31,7 +32,7 @@ const DEFAULT_MAX_BYTES: usize = 32 * 1024;
 /// The longest a wait or a run may hold before it answers unmatched.
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 
-/// The terminal family's MCP tools, over one caller's facade.
+/// The terminal family's host-native tools, over one caller's facade.
 pub struct TerminalTools {
     tools: Vec<Registered>,
 }
@@ -64,8 +65,8 @@ impl TerminalTools {
     }
 }
 
-impl ToolProvider for TerminalTools {
-    fn tools(&self) -> Vec<ToolSpec> {
+impl HostToolProvider for TerminalTools {
+    fn tools(&self) -> Vec<HostToolSpec> {
         self.tools.iter().map(|tool| spec(tool)).collect()
     }
 
@@ -73,7 +74,7 @@ impl ToolProvider for TerminalTools {
         &'a self,
         name: &'a str,
         input: serde_json::Value,
-    ) -> ProviderFuture<'a, Option<Result<ToolOutput, String>>> {
+    ) -> BoxFuture<'a, Option<Result<HostToolOutput, String>>> {
         Box::pin(async move {
             // A name this family does not own is not its call to answer.
             let tool = self.tools.iter().find(|tool| tool.name() == name)?;
@@ -88,15 +89,16 @@ trait Tool {
     fn name(&self) -> &'static str;
     fn description(&self) -> &'static str;
     fn input_schema(&self) -> Value;
-    async fn call(&self, input: Value) -> ToolOutput;
+    async fn call(&self, input: Value) -> HostToolOutput;
 }
 
 /// One tool as the host advertises it.
-fn spec(tool: &dyn Tool) -> ToolSpec {
-    ToolSpec {
+fn spec(tool: &dyn Tool) -> HostToolSpec {
+    HostToolSpec {
         name: tool.name().to_owned(),
         description: tool.description().to_owned(),
-        schema: tool.input_schema(),
+        input_schema: tool.input_schema(),
+        deferred: true,
     }
 }
 
@@ -143,9 +145,9 @@ impl TerminalTool {
                  Enter). `cols` and `rows` set the size when both are given. A `sudo`, password \
                  or other TTY prompt goes through `terminal__open` and `terminal__hand_off`, \
                  never a command pasted into chat for the person to run. The terminal tools \
-                 are on the forge MCP server: if they are not in your visible tool list, \
+                 are host tools: if they are not in your visible tool list, \
                  search with your tool-search tool (for example `ToolSearch` or `tool_search`) \
-                 for `terminal` and use the `mcp__forge__terminal__*` tools it returns \
+                 for `terminal` and use the `terminal__*` tools it returns \
                  (through an execute wrapper such as `tool_exec` when your provider has one). \
                  If your tool list offers no way to find the terminal tools or call them, tell \
                  the person rather than concluding the terminal is unavailable."
@@ -217,9 +219,9 @@ impl TerminalTool {
                  assuming. A `sudo`, password \
                  or other TTY prompt goes through `terminal__open` and `terminal__hand_off`, \
                  never a command pasted into chat for the person to run. The terminal tools \
-                 are on the forge MCP server: if they are not in your visible tool list, \
+                 are host tools: if they are not in your visible tool list, \
                  search with your tool-search tool (for example `ToolSearch` or `tool_search`) \
-                 for `terminal` and use the `mcp__forge__terminal__*` tools it returns \
+                 for `terminal` and use the `terminal__*` tools it returns \
                  (through an execute wrapper such as `tool_exec` when your provider has one). \
                  If your tool list offers no way to find the terminal tools or call them, tell \
                  the person rather than concluding the terminal is unavailable."
@@ -381,7 +383,7 @@ impl Tool for Registered {
         self.tool.schema()
     }
 
-    async fn call(&self, input: Value) -> ToolOutput {
+    async fn call(&self, input: Value) -> HostToolOutput {
         let started = std::time::Instant::now();
         let outcome = self.dispatch(input).await;
         tracing::debug!(
@@ -394,10 +396,8 @@ impl Tool for Registered {
             "a terminal tool call returned",
         );
         match outcome {
-            Ok(text) => {
-                ToolOutput { blocks: vec![ToolOutputBlock::Text { text }], is_error: false }
-            }
-            Err(why) => ToolOutput::error(why),
+            Ok(text) => HostToolOutput { blocks: vec![HostToolBlock::Text(text)], is_error: false },
+            Err(why) => HostToolOutput::error(why),
         }
     }
 }
@@ -696,7 +696,7 @@ mod tests {
     }
 
     impl Call {
-        async fn call(&self, input: Value) -> ToolOutput {
+        async fn call(&self, input: Value) -> HostToolOutput {
             self.tools
                 .call(self.name, input)
                 .await
@@ -722,7 +722,7 @@ mod tests {
         Call { tools: TerminalTools::new(facade, seat()), name: tool.name() }
     }
 
-    fn text(out: &ToolOutput) -> &str {
+    fn text(out: &HostToolOutput) -> &str {
         crate::test_support::text_of(out)
     }
 
@@ -784,9 +784,9 @@ mod tests {
     fn terminal_descriptions_route_sudo_to_the_hand_off_and_name_the_tool_search() {
         const TTY_ROUTE: &str = "A `sudo`, password or other TTY prompt goes through \
             `terminal__open` and `terminal__hand_off`, never a command pasted into chat for the \
-            person to run. The terminal tools are on the forge MCP server: if they are not in \
+            person to run. The terminal tools are host tools: if they are not in \
             your visible tool list, search with your tool-search tool (for example `ToolSearch` \
-            or `tool_search`) for `terminal` and use the `mcp__forge__terminal__*` tools it \
+            or `tool_search`) for `terminal` and use the `terminal__*` tools it \
             returns (through an execute wrapper such as `tool_exec` when your provider has \
             one). If your tool list offers no way to find the terminal tools or call them, tell \
             the person rather than concluding the terminal is unavailable.";

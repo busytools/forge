@@ -1,4 +1,5 @@
-//! `CronFacade` - the seam between the cron MCP tools and the subsystem.
+//! `CronFacade` - the seam between the cron host-native tools and the
+//! subsystem.
 //! The production impl ([`ProdCronFacade`]) resolves the caller's project
 //! through its host and drives the [`Cron`] handle; the mock records calls
 //! for tool tests.
@@ -101,7 +102,7 @@ pub trait CronFacade: Send + Sync {
 }
 
 /// Production facade over the subsystem and its host, both weak to avoid a
-/// cycle with the MCP server the workspace owns.
+/// cycle with the host tool catalogue the workspace owns.
 pub struct ProdCronFacade {
     cron: Weak<Cron>,
     host: Weak<dyn CronFacadeHost>,

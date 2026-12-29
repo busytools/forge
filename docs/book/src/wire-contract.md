@@ -1,17 +1,26 @@
 # The wire contract
 
-The `claude` CLI is the source of truth. forge spawns an engine binary -
-the certified `claude-headless` port by default, or the `claude` CLI when
-something names it (an org or project `engine` key, a thread's recorded
-engine, or a spawn argument) - and speaks stream-json to it over stdio.
-The port replicates the reference CLI's behaviour, so the CLI stays the
-thing the wire is defined against. forge never re-implements the agent
-loop and never calls the Anthropic API directly.
+The `claude` CLI's stream-json protocol is the baseline. forge spawns an
+engine binary - the certified `claude-headless` port by default, or the
+`claude` CLI when something names it (an org or project `engine` key, a
+thread's recorded engine, or a spawn argument) - and speaks stream-json to
+it over stdio. The port is forge's built-in engine. forge's host-native
+tool transport (`hostTools` in the initialize control request,
+`host_tool_call` requests answered by the host) is forge's own extension
+of the wire: forge declares it only to the built-in engine
+(`engine = "forge"`), and the `claude` CLI does not speak it. The built-in
+engine's binary must be a `claude-headless` build that speaks the seam; an
+older build ignores `hostTools`, and the session then runs without forge's
+host tools (see the [install page](./install.md)). forge never
+re-implements the agent loop and never calls the Anthropic API directly.
 
-That leaves exactly one hard compatibility requirement: what forge
-writes to the CLI's stdin has to be what `claude` expects, and what
-forge decodes from its stdout has to cover what `claude` actually
-emits. A difference either way is a bug in forge, not a feature gap.
+What forge writes to the engine's stdin and decodes from its stdout follows
+the reference CLI's stream-json wire shapes; a difference in a shape there
+is a bug in forge, not a feature gap. Byte-for-byte parity with the
+reference CLI - the exact JSON spelling and key order its serializer
+produces - is no longer required, and forge's host-native tool seam
+(`hostTools` in the initialize control request, `host_tool_call` requests
+answered by the host) is the one addition to the wire.
 
 There is no compatibility requirement in the other direction. forge-sdk
 is not a port of the Python `claude-agent-sdk` and carries no

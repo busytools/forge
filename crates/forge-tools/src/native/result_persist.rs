@@ -7,11 +7,9 @@
 //!
 //! What the persist cannot answer alone arrives through [`ResultPersistHost`]:
 //! the environment and `bashOutputMaxChars` setting reads the Bash limits
-//! use, the session's `tool-results` directory, the JavaScript
-//! `JSON.stringify` answer the array content uses, and the final UTF-16
-//! encoding of the preview cut. The cap table, the number coercion and the
-//! preview cut stay host-free; only the cut's encoding comes from
-//! [`ResultPersistHost::encode_units`].
+//! use, the session's `tool-results` directory, and the pretty JSON the array
+//! content uses. The cap table, the number coercion and the preview cut stay
+//! host-free.
 
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::MetadataExt;
@@ -19,12 +17,12 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::native::js::{js_join, js_trim, number_text};
+use crate::native::js::{js_join, js_trim};
 
 /// What the moved result persist needs from its host: the environment and
 /// setting reads the Bash output limits use, the session's tool-results
-/// directory, and the JavaScript string answers the preview and array content
-/// use. Implemented by the connector.
+/// directory, and the pretty JSON the array content persists as. Implemented
+/// by the connector.
 pub trait ResultPersistHost: Send + Sync {
     /// Port `settings::env_value`: the published child-environment value
     /// first, else the process environment (used for `BASH_MAX_OUTPUT_LENGTH`).
@@ -39,14 +37,10 @@ pub trait ResultPersistHost: Send + Sync {
     /// directory.
     fn tool_results_dir(&self, cwd: &Path, session_id: &str) -> Option<PathBuf>;
 
-    /// Port `js_json::to_string_pretty_js`: `JSON.stringify(value, null, 2)`
-    /// with the port's marker handling, or `None` where the reference's
-    /// serializer throws past its depth bound.
+    /// Pretty JSON as `serde_json::to_string_pretty` produces it (the port
+    /// calls `serde_json::to_string_pretty(&content)` directly), or `None`
+    /// when serialization fails.
     fn to_string_pretty_js(&self, value: &Value) -> Option<String>;
-
-    /// Port `js_json::encode_units`: the UTF-16 units as the JSON layer stores
-    /// them, with each unpaired surrogate written as its encoded marker.
-    fn encode_units(&self, units: &[u16]) -> String;
 }
 
 /// `Pye`: the preview limit, in UTF-16 code units.
@@ -417,23 +411,50 @@ pub fn threshold(
     cap_threshold(tool_cap(canonical))
 }
 
-/// `SBe`: the preview cuts at the last newline in the first `limit` units
-/// when that newline is past the halfway point. The slice is UTF-16 like the
-/// reference's, so a cut through an astral character keeps its lone high
-/// surrogate (`\ud83d` on the wire) instead of a replacement character.
-fn preview(host: &dyn ResultPersistHost, text: &str, limit: usize) -> (String, bool) {
-    let units: Vec<u16> = text.encode_utf16().collect();
-    if units.len() <= limit {
+/// `SBe`: the preview cuts at the last newline in the first `limit` UTF-16
+/// units when that newline is past the halfway point. A split astral
+/// character stops the head at the character boundary before it, because a
+/// Rust string cannot hold the lone high surrogate the reference's UTF-16
+/// slice would keep.
+fn preview(text: &str, limit: usize) -> (String, bool) {
+    if text.encode_utf16().count() <= limit {
         return (text.to_owned(), false);
     }
-    let head = &units[..limit];
-    let cut =
-        head.iter().rposition(|unit| *unit == u16::from(b'\n')).filter(|index| *index > limit / 2);
-    let preview_units = match cut {
-        Some(index) => &head[..index],
+    let mut head = String::new();
+    let mut units = 0usize;
+    for character in text.chars() {
+        let width = character.len_utf16();
+        if units + width > limit {
+            break;
+        }
+        head.push(character);
+        units += width;
+    }
+    let mut newline = None;
+    let mut offset = 0usize;
+    for character in head.chars() {
+        if character == '\n' {
+            newline = Some(offset);
+        }
+        offset += character.len_utf16();
+    }
+    let cut = newline.filter(|index| *index > limit / 2);
+    let preview = match cut {
+        Some(index) => {
+            let mut kept = String::new();
+            let mut taken = 0usize;
+            for character in head.chars() {
+                if taken >= index {
+                    break;
+                }
+                kept.push(character);
+                taken += character.len_utf16();
+            }
+            kept
+        }
         None => head,
     };
-    (host.encode_units(preview_units), true)
+    (preview, true)
 }
 
 /// `h0t`: the largest character prefix whose UTF-8 encoding stays within
@@ -520,9 +541,10 @@ fn has_attachment(content: &Value) -> bool {
     })
 }
 
-/// A JS template-string spelling of the block's `tool_use_id`, used as the
-/// persisted filename stem: a non-string id renders through JavaScript's
-/// `String(value)` (arrays join with `,`, objects read `[object Object]`).
+/// A string spelling of the block's `tool_use_id`, used as the persisted
+/// filename stem: a non-string id goes through [`js_string_value`] (arrays
+/// join with `,`, objects read `[object Object]`, and numbers spell via
+/// native `f64` `Display`, as that function documents).
 fn tool_use_id(block: &Value) -> String {
     match block.get("tool_use_id") {
         None => "undefined".to_owned(),
@@ -532,9 +554,10 @@ fn tool_use_id(block: &Value) -> String {
 
 /// JavaScript's `String(value)` for one JSON value: a top-level null is
 /// `null`, an array element null is empty, nested arrays join with `,`, an
-/// object is `[object Object]`, and numbers, booleans and strings spell
-/// through [`number_text`] and their literal text. The walk is iterative, so a
-/// deeply nested array is spelled without growing the caller's stack.
+/// object is `[object Object]`, numbers spell through their native `f64`
+/// `Display` and booleans and strings through their literal text. The walk is
+/// iterative, so a deeply nested array is spelled without growing the caller's
+/// stack.
 fn js_string_value(value: &Value) -> String {
     enum Task<'a> {
         Value(&'a Value, bool),
@@ -549,7 +572,7 @@ fn js_string_value(value: &Value) -> String {
                 Value::Null => out.push_str(if in_array { "" } else { "null" }),
                 Value::Bool(flag) => out.push_str(if *flag { "true" } else { "false" }),
                 Value::Number(number) => {
-                    out.push_str(&number_text(number.as_f64().unwrap_or(0.0)));
+                    out.push_str(&number.as_f64().unwrap_or(0.0).to_string());
                 }
                 Value::String(text) => out.push_str(text),
                 Value::Array(items) => {
@@ -656,7 +679,7 @@ pub fn apply(
     let Some(path) = persist_file(&dir, &leaf, &kept) else {
         return false;
     };
-    let (preview_text, has_more) = preview(host, &kept, PREVIEW_UNITS);
+    let (preview_text, has_more) = preview(&kept, PREVIEW_UNITS);
     let replacement = persisted_block(&path, original_size, &preview_text, has_more, truncated_at);
     block["content"] = Value::String(replacement);
     true
@@ -664,25 +687,19 @@ pub fn apply(
 
 #[cfg(test)]
 mod tests {
-    use std::fmt::Write as _;
-    use std::sync::Mutex;
-
     use serde_json::json;
 
     use super::*;
 
     /// The deterministic host the moved tests read: the environment value,
     /// the configured `bashOutputMaxChars` setting and the session's
-    /// tool-results directory are set by the test; the JS-string answers are
-    /// the plain UTF-16 and serde_json forms the moved tests exercise, with
-    /// the unpaired-surrogate marker spelled `<unpaired:XXXX>` so a test can
-    /// see which units were encoded.
+    /// tool-results directory are set by the test; the pretty-JSON answer is
+    /// `serde_json`'s unless `pretty_js_none` forces a serializer failure.
     struct MockResultPersistHost {
         env: Option<String>,
         configured_bash_chars: Option<f64>,
         tool_results_dir: Option<PathBuf>,
         pretty_js_none: bool,
-        encoded_units: Mutex<Vec<Vec<u16>>>,
     }
 
     impl MockResultPersistHost {
@@ -692,7 +709,6 @@ mod tests {
                 configured_bash_chars: None,
                 tool_results_dir: None,
                 pretty_js_none: false,
-                encoded_units: Mutex::new(Vec::new()),
             }
         }
 
@@ -715,10 +731,6 @@ mod tests {
             self.pretty_js_none = true;
             self
         }
-
-        fn encoded_units(&self) -> Vec<Vec<u16>> {
-            self.encoded_units.lock().expect("the encoded units").clone()
-        }
     }
 
     impl ResultPersistHost for MockResultPersistHost {
@@ -739,21 +751,6 @@ mod tests {
                 return None;
             }
             serde_json::to_string_pretty(value).ok()
-        }
-
-        fn encode_units(&self, units: &[u16]) -> String {
-            self.encoded_units.lock().expect("the encoded units").push(units.to_vec());
-            let mut out = String::new();
-            for decoded in char::decode_utf16(units.iter().copied()) {
-                match decoded {
-                    Ok(character) => out.push(character),
-                    Err(error) => {
-                        write!(out, "<unpaired:{:04x}>", error.unpaired_surrogate())
-                            .expect("the marker writes to a String");
-                    }
-                }
-            }
-            out
         }
     }
 
@@ -832,22 +829,45 @@ mod tests {
 
     #[test]
     fn the_preview_keeps_a_full_slice_when_no_newline_splits_it() {
-        let host = MockResultPersistHost::new();
         let text = "a".repeat(2_001);
-        let (preview_text, has_more) = preview(&host, &text, PREVIEW_UNITS);
+        let (preview_text, has_more) = preview(&text, PREVIEW_UNITS);
         assert!(has_more);
         assert_eq!(preview_text, "a".repeat(PREVIEW_UNITS));
     }
 
     #[test]
     fn the_preview_cuts_at_a_newline_past_halfway() {
-        let host = MockResultPersistHost::new();
         let mut text = "a".repeat(1_500);
         text.push('\n');
         text.push_str(&"b".repeat(1_000));
-        let (preview_text, has_more) = preview(&host, &text, PREVIEW_UNITS);
+        let (preview_text, has_more) = preview(&text, PREVIEW_UNITS);
         assert!(has_more);
         assert_eq!(preview_text, "a".repeat(1_500));
+    }
+
+    #[test]
+    fn the_preview_counts_utf16_units_and_stops_before_a_split_astral_character() {
+        let text = format!("a\u{1f600}{}{}", "b".repeat(2_000), "c".repeat(10));
+        let (preview_text, has_more) = preview(&text, PREVIEW_UNITS);
+        assert!(has_more);
+        assert_eq!(preview_text.encode_utf16().count(), PREVIEW_UNITS);
+        assert_eq!(preview_text, format!("a\u{1f600}{}", "b".repeat(PREVIEW_UNITS - 3)));
+
+        // The reference's UTF-16 slice would end on the lone high surrogate of
+        // an astral character straddling the limit; a Rust string cannot hold
+        // it, so the head stops on the boundary before it.
+        let split = format!("{}\u{1f600}{}", "a".repeat(PREVIEW_UNITS - 1), "b".repeat(10));
+        let (head, has_more) = preview(&split, PREVIEW_UNITS);
+        assert!(has_more);
+        assert_eq!(head, "a".repeat(PREVIEW_UNITS - 1));
+
+        // A newline after an astral character sits past the half-limit offset
+        // (1001 UTF-16 units), so the preview cuts there and keeps the astral
+        // character before it.
+        let newline_after_astral = format!("{}\u{1f600}\n{}", "a".repeat(999), "b".repeat(2_000));
+        let (cut, has_more) = preview(&newline_after_astral, PREVIEW_UNITS);
+        assert!(has_more);
+        assert_eq!(cut, format!("{}\u{1f600}", "a".repeat(999)));
     }
 
     #[test]
@@ -1034,6 +1054,10 @@ mod tests {
         assert_eq!(js_string_value(&json!(true)), "true");
         assert_eq!(js_string_value(&json!(false)), "false");
         assert_eq!(js_string_value(&json!(42)), "42");
+        assert_eq!(js_string_value(&json!(1.5)), "1.5");
+        // Numbers spell through native f64 Display, so a large value prints
+        // in decimal where JavaScript's String would use an exponent.
+        assert_eq!(js_string_value(&json!(1e21)), "1000000000000000000000");
         assert_eq!(js_string_value(&json!("text")), "text");
         assert_eq!(js_string_value(&json!({"a": 1})), "[object Object]");
         assert_eq!(js_string_value(&json!([null])), "");
@@ -1322,18 +1346,5 @@ mod tests {
         assert!(!has_attachment(&json!([{"type": "text", "text": "t"}])));
         assert!(!has_attachment(&json!("text")));
         assert!(!has_attachment(&json!(null)));
-    }
-
-    #[test]
-    fn the_preview_cut_of_an_astral_character_encodes_the_lone_high_surrogate() {
-        let host = MockResultPersistHost::new();
-        let text = format!("{}\u{1f600}", "a".repeat(1_999));
-        let (preview_text, has_more) = preview(&host, &text, PREVIEW_UNITS);
-        assert!(has_more);
-        let encoded = host.encoded_units();
-        assert_eq!(encoded.len(), 1);
-        assert_eq!(encoded[0].len(), PREVIEW_UNITS);
-        assert_eq!(encoded[0][PREVIEW_UNITS - 1], 0xd83d);
-        assert_eq!(preview_text, format!("{}<unpaired:d83d>", "a".repeat(1_999)));
     }
 }

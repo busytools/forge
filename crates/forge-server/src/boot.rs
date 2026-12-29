@@ -823,7 +823,7 @@ fn start_subsystems(workspace: &Arc<Workspace>) {
     // one pump per workspace with a durable subscription loaded at boot.
     // Both bind the Slack host, and they run before the cron catch-up
     // below because that is the one boot step that can spawn a session,
-    // whose MCP server composes the Slack provider. A failed token is
+    // whose host tool catalogue composes the Slack provider. A failed token is
     // logged and that workspace stays dormant; it never stops the boot.
     workspace.start_slack_verification();
     workspace.start_slack_subsystem();
@@ -2224,7 +2224,7 @@ port = 49201
 
     /// **The Slack host binds before the cron catch-up can spawn.** The
     /// catch-up is the one boot step that can spawn a session, and that
-    /// session's MCP server composes the Slack provider; a bind after it
+    /// session's host tool catalogue composes the Slack provider; a bind after it
     /// leaves a window where a subscribe's announcement reaches an unbound
     /// host and is dropped. The tested boot intercepts the catch-up's own
     /// dispatch, so no behavioural test sees the window - the call order in

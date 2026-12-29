@@ -6,7 +6,7 @@
 //! the server never links CEF into its own process and nothing here needs
 //! the client installed.
 //!
-//! [`tools`] is the crate's own MCP family: the browser tool provider (the
+//! [`tools`] is the crate's own host-native tool family: the browser tool provider (the
 //! Playwright tool surface) and the facade trait the workspace's host
 //! implements over the fleet. It compiles on every platform, like the
 //! routing half above.

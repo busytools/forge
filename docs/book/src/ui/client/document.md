@@ -945,10 +945,12 @@ row with no count, and done sends no command and returns to the session.
   components the browser and terminal surfaces wear, and the dock's one
   `HandoffCard` for the ask before the viewer opens.
 - The call's own chat row draws under the **documents** family: a forge tool
-  name is `mcp__<server>__<family>__<verb>`, so `mcp__forge__documents__hand_off`
-  carries the `documents` family segment (the segment after `forge`) and
-  draws the family's `handed the reader <name>` card - the file's leaf name -
-  with the answer prose beside it.
+  name is `<family>__<verb>`, so `documents__hand_off` carries the `documents`
+  family and draws the family's `handed the reader <name>` card - the file's
+  leaf name - with the answer prose beside it. A transcript recorded before
+  forge's tools became bare names carries the legacy
+  `mcp__forge__documents__hand_off` spelling, which the client resolves to
+  the same family and card.
 - The page's own classes are `doc-*` under a `.doc-page` scope - the HTML and
   SVG path adds `doc-html-*` - and the designed document's classes are the
   viewer-shipped `d-*` vocabulary.
