@@ -437,8 +437,8 @@ describe('the text a command produced, as a page draws it', () => {
   it('names a tool search call by what it searched for, across all three wire names', () => {
     expect(
       headline('ToolSearch', { query: 'select:vault__get,vault__search' }),
-      'a select list leads with the count and the short names',
-    ).toBe('loaded 2 tools \u{b7} vault get, search');
+      'a select list names what it asked for',
+    ).toBe('select 2 tools \u{b7} vault get, search');
     expect(
       headline('tool_search_tool_regex', { query: 'busymail' }),
       'the regex name uses the keyword wording',

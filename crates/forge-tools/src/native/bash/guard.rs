@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::ast;
-use super::parser::{Node, Parser};
+use super::parser::{Node, PARSER_WORKER, Parser, ParserUnavailable, ParserWorker};
 
 /// A compiled constant regex pattern. A literal that fails to compile leaves
 /// the pattern unset, so matching degrades to no match (fail-open); the
@@ -273,7 +273,7 @@ static ABR: LazyLock<Pattern> = LazyLock::new(|| {
 /// `Pbr`: a `set --` before the removal whose operand is not empty or a
 /// variable.
 fn pbr_match(text: &str) -> bool {
-    let pattern = Pattern::new(r"(?:^|[;&|(\n])[ \t]*set[ \t]+--[ \t]+");
+    let pattern = &SET_DASH_DASH;
     for found in pattern.find_iter(text) {
         let rest = &text[found.end()..];
         let mut chars = rest.chars();
@@ -323,6 +323,114 @@ static IBR: LazyLock<Pattern> = LazyLock::new(|| {
 /// `jbr`: the encoded characters `aMe` decodes.
 #[allow(dead_code, reason = "reference jbr kept beside the transcribed decoder")]
 static JBR: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"[-]"));
+/// A `set --` before a removal in the guard's strict check.
+static SET_DASH_DASH: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"(?:^|[;&|(\n])[ \t]*set[ \t]+--[ \t]+"));
+/// The start of a `${ ... }`-style expansion script.
+static BRACE_EXPANSION_START: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^\$\{[ \t\n|]"));
+/// A quote or backslash in a candidate word.
+static QUOTE_OR_BACKSLASH: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r#"['"\\]"#));
+/// A backslash before a space or tab.
+static BACKSLASH_SPACE: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"\\[ \t]"));
+/// Trailing close-parens without a backslash escape.
+static TRAILING_CLOSE_PARENS: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"(^|[^\\])\)+$"));
+/// Whitespace runs.
+static WHITESPACE: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"\s+"));
+/// A redirect operator and everything after it.
+static REDIRECT_TAIL: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"[<>].*$"));
+/// A leading path prefix on a command word.
+static LEADING_PATH_PREFIX: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^[^\s=]*/"));
+/// A leading `NAME=` assignment prefix.
+static ASSIGNMENT_PREFIX: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"^[A-Za-z_][A-Za-z0-9_]*\+?="));
+/// A dollar sign or substitution marker at the start of a word.
+static DOLLAR_OR_MARKER: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^[$\u{E020}]"));
+/// A word that starts like a redirect.
+static REDIRECT_WORD: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^[\d&]*[<>]"));
+/// A bare redirect operator word.
+static REDIRECT_OPERATOR: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"^(?:[0-9]+|&)?(?:>>?[|&]?|<<?<?|<>)$"));
+/// A word starting with a digit.
+static LEADING_DIGIT: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^\d"));
+/// A single-quoted word holding a variable expansion.
+static SINGLE_QUOTED_DOLLAR: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^'[^']*\$"));
+/// An escaped newline.
+static ESCAPED_LINE_BREAK: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"\\\r?\n"));
+/// A simple `$(...)` command substitution.
+static SIMPLE_COMMAND_SUBSTITUTION: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"\$\([^()]*\)"));
+/// A command fragment separator.
+static FRAGMENT_SEPARATOR: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"[;|\n\r]|&&"));
+/// Leading whitespace and substitution markers.
+static LEADING_WHITESPACE: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^[\s\u{E020}]+"));
+/// A `find` `-exec`/`-ok` flag and its following whitespace.
+static FIND_EXEC_FLAG: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"(?:^|\s)-(?:exec|ok)(?:dir)?\s+"));
+/// A backslash escape inside a double-quoted body.
+static DOUBLE_QUOTE_ESCAPE: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r#"\\(["\\$`])"#));
+/// An escaped space.
+static ESCAPED_SPACE: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"\\ "));
+/// A redirect target word after a separator.
+static REDIRECT_TARGET: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"(?:^|\s)[\d&]*(?:>>?[|&]?|<<?<?|<>|&>)(?:\S+|\s+\S+)"));
+/// A trailing `find` expression terminator.
+static TRAILING_FIND_TERMINATOR: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"\s*(?:\\;|\\|\+)\s*$"));
+/// A whole single-quoted body.
+static SINGLE_QUOTED_BODY: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^'([\s\S]*)'$"));
+/// `rm` or `rmdir` as a word, case-insensitively.
+static RM_WORD_INSENSITIVE: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"(?i)\brm(?:dir)?\b"));
+/// A private-use marker character.
+static PRIVATE_USE: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"[\u{E000}-\u{F8FF}]"));
+/// `rm` or `rmdir` as a word.
+static RM_WORD: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"\brm(?:dir)?\b"));
+/// A trailing closing brace.
+static TRAILING_BRACE: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r";?\s*\}$"));
+/// A trailing closing brace or paren.
+static TRAILING_CLOSE: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r";?\s*[)}]$"));
+/// A backtick command substitution.
+static BACKTICK_SUBSTITUTION: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"`[^`]*`"));
+/// The `__CMDSUB__` marker at the end of a word.
+static CMDSUB_MARKER_TAIL: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r".__CMDSUB__/?\*?$"));
+/// The character before a trailing `__CMDSUB__` marker.
+static CMDSUB_MARKER_CAPTURE: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"(.)__CMDSUB__/?\*?$"));
+/// A variable expansion in a removal target.
+static VARIABLE_REWRITE: LazyLock<Pattern> = LazyLock::new(|| {
+    Pattern::new(
+        r#"\$(?:\{([A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*!])(?::?-(?:["']{2}|"?\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?"?)?)?\}|([A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*!]))"#,
+    )
+});
+/// A positional or special parameter name.
+static POSITIONAL_PARAMETER: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"^(?:[0-9]+|[@*!])$"));
+/// The basename of a path word.
+static PATH_BASENAME: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^.*[\\/]"));
+/// A `timeout` duration.
+static TIMEOUT_DURATION: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"^\d+(?:\.\d+)?[smhd]?$"));
+/// A signed integer.
+static SIGNED_INTEGER: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^-?\d+$"));
+/// A negative integer.
+static NEGATIVE_INTEGER: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^-\d+$"));
+/// The `command -p` flag.
+static COMMAND_P_FLAG: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^-p+$"));
+/// A plain word value.
+static TIMEOUT_WORD: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^[A-Za-z0-9_.+-]+$"));
+/// A `timeout --kill-after=...`/`--signal=...` long option.
+static TIMEOUT_LONG_VALUE: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"^--(?:kill-after|signal)=[A-Za-z0-9_.+-]+$"));
+/// A `timeout -k...`/`-s...` short option.
+static TIMEOUT_SHORT_VALUE: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"^-[ks][A-Za-z0-9_.+-]+$"));
+/// A `stdbuf -i`/`-o`/`-e` flag.
+static STDBUF_FLAG: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^-[ioe]$"));
+/// An attached `stdbuf` flag value.
+static STDBUF_FLAG_ATTACHED: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^-[ioe]."));
+/// A `stdbuf --input=`/`--output=`/`--error=` option.
+static STDBUF_LONG_FLAG: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"^--(input|output|error)="));
 
 /// The reference's string length is UTF-16 units.
 fn js_len(text: &str) -> usize {
@@ -342,11 +450,12 @@ fn lre(chars: &[char], index: usize, quote: Option<char>) -> bool {
     matches!(chars.get(index + 1), Some('"' | '\\' | '$' | '`'))
 }
 
-/// `l_().parse`: parse a command, or `None` when the parser aborts. The
-/// parser has no wall-clock limit: a load-induced deadline abort dropped the
-/// removal guard (fail-open, measured 2026-11-16).
-fn parse(source: &str) -> Option<Node> {
-    Parser::parse(source)
+/// `l_().parse`: parse a command on an explicit parser worker, `Ok(None)`
+/// when the parser aborts, and `Err(ParserUnavailable)` when the worker
+/// cannot run. The parser has no wall-clock limit: a load-induced deadline
+/// abort dropped the removal guard (fail-open, measured 2026-11-16).
+fn parse_with(worker: &ParserWorker, source: &str) -> Result<Option<Node>, ParserUnavailable> {
+    Parser::try_parse_with(worker, source)
 }
 
 /// `WIt`: mask comments and quoted-text runs, optionally collapsing the
@@ -438,8 +547,12 @@ fn has_error(e: &Node) -> bool {
     e.kind == "ERROR" || e.children.iter().any(has_error)
 }
 
-/// `Hl`: split a command into its command texts.
-pub fn split_guard_commands(source: &str) -> Vec<String> {
+/// `Hl`: split a command into its command texts on an explicit parser worker,
+/// failing closed when the worker is unavailable.
+fn split_guard_commands_checked(
+    worker: &ParserWorker,
+    source: &str,
+) -> Result<Vec<String>, ParserUnavailable> {
     fn walk(node: &Node, out: &mut Vec<String>) {
         if VPE.contains(node.kind.as_str()) || node.kind == "comment" {
             return;
@@ -461,13 +574,13 @@ pub fn split_guard_commands(source: &str) -> Vec<String> {
         out.push(node.text.clone());
     }
     if source.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     if js_len(source) > YP {
-        return vec![source.to_owned()];
+        return Ok(vec![source.to_owned()]);
     }
-    let Some(tree) = parse(source) else {
-        return vec![source.to_owned()];
+    let Some(tree) = parse_with(worker, source)? else {
+        return Ok(vec![source.to_owned()]);
     };
     let mut out = Vec::new();
     let root = if tree.kind == "ERROR" {
@@ -476,7 +589,34 @@ pub fn split_guard_commands(source: &str) -> Vec<String> {
         &tree
     };
     walk(root, &mut out);
-    out
+    Ok(out)
+}
+
+/// `Hl`: split a command into its command texts. This is the textual
+/// fallback: it returns the unsplit source when the parser worker is
+/// unavailable or the parse aborts, so callers that gate each part must use
+/// [`try_split_guard_commands`].
+pub fn split_guard_commands(source: &str) -> Vec<String> {
+    split_guard_commands_with(&PARSER_WORKER, source)
+}
+
+/// [`split_guard_commands`] on an explicit parser worker.
+pub(crate) fn split_guard_commands_with(worker: &ParserWorker, source: &str) -> Vec<String> {
+    split_guard_commands_checked(worker, source).unwrap_or_else(|_| vec![source.to_owned()])
+}
+
+/// `Hl`: split a command into its command texts, returning
+/// [`ParserUnavailable`] when the parser worker cannot run the job.
+pub fn try_split_guard_commands(source: &str) -> Result<Vec<String>, ParserUnavailable> {
+    try_split_guard_commands_with(&PARSER_WORKER, source)
+}
+
+/// [`try_split_guard_commands`] on an explicit parser worker.
+pub(crate) fn try_split_guard_commands_with(
+    worker: &ParserWorker,
+    source: &str,
+) -> Result<Vec<String>, ParserUnavailable> {
+    split_guard_commands_checked(worker, source)
 }
 
 /// `TVe`: is the command one trailing command (no earlier statement)?
@@ -485,7 +625,7 @@ fn single_trailing_command(source: &str) -> bool {
     if js_len(source) > YP {
         return true;
     }
-    let Some(tree) = parse(source) else {
+    let Ok(Some(tree)) = Parser::try_parse(source) else {
         return true;
     };
     if tree.kind != "program" {
@@ -520,7 +660,7 @@ fn substitution_scripts(source: &str) -> Vec<String> {
     if source.is_empty() || js_len(source) > YP {
         return Vec::new();
     }
-    let Some(tree) = parse(source) else {
+    let Ok(Some(tree)) = Parser::try_parse(source) else {
         return Vec::new();
     };
     expansion_scripts(&tree)
@@ -553,7 +693,7 @@ fn expansion_scripts(tree: &Node) -> Vec<String> {
             return;
         }
         if let Some(script) = expansion {
-            if let Some(inner) = parse(&script) {
+            if let Ok(Some(inner)) = Parser::try_parse(&script) {
                 walk(&inner, out, text_budget, count_budget, stop);
             }
             return;
@@ -576,7 +716,7 @@ fn expansion_script(e: &Node) -> Option<String> {
         return None;
     }
     let text = &e.text;
-    if !Pattern::new(r"^\$\{[ \t\n|]").is_match(text) {
+    if !BRACE_EXPANSION_START.is_match(text) {
         return None;
     }
     let end = if text.ends_with('}') { text.len() - 1 } else { text.len() };
@@ -707,7 +847,7 @@ fn expansion_with_parens(source: &str) -> bool {
     if js_len(source) > YP {
         return true;
     }
-    let Some(tree) = parse(source) else {
+    let Ok(Some(tree)) = Parser::try_parse(source) else {
         return true;
     };
     walk(&tree)
@@ -719,7 +859,9 @@ fn guarded_commands(source: &str) -> Option<Vec<String>> {
     if source.is_empty() || js_len(source) > YP {
         return None;
     }
-    let tree = parse(source)?;
+    let Ok(Some(tree)) = Parser::try_parse(source) else {
+        return None;
+    };
     simple_command_texts(&tree)
 }
 
@@ -730,7 +872,9 @@ fn candidate_commands(source: &str) -> Option<Vec<String>> {
     if source.is_empty() || js_len(source) > YP {
         return None;
     }
-    let tree = parse(source)?;
+    let Ok(Some(tree)) = Parser::try_parse(source) else {
+        return None;
+    };
     if has_error(&tree)
         || ast::glued_statement_pair(&tree).is_some()
         || has_subset_kind(&tree)
@@ -880,7 +1024,7 @@ fn brace_is_escaped(text: &str) -> bool {
     let Some(index) = bve_position(text) else {
         return true;
     };
-    Pattern::new(r#"['"\\]"#).is_match(&text[index..])
+    QUOTE_OR_BACKSLASH.is_match(&text[index..])
 }
 
 /// `gin`: does the word hold a `$"` expansion?
@@ -1015,29 +1159,49 @@ fn command_words(e: &Node) -> Vec<String> {
 }
 
 /// `Fc`: the command words of the first command in the source.
-fn command_head_words(source: &str) -> Vec<String> {
+fn command_head_words(
+    worker: &ParserWorker,
+    source: &str,
+) -> Result<Vec<String>, ParserUnavailable> {
     if source.is_empty() || js_len(source) > YP {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let Some(tree) = parse(source) else {
-        return Vec::new();
+    let Some(tree) = parse_with(worker, source)? else {
+        return Ok(Vec::new());
     };
     let Some(command) = first_command(&tree, None) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    command_words(command)
+    Ok(command_words(command))
 }
 
 /// `Kk`: does the source change directory?
-fn changes_directory(source: &str) -> bool {
+fn changes_directory(worker: &ParserWorker, source: &str) -> Result<bool, ParserUnavailable> {
     let cleaned = drop_comment_lines(source);
-    let head = command_head_words(&cleaned);
-    matches!(head.first().map(String::as_str), Some("cd" | "pushd" | "popd" | "chdir"))
+    let head = command_head_words(worker, &cleaned)?;
+    Ok(matches!(head.first().map(String::as_str), Some("cd" | "pushd" | "popd" | "chdir")))
 }
 
-/// `lP`: does the command (or any part of it) change directory?
+/// `lP`: does the command (or any part of it) change directory, failing
+/// closed when the parser worker is unavailable?
+fn has_directory_change_checked(
+    worker: &ParserWorker,
+    source: &str,
+) -> Result<bool, ParserUnavailable> {
+    for part in split_guard_commands_checked(worker, source)? {
+        if changes_directory(worker, part.trim())? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `lP`: does the command (or any part of it) change directory? An
+/// unavailable parser answers `true`, which keeps textual callers
+/// conservative; the removal path uses [`has_directory_change_checked`].
+#[cfg(test)]
 fn has_directory_change(source: &str) -> bool {
-    split_guard_commands(source).iter().any(|part| changes_directory(part.trim()))
+    has_directory_change_checked(&PARSER_WORKER, source).unwrap_or(true)
 }
 
 /// `Cre`: drop whole-line comments.
@@ -1244,7 +1408,7 @@ fn open_quote(text: &str, n: usize) -> Option<char> {
 /// `Wbr`: encode escaped marker characters so later steps can tell them
 /// apart from quoting.
 fn encode_escapes(text: &str) -> String {
-    if !text.contains('"') && !text.contains('\'') && !Pattern::new(r"\\[ \t]").is_match(text) {
+    if !text.contains('"') && !text.contains('\'') && !BACKSLASH_SPACE.is_match(text) {
         return text.to_owned();
     }
     if open_quote(text, js_len(text)).is_some() {
@@ -1329,7 +1493,7 @@ fn comparison_token(text: &str) -> String {
 
 /// `XIt`: drop trailing close-parens from a token.
 fn trim_close_parens(text: &str) -> String {
-    Pattern::new(r"(^|[^\\])\)+$").replace(text, "$1").into_owned()
+    TRAILING_CLOSE_PARENS.replace(text, "$1").into_owned()
 }
 
 /// `re`: truncate to `n` UTF-16 units without splitting a surrogate pair.
@@ -1352,17 +1516,17 @@ fn truncate_units(text: &str, n: usize) -> String {
 fn invocation_text(tokens: &[String]) -> String {
     let joined = decode_markers(&tokens.join(" "));
     let joined = joined.replace(SRE, "$(\u{2026})");
-    Pattern::new(r"\s+").replace_all(&joined, " ").into_owned()
+    WHITESPACE.replace_all(&joined, " ").into_owned()
 }
 
 /// `tre`: the removal verb a word spells, if any.
 fn removal_verb(word: &str) -> Option<&'static str> {
     let mut text = word.to_owned();
-    if let Some(found) = Pattern::new(r"[<>].*$").find(&text) {
+    if let Some(found) = REDIRECT_TAIL.find(&text) {
         text.truncate(found.start());
     }
     let text = text.strip_prefix('\\').unwrap_or(&text).to_owned();
-    let text = Pattern::new(r"^[^\s=]*/").replace(&text, "").to_lowercase();
+    let text = LEADING_PATH_PREFIX.replace(&text, "").to_lowercase();
     match text.as_str() {
         "rm" => Some("rm"),
         "rmdir" => Some("rmdir"),
@@ -1388,7 +1552,7 @@ struct VariableTarget {
 
 /// `jIt`: find a wrapper-stripped `rm`/`rmdir` invocation.
 fn removal_invocation(text: &str) -> Option<Removal> {
-    let words: Vec<String> = Pattern::new(r"\s+")
+    let words: Vec<String> = WHITESPACE
         .split(text)
         .into_iter()
         .filter(|word| !word.is_empty())
@@ -1401,13 +1565,13 @@ fn removal_invocation(text: &str) -> Option<Removal> {
             break;
         }
         if LBR.contains(word.to_lowercase().as_str())
-            || Pattern::new(r"^[A-Za-z_][A-Za-z0-9_]*\+?=").is_match(word)
-            || Pattern::new(r"^[$\u{E020}]").is_match(word)
+            || ASSIGNMENT_PREFIX.is_match(word)
+            || DOLLAR_OR_MARKER.is_match(word)
         {
             index += 1;
-        } else if Pattern::new(r"^[\d&]*[<>]").is_match(word) {
+        } else if REDIRECT_WORD.is_match(word) {
             index += 1;
-            if Pattern::new(r"^(?:[0-9]+|&)?(?:>>?[|&]?|<<?<?|<>)$").is_match(word) {
+            if REDIRECT_OPERATOR.is_match(word) {
                 index += 1;
             }
         } else {
@@ -1416,7 +1580,7 @@ fn removal_invocation(text: &str) -> Option<Removal> {
     }
     let plain = |word: &str| -> String {
         let text = word.strip_prefix('\\').unwrap_or(word).to_owned();
-        Pattern::new(r"^[^\s=]*/").replace(&text, "").to_lowercase()
+        LEADING_PATH_PREFIX.replace(&text, "").to_lowercase()
     };
     let is_wrapper = |word: &str| WRAPPERS.contains(plain(word).as_str());
     let mut reparsed = false;
@@ -1428,9 +1592,9 @@ fn removal_invocation(text: &str) -> Option<Removal> {
             if removal_verb(word).is_some() || is_wrapper(word) {
                 break;
             }
-            if Pattern::new(r"^[\d&]*[<>]").is_match(word) {
+            if REDIRECT_WORD.is_match(word) {
                 index += 1;
-                if Pattern::new(r"^(?:[0-9]+|&)?(?:>>?[|&]?|<<?<?|<>)$").is_match(word) {
+                if REDIRECT_OPERATOR.is_match(word) {
                     index += 1;
                 }
                 continue;
@@ -1447,9 +1611,9 @@ fn removal_invocation(text: &str) -> Option<Removal> {
                 }
                 continue;
             }
-            if Pattern::new(r"^[A-Za-z_][A-Za-z0-9_]*\+?=").is_match(word)
-                || Pattern::new(r"^\d").is_match(word)
-                || Pattern::new(r"^[$\u{E020}]").is_match(word)
+            if ASSIGNMENT_PREFIX.is_match(word)
+                || LEADING_DIGIT.is_match(word)
+                || DOLLAR_OR_MARKER.is_match(word)
             {
                 index += 1;
                 continue;
@@ -1479,13 +1643,13 @@ fn variable_target(
         let word = trim_close_parens(&tokens[index]);
         if word.is_empty()
             || word.starts_with('-')
-            || (!allow && Pattern::new(r"^'[^']*\$").is_match(&word))
+            || (!allow && SINGLE_QUOTED_DOLLAR.is_match(&word))
         {
             index += 1;
             continue;
         }
-        if Pattern::new(r"^[\d&]*[<>]").is_match(&word) {
-            if Pattern::new(r"^(?:[0-9]+|&)?(?:>>?[|&]?|<<?<?|<>)$").is_match(&word) {
+        if REDIRECT_WORD.is_match(&word) {
+            if REDIRECT_OPERATOR.is_match(&word) {
                 index += 1;
             }
             index += 1;
@@ -1527,7 +1691,7 @@ fn scan_fragment(
     recursive: bool,
     quoted: bool,
 ) -> Option<VariableTarget> {
-    let collapsed = Pattern::new(r"\\\r?\n").replace_all(text, " ").into_owned();
+    let collapsed = ESCAPED_LINE_BREAK.replace_all(text, " ").into_owned();
     let masked = if recursive { encode_escapes(&collapsed) } else { collapsed };
     let mut work = mask_backticks(&masked);
     work = work.trim_start().to_owned();
@@ -1536,18 +1700,18 @@ fn scan_fragment(
     }
     loop {
         let previous = work.clone();
-        work = Pattern::new(r"\$\([^()]*\)").replace_all(&work, SRE.to_string()).into_owned();
+        work = SIMPLE_COMMAND_SUBSTITUTION.replace_all(&work, SRE.to_string()).into_owned();
         work = mask_parens(&work);
         if work == previous {
             break;
         }
     }
     work = replace_ampersand(&work);
-    for fragment in Pattern::new(r"[;|\n\r]|&&").split(&work) {
-        let fragment = Pattern::new(r"^[\s\u{E020}]+").replace(fragment, "").into_owned();
+    for fragment in FRAGMENT_SEPARATOR.split(&work) {
+        let fragment = LEADING_WHITESPACE.replace(fragment, "").into_owned();
         let base = removal_invocation(&fragment);
         let mut invocations: Vec<Removal> = base.into_iter().collect();
-        for found in Pattern::new(r"(?:^|\s)-(?:exec|ok)(?:dir)?\s+").find_iter(&fragment) {
+        for found in FIND_EXEC_FLAG.find_iter(&fragment) {
             if invocations.len() >= 8 {
                 break;
             }
@@ -1650,7 +1814,7 @@ fn pasted_script(text: &str, foreign: bool, depth: usize) -> Option<VariableTarg
             .iter()
             .map(|(quote, body)| match quote {
                 Some('"') => {
-                    let escaped = Pattern::new(r#"\\(["\\$`])"#)
+                    let escaped = DOUBLE_QUOTE_ESCAPE
                         .replace_all(body, |captures: &regex::Captures| {
                             let item = captures.get(1).map_or("", |m| m.as_str());
                             if item == "$" { NRE.to_string() } else { item.to_owned() }
@@ -1665,12 +1829,9 @@ fn pasted_script(text: &str, foreign: bool, depth: usize) -> Option<VariableTarg
             .collect();
         let decoded = decode_markers(&decoded);
         let trailing = &chars[index..].iter().collect::<String>();
-        let trailing = Pattern::new(r"\\ ").replace_all(trailing, "\u{E022}").into_owned();
-        let trailing = Pattern::new(r"(?:^|\s)[\d&]*(?:>>?[|&]?|<<?<?|<>|&>)(?:\S+|\s+\S+)")
-            .replace_all(&trailing, " ")
-            .into_owned();
-        let trailing =
-            Pattern::new(r"\s*(?:\\;|\\|\+)\s*$").replace_all(&trailing, "").into_owned();
+        let trailing = ESCAPED_SPACE.replace_all(trailing, "\u{E022}").into_owned();
+        let trailing = REDIRECT_TARGET.replace_all(&trailing, " ").into_owned();
+        let trailing = TRAILING_FIND_TERMINATOR.replace_all(&trailing, "").into_owned();
         let trailing = trailing.trim();
         let multiword = !trailing.is_empty() && trailing.split_whitespace().count() >= 2;
         let argument = multiword || xargs_tail(&text[..found.start()]);
@@ -1678,7 +1839,7 @@ fn pasted_script(text: &str, foreign: bool, depth: usize) -> Option<VariableTarg
             let script = if argument { decoded.clone() } else { decoded.replace(NRE, "$") };
             (script, foreign || !argument)
         } else {
-            let script = Pattern::new(r"^'([\s\S]*)'$").replace(&decoded, "$1").into_owned();
+            let script = SINGLE_QUOTED_BODY.replace(&decoded, "$1").into_owned();
             (script, !argument)
         };
         if let Some(found) = scan_fragment(&script, resolved, depth, true, quote == '"') {
@@ -1694,36 +1855,102 @@ fn pasted_script(text: &str, foreign: bool, depth: usize) -> Option<VariableTarg
 }
 
 /// `iMe`: the guard's variable-target removal scan over a whole command.
-fn variable_removal(source: &str, _inside_substitution: bool) -> Option<VariableTarget> {
-    if !source.contains('$') || !Pattern::new(r"(?i)\brm(?:dir)?\b").is_match(source) {
-        return None;
+fn variable_removal(
+    worker: &ParserWorker,
+    source: &str,
+    _inside_substitution: bool,
+) -> Result<Option<VariableTarget>, ParserUnavailable> {
+    if !source.contains('$') || !RM_WORD_INSENSITIVE.is_match(source) {
+        return Ok(None);
     }
-    let cleaned = Pattern::new(r"[\u{E000}-\u{F8FF}]").replace_all(source, "").into_owned();
+    let cleaned = PRIVATE_USE.replace_all(source, "").into_owned();
     let strict =
         !ABR.is_match(&mask_command(&cleaned, true)) && !pbr_match(&mask_command(&cleaned, false));
-    let parts = split_guard_commands(&cleaned);
+    let parts = split_guard_commands_checked(worker, &cleaned)?;
     for part in &parts {
         if let Some(found) = scan_fragment(part, strict, 0, true, false) {
-            return Some(found);
+            return Ok(Some(found));
         }
     }
     for part in &parts {
         if let Some(found) = scan_fragment(part, false, 0, false, false) {
-            return Some(found);
+            return Ok(Some(found));
         }
     }
-    None
+    Ok(None)
 }
 
 /// `Nvr`'s standalone `iMe` call: the guard's variable-target scan over a
 /// command whose parse aborted (the reference still runs it before `jOt`).
+/// The `$`-plus-`rm` prefilter returns before any parse; the unavailable
+/// parser ask applies only when the scan actually parses, in which case it
+/// answers the fail-closed ask instead of skipping. The standalone
+/// fail-closed entry is [`removal_guard_for_command`].
 pub fn variable_removal_guard(command: &str) -> Option<GuardAsk> {
-    variable_removal(command, true).map(|found| variable_removal_ask(&found, false))
+    variable_removal_guard_with(&PARSER_WORKER, command)
+}
+
+/// [`variable_removal_guard`] on an explicit parser worker.
+pub(crate) fn variable_removal_guard_with(
+    worker: &ParserWorker,
+    command: &str,
+) -> Option<GuardAsk> {
+    match variable_removal(worker, command, true) {
+        Ok(found) => found.map(|found| variable_removal_ask(&found, false)),
+        Err(_) => Some(unavailable_guard_ask()),
+    }
 }
 
 /// `gx`: the ask the guard returns for a dangerous removal.
 pub(crate) fn guard_ask(kind: &str, message: String, detail: &str) -> GuardAsk {
     GuardAsk { behavior: "ask", message, reason: format!("Dangerous {kind} operation {detail}") }
+}
+
+/// The ask the guard answers when the parser worker is unavailable: no parse
+/// or variable scan could run, so the command's removals cannot be analyzed
+/// and the call must be approved explicitly instead of skipping the guard.
+fn unavailable_guard_ask() -> GuardAsk {
+    guard_ask(
+        "rm",
+        "The command parser could not run, so this command's removals cannot be analyzed. This requires explicit approval.".to_owned(),
+        "could not be analyzed because the command parser is unavailable",
+    )
+}
+
+/// The connector's removal-guard entry: parse the command and run the static
+/// guard, failing closed with an ask when the parser worker is unavailable.
+pub fn removal_guard_for_command(
+    command: &str,
+    cwd: &str,
+    workspace: &[String],
+) -> Option<GuardAsk> {
+    removal_guard_for_command_with(&PARSER_WORKER, command, cwd, workspace)
+}
+
+/// [`removal_guard_for_command`] on an explicit parser worker.
+pub(crate) fn removal_guard_for_command_with(
+    worker: &ParserWorker,
+    command: &str,
+    cwd: &str,
+    workspace: &[String],
+) -> Option<GuardAsk> {
+    removal_guard_decision(worker, Parser::try_parse_with(worker, command), command, cwd, workspace)
+}
+
+/// The entry's decision over the parse outcome, factored out so tests can
+/// drive the unavailable path without failing thread spawns.
+fn removal_guard_decision(
+    worker: &ParserWorker,
+    parsed: Result<Option<Node>, ParserUnavailable>,
+    command: &str,
+    cwd: &str,
+    workspace: &[String],
+) -> Option<GuardAsk> {
+    match parsed {
+        Ok(Some(tree)) => removal_guard_with(worker, &tree, cwd, workspace),
+        Ok(None) => variable_removal_guard_with(worker, command),
+        Err(_) => Some(unavailable_guard_ask()),
+    }
 }
 
 /// The guard's ask.
@@ -1755,10 +1982,20 @@ impl GuardAsk {
 
 /// `jOt`: the guard's entry over a parsed command.
 pub fn removal_guard(tree: &Node, cwd: &str, workspace: &[String]) -> Option<GuardAsk> {
+    removal_guard_with(&PARSER_WORKER, tree, cwd, workspace)
+}
+
+/// [`removal_guard`] on an explicit parser worker.
+pub(crate) fn removal_guard_with(
+    worker: &ParserWorker,
+    tree: &Node,
+    cwd: &str,
+    workspace: &[String],
+) -> Option<GuardAsk> {
     let mut scripts = Vec::new();
     collect_scripts(tree, &mut scripts);
     if scripts.len() > 64 {
-        if Pattern::new(r"\brm(?:dir)?\b").is_match(&tree.text) {
+        if RM_WORD.is_match(&tree.text) {
             return Some(guard_ask(
                 "rm",
                 format!(
@@ -1770,25 +2007,42 @@ pub fn removal_guard(tree: &Node, cwd: &str, workspace: &[String]) -> Option<Gua
         }
         return None;
     }
-    let changed = has_directory_change(&tree.text)
-        || scripts.iter().any(|script| has_directory_change(script));
+    let Ok(mut changed) = has_directory_change_checked(worker, &tree.text) else {
+        return Some(unavailable_guard_ask());
+    };
+    if !changed {
+        for script in &scripts {
+            match has_directory_change_checked(worker, script) {
+                Ok(true) => {
+                    changed = true;
+                    break;
+                }
+                Ok(false) => {}
+                Err(_) => return Some(unavailable_guard_ask()),
+            }
+        }
+    }
     let mut sources: Vec<String> = vec![tree.text.clone()];
     sources.extend(scripts);
     for source in sources {
-        for part in split_guard_commands(&source) {
+        let Ok(parts) = split_guard_commands_checked(worker, &source) else {
+            return Some(unavailable_guard_ask());
+        };
+        for part in parts {
             let mut command = part.trim().to_owned();
-            let braced = command.starts_with('{') && Pattern::new(r";?\s*\}$").is_match(&command);
+            let braced = command.starts_with('{') && TRAILING_BRACE.is_match(&command);
             let parenthesised = command.starts_with('(') && command.ends_with(')');
             if braced || parenthesised {
                 command = command[1..].to_owned();
-                command = Pattern::new(r";?\s*[)}]$").replace(&command, "").into_owned();
+                command = TRAILING_CLOSE.replace(&command, "").into_owned();
                 command = command.trim().to_owned();
             }
-            if let Some(found) = variable_removal(&command, true) {
-                return Some(variable_removal_ask(&found, true));
+            match variable_removal(worker, &command, true) {
+                Ok(Some(found)) => return Some(variable_removal_ask(&found, true)),
+                Ok(None) => {}
+                Err(_) => return Some(unavailable_guard_ask()),
             }
-            let mut masked =
-                Pattern::new(r"`[^`]*`").replace_all(&command, "__CMDSUB__").into_owned();
+            let mut masked = BACKTICK_SUBSTITUTION.replace_all(&command, "__CMDSUB__").into_owned();
             let mut previous = String::new();
             for _ in 0..16 {
                 if previous == masked {
@@ -1796,10 +2050,12 @@ pub fn removal_guard(tree: &Node, cwd: &str, workspace: &[String]) -> Option<Gua
                 }
                 previous.clone_from(&masked);
                 masked =
-                    Pattern::new(r"\$\([^()]*\)").replace_all(&masked, "__CMDSUB__").into_owned();
+                    SIMPLE_COMMAND_SUBSTITUTION.replace_all(&masked, "__CMDSUB__").into_owned();
             }
             let reparsed = masked != command;
-            let (classification, _) = ast::classify(&masked);
+            let Ok((classification, _)) = ast::try_classify_with(worker, &masked) else {
+                return Some(unavailable_guard_ask());
+            };
             let ast::Complexity::Simple { commands, .. } = classification else {
                 continue;
             };
@@ -1818,14 +2074,10 @@ pub fn removal_guard(tree: &Node, cwd: &str, workspace: &[String]) -> Option<Gua
                 {
                     return Some(ask);
                 }
-                if reparsed
-                    && args.iter().any(|arg| Pattern::new(r".__CMDSUB__/?\*?$").is_match(arg))
-                {
+                if reparsed && args.iter().any(|arg| CMDSUB_MARKER_TAIL.is_match(arg)) {
                     let stripped: Vec<String> = args
                         .iter()
-                        .map(|arg| {
-                            Pattern::new(r"(.)__CMDSUB__/?\*?$").replace(arg, "$1").into_owned()
-                        })
+                        .map(|arg| CMDSUB_MARKER_CAPTURE.replace(arg, "$1").into_owned())
                         .collect();
                     if let super::permissions::RemovalDecision::Ask(ask) =
                         super::permissions::removal_policy(
@@ -1884,10 +2136,7 @@ fn variable_removal_ask(found: &VariableTarget, inside_substitution: bool) -> Gu
     let invocation = found.invocation.clone();
     let mut names: Vec<String> = Vec::new();
     let mut rewrites: Vec<Rewrite> = Vec::new();
-    let pattern = Pattern::new(
-        r#"\$(?:\{([A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*!])(?::?-(?:["']{2}|"?\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?"?)?)?\}|([A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*!]))"#,
-    );
-    let rewritten = pattern
+    let rewritten = VARIABLE_REWRITE
         .replace_all(target, |captures: &regex::Captures| {
             let braced = captures.get(1).map(|m| m.as_str());
             let defaulted = captures.get(2).map(|m| m.as_str());
@@ -1934,18 +2183,14 @@ fn variable_removal_ask(found: &VariableTarget, inside_substitution: bool) -> Gu
                 )
             };
         }
-        let positional: Vec<&String> = names
-            .iter()
-            .filter(|name| Pattern::new(r"^(?:[0-9]+|[@*!])$").is_match(name))
-            .collect();
+        let positional: Vec<&String> =
+            names.iter().filter(|name| POSITIONAL_PARAMETER.is_match(name)).collect();
         if !positional.is_empty() {
             let bound =
                 positional.iter().map(|name| format!("${name}")).collect::<Vec<_>>().join(" or ");
             let rewrites = rewrites
                 .iter()
-                .filter(|rewrite| {
-                    !Pattern::new(r"^(?:[0-9]+|[@*!])$").is_match(&rewrite.name) && !found.reparsed
-                })
+                .filter(|rewrite| !POSITIONAL_PARAMETER.is_match(&rewrite.name) && !found.reparsed)
                 .map(|rewrite| {
                     format!("{tick}{}{tick} as {tick}{}{tick}", rewrite.written, rewrite.guarded)
                 })
@@ -2015,7 +2260,7 @@ fn unwrap_argv(argv: &[String]) -> Vec<String> {
     loop {
         let head = words
             .first()
-            .map(|word| Pattern::new(r"^.*[\\/]").replace(word, "").into_owned())
+            .map(|word| PATH_BASENAME.replace(word, "").into_owned())
             .unwrap_or_default();
         let wrapper = if ["time", "nohup", "timeout", "nice", "stdbuf", "env", "command"]
             .contains(&head.as_str())
@@ -2034,7 +2279,7 @@ fn unwrap_argv(argv: &[String]) -> Vec<String> {
                 if index < 0
                     || !words
                         .get(index.cast_unsigned())
-                        .is_some_and(|word| Pattern::new(r"^\d+(?:\.\d+)?[smhd]?$").is_match(word))
+                        .is_some_and(|word| TIMEOUT_DURATION.is_match(word))
                 {
                     return words;
                 }
@@ -2042,11 +2287,11 @@ fn unwrap_argv(argv: &[String]) -> Vec<String> {
             }
             "nice" => {
                 if words.get(1).map(String::as_str) == Some("-n")
-                    && words.get(2).is_some_and(|word| Pattern::new(r"^-?\d+$").is_match(word))
+                    && words.get(2).is_some_and(|word| SIGNED_INTEGER.is_match(word))
                 {
                     let skip = if words.get(3).map(String::as_str) == Some("--") { 4 } else { 3 };
                     words = words.get(skip..).unwrap_or(&[]).to_vec();
-                } else if words.get(1).is_some_and(|word| Pattern::new(r"^-\d+$").is_match(word)) {
+                } else if words.get(1).is_some_and(|word| NEGATIVE_INTEGER.is_match(word)) {
                     let skip = if words.get(2).map(String::as_str) == Some("--") { 3 } else { 2 };
                     words = words.get(skip..).unwrap_or(&[]).to_vec();
                 } else {
@@ -2070,7 +2315,7 @@ fn unwrap_argv(argv: &[String]) -> Vec<String> {
             }
             "command" => {
                 let mut index = 1;
-                while words.get(index).is_some_and(|word| Pattern::new(r"^-p+$").is_match(word)) {
+                while words.get(index).is_some_and(|word| COMMAND_P_FLAG.is_match(word)) {
                     index += 1;
                 }
                 if words.get(index).map(String::as_str) == Some("--") {
@@ -2101,7 +2346,7 @@ fn unwrap_argv(argv: &[String]) -> Vec<String> {
 
 /// `dMe`: the word index after `timeout`'s flags, or -1.
 fn timeout_head(words: &[String]) -> isize {
-    let value = |word: &String| Pattern::new(r"^[A-Za-z0-9_.+-]+$").is_match(word);
+    let value = |word: &String| TIMEOUT_WORD.is_match(word);
     let mut index = 1usize;
     while index < words.len() {
         let word = &words[index];
@@ -2109,7 +2354,7 @@ fn timeout_head(words: &[String]) -> isize {
         if word == "--foreground"
             || word == "--preserve-status"
             || word == "--verbose"
-            || Pattern::new(r"^--(?:kill-after|signal)=[A-Za-z0-9_.+-]+$").is_match(word)
+            || TIMEOUT_LONG_VALUE.is_match(word)
         {
             index += 1;
         } else if (word == "--kill-after" || word == "--signal") && next.is_some_and(value) {
@@ -2123,7 +2368,7 @@ fn timeout_head(words: &[String]) -> isize {
             index += 1;
         } else if (word == "-k" || word == "-s") && next.is_some_and(value) {
             index += 2;
-        } else if Pattern::new(r"^-[ks][A-Za-z0-9_.+-]+$").is_match(word) {
+        } else if TIMEOUT_SHORT_VALUE.is_match(word) {
             index += 1;
         } else if word.starts_with('-') {
             return -1;
@@ -2139,11 +2384,9 @@ fn stdbuf_head(words: &[String]) -> isize {
     let mut index = 1usize;
     while index < words.len() {
         let word = &words[index];
-        if Pattern::new(r"^-[ioe]$").is_match(word) && words.get(index + 1).is_some() {
+        if STDBUF_FLAG.is_match(word) && words.get(index + 1).is_some() {
             index += 2;
-        } else if Pattern::new(r"^-[ioe].").is_match(word)
-            || Pattern::new(r"^--(input|output|error)=").is_match(word)
-        {
+        } else if STDBUF_FLAG_ATTACHED.is_match(word) || STDBUF_LONG_FLAG.is_match(word) {
             index += 1;
         } else if word.starts_with('-') {
             return -1;
@@ -2181,7 +2424,7 @@ fn command_name(word: &str) -> String {
     if word.is_empty() {
         return word.to_owned();
     }
-    let base = Pattern::new(r"^.*[\\/]").replace(word, "").into_owned();
+    let base = PATH_BASENAME.replace(word, "").into_owned();
     if ["rm", "rmdir", "tee"].contains(&base.as_str()) {
         return base;
     }
@@ -2251,14 +2494,17 @@ mod tests {
             "candidates": candidate_commands(input),
             "directoryChange": has_directory_change(input),
         });
-        out["removal"] = variable_removal(input, false).map_or(Value::Null, |found| {
-            json!({
-                "command": found.command,
-                "target": found.target,
-                "invocation": found.invocation,
-                "reparsed": found.reparsed,
-            })
-        });
+        out["removal"] = variable_removal(&PARSER_WORKER, input, false).ok().flatten().map_or(
+            Value::Null,
+            |found| {
+                json!({
+                    "command": found.command,
+                    "target": found.target,
+                    "invocation": found.invocation,
+                    "reparsed": found.reparsed,
+                })
+            },
+        );
         out["invocation"] = removal_invocation(input).map_or(Value::Null, |found| {
             json!({
                 "command": found.command,
@@ -2276,7 +2522,7 @@ mod tests {
                 })
                 .collect(),
         );
-        if let Some(found) = variable_removal(input, false) {
+        if let Ok(Some(found)) = variable_removal(&PARSER_WORKER, input, false) {
             out["ask"] = variable_removal_ask(&found, false).to_value();
             out["askInSub"] = variable_removal_ask(&found, true).to_value();
         }
@@ -2349,10 +2595,7 @@ mod tests {
             "sh -c \"echo é\\n; rm -rf \\\"$HOME\\\"\"",
         ];
         let extended = ["rm -rf \"$HOME\" \"😀\\n\"", "rm -rf \"$HOME\" \"😀\\"];
-        let ask = |command: &str| match parse(command) {
-            Some(tree) => removal_guard(&tree, "/tmp", &[]),
-            None => variable_removal_guard(command),
-        };
+        let ask = |command: &str| removal_guard_for_command(command, "/tmp", &[]);
         for command in dangerous.iter().chain(&extended) {
             let _ = answer(command);
             assert!(ask(command).is_some(), "the removal ask fires: {command:?}");
@@ -2420,8 +2663,7 @@ mod tests {
 
     /// The guard walks the parsed tree on the caller's stack; forge's workers
     /// run on a 2 MiB stack, so a deeply nested command must not overflow it.
-    /// The tree's recursive drop also needs a large stack, so the test drops
-    /// it there and isolates the guard's own walk.
+    /// The tree's drop is iterative, so it can drop on that same small stack.
     #[test]
     fn removal_guard_walks_a_deeply_nested_command_without_overflowing() {
         let command = format!("{}rm -rf /{}", "(".repeat(13_500), ")".repeat(13_500));
@@ -2430,23 +2672,227 @@ mod tests {
             std::thread::Builder::new()
                 .name("removal-guard-nested".to_owned())
                 .stack_size(2 * 1024 * 1024)
-                .spawn_scoped(scope, || removal_guard(&tree, "/tmp", &[]))
+                .spawn_scoped(scope, move || {
+                    let answer = removal_guard(&tree, "/tmp", &[]);
+                    drop(tree);
+                    answer
+                })
                 .expect("the worker thread spawns")
                 .join()
-                .expect("the guard returns without overflowing the 2 MiB stack")
-        });
-        std::thread::scope(|scope| {
-            std::thread::Builder::new()
-                .name("removal-guard-drop".to_owned())
-                .stack_size(16 * 1024 * 1024)
-                .spawn_scoped(scope, move || drop(tree))
-                .expect("the drop thread spawns")
-                .join()
-                .expect("the tree drops");
+                .expect("the guard and the tree drop without overflowing the 2 MiB stack")
         });
         // The command is over the analyzer's 10,000-unit gate, so the guard
         // answers no ask; the point is that the walk itself completes.
         assert!(answer.is_none(), "the over-length nested command asks nothing");
+    }
+
+    /// An unavailable parser worker fails every guard entry closed: the
+    /// parse, the classify and both guard entries answer the explicit
+    /// approval ask instead of skipping the guard.
+    #[test]
+    fn a_parser_worker_that_cannot_spawn_fails_closed() {
+        let worker = ParserWorker::new(|| None);
+        assert_eq!(Parser::try_parse_with(&worker, "echo hi"), Err(ParserUnavailable));
+        assert!(super::super::ast::try_classify_with(&worker, "echo hi").is_err());
+        let ask = removal_guard_for_command_with(&worker, "rm -rf /", "/tmp", &[])
+            .expect("an unavailable parser answers an ask instead of skipping");
+        assert_eq!(ask.behavior, "ask");
+        assert!(
+            ask.message.contains("parser") && ask.message.contains("explicit approval"),
+            "the message names the parser and the approval: {}",
+            ask.message
+        );
+        assert!(ask.reason.contains("parser"), "the reason names the parser: {}", ask.reason);
+        let variable = variable_removal_guard_with(&worker, "rm -rf $DIR")
+            .expect("the variable scan fails closed when the worker is unavailable");
+        assert_eq!(variable.behavior, "ask");
+        assert!(variable.message.contains("parser"));
+        let healthy = removal_guard_for_command("rm -rf /", "/tmp", &[])
+            .expect("the healthy global worker asks the guard");
+        assert_eq!(healthy.behavior, "ask");
+        assert!(
+            healthy.message.contains('/'),
+            "the healthy ask names the target: {}",
+            healthy.message
+        );
+        assert!(
+            !healthy.message.contains("parser")
+                && !healthy.message.contains("could not be analyzed"),
+            "the healthy ask does not use the unavailable wording: {}",
+            healthy.message
+        );
+        assert!(removal_guard_for_command("echo hi", "/tmp", &[]).is_none());
+    }
+
+    /// A parser worker that serves `jobs` jobs and then dies, with a counter of
+    /// the worker threads that actually started.
+    fn worker_for_jobs(
+        jobs: usize,
+    ) -> (ParserWorker, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let spawned = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let spawned_in = std::sync::Arc::clone(&spawned);
+        let refused = std::sync::atomic::AtomicBool::new(false);
+        let worker = ParserWorker::new(move || {
+            if refused.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return None;
+            }
+            let (sender, receiver) = std::sync::mpsc::channel::<super::super::parser::ParserJob>();
+            let spawned_worker = std::thread::Builder::new()
+                .name("forge-bash-parser-budget".to_owned())
+                .stack_size(1024 * 1024)
+                .spawn(move || {
+                    for job in receiver.into_iter().take(jobs) {
+                        job();
+                    }
+                });
+            match spawned_worker {
+                Ok(_handle) => {
+                    spawned_in.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Some(sender)
+                }
+                Err(_) => None,
+            }
+        });
+        (worker, spawned)
+    }
+
+    fn died_worker_ask(jobs: usize, tree: &Node, context: &str) -> GuardAsk {
+        let (worker, spawned) = worker_for_jobs(jobs);
+        let ask = unavailable_ask(removal_guard_with(&worker, tree, "/tmp", &[]), context);
+        assert_eq!(
+            spawned.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "{context}: the worker must have started before it died"
+        );
+        ask
+    }
+
+    fn unavailable_ask(ask: Option<GuardAsk>, context: &str) -> GuardAsk {
+        let ask = ask.expect(context);
+        assert_eq!(ask.behavior, "ask", "{context}");
+        assert!(
+            ask.message.contains("parser") && ask.message.contains("explicit approval"),
+            "{context}: {}",
+            ask.message
+        );
+        ask
+    }
+
+    /// The guard seams fail closed without a worker: each checked inner step
+    /// returns `Err(ParserUnavailable)` rather than a partial answer.
+    #[test]
+    fn the_guard_seams_fail_closed_without_a_worker() {
+        let dead = ParserWorker::new(|| None);
+        assert_eq!(
+            has_directory_change_checked(&dead, "cd /tmp"),
+            Err(ParserUnavailable),
+            "the directory-change check propagates the failure"
+        );
+        assert_eq!(
+            split_guard_commands_checked(&dead, "echo hi; echo bye"),
+            Err(ParserUnavailable),
+            "the checked command split propagates the failure"
+        );
+        assert_eq!(
+            variable_removal(&dead, "rm -rf $DIR", true).err(),
+            Some(ParserUnavailable),
+            "the variable scan propagates the failure"
+        );
+    }
+
+    /// A worker that dies while the guard runs yields the unavailable ask
+    /// instead of a skipped guard. The split and classify cases discriminate
+    /// their exact step; the directory-change, script-directory and
+    /// variable-scan cases share a permanently dead worker with later steps,
+    /// so they prove only that a dead worker at that point ends in the ask.
+    #[test]
+    fn the_removal_guard_arms_fail_closed_when_the_worker_dies() {
+        let healthy = ParserWorker::new(super::super::parser::spawn_parser_worker);
+        let parse = |command: &str| {
+            Parser::try_parse_with(&healthy, command)
+                .expect("the healthy worker runs")
+                .expect("the command parses")
+        };
+        unavailable_ask(
+            removal_guard_with(&ParserWorker::new(|| None), &parse("rm -rf /"), "/tmp", &[]),
+            "a dead worker yields the unavailable ask",
+        );
+        died_worker_ask(
+            1,
+            &parse("rm -rf /"),
+            "a dead worker at the directory-change parse yields the unavailable ask",
+        );
+        died_worker_ask(2, &parse("rm -rf /"), "the command split arm yields the unavailable ask");
+        died_worker_ask(3, &parse("rm -rf /"), "the classify arm yields the unavailable ask");
+        died_worker_ask(
+            2,
+            &parse("rm -rf / $(echo hi)"),
+            "a dead worker at the script directory-change check yields the unavailable ask",
+        );
+        died_worker_ask(
+            3,
+            &parse("rm -rf $DIR"),
+            "a dead worker before the variable scan yields the unavailable ask",
+        );
+    }
+
+    /// The parse-aborted arm still runs the variable scan: a healthy worker
+    /// answers the variable ask, and a worker that dies before the scan
+    /// answers the unavailable ask.
+    #[test]
+    fn the_aborted_parse_arm_runs_the_variable_scan() {
+        let healthy = ParserWorker::new(super::super::parser::spawn_parser_worker);
+        let ask = removal_guard_decision(&healthy, Ok(None), "rm -rf $DIR/*", "/tmp", &[])
+            .expect("the aborted-parse arm runs the variable scan");
+        assert_eq!(ask.behavior, "ask");
+        assert!(
+            ask.message.contains("shell variable expansion") && ask.message.contains("$DIR"),
+            "the variable ask names the target: {}",
+            ask.message
+        );
+        unavailable_ask(
+            removal_guard_decision(
+                &ParserWorker::new(|| None),
+                Ok(None),
+                "rm -rf $DIR/*",
+                "/tmp",
+                &[],
+            ),
+            "the variable scan fails closed when the worker dies before it",
+        );
+    }
+
+    #[test]
+    fn the_guard_split_wrappers_fail_closed_without_a_worker() {
+        let dead = ParserWorker::new(|| None);
+        assert_eq!(
+            split_guard_commands_with(&dead, "echo hi && rm -rf /"),
+            vec!["echo hi && rm -rf /".to_owned()],
+            "the fallback answers the unsplit source"
+        );
+        assert_eq!(
+            try_split_guard_commands_with(&dead, "echo hi && rm -rf /"),
+            Err(ParserUnavailable),
+            "the checked wrapper propagates the failure"
+        );
+    }
+
+    #[test]
+    fn try_split_guard_commands_fail_closed_and_the_variable_prefilter_skips_the_parse() {
+        let dead = ParserWorker::new(|| None);
+        assert_eq!(
+            split_guard_commands_checked(&dead, "echo hi; echo bye"),
+            Err(ParserUnavailable),
+            "the checked split returns the failure try_split_guard_commands propagates"
+        );
+        assert_eq!(
+            try_split_guard_commands("echo hi; echo bye").expect("the healthy worker runs"),
+            vec!["echo hi".to_owned(), "echo bye".to_owned()]
+        );
+        assert!(
+            variable_removal_guard_with(&dead, "echo hi").is_none(),
+            "the prefilter returns before any parse"
+        );
     }
 
     /// Every module-level pattern literal must compile: a bad literal would
@@ -2464,6 +2910,51 @@ mod tests {
             ("RBR", RBR.is_valid()),
             ("IBR", IBR.is_valid()),
             ("JBR", JBR.is_valid()),
+            ("SET_DASH_DASH", SET_DASH_DASH.is_valid()),
+            ("BRACE_EXPANSION_START", BRACE_EXPANSION_START.is_valid()),
+            ("QUOTE_OR_BACKSLASH", QUOTE_OR_BACKSLASH.is_valid()),
+            ("BACKSLASH_SPACE", BACKSLASH_SPACE.is_valid()),
+            ("TRAILING_CLOSE_PARENS", TRAILING_CLOSE_PARENS.is_valid()),
+            ("WHITESPACE", WHITESPACE.is_valid()),
+            ("REDIRECT_TAIL", REDIRECT_TAIL.is_valid()),
+            ("LEADING_PATH_PREFIX", LEADING_PATH_PREFIX.is_valid()),
+            ("ASSIGNMENT_PREFIX", ASSIGNMENT_PREFIX.is_valid()),
+            ("DOLLAR_OR_MARKER", DOLLAR_OR_MARKER.is_valid()),
+            ("REDIRECT_WORD", REDIRECT_WORD.is_valid()),
+            ("REDIRECT_OPERATOR", REDIRECT_OPERATOR.is_valid()),
+            ("LEADING_DIGIT", LEADING_DIGIT.is_valid()),
+            ("SINGLE_QUOTED_DOLLAR", SINGLE_QUOTED_DOLLAR.is_valid()),
+            ("ESCAPED_LINE_BREAK", ESCAPED_LINE_BREAK.is_valid()),
+            ("SIMPLE_COMMAND_SUBSTITUTION", SIMPLE_COMMAND_SUBSTITUTION.is_valid()),
+            ("FRAGMENT_SEPARATOR", FRAGMENT_SEPARATOR.is_valid()),
+            ("LEADING_WHITESPACE", LEADING_WHITESPACE.is_valid()),
+            ("FIND_EXEC_FLAG", FIND_EXEC_FLAG.is_valid()),
+            ("DOUBLE_QUOTE_ESCAPE", DOUBLE_QUOTE_ESCAPE.is_valid()),
+            ("ESCAPED_SPACE", ESCAPED_SPACE.is_valid()),
+            ("REDIRECT_TARGET", REDIRECT_TARGET.is_valid()),
+            ("TRAILING_FIND_TERMINATOR", TRAILING_FIND_TERMINATOR.is_valid()),
+            ("SINGLE_QUOTED_BODY", SINGLE_QUOTED_BODY.is_valid()),
+            ("RM_WORD_INSENSITIVE", RM_WORD_INSENSITIVE.is_valid()),
+            ("PRIVATE_USE", PRIVATE_USE.is_valid()),
+            ("RM_WORD", RM_WORD.is_valid()),
+            ("TRAILING_BRACE", TRAILING_BRACE.is_valid()),
+            ("TRAILING_CLOSE", TRAILING_CLOSE.is_valid()),
+            ("BACKTICK_SUBSTITUTION", BACKTICK_SUBSTITUTION.is_valid()),
+            ("CMDSUB_MARKER_TAIL", CMDSUB_MARKER_TAIL.is_valid()),
+            ("CMDSUB_MARKER_CAPTURE", CMDSUB_MARKER_CAPTURE.is_valid()),
+            ("VARIABLE_REWRITE", VARIABLE_REWRITE.is_valid()),
+            ("POSITIONAL_PARAMETER", POSITIONAL_PARAMETER.is_valid()),
+            ("PATH_BASENAME", PATH_BASENAME.is_valid()),
+            ("TIMEOUT_DURATION", TIMEOUT_DURATION.is_valid()),
+            ("SIGNED_INTEGER", SIGNED_INTEGER.is_valid()),
+            ("NEGATIVE_INTEGER", NEGATIVE_INTEGER.is_valid()),
+            ("COMMAND_P_FLAG", COMMAND_P_FLAG.is_valid()),
+            ("TIMEOUT_WORD", TIMEOUT_WORD.is_valid()),
+            ("TIMEOUT_LONG_VALUE", TIMEOUT_LONG_VALUE.is_valid()),
+            ("TIMEOUT_SHORT_VALUE", TIMEOUT_SHORT_VALUE.is_valid()),
+            ("STDBUF_FLAG", STDBUF_FLAG.is_valid()),
+            ("STDBUF_FLAG_ATTACHED", STDBUF_FLAG_ATTACHED.is_valid()),
+            ("STDBUF_LONG_FLAG", STDBUF_LONG_FLAG.is_valid()),
         ] {
             assert!(valid, "pattern {name} compiles");
         }

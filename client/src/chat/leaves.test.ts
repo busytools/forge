@@ -901,7 +901,7 @@ describe('a tool-search call on its row', () => {
     content: names.map((tool_name) => ({ type: 'tool_reference', tool_name })),
   });
 
-  it('names a select call by the query and lists the loaded tools in result order', () => {
+  it('names a select call by what loaded, in result order', () => {
     const leaf = leafOf(
       't1',
       'ToolSearch',
@@ -909,8 +909,8 @@ describe('a tool-search call on its row', () => {
       refs('vault__search', 'vault__get'),
     );
     expect(leaf.status).toBe('completed');
-    expect(leaf.title, 'the row names what the query asked for, in query order').toBe(
-      'loaded 2 tools \u{b7} vault get, search',
+    expect(leaf.title, 'the row names what loaded, in result order').toBe(
+      'loaded 2 tools \u{b7} vault search, get',
     );
     expect(leaf.body, 'the open body lists what loaded, in result order').toEqual([
       {
@@ -920,6 +920,25 @@ describe('a tool-search call on its row', () => {
           { short: 'vault search', wire: 'vault__search' },
           { short: 'vault get', wire: 'vault__get' },
         ],
+        note: null,
+      },
+    ]);
+  });
+
+  it('names a singular loaded select on the row and lists it in the body', () => {
+    const leaf = leafOf(
+      't-singular-select',
+      'ToolSearch',
+      { query: 'select:vault__get' },
+      refs('vault__get'),
+    );
+    expect(leaf.status).toBe('completed');
+    expect(leaf.title).toBe('loaded 1 tool \u{b7} vault get');
+    expect(leaf.body).toEqual([
+      {
+        kind: 'tools',
+        query: 'select:vault__get',
+        loaded: [{ short: 'vault get', wire: 'vault__get' }],
         note: null,
       },
     ]);
@@ -1048,15 +1067,15 @@ describe('a tool-search call on its row', () => {
     ]);
   });
 
-  it('keeps the asked names on the row while the body lists only what loaded', () => {
+  it('names a partial select load by the loaded tools and the asked total', () => {
     const leaf = leafOf(
       't7',
       'ToolSearch',
       { query: 'select:tasks__approve,tasks__list' },
       refs('tasks__list'),
     );
-    expect(leaf.title, 'the row counts the query names').toBe(
-      'loaded 2 tools \u{b7} tasks approve, list',
+    expect(leaf.title, 'the row counts what loaded against what was asked').toBe(
+      'loaded 1 of 2 tools \u{b7} tasks list',
     );
     expect(leaf.body).toEqual([
       {
@@ -1066,6 +1085,331 @@ describe('a tool-search call on its row', () => {
         note: null,
       },
     ]);
+  });
+
+  const twoAsk = 'select:tasks__approve,tasks__list';
+  const neutralTwo = 'select 2 tools \u{b7} tasks approve, list';
+
+  it('names a pending select call by what it asked, claiming no load', () => {
+    const leaf = leafOf('t-pending-select', 'ToolSearch', { query: twoAsk }, undefined);
+    expect(leaf.status).toBe('pending');
+    expect(leaf.title).toBe(neutralTwo);
+  });
+
+  it('names an in-progress select call by what it asked even when backgrounded', () => {
+    const leaf = leafOf(
+      't-progress-select',
+      'ToolSearch',
+      { query: twoAsk },
+      undefined,
+      undefined,
+      {
+        status: 'in_progress',
+        backgrounded: true,
+        note: null,
+      },
+    );
+    expect(leaf.status).toBe('in_progress');
+    expect(leaf.title).toBe(neutralTwo);
+  });
+
+  it('keeps a backgrounded completed tool-search call neutral on its launch ack', () => {
+    const launchAck = answered('ToolSearch started in the background');
+    const task = {
+      status: 'completed' as const,
+      backgrounded: true,
+      note: { text: 'done', tone: null },
+    };
+    const select = leafOf(
+      't-background-select',
+      'ToolSearch',
+      { query: twoAsk },
+      launchAck,
+      undefined,
+      task,
+    );
+    expect(select.status).toBe('completed');
+    expect(select.title, 'a backgrounded select keeps the neutral title').toBe(neutralTwo);
+
+    const keyword = leafOf(
+      't-background-keyword',
+      'ToolSearch',
+      { query: 'busymail' },
+      launchAck,
+      undefined,
+      task,
+    );
+    expect(keyword.status).toBe('completed');
+    expect(keyword.title, 'a backgrounded keyword search carries no match suffix').toBe(
+      "tool search \u{b7} 'busymail'",
+    );
+  });
+
+  it('names a failed select call by what it asked even when the result names refs', () => {
+    const leaf = leafOf(
+      't-failed-select',
+      'ToolSearch',
+      { query: twoAsk },
+      {
+        type: 'tool_result',
+        content: [
+          { type: 'tool_reference', tool_name: 'tasks__list' },
+          { type: 'tool_reference', tool_name: 'tasks__approve' },
+        ],
+        is_error: true,
+      },
+    );
+    expect(leaf.status).toBe('failed');
+    expect(leaf.title).toBe(neutralTwo);
+  });
+
+  it('names a killed select call by what it asked and still lists the loaded tools', () => {
+    const leaf = leafOf(
+      't-killed-select',
+      'ToolSearch',
+      { query: twoAsk },
+      refs('tasks__list'),
+      undefined,
+      { status: 'killed', backgrounded: false, note: null },
+    );
+    expect(leaf.status).toBe('killed');
+    expect(leaf.title).toBe(neutralTwo);
+    expect(leaf.body, 'the loaded tools still draw in the open body').toEqual([
+      {
+        kind: 'tools',
+        query: twoAsk,
+        loaded: [{ short: 'tasks list', wire: 'tasks__list' }],
+        note: null,
+      },
+    ]);
+  });
+
+  it('names a denied select call by what it asked and keeps the refusal', () => {
+    const denied = { mark: 'permission_denied', reason: 'denied by policy' };
+    const leaf = leafOf(
+      't-denied-select',
+      'ToolSearch',
+      { query: twoAsk },
+      undefined,
+      undefined,
+      undefined,
+      true,
+      null,
+      denied,
+    );
+    expect(leaf.status).toBe('failed');
+    expect(leaf.title).toBe(neutralTwo);
+    expect(leaf.denied, 'the refusal stays on the row').toEqual(denied);
+    expect(leaf.body, 'the refusal reason is the body').toEqual([
+      { kind: 'text', text: 'denied by policy' },
+    ]);
+  });
+
+  it('names a denied select call neutrally beside a clean result and still lists the loaded tools', () => {
+    const leaf = leafOf(
+      't-denied-clean-select',
+      'ToolSearch',
+      { query: twoAsk },
+      refs('tasks__list'),
+      undefined,
+      undefined,
+      false,
+      null,
+      { mark: 'permission_denied', reason: 'denied by policy' },
+    );
+    expect(leaf.status).toBe('completed');
+    expect(leaf.title).toBe(neutralTwo);
+    expect(leaf.denied, 'the refusal stays on the row').toEqual({
+      mark: 'permission_denied',
+      reason: 'denied by policy',
+    });
+    expect(leaf.body, 'the refusal reason is drawn under the loaded tools').toEqual([
+      {
+        kind: 'tools',
+        query: twoAsk,
+        loaded: [{ short: 'tasks list', wire: 'tasks__list' }],
+        note: null,
+      },
+      { kind: 'text', text: 'denied by policy' },
+    ]);
+  });
+
+  it('keeps a denied tool search error body free of the refusal reason', () => {
+    const leaf = leafOf(
+      't-denied-error-select',
+      'ToolSearch',
+      { query: twoAsk },
+      {
+        type: 'tool_result',
+        content: '<tool_use_error>Tool search failed\nno search backend</tool_use_error>',
+        is_error: true,
+      },
+      undefined,
+      undefined,
+      true,
+      null,
+      { mark: 'permission_denied', reason: 'denied by policy' },
+    );
+    expect(leaf.status).toBe('failed');
+    expect(leaf.title).toBe(neutralTwo);
+    expect(leaf.body).toEqual([
+      { kind: 'error', message: 'Tool search failed', detail: 'no search backend' },
+    ]);
+    expect(JSON.stringify(leaf.body), 'the refusal does not repeat under the error').not.toContain(
+      'denied by policy',
+    );
+  });
+
+  it('keeps a denied non-search mutation body free of the refusal reason when the result spoke', () => {
+    const leaf = leafOf(
+      't-denied-edit',
+      'Edit',
+      { file_path: '/x/a.rs', old_string: 'one', new_string: 'two' },
+      answered('The file has been updated.'),
+      undefined,
+      undefined,
+      false,
+      null,
+      { mark: 'permission_denied', reason: 'denied by policy' },
+    );
+    expect(
+      leaf.body.map((part) => part.kind),
+      'the diff alone, as before this cut',
+    ).toEqual(['diff']);
+    expect(JSON.stringify(leaf.body), 'no refusal reason rides under it').not.toContain(
+      'denied by policy',
+    );
+  });
+
+  it('keeps an empty-query tool search named ToolSearch with its loaded tools in the body', () => {
+    const leaf = leafOf('t-empty-select', 'ToolSearch', {}, refs('tasks__list'));
+    expect(leaf.status).toBe('completed');
+    expect(leaf.title).toBe('ToolSearch');
+    expect(leaf.body).toEqual([
+      {
+        kind: 'tools',
+        query: '',
+        loaded: [{ short: 'tasks list', wire: 'tasks__list' }],
+        note: null,
+      },
+    ]);
+  });
+
+  it('keeps a denied keyword search neutral with no suffix and its reason under the loaded tools', () => {
+    const leaf = leafOf(
+      't-denied-keyword',
+      'ToolSearch',
+      { query: 'busymail' },
+      refs('tasks__list'),
+      undefined,
+      undefined,
+      false,
+      null,
+      { mark: 'permission_denied', reason: 'denied by policy' },
+    );
+    expect(leaf.status).toBe('completed');
+    expect(leaf.title).toBe("tool search \u{b7} 'busymail'");
+    expect(leaf.denied, 'the refusal stays on the row').toEqual({
+      mark: 'permission_denied',
+      reason: 'denied by policy',
+    });
+    expect(leaf.body).toEqual([
+      {
+        kind: 'tools',
+        query: 'busymail',
+        loaded: [{ short: 'tasks list', wire: 'tasks__list' }],
+        note: null,
+      },
+      { kind: 'text', text: 'denied by policy' },
+    ]);
+  });
+
+  const noneLoaded: { why: string; content: unknown; note: string | null }[] = [
+    {
+      why: 'a no-match string says so in the note',
+      content: 'No matching deferred tools found',
+      note: 'No matching deferred tools found',
+    },
+    {
+      why: 'a plain string without references stays the note',
+      content: 'Deferred tools loaded.',
+      note: 'Deferred tools loaded.',
+    },
+    {
+      why: 'an empty content array loads nothing and has no note',
+      content: [],
+      note: null,
+    },
+    {
+      why: 'a text block without references stays the note',
+      content: [{ type: 'text', text: 'Deferred tools loaded.' }],
+      note: 'Deferred tools loaded.',
+    },
+  ];
+
+  it.each(noneLoaded)(
+    'reads a settled select that loaded nothing: $why',
+    ({ why, content, note }) => {
+      const leaf = leafOf(
+        't-none-select',
+        'ToolSearch',
+        { query: twoAsk },
+        {
+          type: 'tool_result',
+          content,
+        },
+      );
+      expect(leaf.status, why).toBe('completed');
+      expect(leaf.title, why).toBe('nothing loaded \u{b7} asked tasks approve, list');
+      expect(leaf.body, why).toEqual([{ kind: 'tools', query: twoAsk, loaded: [], note }]);
+    },
+  );
+
+  it('names a select that loaded more than it asked by the loaded tools', () => {
+    const leaf = leafOf(
+      't-more-select',
+      'ToolSearch',
+      { query: 'select:vault__get' },
+      refs('vault__get', 'vault__search'),
+    );
+    expect(leaf.title).toBe('loaded 2 tools \u{b7} vault get, search');
+    expect(leaf.body).toEqual([
+      {
+        kind: 'tools',
+        query: 'select:vault__get',
+        loaded: [
+          { short: 'vault get', wire: 'vault__get' },
+          { short: 'vault search', wire: 'vault__search' },
+        ],
+        note: null,
+      },
+    ]);
+  });
+
+  it('names a select call on the regex wire name the same way', () => {
+    const leaf = leafOf(
+      't-regex-select',
+      'tool_search_tool_regex',
+      { query: twoAsk },
+      refs('tasks__list'),
+    );
+    expect(leaf.status).toBe('completed');
+    expect(leaf.title).toBe('loaded 1 of 2 tools \u{b7} tasks list');
+  });
+
+  const longAsk =
+    'select:vault__get,vault__search,vault__fill,tasks__list,tasks__get,tasks__update,tasks__approve';
+  const longLoaded = ['vault__get', 'vault__search', 'tasks__list', 'tasks__get', 'tasks__update'];
+
+  it('counts buckets for a long select that loaded some of what it asked', () => {
+    const leaf = leafOf('t-long-partial', 'ToolSearch', { query: longAsk }, refs(...longLoaded));
+    expect(leaf.title).toBe('loaded 5 of 7 tools \u{b7} vault 2, tasks 3');
+  });
+
+  it('names a pending long select by the asked buckets', () => {
+    const leaf = leafOf('t-long-pending', 'ToolSearch', { query: longAsk }, undefined);
+    expect(leaf.status).toBe('pending');
+    expect(leaf.title).toBe('select 7 tools \u{b7} vault 3, tasks 4');
   });
 
   it('reads loaded tools from content first, then the record, content winning when both exist', () => {
@@ -1110,6 +1454,50 @@ describe('a tool-search call on its row', () => {
       "tool search \u{b7} 'tasks' \u{b7} 1 matched",
     );
     expect(both.body).toEqual([
+      {
+        kind: 'tools',
+        query: 'tasks',
+        loaded: [{ short: 'tasks list', wire: 'tasks__list' }],
+        note: null,
+      },
+    ]);
+  });
+
+  it('reads a settled select over object-shaped content by its matches and keeps the other keys', () => {
+    const leaf = leafOf(
+      't-object-select',
+      'ToolSearch',
+      { query: 'select:tasks__approve,tasks__list' },
+      {
+        type: 'tool_result',
+        content: { matches: ['tasks__list'], total: 1 },
+      },
+    );
+    expect(leaf.status).toBe('completed');
+    expect(leaf.title).toBe('loaded 1 of 2 tools \u{b7} tasks list');
+    expect(leaf.body).toEqual([
+      {
+        kind: 'tools',
+        query: 'select:tasks__approve,tasks__list',
+        loaded: [{ short: 'tasks list', wire: 'tasks__list' }],
+        note: '{"total":1}',
+      },
+    ]);
+  });
+
+  it('counts a settled keyword search over object-shaped content by its matches', () => {
+    const leaf = leafOf(
+      't-object-keyword',
+      'ToolSearch',
+      { query: 'tasks' },
+      {
+        type: 'tool_result',
+        content: { matches: ['tasks__list'] },
+      },
+    );
+    expect(leaf.status).toBe('completed');
+    expect(leaf.title).toBe("tool search \u{b7} 'tasks' \u{b7} 1 matched");
+    expect(leaf.body).toEqual([
       {
         kind: 'tools',
         query: 'tasks',

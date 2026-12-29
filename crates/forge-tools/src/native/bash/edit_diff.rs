@@ -8,7 +8,9 @@
 //! built from (`strip_wrapper_argv`, `timeout_prefix_end`,
 //! `timeout_duration`, `stdbuf_prefix_end`, `simple_command_is_git`,
 //! `simple_command_is_cd`) are exported at the `native::bash` module root.
-//! Everything session-shaped arrives through [`BashEditDiffHost`]: the
+//! The analyzer helpers its Cmr pass shares (`edit_contains_placeholder`,
+//! `edit_owe`, `edit_lat`, `EDIT_DIFF_FIND_VALUE_FLAGS`) are exported beside
+//! them. Everything session-shaped arrives through [`BashEditDiffHost`]: the
 //! connector keeps the settings read, the temp root, the child git
 //! resolution and the session and permission-mode values, and
 //! [`begin_edit_diff`] runs the engine over that host.
@@ -1232,7 +1234,7 @@ fn edit_diff_simple_command_allowed(command: &SimpleCommand, whole_scan: EditDif
 }
 
 /// `Bi`: the analyzer's command-substitution and tracked-variable placeholders.
-fn edit_contains_placeholder(word: &str) -> bool {
+pub fn edit_contains_placeholder(word: &str) -> bool {
     word.contains(CMDSUB_OUTPUT) || word.contains(TRACKED_VAR)
 }
 
@@ -1297,7 +1299,7 @@ fn edit_lr(value: &str, kind: EditFlag) -> bool {
 }
 
 /// `OWe`: a numeric test operand (`-?(0x..|base#digits|digits)`).
-fn edit_owe(word: &str) -> bool {
+pub fn edit_owe(word: &str) -> bool {
     let body = word.strip_prefix('-').unwrap_or(word);
     if body.len() > 2 && (body.starts_with("0x") || body.starts_with("0X")) {
         return body[2..].chars().all(|c| c.is_ascii_hexdigit());
@@ -1381,7 +1383,7 @@ const EDIT_DIFF_RWR: &[&[&str]] = &[
 ];
 
 /// `DAt` (`Twr`): find flags that take a value.
-const EDIT_DIFF_FIND_VALUE_FLAGS: &[&str] = &[
+pub const EDIT_DIFF_FIND_VALUE_FLAGS: &[&str] = &[
     "-name",
     "-iname",
     "-path",
@@ -1466,7 +1468,7 @@ fn edit_s_in(args: &[String]) -> bool {
 }
 
 /// `LAt`: `-newerXY` find comparison flags that take no separate value.
-fn edit_lat(word: &str) -> bool {
+pub fn edit_lat(word: &str) -> bool {
     let Some(rest) = word.strip_prefix("-newer") else {
         return false;
     };

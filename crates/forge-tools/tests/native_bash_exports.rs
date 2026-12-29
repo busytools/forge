@@ -17,20 +17,22 @@ use forge_tools::native::bash::{
     BashBackgroundRequest, BashConvertedTask, BashConvertedTaskRow, BashEditDiffGuard,
     BashEditDiffHost, BashEditDiffSetting, BashForegroundSpawn, BashHost, BashOutcome,
     BashPermissionAsk, BashPermissionsHost, BashPromptShellFailure, BashSandboxed, CMDSUB_OUTPUT,
-    COMMAND_DIRECTIONS, CommandPart, Complexity, CwdChange, GitOperation, GuardAsk, KILL_BACKSTOP,
-    KILLED_EXIT_CODE, MonitorDone, Node, Parser, PathAsk, PathDecision, PathOperation, PathPolicy,
-    PathRules, PolicyContext, PolicyNode, ReadBlockWalk, ShellInvocation, SimpleCommand,
-    TRACKED_VAR, assignment_allowed, awk_program_flag, awk_program_refusal, begin_edit_diff,
-    cd_resolved_path, classify, command_verb, detect_git_operation, em_path_decision,
-    env_prefix_unsafe, execute, execute_prompt_shell, first_word, gap_has_newline,
-    has_compound_statement, has_directory_change, has_glob, has_subshell, home_dir,
-    is_standalone_assignment, is_write_command, mask_shell_text, per_command_policy, quote_word,
-    read_block_walk, read_paths_for_command, reference_read_only_command, removal_guard,
-    rule_behavior, run_skill_block, screen_cwd_read_back, sed_reads_only, sed_script_is_read_only,
-    select_shell, shape_output, shell_exit_code, shell_invocation, shell_word_boundary,
-    simple_command_is_cd, simple_command_is_git, split_commands, split_guard_commands,
-    split_shell_parts, spot, stdbuf_prefix_end, strip_wrapper_argv, suggestion_directory,
-    system_event, timeout_duration, timeout_prefix_end, variable_removal_guard,
+    COMMAND_DIRECTIONS, CommandPart, Complexity, CwdChange, EDIT_DIFF_FIND_VALUE_FLAGS,
+    GitOperation, GuardAsk, KILL_BACKSTOP, KILLED_EXIT_CODE, MonitorDone, Node, Parser,
+    ParserUnavailable, PathAsk, PathDecision, PathOperation, PathPolicy, PathRules, PolicyContext,
+    PolicyNode, ReadBlockWalk, ShellInvocation, SimpleCommand, TRACKED_VAR, assignment_allowed,
+    awk_program_flag, awk_program_refusal, begin_edit_diff, cd_resolved_path, classify,
+    command_verb, detect_git_operation, edit_contains_placeholder, edit_lat, edit_owe,
+    em_path_decision, env_prefix_unsafe, execute, execute_prompt_shell, first_word,
+    gap_has_newline, has_compound_statement, has_directory_change, has_glob, has_subshell,
+    home_dir, is_standalone_assignment, is_write_command, mask_shell_text, per_command_policy,
+    quote_word, read_block_walk, read_paths_for_command, reference_read_only_command,
+    removal_guard, removal_guard_for_command, rule_behavior, run_skill_block, screen_cwd_read_back,
+    sed_reads_only, sed_script_is_read_only, select_shell, shape_output, shell_exit_code,
+    shell_invocation, shell_word_boundary, simple_command_is_cd, simple_command_is_git,
+    split_commands, split_guard_commands, split_shell_parts, spot, stdbuf_prefix_end,
+    strip_wrapper_argv, suggestion_directory, system_event, timeout_duration, timeout_prefix_end,
+    try_classify, try_split_guard_commands, variable_removal_guard,
 };
 
 /// A host over one session cwd whose path gate admits every path.
@@ -80,10 +82,29 @@ impl BashPermissionsHost for TestHost {
     }
 }
 
+type Classified = (Complexity, Option<Node>);
+
 #[test]
 fn the_root_export_keeps_the_parser_and_analyzer() {
+    let _: fn(&str) -> Option<Node> = Parser::parse;
+    let _: fn(&str) -> Result<Option<Node>, ParserUnavailable> = Parser::try_parse;
+    let _: fn(&str) -> Classified = classify;
+    let _: fn(&str) -> Result<Classified, ParserUnavailable> = try_classify;
+    let _: fn(&str) -> String = spot;
+    let _: fn(&str) -> bool = awk_program_flag;
+    let _: fn(&str) -> Option<&'static str> = awk_program_refusal;
+    let _: fn(&[u8], usize, usize) -> bool = gap_has_newline;
+    let _: fn(&str) -> bool = has_glob;
+    let _: fn(&str) -> bool = is_standalone_assignment;
+    let _: fn(&str, Option<usize>) -> String = quote_word;
+    let _: fn(&Node) -> bool = has_subshell;
+    let _: fn(&Node) -> bool = has_compound_statement;
+    let _: &str = CMDSUB_OUTPUT;
+    let _: &str = TRACKED_VAR;
+
     let parsed: Option<Node> = Parser::parse("echo hi");
     assert_eq!(parsed.as_ref().map(|node| node.kind.as_str()), Some("program"));
+    assert!(Parser::try_parse("echo hi").expect("the parser worker runs").is_some());
 
     let (classification, tree): (Complexity, Option<Node>) = classify("ls -la");
     assert_eq!(tree.as_ref().map(|node| node.kind.as_str()), Some("program"));
@@ -95,6 +116,18 @@ fn the_root_export_keeps_the_parser_and_analyzer() {
         Complexity::TooComplex { .. } => None,
     };
     assert_eq!(argv, Some(vec!["ls".to_owned(), "-la".to_owned()]));
+
+    let (try_classification, try_tree): Classified =
+        try_classify("ls -la").expect("the parser worker runs");
+    assert_eq!(try_tree.as_ref().map(|node| node.kind.as_str()), Some("program"));
+    let try_argv = match &try_classification {
+        Complexity::Simple { commands, .. } => {
+            let first: Option<&SimpleCommand> = commands.first();
+            first.map(|command| command.argv.clone())
+        }
+        Complexity::TooComplex { .. } => None,
+    };
+    assert_eq!(try_argv, Some(vec!["ls".to_owned(), "-la".to_owned()]));
 
     assert_eq!(spot(CMDSUB_OUTPUT), "$(\u{2026})");
     assert_eq!(spot(TRACKED_VAR), "${\u{2026}}");
@@ -120,16 +153,31 @@ fn the_root_export_keeps_the_parser_and_analyzer() {
 
 #[test]
 fn the_root_export_keeps_the_guard_helpers() {
+    let _: fn(&str) -> bool = assignment_allowed;
+    let _: fn(&str) -> Vec<String> = split_guard_commands;
+    let _: fn(&str) -> Result<Vec<String>, ParserUnavailable> = try_split_guard_commands;
+    let _: fn(&str) -> Option<GuardAsk> = variable_removal_guard;
+    let _: fn(&Node, &str, &[String]) -> Option<GuardAsk> = removal_guard;
+    let _: fn(&str, &str, &[String]) -> Option<GuardAsk> = removal_guard_for_command;
+
     assert!(assignment_allowed("GOEXPERIMENT=foo"));
     assert!(!assignment_allowed("HOME=/tmp"));
     assert_eq!(
-        split_guard_commands("touch hp-rm-file && rm -f hp-rm-file"),
-        vec!["touch hp-rm-file".to_owned(), "rm -f hp-rm-file".to_owned()]
+        split_guard_commands("echo hi; echo bye"),
+        vec!["echo hi".to_owned(), "echo bye".to_owned()]
+    );
+    assert_eq!(
+        try_split_guard_commands("echo hi; echo bye").expect("the parser worker runs"),
+        vec!["echo hi".to_owned(), "echo bye".to_owned()]
     );
     assert!(variable_removal_guard("rm -rf $HOME/*").is_some());
     let tree: Option<Node> = Parser::parse("rm -rf /");
     let removal = tree.as_ref().and_then(|tree| removal_guard(tree, "/tmp", &[]));
     assert!(removal.is_some(), "rm -rf / asks the guard");
+    let ask: GuardAsk = removal.expect("the guard asks");
+    assert_eq!(ask.behavior, "ask");
+    let removal = removal_guard_for_command("rm -rf /", "/tmp", &[]);
+    assert!(removal.is_some(), "the entry asks the guard");
     let ask: GuardAsk = removal.expect("the guard asks");
     assert_eq!(ask.behavior, "ask");
 }
@@ -583,6 +631,29 @@ fn the_root_export_keeps_the_edit_diff_engine() {
     let host = TestEditDiffHost { cwd: PathBuf::from("/tmp") };
     let guard: Box<dyn BashEditDiffGuard> = begin_edit_diff(&host, "touch out.txt", false);
     assert!(guard.finish().is_none());
+
+    assert!(edit_contains_placeholder(CMDSUB_OUTPUT));
+    assert!(edit_contains_placeholder(TRACKED_VAR));
+    assert!(edit_contains_placeholder(&format!("x{CMDSUB_OUTPUT}")));
+    assert!(!edit_contains_placeholder("plain"));
+    assert!(edit_owe("10"));
+    assert!(edit_owe("-0x1f"));
+    assert!(edit_owe("0X1F"));
+    assert!(edit_owe("2#101"));
+    assert!(!edit_owe("abc"));
+    assert!(!edit_owe(""));
+    assert!(!edit_owe("0x"));
+    assert!(!edit_owe("0xzz"));
+    assert!(!edit_owe("#1"));
+    assert!(!edit_owe("2#"));
+    assert!(edit_lat("-neweram"));
+    assert!(!edit_lat("-newer"));
+    assert!(!edit_lat("-name"));
+    assert!(!edit_lat("-newerqm"));
+    assert!(!edit_lat("-neweraz"));
+    assert!(!edit_lat("-neweramt"));
+    assert!(EDIT_DIFF_FIND_VALUE_FLAGS.contains(&"-name"));
+    assert!(!EDIT_DIFF_FIND_VALUE_FLAGS.contains(&"-ls"));
 }
 
 #[test]

@@ -80,13 +80,25 @@ of its own.
   with the line it asked about when it named one), or the query a symbol
   search looked for (`workspaceSymbol · renderGroup`), because the glyph
   already says lsp.
-  A tool-search call names what it asked for: a select list reads
-  `loaded 2 tools · vault get, search` (short names grouped by
-  family; past six tools the family counts, `loaded 8 tools · tasks 4,
-  agents 3, cron 1`), a keyword search reads
-  `tool search · 'busymail' · 8 matched` (`no match` when none matched),
-  and the open row states the query and each loaded tool as
-  `short name · wire name`.
+  A tool-search call's title names what it asked for until a call completes
+  cleanly - completed, result present, not an error, not denied, not
+  backgrounded (a backgrounded call's result is only its launch
+  acknowledgement). A select list that completed cleanly reads what loaded:
+  `loaded 2 tools · vault get, search` when everything asked loaded (loaded
+  names in result order), `loaded 1 of 2 tools · tasks list` when fewer did,
+  or `nothing loaded · asked tasks approve, list` when none did (short names
+  grouped by family; past six names in the asked or loaded list the family
+  counts, `loaded 8 tools · tasks 4, agents 3, cron 1`, `loaded 5 of 7 tools
+  · vault 2, tasks 3`). A select still pending or in progress, or one that
+  failed, was denied, was killed or was backgrounded, reads `select 2 tools
+  · tasks approve, list` and claims no load. A keyword search that completed
+  cleanly reads `tool search · 'busymail' · 8 matched` (`no match` when none
+  matched); a pending, in-progress, failed, denied, killed or backgrounded
+  one reads `tool search · 'busymail'` with no suffix. When a tool-search
+  result is not an error, its open body states the query and each loaded
+  tool as `short name · wire name` (a bare tool's name once, `TaskStop`).
+  A denied tool-search call whose result is not an error still lists the
+  loaded tools that result named, with its refusal reason under them.
 - **A forge call** draws a card for its family - tasks, agents, cron,
   documents, gotify, handoff, review, settings, slack, terminal, vault, voice - and
   the
@@ -571,7 +583,9 @@ of its own.
   the wire's own `permission_denied` and its body carries the CLI's reason
   where the result said nothing, so one refusal is one row. A refused
   mutation keeps its diff and the reason rides under it, because the diff
-  comes from the call's own input rather than from the result. It draws as
+  comes from the call's own input rather than from the result. A refused
+  tool search whose result is not an error keeps the loaded tools that
+  result listed and draws the reason under them. It draws as
   the notice above only where the fold holds no call row for it - a page
   opened after the call, or a peer message drawn as a card, the one card a
   call never also draws a row for - and the refusal is never dropped. **A
