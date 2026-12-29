@@ -1374,6 +1374,19 @@ fn emit_foreground_task_notification(
     );
 }
 
+/// Closes the `task_started` frame a foreground command registered at the
+/// 3 s threshold when its run ends without producing a status.
+fn close_registered_foreground_task(
+    host: &dyn BashHost,
+    task: Option<&ForegroundTaskSpec<'_>>,
+    registered_task: Option<&str>,
+    status: &str,
+) {
+    if let (Some(spec), Some(id)) = (task, registered_task) {
+        emit_foreground_task_notification(host, spec, id, status);
+    }
+}
+
 /// Best-effort release of a call that ended without a result: the proxy
 /// registration goes when one succeeded, and the shell's cwd report file is
 /// removed.
@@ -1417,6 +1430,26 @@ fn kill_group(child: &mut std::process::Child, pid: i32) -> Result<ExitStatus, S
             return child.wait().map_err(|error| error.to_string());
         }
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Kills the foreground command's process group; when the kill itself fails
+/// after the task frame was emitted, closes that frame with `task_status`
+/// before the error propagates.
+fn kill_foreground_group(
+    child: &mut std::process::Child,
+    pid: i32,
+    host: &dyn BashHost,
+    task: Option<&ForegroundTaskSpec<'_>>,
+    registered_task: Option<&str>,
+    task_status: &str,
+) -> Result<ExitStatus, String> {
+    match kill_group(child, pid) {
+        Ok(status) => Ok(status),
+        Err(error) => {
+            close_registered_foreground_task(host, task, registered_task, task_status);
+            Err(error)
+        }
     }
 }
 
@@ -1621,16 +1654,21 @@ fn run_foreground(
                 }));
             }
             timed_out = true;
-            break 'wait kill_group(&mut child, pid)?;
+            break 'wait kill_foreground_group(
+                &mut child,
+                pid,
+                host,
+                task,
+                registered_task.as_deref(),
+                "failed",
+            )?;
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {}
             Err(error) => {
                 let _ = kill_group(&mut child, pid);
-                if let (Some(spec), Some(id)) = (task, registered_task.as_deref()) {
-                    emit_foreground_task_notification(host, spec, id, "failed");
-                }
+                close_registered_foreground_task(host, task, registered_task.as_deref(), "failed");
                 return Err(error.to_string());
             }
         }
@@ -1663,7 +1701,14 @@ fn run_foreground(
         // rather than letting it finish; the turn closes as `aborted_tools`.
         if host.interrupted() {
             interrupted = true;
-            break 'wait kill_group(&mut child, pid)?;
+            break 'wait kill_foreground_group(
+                &mut child,
+                pid,
+                host,
+                task,
+                registered_task.as_deref(),
+                "stopped",
+            )?;
         }
         // Wake at the deadline itself when it is closer than the poll
         // interval, so a sub-10 ms timeout does not overshoot into the
@@ -4165,6 +4210,50 @@ mod tests {
         assert!(log.contains(&"abandon:btest0".to_owned()), "{log:?}");
         assert!(child.try_wait().expect("reaped").is_some(), "the child is killed and reaped");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A foreground task registered at the 3 s threshold closes with the
+    /// kill path's status when that path fails; a successful kill or a run
+    /// with no registered task emits nothing.
+    #[test]
+    fn a_failed_kill_closes_the_registered_foreground_task() {
+        let host = MockBashHost::new(Path::new("/tmp"), "foreground-close");
+        let spec = ForegroundTaskSpec {
+            session_id: "foreground-close",
+            tool_use_id: "toolu_fg",
+            description: "sleep",
+        };
+        close_registered_foreground_task(&host, Some(&spec), Some("btest7"), "stopped");
+        close_registered_foreground_task(&host, Some(&spec), None, "failed");
+        close_registered_foreground_task(&host, None, Some("btest8"), "failed");
+        let events = host.events.lock().expect("events").clone();
+        assert_eq!(events.len(), 1, "only the registered task closes: {events:?}");
+        let event = &events[0].1;
+        assert_eq!(event["subtype"], "task_notification");
+        assert_eq!(event["task_id"], "btest7");
+        assert_eq!(event["tool_use_id"], "toolu_fg");
+        assert_eq!(event["status"], "stopped");
+        assert_eq!(event["output_file"], "");
+        assert_eq!(event["summary"], "sleep");
+
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "sleep 5"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .expect("child");
+        let pid = child.id().cast_signed();
+        let status =
+            kill_foreground_group(&mut child, pid, &host, Some(&spec), Some("btest9"), "failed")
+                .expect("the kill succeeds");
+        assert!(!status.success());
+        assert_eq!(
+            host.events.lock().expect("events").len(),
+            1,
+            "a successful kill does not close the frame"
+        );
     }
 
     /// `MonitorDone` wakes a waiter on `mark_done` and reports a timeout
