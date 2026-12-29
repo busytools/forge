@@ -1387,6 +1387,36 @@ struct ForegroundRun<'a> {
 /// call's write end and delayed its result past the slow one's). The spawned
 /// child reaches its own end through the dup onto stdio, which does not carry
 /// the flag.
+#[cfg(not(any(
+    target_vendor = "apple",
+    target_os = "aix",
+    target_os = "espidf",
+    target_os = "haiku",
+    target_os = "horizon",
+    target_os = "nto",
+    target_os = "wasi"
+)))]
+fn foreground_pipe() -> Result<(OwnedFd, OwnedFd), String> {
+    // The flag is set atomically with creation (`pipe2` or the platform's
+    // equivalent), so no concurrent spawn can inherit the descriptors
+    // between creating the pipe and applying `FD_CLOEXEC`.
+    rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)
+        .map_err(|error| std::io::Error::from(error).to_string())
+}
+
+/// The foreground pipe, both ends close-on-exec. This platform has no
+/// `pipe2`, so the flag is applied right after creation; the same reason the
+/// atomic branch states applies to why the descriptors must carry it across
+/// exec.
+#[cfg(any(
+    target_vendor = "apple",
+    target_os = "aix",
+    target_os = "espidf",
+    target_os = "haiku",
+    target_os = "horizon",
+    target_os = "nto",
+    target_os = "wasi"
+))]
 fn foreground_pipe() -> Result<(OwnedFd, OwnedFd), String> {
     let (read, write) =
         rustix::pipe::pipe().map_err(|error| std::io::Error::from(error).to_string())?;
