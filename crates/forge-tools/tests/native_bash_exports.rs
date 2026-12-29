@@ -8,28 +8,26 @@ use std::ffi::OsString;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime};
 
 use forge_primitives::permission::PermissionMode;
 use forge_primitives::permissions::{AllowRule, DecisionReason, RuleSource};
 use forge_tools::native::bash::{
-    BashBackgroundRequest, BashConvertedTask, BashEditDiffGuard, BashEditDiffHost,
-    BashEditDiffSetting, BashForegroundSpawn, BashHost, BashOutcome, BashPermissionAsk,
-    BashPermissionsHost, BashPromptShellFailure, BashSandboxed, CMDSUB_OUTPUT, COMMAND_DIRECTIONS,
-    CommandPart, Complexity, CwdChange, EDIT_DIFF_FIND_VALUE_FLAGS, GitOperation, GuardAsk,
-    KILL_BACKSTOP, KILLED_EXIT_CODE, Node, Parser, ParserUnavailable, PathAsk, PathDecision,
-    PathOperation, PathPolicy, PathRules, PolicyContext, PolicyNode, ReadBlockWalk,
-    ShellInvocation, SimpleCommand, TRACKED_VAR, assignment_allowed, awk_program_flag,
-    awk_program_refusal, begin_edit_diff, cd_resolved_path, classify, command_verb,
-    detect_git_operation, edit_contains_placeholder, edit_lat, edit_owe, em_path_decision,
-    env_prefix_unsafe, execute, execute_prompt_shell, first_word, gap_has_newline,
-    has_compound_statement, has_directory_change, has_glob, has_subshell, home_dir,
-    is_standalone_assignment, is_write_command, mask_shell_text, per_command_policy, quote_word,
-    read_block_walk, read_paths_for_command, reference_read_only_command, removal_guard,
-    removal_guard_for_command, rule_behavior, run_skill_block, screen_cwd_read_back,
+    BashBackgroundRequest, BashConvertedTask, BashConvertedTaskRow, BashEditDiffGuard,
+    BashEditDiffHost, BashEditDiffSetting, BashForegroundSpawn, BashHost, BashOutcome,
+    BashPermissionAsk, BashPermissionsHost, BashPromptShellFailure, BashSandboxed, CMDSUB_OUTPUT,
+    COMMAND_DIRECTIONS, CommandPart, Complexity, CwdChange, EDIT_DIFF_FIND_VALUE_FLAGS,
+    GitOperation, GuardAsk, KILL_BACKSTOP, KILLED_EXIT_CODE, MonitorDone, Node, Parser,
+    ParserUnavailable, PathAsk, PathDecision, PathOperation, PathPolicy, PathRules, PolicyContext,
+    PolicyNode, ReadBlockWalk, ShellInvocation, SimpleCommand, TRACKED_VAR, assignment_allowed,
+    awk_program_flag, awk_program_refusal, begin_edit_diff, cd_resolved_path, classify,
+    command_verb, detect_git_operation, edit_contains_placeholder, edit_lat, edit_owe,
+    em_path_decision, env_prefix_unsafe, execute, execute_prompt_shell, first_word,
+    gap_has_newline, has_compound_statement, has_directory_change, has_glob, has_subshell,
+    home_dir, is_standalone_assignment, is_write_command, mask_shell_text, per_command_policy,
+    quote_word, read_block_walk, read_paths_for_command, reference_read_only_command,
+    removal_guard, removal_guard_for_command, rule_behavior, run_skill_block, screen_cwd_read_back,
     sed_reads_only, sed_script_is_read_only, select_shell, shape_output, shell_exit_code,
     shell_invocation, shell_word_boundary, simple_command_is_cd, simple_command_is_git,
     split_commands, split_guard_commands, split_shell_parts, spot, stdbuf_prefix_end,
@@ -485,18 +483,18 @@ impl BashHost for TestBashHost {
 
     fn emit_foreground_task_frame(&self, _session_id: &str, _event: serde_json::Value) {}
 
-    fn live_tasks_with(
-        &self,
-        _session_id: &str,
-        _id: &str,
-        _description: &str,
-        _task_type: &str,
-    ) -> serde_json::Value {
+    fn live_tasks(&self, _session_id: &str) -> serde_json::Value {
         serde_json::json!([])
     }
 
-    fn register_converted_task(&self, _task: BashConvertedTask) -> Arc<AtomicBool> {
-        Arc::new(AtomicBool::new(true))
+    fn register_converted_task_row(&self, _task: BashConvertedTaskRow) {}
+
+    fn abandon_converted_task(&self, _task_id: &str) {}
+
+    fn start_converted_task(&self, _task: BashConvertedTask) -> MonitorDone {
+        let done = MonitorDone::new();
+        done.mark_done();
+        done
     }
 
     fn outstanding_completions_add(&self) {}
@@ -701,4 +699,21 @@ fn the_root_export_keeps_the_tool_body_seam() {
     host.record_cwd_change(change.clone());
     let recorded = host.cwd_changes.lock().expect("recorded cwd changes").clone();
     assert_eq!(recorded, vec![change]);
+
+    let row = BashConvertedTaskRow {
+        id: "task".to_owned(),
+        session_id: "session".to_owned(),
+        tool_use_id: "toolu".to_owned(),
+        description: "description".to_owned(),
+        command: "echo hi".to_owned(),
+        output_file: PathBuf::from("/tmp/out"),
+        cwd_file: PathBuf::from("/tmp/cwd"),
+        is_main_agent: true,
+    };
+    host.register_converted_task_row(row);
+    host.abandon_converted_task("task");
+    let done = MonitorDone::new();
+    let _ = done.is_done();
+    let _ = done.wait_timeout(Duration::ZERO);
+    done.mark_done();
 }

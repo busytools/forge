@@ -14,7 +14,7 @@ use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -24,8 +24,8 @@ use crate::native::js::js_trim;
 use crate::native::web::byte_size;
 
 use super::{
-    BashBackgroundRequest, BashConvertedTask, BashForegroundSpawn, BashHost, BashOutcome,
-    BashPromptShellFailure, BashSandboxed, CwdChange, split_shell_parts,
+    BashBackgroundRequest, BashConvertedTask, BashConvertedTaskRow, BashForegroundSpawn, BashHost,
+    BashOutcome, BashPromptShellFailure, BashSandboxed, CwdChange, split_shell_parts,
 };
 
 /// `h`: the floor the auto-background cap never drops below.
@@ -353,9 +353,10 @@ fn is_gh_command(command: &str) -> bool {
     false
 }
 
-/// `LZr`: the GitHub rate-limit system reminder, throttled to once a minute.
-fn gh_rate_limit_hint(command: &str, output: &str) -> Option<String> {
-    static BACKOFF: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+/// `LZr`: the GitHub rate-limit system reminder, throttled to once a minute
+/// per session, so one session's hint does not silence another's.
+fn gh_rate_limit_hint(session_id: &str, command: &str, output: &str) -> Option<String> {
+    static BACKOFF: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
     if !is_gh_command(command) {
         return None;
     }
@@ -367,13 +368,14 @@ fn gh_rate_limit_hint(command: &str, output: &str) -> Option<String> {
     if !limited {
         return None;
     }
-    let backoff = BACKOFF.get_or_init(|| Mutex::new(None));
+    let backoff = BACKOFF.get_or_init(|| Mutex::new(HashMap::new()));
     let mut until = backoff.lock().ok()?;
     let now = Instant::now();
-    if until.is_some_and(|until| now < until) {
+    until.retain(|_, deadline| now < *deadline);
+    if until.contains_key(session_id) {
         return None;
     }
-    *until = Some(now + Duration::from_secs(60));
+    until.insert(session_id.to_owned(), now + Duration::from_secs(60));
     Some("<system-reminder>GitHub API rate limit exceeded (5,000/hr shared across all tools and agents). Run `gh api rate_limit --jq .resources` and sleep until reset before further gh calls. If polling in a loop, use ScheduleWakeup instead of retrying.</system-reminder>".to_owned())
 }
 
@@ -490,84 +492,73 @@ fn which_on_path(name: &str, host: &dyn BashHost) -> Option<String> {
 
 /// `SPn`: the shell the command runs in. The override is honoured for a
 /// bash/zsh path; otherwise the login shell when it is one of those, then zsh
-/// and bash on the standard paths.
+/// and bash on the standard paths. Computed per call from the host's
+/// environment, so one session's answer never stands in for another's.
 pub fn select_shell(host: &dyn BashHost) -> Result<PathBuf, String> {
-    static SHELL: OnceLock<Result<PathBuf, String>> = OnceLock::new();
-    SHELL
-        .get_or_init(|| {
-            if let Some(override_path) = host.env_value("CLAUDE_CODE_SHELL")
-                && !override_path.is_empty()
-            {
-                if (override_path.contains("bash") || override_path.contains("zsh"))
-                    && executable(&override_path)
-                {
-                    return Ok(PathBuf::from(override_path));
-                }
-                tracing::debug!(
-                    target: "forge_tools::native::bash",
-                    event_name = "bash_shell_override_invalid",
-                    value = override_path.as_str(),
-                    "CLAUDE_CODE_SHELL is not a valid bash/zsh path, falling back to detection",
-                );
-            }
-            let login = host.env_value("SHELL");
-            let login_bash = login
-                .as_deref()
-                .is_some_and(|value| value.contains("bash"));
-            let login_ok = login
-                .as_deref()
-                .is_some_and(|value| value.contains("bash") || value.contains("zsh"));
-            let dirs = ["/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"];
-            let zsh = which_on_path("zsh", host);
-            let bash = which_on_path("bash", host);
-            let order: Vec<&str> = if login_bash {
-                vec!["bash", "zsh"]
-            } else {
-                vec!["zsh", "bash"]
-            };
-            let mut candidates: Vec<String> = Vec::new();
-            for name in order {
-                for dir in dirs {
-                    candidates.push(format!("{dir}/{name}"));
-                }
-            }
-            if login_bash {
-                if let Some(path) = &bash {
-                    candidates.insert(0, path.clone());
-                }
-                if let Some(path) = &zsh {
-                    candidates.push(path.clone());
-                }
-            } else {
-                if let Some(path) = &zsh {
-                    candidates.insert(0, path.clone());
-                }
-                if let Some(path) = &bash {
-                    candidates.push(path.clone());
-                }
-            }
-            if login_ok
-                && let Some(path) = &login
-                && executable(path)
-            {
-                candidates.insert(0, path.clone());
-            }
-            for candidate in candidates {
-                if executable(&candidate) {
-                    return Ok(PathBuf::from(candidate));
-                }
-            }
-            let message = "No suitable shell found. Forge CLI requires a Posix shell environment. \
-                 Please ensure you have a valid shell installed and the SHELL environment variable set.";
-            tracing::debug!(
-                target: "forge_tools::native::bash",
-                event_name = "bash_shell_not_found",
-                message,
-                "no suitable shell found",
-            );
-            Err(message.to_owned())
-        })
-        .clone()
+    if let Some(override_path) = host.env_value("CLAUDE_CODE_SHELL")
+        && !override_path.is_empty()
+    {
+        if (override_path.contains("bash") || override_path.contains("zsh"))
+            && executable(&override_path)
+        {
+            return Ok(PathBuf::from(override_path));
+        }
+        tracing::debug!(
+            target: "forge_tools::native::bash",
+            event_name = "bash_shell_override_invalid",
+            value = override_path.as_str(),
+            "CLAUDE_CODE_SHELL is not a valid bash/zsh path, falling back to detection",
+        );
+    }
+    let login = host.env_value("SHELL");
+    let login_bash = login.as_deref().is_some_and(|value| value.contains("bash"));
+    let login_ok =
+        login.as_deref().is_some_and(|value| value.contains("bash") || value.contains("zsh"));
+    let dirs = ["/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"];
+    let zsh = which_on_path("zsh", host);
+    let bash = which_on_path("bash", host);
+    let order: Vec<&str> = if login_bash { vec!["bash", "zsh"] } else { vec!["zsh", "bash"] };
+    let mut candidates: Vec<String> = Vec::new();
+    for name in order {
+        for dir in dirs {
+            candidates.push(format!("{dir}/{name}"));
+        }
+    }
+    if login_bash {
+        if let Some(path) = &bash {
+            candidates.insert(0, path.clone());
+        }
+        if let Some(path) = &zsh {
+            candidates.push(path.clone());
+        }
+    } else {
+        if let Some(path) = &zsh {
+            candidates.insert(0, path.clone());
+        }
+        if let Some(path) = &bash {
+            candidates.push(path.clone());
+        }
+    }
+    if login_ok
+        && let Some(path) = &login
+        && executable(path)
+    {
+        candidates.insert(0, path.clone());
+    }
+    for candidate in candidates {
+        if executable(&candidate) {
+            return Ok(PathBuf::from(candidate));
+        }
+    }
+    let message = "No suitable shell found. Forge CLI requires a Posix shell environment. \
+         Please ensure you have a valid shell installed and the SHELL environment variable set.";
+    tracing::debug!(
+        target: "forge_tools::native::bash",
+        event_name = "bash_shell_not_found",
+        message,
+        "no suitable shell found",
+    );
+    Err(message.to_owned())
 }
 
 /// `ni`-style single-quote escaping for one shell word.
@@ -709,26 +700,81 @@ fn shell_kind(shell: &Path) -> &'static str {
     }
 }
 
-/// The shell snapshots this process created, keyed by shell.
-static SNAPSHOTS: OnceLock<Mutex<HashMap<PathBuf, Option<PathBuf>>>> = OnceLock::new();
-
-fn snapshots() -> &'static Mutex<HashMap<PathBuf, Option<PathBuf>>> {
-    SNAPSHOTS.get_or_init(|| Mutex::new(HashMap::new()))
+/// One shell snapshot cache entry: a creation in progress, or its finished
+/// answer (a failed creation caches `None`, so the login shell is used).
+enum SnapshotSlot {
+    Creating,
+    Ready(Option<PathBuf>),
 }
 
-/// The snapshot file the reference writes for this shell, created once per
-/// process. A failure falls back to the login shell.
-fn snapshot_for(shell: &Path, host: &dyn BashHost) -> Option<PathBuf> {
-    let snapshots = snapshots();
-    if let Ok(cache) = snapshots.lock()
-        && let Some(snapshot) = cache.get(shell)
-    {
-        return snapshot.clone();
+/// The shell snapshots this process created, keyed by shell and session: the
+/// reference caches per process while a forge process hosts many sessions, so
+/// each session keeps its own snapshot file.
+struct SnapshotCache {
+    slots: Mutex<HashMap<SnapshotKey, SnapshotSlot>>,
+    ready: Condvar,
+}
+
+type SnapshotKey = (PathBuf, String);
+
+impl SnapshotCache {
+    fn new() -> Self {
+        Self { slots: Mutex::new(HashMap::new()), ready: Condvar::new() }
     }
+}
+
+/// Releases a `Creating` slot when its creation unwinds, so a waiter sees a
+/// failed creation instead of waiting forever.
+struct SnapshotCreationGuard<'a> {
+    cache: &'a SnapshotCache,
+    key: &'a SnapshotKey,
+    finished: bool,
+}
+
+impl Drop for SnapshotCreationGuard<'_> {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        if let Ok(mut slots) = self.cache.slots.lock() {
+            slots.insert(self.key.clone(), SnapshotSlot::Ready(None));
+            self.cache.ready.notify_all();
+        }
+    }
+}
+
+static SNAPSHOTS: OnceLock<SnapshotCache> = OnceLock::new();
+
+fn snapshots() -> &'static SnapshotCache {
+    SNAPSHOTS.get_or_init(SnapshotCache::new)
+}
+
+/// The snapshot file the reference writes for this shell and session, created
+/// once per (shell, session) key. Concurrent calls for one key wait for the
+/// single creation; different keys create independently. A failure falls back
+/// to the login shell.
+fn snapshot_for(shell: &Path, session_id: &str, host: &dyn BashHost) -> Option<PathBuf> {
+    let cache = snapshots();
+    let key = (shell.to_path_buf(), session_id.to_owned());
+    let mut slots = cache.slots.lock().ok()?;
+    loop {
+        match slots.get(&key) {
+            Some(SnapshotSlot::Ready(snapshot)) => return snapshot.clone(),
+            Some(SnapshotSlot::Creating) => {
+                slots = cache.ready.wait(slots).ok()?;
+            }
+            None => break,
+        }
+    }
+    slots.insert(key.clone(), SnapshotSlot::Creating);
+    drop(slots);
+    let mut guard = SnapshotCreationGuard { cache, key: &key, finished: false };
     let created = create_snapshot(shell, host);
-    if let Ok(mut cache) = snapshots.lock() {
-        cache.insert(shell.to_path_buf(), created.clone());
+    if let Ok(mut slots) = cache.slots.lock() {
+        slots.insert(key.clone(), SnapshotSlot::Ready(created.clone()));
+        cache.ready.notify_all();
     }
+    guard.finished = true;
     created
 }
 
@@ -905,19 +951,21 @@ fn shadow_helpers_script(bin: &Path, find_grep: bool) -> String {
 
 /// `xAn`: the script the login shell runs once to capture its functions,
 /// options, aliases, the shadow helpers and the harness PATH into the
-/// snapshot file.
+/// snapshot file. `bin` is the fallback CLI binary the shadow functions
+/// re-exec (`home/.local/bin/claude`), computed by the caller from a known
+/// home directory so no relative path is ever embedded.
 fn snapshot_creation_script(
     kind: &str,
     snapshot: &Path,
     config: Option<&Path>,
+    bin: &Path,
     host: &dyn BashHost,
 ) -> String {
-    let bin = host.home_dir().unwrap_or_default().join(".local/bin/claude");
     // `kAn` returns null under the `local-agent` entrypoint; the search-tools
     // launch option that also gates it is not modelled (headless runs leave
     // it off).
     let find_grep = host.launch_entrypoint() != "local-agent";
-    snapshot_creation_script_for(kind, snapshot, config, &bin, find_grep, host)
+    snapshot_creation_script_for(kind, snapshot, config, bin, find_grep, host)
 }
 
 /// The creation script with the fallback binary and the find/grep gate
@@ -1000,6 +1048,7 @@ fn create_snapshot(shell: &Path, host: &dyn BashHost) -> Option<PathBuf> {
     };
     let config = home.join(config_name);
     let config = config.is_file().then_some(config);
+    // The reference writes its snapshots under `<config_dir>/shell-snapshots`.
     let dir = host.config_dir()?.join("shell-snapshots");
     std::fs::create_dir_all(&dir).ok()?;
     let stamp = SystemTime::now()
@@ -1007,9 +1056,10 @@ fn create_snapshot(shell: &Path, host: &dyn BashHost) -> Option<PathBuf> {
         .map(|elapsed| elapsed.as_millis())
         .unwrap_or_default();
     let snapshot = dir.join(format!("snapshot-{kind}-{stamp}-{}.sh", random_suffix(6)));
-    let script = snapshot_creation_script(kind, &snapshot, config.as_deref(), host);
+    let bin = home.join(".local/bin/claude");
+    let script = snapshot_creation_script(kind, &snapshot, config.as_deref(), &bin, host);
     let cwd = host.cwd();
-    let _ = run_foreground(
+    let completed = match run_foreground(
         ForegroundRun {
             shell,
             script: &script,
@@ -1025,8 +1075,18 @@ fn create_snapshot(shell: &Path, host: &dyn BashHost) -> Option<PathBuf> {
             effort: None,
         },
         host,
-    );
-    if !snapshot.is_file() {
+    ) {
+        // A healthy creation script ends in `cat >>`, so it exits 0.
+        Ok(ForegroundOutcome::Finished(capture)) => !capture.timed_out && capture.code == 0,
+        // `auto_background` is off, so a run cannot hand one back today; the
+        // arm stays explicit so changing that flag cannot silently treat a
+        // moved creation as a success. A spawn error is a failed creation.
+        Ok(ForegroundOutcome::Backgrounded(_)) | Err(_) => false,
+    };
+    if !completed || !snapshot.is_file() {
+        // A partial file from a timed-out, interrupted or failed creation
+        // must not be cached or registered as a snapshot.
+        let _ = std::fs::remove_file(&snapshot);
         return None;
     }
     host.register_snapshot_cleanup(&snapshot);
@@ -1091,7 +1151,7 @@ pub fn shell_invocation(
     }
     guards.push_str(UNSETENV_GUARD);
     guards.push('\n');
-    let (script, login) = match snapshot_for(shell, host) {
+    let (script, login) = match snapshot_for(shell, session_id, host) {
         Some(snapshot) => (
             format!(
                 "source {} 2>/dev/null || true\n{session_env}{guards}eval {quoted}{tail}\n",
@@ -1157,16 +1217,27 @@ fn is_executable(path: &str) -> bool {
 }
 
 /// Drops blank lines at both ends (`Cvn`) and the trailing whitespace the
-/// reference trims before rendering.
+/// reference trims before rendering. One pass finds the byte span between the
+/// first and last non-blank lines, so a large capture is sliced once rather
+/// than split, joined and copied again.
 pub fn shape_output(raw: &str) -> String {
-    let mut lines: Vec<&str> = raw.split('\n').collect();
-    while lines.first().is_some_and(|line| line.trim().is_empty()) {
-        lines.remove(0);
+    let mut line_start = 0usize;
+    let mut first_start: Option<usize> = None;
+    let mut last_end = 0usize;
+    for line in raw.split('\n') {
+        let line_end = line_start + line.len();
+        if !line.trim().is_empty() {
+            if first_start.is_none() {
+                first_start = Some(line_start);
+            }
+            last_end = line_end;
+        }
+        line_start = line_end + 1;
     }
-    while lines.last().is_some_and(|line| line.trim().is_empty()) {
-        lines.pop();
+    match first_start {
+        Some(start) => raw[start..last_end].trim_end().to_owned(),
+        None => String::new(),
     }
-    lines.join("\n").trim_end().to_owned()
 }
 
 /// A system event frame: `type: "system"`, the subtype, the fields, a fresh
@@ -1279,6 +1350,57 @@ enum ForegroundOutcome {
     Backgrounded(Backgrounded),
 }
 
+/// The `task_notification` that closes the `task_started` frame a foreground
+/// command registered under `id`.
+fn emit_foreground_task_notification(
+    host: &dyn BashHost,
+    spec: &ForegroundTaskSpec<'_>,
+    id: &str,
+    status: &str,
+) {
+    host.emit_foreground_task_frame(
+        spec.session_id,
+        system_event(
+            spec.session_id,
+            "task_notification",
+            &[
+                ("task_id", json!(id)),
+                ("tool_use_id", json!(spec.tool_use_id)),
+                ("status", json!(status)),
+                ("output_file", json!("")),
+                ("summary", json!(spec.description)),
+            ],
+        ),
+    );
+}
+
+/// Closes the `task_started` frame a foreground command registered at the
+/// 3 s threshold when its run ends without producing a status.
+fn close_registered_foreground_task(
+    host: &dyn BashHost,
+    task: Option<&ForegroundTaskSpec<'_>>,
+    registered_task: Option<&str>,
+    status: &str,
+) {
+    if let (Some(spec), Some(id)) = (task, registered_task) {
+        emit_foreground_task_notification(host, spec, id, status);
+    }
+}
+
+/// Best-effort release of a call that ended without a result: the proxy
+/// registration goes when one succeeded, and the shell's cwd report file is
+/// removed.
+fn release_call(host: &dyn BashHost, tool_use_id: &str, registered: bool, cwd_file: &Path) {
+    if registered {
+        host.unregister_proxy(tool_use_id);
+    }
+    remove_cwd_file(cwd_file);
+}
+
+fn remove_cwd_file(path: &Path) {
+    let _ = std::fs::remove_file(path);
+}
+
 /// SIGTERM the command's process group, SIGKILL it after the backstop, and
 /// reap it. Shared by the timeout path and an interrupt of a running turn.
 fn kill_group(child: &mut std::process::Child, pid: i32) -> Result<ExitStatus, String> {
@@ -1290,7 +1412,16 @@ fn kill_group(child: &mut std::process::Child, pid: i32) -> Result<ExitStatus, S
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
             Ok(None) => {}
-            Err(error) => return Err(error.to_string()),
+            Err(error) => {
+                // A try_wait failure must not leave the group running:
+                // escalate to SIGKILL and reap, and report the error only
+                // when the cleanup itself cannot proceed.
+                if let Some(group) = rustix::process::Pid::from_raw(pid) {
+                    let _ =
+                        rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+                }
+                return child.wait().map_err(|_| error.to_string());
+            }
         }
         if backstop.elapsed() >= KILL_BACKSTOP {
             if let Some(group) = rustix::process::Pid::from_raw(pid) {
@@ -1299,6 +1430,26 @@ fn kill_group(child: &mut std::process::Child, pid: i32) -> Result<ExitStatus, S
             return child.wait().map_err(|error| error.to_string());
         }
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Kills the foreground command's process group; when the kill itself fails
+/// after the task frame was emitted, closes that frame with `task_status`
+/// before the error propagates.
+fn kill_foreground_group(
+    child: &mut std::process::Child,
+    pid: i32,
+    host: &dyn BashHost,
+    task: Option<&ForegroundTaskSpec<'_>>,
+    registered_task: Option<&str>,
+    task_status: &str,
+) -> Result<ExitStatus, String> {
+    match kill_group(child, pid) {
+        Ok(status) => Ok(status),
+        Err(error) => {
+            close_registered_foreground_task(host, task, registered_task, task_status);
+            Err(error)
+        }
     }
 }
 
@@ -1340,6 +1491,49 @@ struct ForegroundRun<'a> {
 /// call's write end and delayed its result past the slow one's). The spawned
 /// child reaches its own end through the dup onto stdio, which does not carry
 /// the flag.
+///
+/// The non-Apple branch below creates the pipe atomically with `CLOEXEC`
+/// (`pipe2`/`pipe_with`), so no concurrent spawn can inherit the descriptors
+/// between creating the pipe and applying `FD_CLOEXEC`. Darwin has neither
+/// `pipe2` nor `SOCK_CLOEXEC`, so its fallback applies the flag immediately
+/// after `pipe()`: a concurrent spawn in that window can still inherit the
+/// descriptors (the D3 residual). Closing that residual on Darwin needs the
+/// host's spawn path to spawn with `CLOEXEC`-by-default (for example
+/// `POSIX_SPAWN_CLOEXEC_DEFAULT`), which no `pipe` flag can replace.
+#[cfg(not(any(
+    target_vendor = "apple",
+    target_os = "aix",
+    target_os = "espidf",
+    target_os = "haiku",
+    target_os = "horizon",
+    target_os = "nto",
+    target_os = "wasi"
+)))]
+fn foreground_pipe() -> Result<(OwnedFd, OwnedFd), String> {
+    // The flag is set atomically with creation (`pipe2` or the platform's
+    // equivalent), so no concurrent spawn can inherit the descriptors
+    // between creating the pipe and applying `FD_CLOEXEC`.
+    rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)
+        .map_err(|error| std::io::Error::from(error).to_string())
+}
+
+/// The foreground pipe, both ends close-on-exec. This platform has no
+/// `pipe2`/`SOCK_CLOEXEC` (Darwin among them), so the flag is applied right
+/// after `pipe()` returns: a concurrent spawn in that window can still
+/// inherit the descriptors (the D3 residual the shared doc above describes).
+/// Closing that window here needs a spawn-side `CLOEXEC`-by-default change
+/// (for example `POSIX_SPAWN_CLOEXEC_DEFAULT` on Darwin) in the host's spawn
+/// path; the descriptors still must carry the flag across exec for the
+/// reason stated above.
+#[cfg(any(
+    target_vendor = "apple",
+    target_os = "aix",
+    target_os = "espidf",
+    target_os = "haiku",
+    target_os = "horizon",
+    target_os = "nto",
+    target_os = "wasi"
+))]
 fn foreground_pipe() -> Result<(OwnedFd, OwnedFd), String> {
     let (read, write) =
         rustix::pipe::pipe().map_err(|error| std::io::Error::from(error).to_string())?;
@@ -1460,12 +1654,23 @@ fn run_foreground(
                 }));
             }
             timed_out = true;
-            break 'wait kill_group(&mut child, pid)?;
+            break 'wait kill_foreground_group(
+                &mut child,
+                pid,
+                host,
+                task,
+                registered_task.as_deref(),
+                "failed",
+            )?;
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {}
-            Err(error) => return Err(error.to_string()),
+            Err(error) => {
+                let _ = kill_group(&mut child, pid);
+                close_registered_foreground_task(host, task, registered_task.as_deref(), "failed");
+                return Err(error.to_string());
+            }
         }
         // A command past the threshold registers as a local shell task while
         // it still runs, so the frame is already on the wire when a later
@@ -1496,7 +1701,14 @@ fn run_foreground(
         // rather than letting it finish; the turn closes as `aborted_tools`.
         if host.interrupted() {
             interrupted = true;
-            break 'wait kill_group(&mut child, pid)?;
+            break 'wait kill_foreground_group(
+                &mut child,
+                pid,
+                host,
+                task,
+                registered_task.as_deref(),
+                "stopped",
+            )?;
         }
         // Wake at the deadline itself when it is closer than the poll
         // interval, so a sub-10 ms timeout does not overshoot into the
@@ -1532,20 +1744,7 @@ fn run_foreground(
         } else {
             "failed"
         };
-        host.emit_foreground_task_frame(
-            spec.session_id,
-            system_event(
-                spec.session_id,
-                "task_notification",
-                &[
-                    ("task_id", json!(id)),
-                    ("tool_use_id", json!(spec.tool_use_id)),
-                    ("status", json!(task_status)),
-                    ("output_file", json!("")),
-                    ("summary", json!(spec.description)),
-                ],
-            ),
-        );
+        emit_foreground_task_notification(host, spec, id, task_status);
     }
     Ok(ForegroundOutcome::Finished(Capture {
         code,
@@ -1598,13 +1797,17 @@ pub fn run_skill_block(
         Ok(ForegroundOutcome::Finished(capture)) => capture,
         // `auto_background` is off, so a foreground run cannot hand one back.
         Ok(ForegroundOutcome::Backgrounded(_)) => {
+            remove_cwd_file(&invocation.cwd_file);
             return Err(BashPromptShellFailure::Unstarted {
                 message: "the block shell was moved to the background".to_owned(),
             });
         }
-        Err(message) => return Err(BashPromptShellFailure::Unstarted { message }),
+        Err(message) => {
+            remove_cwd_file(&invocation.cwd_file);
+            return Err(BashPromptShellFailure::Unstarted { message });
+        }
     };
-    let _ = std::fs::remove_file(&invocation.cwd_file);
+    remove_cwd_file(&invocation.cwd_file);
     if capture.timed_out {
         // The reference's shell task writes the timeout sentence into the
         // captured stderr, and the block's own output follows it.
@@ -2137,6 +2340,43 @@ struct BackgroundMove<'a> {
     cwd_file: PathBuf,
 }
 
+/// Pushes the whole-list `background_tasks_changed` frame the reference sends
+/// whenever a session's background task registry changes.
+fn push_background_tasks_changed(host: &dyn BashHost, session_id: &str) {
+    host.push_event(
+        session_id,
+        system_event(
+            session_id,
+            "background_tasks_changed",
+            &[("tasks", host.live_tasks(session_id))],
+        ),
+    );
+}
+
+/// Cleans up a converted task that failed before its monitor started: kills
+/// the child group, closes the emitted task frame with a `failed`
+/// notification, drops the registered row, pushes the updated
+/// `background_tasks_changed` list without it, removes the partial output
+/// file and releases the call's proxy registration and cwd report file.
+fn abandon_failed_converted_task(
+    host: &dyn BashHost,
+    child: &mut std::process::Child,
+    id: &str,
+    spec: &ForegroundTaskSpec<'_>,
+    output_file: &Path,
+    tool_use_id: &str,
+    registered: bool,
+    cwd_file: &Path,
+) {
+    let pid = child.id().cast_signed();
+    let _ = kill_group(child, pid);
+    emit_foreground_task_notification(host, spec, id, "failed");
+    host.abandon_converted_task(id);
+    push_background_tasks_changed(host, spec.session_id);
+    let _ = std::fs::remove_file(output_file);
+    release_call(host, tool_use_id, registered, cwd_file);
+}
+
 /// Gives the pipe reader a short grace to see EOF after the child exited,
 /// then returns the bytes in the task's output file.
 fn read_completed_output(output_file: &Path, reader_done: &AtomicBool) -> Vec<u8> {
@@ -2191,16 +2431,20 @@ fn move_to_background(move_: BackgroundMove<'_>, host: &dyn BashHost) -> BashOut
         // command is killed and reported as the ordinary foreground failure.
         let pid = child.id().cast_signed();
         let _ = kill_group(&mut child, pid);
+        release_call(host, tool_use_id, registered, &cwd_file);
         return BashOutcome::Failed { message };
     }
-    host.push_event(
-        session_id,
-        system_event(
-            session_id,
-            "background_tasks_changed",
-            &[("tasks", host.live_tasks_with(session_id, &id, &description, "local_bash"))],
-        ),
-    );
+    host.register_converted_task_row(BashConvertedTaskRow {
+        id: id.clone(),
+        session_id: session_id.to_owned(),
+        tool_use_id: tool_use_id.to_owned(),
+        description: description.clone(),
+        command: command.to_owned(),
+        output_file: output_file.clone(),
+        cwd_file: cwd_file.clone(),
+        is_main_agent,
+    });
+    push_background_tasks_changed(host, session_id);
     host.push_event(
         session_id,
         system_event(
@@ -2232,6 +2476,18 @@ fn move_to_background(move_: BackgroundMove<'_>, host: &dyn BashHost) -> BashOut
             }
             Ok(None) => {}
             Err(error) => {
+                let spec =
+                    ForegroundTaskSpec { session_id, tool_use_id, description: &description };
+                abandon_failed_converted_task(
+                    host,
+                    &mut child,
+                    &id,
+                    &spec,
+                    &output_file,
+                    tool_use_id,
+                    registered,
+                    &cwd_file,
+                );
                 return BashOutcome::Failed { message: error.to_string() };
             }
         }
@@ -2247,7 +2503,7 @@ fn move_to_background(move_: BackgroundMove<'_>, host: &dyn BashHost) -> BashOut
     // This task's completion push decrements the outstanding count, as the
     // explicit background launch's does.
     host.outstanding_completions_add();
-    let monitor_done = host.register_converted_task(BashConvertedTask {
+    let monitor_done = host.start_converted_task(BashConvertedTask {
         id: id.clone(),
         session_id: session_id.to_owned(),
         tool_use_id: tool_use_id.to_owned(),
@@ -2264,12 +2520,7 @@ fn move_to_background(move_: BackgroundMove<'_>, host: &dyn BashHost) -> BashOut
         // The reference's completion frames and notification land before the
         // tool result; wait for the monitor so the fold attributes them to
         // this call deterministically.
-        for _ in 0..200 {
-            if monitor_done.load(Ordering::SeqCst) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        monitor_done.wait_timeout(Duration::from_millis(200));
     }
     if let Some((code, raw)) = completed {
         let text = String::from_utf8_lossy(&raw).into_owned();
@@ -2463,7 +2714,10 @@ fn execute_with(
             effort,
         }) {
             Ok(task) => task,
-            Err(error) => return BashOutcome::Failed { message: error },
+            Err(error) => {
+                release_call(host, tool_use_id, registered, &invocation.cwd_file);
+                return BashOutcome::Failed { message: error };
+            }
         };
         let output_path = host.tasks_dir(host.cwd(), session_id).join(format!("{task}.output"));
         let mut content = format!(
@@ -2562,6 +2816,7 @@ fn execute_with(
         // into exit code 1 with no output, so the prompt shell sees an empty
         // failed block rather than the OS message.
         Err(error) => {
+            release_call(host, tool_use_id, registered, &invocation.cwd_file);
             return if prompt_shell {
                 BashOutcome::PromptShellFailed(BashPromptShellFailure::Shell {
                     stdout: String::new(),
@@ -2582,7 +2837,7 @@ fn execute_with(
     // silently instead.
     let maintain = host.maintain_project_working_dir();
     let cwd_change = host.read_back_cwd(&invocation.cwd_file);
-    let _ = std::fs::remove_file(&invocation.cwd_file);
+    remove_cwd_file(&invocation.cwd_file);
     let reset_note = match &cwd_change {
         Some(change) if !maintain && change.base_cwd != change.new_cwd => {
             Some(format!("Shell cwd was reset to {}", host.cwd().to_string_lossy()))
@@ -2726,7 +2981,11 @@ fn execute_with(
     };
     let image = persisted.is_none().then(|| image_data(&stdout)).flatten();
     let stale_hint = if image.is_none() { host.stale_read_hint(command, started) } else { None };
-    let gh_hint = if image.is_none() { gh_rate_limit_hint(command, &capture.output) } else { None };
+    let gh_hint = if image.is_none() {
+        gh_rate_limit_hint(session_id, command, &capture.output)
+    } else {
+        None
+    };
     let content = match (&persisted, &image) {
         (_, Some((media_type, data))) => json!([{
             "type": "image",
@@ -2815,7 +3074,7 @@ mod tests {
     use super::*;
     use crate::native::bash::{
         BashBackgroundRequest, BashConvertedTask, BashEditDiffGuard, BashForegroundSpawn, BashHost,
-        BashOutcome, BashPromptShellFailure, BashSandboxed, CwdChange,
+        BashOutcome, BashPromptShellFailure, BashSandboxed, CwdChange, MonitorDone,
     };
 
     /// The connector stand-in the moved unit tests run against: one session
@@ -2831,7 +3090,70 @@ mod tests {
         events: Mutex<Vec<(String, Value)>>,
         post_events: Mutex<Vec<(String, Value)>>,
         spawned_cwds: Mutex<Vec<PathBuf>>,
+        spawned_scripts: Mutex<Vec<String>>,
+        unregistered: Mutex<Vec<String>>,
+        allowed_domains: Option<Vec<String>>,
+        register_proxy_ok: bool,
+        sandbox_wrapped: bool,
+        fail_spawn: bool,
+        spawn_delay: Duration,
+        spawn_active: AtomicUsize,
+        spawn_max_active: AtomicUsize,
+        spawn_entered: Option<std::sync::mpsc::Sender<()>>,
+        spawn_release: Option<Mutex<std::sync::mpsc::Receiver<()>>>,
+        spawn_rendezvous: Option<Arc<SpawnRendezvous>>,
+        panic_on_spawn: bool,
+        home: Option<PathBuf>,
+        snapshot_cleanups: Mutex<Vec<PathBuf>>,
+        interrupt_after: Mutex<Option<Duration>>,
+        created_at: Instant,
+        ordered: Arc<Mutex<Vec<String>>>,
+        rows: Mutex<HashMap<String, MockConvertedRow>>,
+        stop_on_task_started: bool,
+        stall_monitor: bool,
         task_counter: AtomicUsize,
+    }
+
+    /// The converted-task registry row the mock host inserts before the task
+    /// frames: the `killed` flag is what the connector's TaskStop path sets.
+    struct MockConvertedRow {
+        session_id: String,
+        description: String,
+        killed: bool,
+        monitored: bool,
+    }
+
+    /// Holds each foreground spawn until `target` spawns are active together,
+    /// bounded so a serialized implementation fails the assertion instead of
+    /// hanging the test.
+    struct SpawnRendezvous {
+        active: Mutex<usize>,
+        arrived: Condvar,
+        target: usize,
+    }
+
+    impl SpawnRendezvous {
+        fn new(target: usize) -> Self {
+            Self { active: Mutex::new(0), arrived: Condvar::new(), target }
+        }
+
+        fn wait_for_peers(&self) {
+            let Ok(mut active) = self.active.lock() else {
+                return;
+            };
+            *active += 1;
+            self.arrived.notify_all();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while *active < self.target {
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                match self.arrived.wait_timeout(active, remaining) {
+                    Ok((guard, _)) => active = guard,
+                    Err(_) => break,
+                }
+            }
+        }
     }
 
     impl MockBashHost {
@@ -2845,6 +3167,27 @@ mod tests {
                 events: Mutex::new(Vec::new()),
                 post_events: Mutex::new(Vec::new()),
                 spawned_cwds: Mutex::new(Vec::new()),
+                spawned_scripts: Mutex::new(Vec::new()),
+                unregistered: Mutex::new(Vec::new()),
+                allowed_domains: None,
+                register_proxy_ok: false,
+                sandbox_wrapped: false,
+                fail_spawn: false,
+                spawn_delay: Duration::ZERO,
+                spawn_active: AtomicUsize::new(0),
+                spawn_max_active: AtomicUsize::new(0),
+                spawn_entered: None,
+                spawn_release: None,
+                spawn_rendezvous: None,
+                panic_on_spawn: false,
+                home: std::env::var_os("HOME").map(PathBuf::from),
+                snapshot_cleanups: Mutex::new(Vec::new()),
+                interrupt_after: Mutex::new(None),
+                created_at: Instant::now(),
+                ordered: Arc::new(Mutex::new(Vec::new())),
+                rows: Mutex::new(HashMap::new()),
+                stop_on_task_started: false,
+                stall_monitor: false,
                 task_counter: AtomicUsize::new(0),
             }
         }
@@ -2904,7 +3247,7 @@ mod tests {
         }
 
         fn home_dir(&self) -> Option<PathBuf> {
-            std::env::var_os("HOME").map(PathBuf::from)
+            self.home.clone()
         }
 
         fn default_timeout_ms(&self) -> f64 {
@@ -2960,7 +3303,11 @@ mod tests {
         }
 
         fn interrupted(&self) -> bool {
-            false
+            self.interrupt_after
+                .lock()
+                .ok()
+                .and_then(|after| *after)
+                .is_some_and(|after| self.created_at.elapsed() >= after)
         }
 
         fn record_cwd_change(&self, _change: CwdChange) {}
@@ -2987,7 +3334,11 @@ mod tests {
             ["/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/tty"].contains(&path)
         }
 
-        fn register_snapshot_cleanup(&self, _path: &Path) {}
+        fn register_snapshot_cleanup(&self, path: &Path) {
+            if let Ok(mut cleanups) = self.snapshot_cleanups.lock() {
+                cleanups.push(path.to_path_buf());
+            }
+        }
 
         fn encode_units(&self, units: &[u16]) -> String {
             // The connector's `js_json::encode_units` writes the per-process
@@ -3019,18 +3370,26 @@ mod tests {
             _shell: &Path,
             _tool_use_id: &str,
         ) -> BashSandboxed {
-            BashSandboxed::Off
+            if self.sandbox_wrapped {
+                BashSandboxed::Wrapped("true".to_owned())
+            } else {
+                BashSandboxed::Off
+            }
         }
 
         fn take_allowed_domains(&self, _tool_use_id: &str, _command: &str) -> Option<Vec<String>> {
-            None
+            self.allowed_domains.clone()
         }
 
         fn register_proxy(&self, _tool_use_id: &str, _hosts: &[String]) -> bool {
-            false
+            self.register_proxy_ok
         }
 
-        fn unregister_proxy(&self, _tool_use_id: &str) {}
+        fn unregister_proxy(&self, tool_use_id: &str) {
+            if let Ok(mut unregistered) = self.unregistered.lock() {
+                unregistered.push(tool_use_id.to_owned());
+            }
+        }
 
         fn violation_block(&self, _tool_use_id: &str) -> String {
             String::new()
@@ -3044,6 +3403,32 @@ mod tests {
         ) -> Result<Child, String> {
             if let Ok(mut cwds) = self.spawned_cwds.lock() {
                 cwds.push(spawn.cwd.to_path_buf());
+            }
+            if let Ok(mut scripts) = self.spawned_scripts.lock() {
+                scripts.push(spawn.script.to_owned());
+            }
+            let active = self.spawn_active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.spawn_max_active.fetch_max(active, Ordering::SeqCst);
+            if let Some(rendezvous) = &self.spawn_rendezvous {
+                rendezvous.wait_for_peers();
+            }
+            if let Some(entered) = &self.spawn_entered {
+                let _ = entered.send(());
+            }
+            if let Some(release) = &self.spawn_release
+                && let Ok(receiver) = release.lock()
+            {
+                // Bounded so an unreleased spawn fails the test's own
+                // `recv_timeout` instead of hanging the suite.
+                let _ = receiver.recv_timeout(Duration::from_secs(5));
+            }
+            assert!(!self.panic_on_spawn, "spawn_foreground panicked");
+            if !self.spawn_delay.is_zero() {
+                std::thread::sleep(self.spawn_delay);
+            }
+            self.spawn_active.fetch_sub(1, Ordering::SeqCst);
+            if self.fail_spawn {
+                return Err("spawn failed".to_owned());
             }
             let mut command = match spawn.sandboxed {
                 Some(line) => {
@@ -3084,6 +3469,20 @@ mod tests {
         }
 
         fn push_event(&self, session_id: &str, event: Value) {
+            let subtype = event["subtype"].as_str().unwrap_or_default().to_owned();
+            if self.stop_on_task_started
+                && subtype == "task_started"
+                && let Some(task_id) = event["task_id"].as_str()
+                && let Ok(mut rows) = self.rows.lock()
+                && let Some(row) = rows.get_mut(task_id)
+            {
+                // Simulates TaskStop landing once task_started is on the
+                // wire, during the settle window before the monitor starts.
+                row.killed = true;
+            }
+            if let Ok(mut ordered) = self.ordered.lock() {
+                ordered.push(format!("event:{subtype}"));
+            }
             if let Ok(mut events) = self.events.lock() {
                 events.push((session_id.to_owned(), event));
             }
@@ -3099,35 +3498,113 @@ mod tests {
             self.push_event(session_id, event);
         }
 
-        fn live_tasks_with(
-            &self,
-            _session_id: &str,
-            id: &str,
-            description: &str,
-            task_type: &str,
-        ) -> Value {
-            json!([{
-                "task_id": id,
-                "task_type": task_type,
-                "description": description,
-            }])
+        fn live_tasks(&self, session_id: &str) -> Value {
+            let Ok(rows) = self.rows.lock() else {
+                return json!([]);
+            };
+            let mut tasks: Vec<(String, String)> = rows
+                .iter()
+                .filter(|(_, row)| row.session_id == session_id)
+                .map(|(id, row)| (id.clone(), row.description.clone()))
+                .collect();
+            tasks.sort();
+            Value::Array(
+                tasks
+                    .into_iter()
+                    .map(|(id, description)| {
+                        json!({
+                            "task_id": id,
+                            "task_type": "local_bash",
+                            "description": description,
+                        })
+                    })
+                    .collect(),
+            )
         }
 
-        fn register_converted_task(&self, task: BashConvertedTask) -> Arc<AtomicBool> {
-            let done = Arc::new(AtomicBool::new(false));
-            let monitor_done = Arc::clone(&done);
+        fn register_converted_task_row(&self, task: BashConvertedTaskRow) {
+            if let Ok(mut rows) = self.rows.lock() {
+                rows.insert(
+                    task.id.clone(),
+                    MockConvertedRow {
+                        session_id: task.session_id,
+                        description: task.description,
+                        killed: false,
+                        monitored: false,
+                    },
+                );
+            }
+            if let Ok(mut ordered) = self.ordered.lock() {
+                ordered.push(format!("row:{}", task.id));
+            }
+        }
+
+        fn abandon_converted_task(&self, task_id: &str) {
+            if let Ok(mut rows) = self.rows.lock() {
+                rows.remove(task_id);
+            }
+            if let Ok(mut ordered) = self.ordered.lock() {
+                ordered.push(format!("abandon:{task_id}"));
+            }
+        }
+
+        fn start_converted_task(&self, task: BashConvertedTask) -> MonitorDone {
+            let killed = self
+                .rows
+                .lock()
+                .ok()
+                .and_then(|mut rows| {
+                    rows.get_mut(&task.id).map(|row| {
+                        row.monitored = true;
+                        row.killed
+                    })
+                })
+                .unwrap_or(false);
+            if let Ok(mut ordered) = self.ordered.lock() {
+                if killed {
+                    ordered.push(format!("start:{}:killed", task.id));
+                } else {
+                    ordered.push(format!("start:{}", task.id));
+                }
+            }
+            if self.stall_monitor {
+                // The monitor starts but never marks its handle done: the
+                // conversion's bounded wait must still return.
+                let BashConvertedTask { mut child, .. } = task;
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                return MonitorDone::new();
+            }
+            let id = task.id.clone();
+            let ordered = Arc::clone(&self.ordered);
+            let done = MonitorDone::new();
+            let monitor_done = done.clone();
             std::thread::spawn(move || {
                 let BashConvertedTask { mut child, reader_done, .. } = task;
                 let _ = child.wait();
                 while !reader_done.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                monitor_done.store(true, Ordering::SeqCst);
+                // This short delay keeps the completed conversion's ordering
+                // deterministic: the monitor marks done a few milliseconds
+                // into production's 200 ms wait budget. The budget itself is
+                // pinned by `a_completed_conversion_waits_for_the_monitor_to_finish`
+                // with a stalled monitor.
+                std::thread::sleep(Duration::from_millis(5));
+                if let Ok(mut ordered) = ordered.lock() {
+                    ordered.push(format!("monitor-done:{id}"));
+                }
+                monitor_done.mark_done();
             });
             done
         }
 
-        fn outstanding_completions_add(&self) {}
+        fn outstanding_completions_add(&self) {
+            if let Ok(mut ordered) = self.ordered.lock() {
+                ordered.push("completions".to_owned());
+            }
+        }
 
         fn begin_edit_diff(
             &self,
@@ -3179,15 +3656,33 @@ mod tests {
         let host = MockBashHost::new(Path::new("/tmp"), "snapshot");
         let snapshot = Path::new("/tmp/hp-snapshot-text.sh");
         let rc = Path::new("/home/operator/.zshrc");
-        let zsh_with_rc = snapshot_creation_script("zsh", snapshot, Some(rc), &host);
+        let zsh_with_rc = snapshot_creation_script(
+            "zsh",
+            snapshot,
+            Some(rc),
+            Path::new("/tmp/hp-home/.local/bin/claude"),
+            &host,
+        );
         assert!(zsh_with_rc.contains("echo \"# Functions\""));
         assert!(zsh_with_rc.contains("echo \"# Shell Options\""));
         assert!(zsh_with_rc.contains("echo \"# Aliases\""));
-        let zsh_without_rc = snapshot_creation_script("zsh", snapshot, None, &host);
+        let zsh_without_rc = snapshot_creation_script(
+            "zsh",
+            snapshot,
+            None,
+            Path::new("/tmp/hp-home/.local/bin/claude"),
+            &host,
+        );
         assert!(!zsh_without_rc.contains("# Functions"));
         assert!(!zsh_without_rc.contains("setopt"));
         assert!(!zsh_without_rc.contains("shopt"));
-        let bash_without_rc = snapshot_creation_script("bash", snapshot, None, &host);
+        let bash_without_rc = snapshot_creation_script(
+            "bash",
+            snapshot,
+            None,
+            Path::new("/tmp/hp-home/.local/bin/claude"),
+            &host,
+        );
         assert!(!bash_without_rc.contains("# Shopt"));
         assert!(bash_without_rc.contains("echo \"shopt -s expand_aliases\" >> \"$SNAPSHOT_FILE\""));
     }
@@ -3205,6 +3700,546 @@ mod tests {
         assert_eq!(spawned, vec![root.clone()]);
         assert_ne!(std::env::current_dir().expect("process cwd"), root);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Writes an executable fake shell that runs the creation script passed
+    /// as `$3` and then runs `tail`.
+    fn fake_snapshot_shell(root: &Path, name: &str, tail: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = root.join(name);
+        let body = format!("#!/bin/sh\n/bin/sh -c \"$3\"\n{tail}\n");
+        std::fs::write(&path, body).expect("fake shell");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("fake shell executable");
+        path
+    }
+
+    /// A healthy snapshot creation writes the file under the config dir's
+    /// `shell-snapshots` directory and registers it for cleanup.
+    #[test]
+    fn a_healthy_snapshot_creation_is_registered() {
+        let root = std::env::temp_dir().join(format!("hp-snapshot-ok-{}", Uuid::new_v4()));
+        let home = root.join("home");
+        let config_dir = root.join("config");
+        std::fs::create_dir_all(&home).expect("home");
+        std::fs::create_dir_all(&config_dir).expect("config");
+        let mut host = MockBashHost::new(&root, "snapshot-ok");
+        host.home = Some(home);
+        host.config_dir = Some(config_dir.clone());
+        let shell = fake_snapshot_shell(&root, "ok-bash", "");
+        let snapshot = create_snapshot(&shell, &host).expect("a snapshot");
+        assert!(snapshot.is_file());
+        let snapshots_dir = config_dir.join("shell-snapshots");
+        assert_eq!(snapshot.parent(), Some(snapshots_dir.as_path()));
+        assert_eq!(host.snapshot_cleanups.lock().expect("cleanups").clone(), vec![snapshot]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A snapshot creation that exits non-zero (137 included) or is
+    /// interrupted leaves no file behind and registers no cleanup.
+    #[test]
+    fn a_failed_snapshot_creation_leaves_no_file_or_cleanup() {
+        let root = std::env::temp_dir().join(format!("hp-snapshot-fail-{}", Uuid::new_v4()));
+        let home = root.join("home");
+        let config_dir = root.join("config");
+        std::fs::create_dir_all(&home).expect("home");
+        std::fs::create_dir_all(&config_dir).expect("config");
+        let snapshots_dir = config_dir.join("shell-snapshots");
+        let marker = root.join("partial-seen");
+        let tail = format!(
+            "if ls '{}'/*.sh >/dev/null 2>&1; then touch '{}'; fi\nexit 137",
+            snapshots_dir.display(),
+            marker.display()
+        );
+        let shell = fake_snapshot_shell(&root, "fail-bash", &tail);
+        let mut host = MockBashHost::new(&root, "snapshot-fail");
+        host.home = Some(home.clone());
+        host.config_dir = Some(config_dir.clone());
+        assert_eq!(create_snapshot(&shell, &host), None);
+        assert!(marker.exists(), "the script wrote a partial snapshot before failing");
+        assert_eq!(
+            std::fs::read_dir(&snapshots_dir).expect("snapshot dir").count(),
+            0,
+            "the partial snapshot is removed"
+        );
+        assert!(host.snapshot_cleanups.lock().expect("cleanups").is_empty());
+
+        // An interrupt of the creation reports code 137 through the same
+        // rejection and removes the partial snapshot the shell had already
+        // written. The fake shell writes the snapshot, touches the marker
+        // and sleeps; the interrupt is raised only once the marker exists, so
+        // the test proves removal of a real partial file.
+        let interrupted_marker = root.join("partial-written");
+        let interrupted_tail = format!("touch '{}'\nsleep 5", interrupted_marker.display());
+        let interrupted_shell = fake_snapshot_shell(&root, "slow-bash", &interrupted_tail);
+        let mut interrupted_host = MockBashHost::new(&root, "snapshot-interrupted");
+        interrupted_host.home = Some(home);
+        interrupted_host.config_dir = Some(config_dir);
+        let outcome = std::thread::scope(|scope| {
+            let creation = scope.spawn(|| create_snapshot(&interrupted_shell, &interrupted_host));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !interrupted_marker.exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(
+                interrupted_marker.exists(),
+                "the shell wrote the snapshot and marker before the interrupt"
+            );
+            *interrupted_host.interrupt_after.lock().expect("interrupt_after") =
+                Some(Duration::ZERO);
+            creation.join().expect("creation thread")
+        });
+        assert_eq!(outcome, None);
+        assert!(interrupted_marker.exists(), "the marker proved a partial snapshot existed");
+        assert!(interrupted_host.snapshot_cleanups.lock().expect("cleanups").is_empty());
+        assert_eq!(
+            std::fs::read_dir(&snapshots_dir).expect("snapshot dir").count(),
+            0,
+            "an interrupted creation removes the partial snapshot"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A missing home directory fails snapshot creation rather than
+    /// embedding a relative fallback CLI binary path.
+    #[test]
+    fn a_missing_home_directory_creates_no_snapshot() {
+        let root = std::env::temp_dir().join(format!("hp-snapshot-nohome-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let mut host = MockBashHost::new(&root, "snapshot-nohome");
+        host.home = None;
+        host.config_dir = Some(root.clone());
+        assert_eq!(create_snapshot(Path::new("/bin/bash"), &host), None);
+        assert!(host.spawned_cwds.lock().expect("spawn record").is_empty());
+        assert!(host.spawned_scripts.lock().expect("spawn record").is_empty());
+        assert!(host.snapshot_cleanups.lock().expect("cleanups").is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A known home derives the absolute `<home>/.local/bin/claude` the
+    /// creation script and the snapshot embeds.
+    #[test]
+    fn a_healthy_home_snapshot_embeds_the_absolute_fallback_binary() {
+        let root = std::env::temp_dir().join(format!("hp-snapshot-home-{}", Uuid::new_v4()));
+        let home = root.join("home");
+        let config_dir = root.join("config");
+        std::fs::create_dir_all(&home).expect("home");
+        std::fs::create_dir_all(&config_dir).expect("config");
+        let mut healthy = MockBashHost::new(&root, "snapshot-home");
+        healthy.home = Some(home.clone());
+        healthy.config_dir = Some(config_dir);
+        let shell = fake_snapshot_shell(&root, "home-bash", "");
+        let snapshot = create_snapshot(&shell, &healthy).expect("a snapshot");
+        let expected = home.join(".local/bin/claude").to_string_lossy().into_owned();
+        let scripts = healthy.spawned_scripts.lock().expect("spawn record").clone();
+        assert_eq!(scripts.len(), 1, "the healthy creation runs one spawn");
+        assert!(
+            scripts[0].contains(&expected),
+            "the creation script embeds the absolute fallback binary {expected}: {}",
+            scripts[0]
+        );
+        let content = std::fs::read_to_string(&snapshot).expect("snapshot file");
+        assert!(
+            content.contains(&expected),
+            "the snapshot embeds the absolute fallback binary {expected}: {content}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Concurrent `snapshot_for` calls for one (shell, session) key share a
+    /// single creation; distinct sessions create their own snapshots.
+    #[test]
+    fn concurrent_snapshot_creations_serialize_per_session() {
+        let root = std::env::temp_dir().join(format!("hp-snapshot-cache-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let session_id = format!("snapshot-cache-{}", Uuid::new_v4());
+        let mut host = MockBashHost::new(&root, &session_id);
+        host.config_dir = Some(root.clone());
+        host.spawn_delay = Duration::from_millis(100);
+        let shell = Path::new("/nonexistent/bash");
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| snapshot_for(shell, &session_id, &host));
+            let second = scope.spawn(|| snapshot_for(shell, &session_id, &host));
+            assert_eq!(first.join().expect("first creation"), None);
+            assert_eq!(second.join().expect("second creation"), None);
+        });
+        let spawned = host.spawned_cwds.lock().expect("spawn record").len();
+        assert_eq!(spawned, 1, "one creation serves concurrent calls for the same key");
+        let other_session = format!("snapshot-other-{}", Uuid::new_v4());
+        assert_eq!(snapshot_for(shell, &other_session, &host), None);
+        assert_eq!(
+            host.spawned_cwds.lock().expect("spawn record").len(),
+            2,
+            "another session creates its own snapshot"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Two concurrent `snapshot_for` calls for one key share a single
+    /// successful creation: both receive the same snapshot path.
+    #[test]
+    fn concurrent_snapshot_creations_share_one_successful_snapshot() {
+        let root = std::env::temp_dir().join(format!("hp-snapshot-share-{}", Uuid::new_v4()));
+        let home = root.join("home");
+        let config_dir = root.join("config");
+        std::fs::create_dir_all(&home).expect("home");
+        std::fs::create_dir_all(&config_dir).expect("config");
+        let session_id = format!("snapshot-share-{}", Uuid::new_v4());
+        let mut host = MockBashHost::new(&root, &session_id);
+        host.home = Some(home);
+        host.config_dir = Some(config_dir.clone());
+        host.spawn_delay = Duration::from_millis(100);
+        let shell = fake_snapshot_shell(&root, "share-bash", "");
+        let (first, second) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| snapshot_for(&shell, &session_id, &host));
+            let second = scope.spawn(|| snapshot_for(&shell, &session_id, &host));
+            (first.join().expect("first creation"), second.join().expect("second creation"))
+        });
+        assert!(first.is_some(), "the shared creation succeeds");
+        assert_eq!(first, second, "both callers receive the same snapshot path");
+        let snapshot = first.expect("the shared snapshot");
+        let snapshots_dir = config_dir.join("shell-snapshots");
+        assert_eq!(snapshot.parent(), Some(snapshots_dir.as_path()));
+        assert_eq!(
+            host.spawned_cwds.lock().expect("spawn record").len(),
+            1,
+            "one creation serves both concurrent callers for the same key"
+        );
+        assert_eq!(
+            host.snapshot_cleanups.lock().expect("cleanups").clone(),
+            vec![snapshot],
+            "the shared snapshot is registered once"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Concurrent `snapshot_for` calls for different sessions run
+    /// independently: both complete and spawn their own creation.
+    #[test]
+    fn concurrent_snapshot_creations_for_different_sessions_run_independently() {
+        let root = std::env::temp_dir().join(format!("hp-snapshot-parallel-{}", Uuid::new_v4()));
+        let home = root.join("home");
+        let config_dir = root.join("config");
+        std::fs::create_dir_all(&home).expect("home");
+        std::fs::create_dir_all(&config_dir).expect("config");
+        let mut host = MockBashHost::new(&root, "snapshot-parallel");
+        host.home = Some(home);
+        host.config_dir = Some(config_dir);
+        host.spawn_rendezvous = Some(Arc::new(SpawnRendezvous::new(2)));
+        let shell = fake_snapshot_shell(&root, "parallel-bash", "");
+        let first_session = format!("parallel-a-{}", Uuid::new_v4());
+        let second_session = format!("parallel-b-{}", Uuid::new_v4());
+        let (first, second) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| snapshot_for(&shell, &first_session, &host));
+            let second = scope.spawn(|| snapshot_for(&shell, &second_session, &host));
+            (first.join().expect("first session"), second.join().expect("second session"))
+        });
+        assert!(first.is_some(), "the first session creates its snapshot");
+        assert!(second.is_some(), "the second session creates its snapshot");
+        assert_ne!(first, second, "each session gets its own snapshot path");
+        assert_eq!(
+            host.spawned_cwds.lock().expect("spawn record").len(),
+            2,
+            "each session runs its own creation"
+        );
+        assert!(
+            host.spawn_max_active.load(Ordering::SeqCst) >= 2,
+            "the two creations overlap rather than serializing on one lock"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A snapshot creation that unwinds inside `create_snapshot` unwinds
+    /// through `snapshot_for`'s guard: the panic reaches the caller, the
+    /// slot ends `Ready(None)` rather than stuck `Creating`, and a waiter
+    /// call for that key returns `None` within the bound. The waiter is not
+    /// observed parked before the guard drops; the guard's notification is
+    /// pinned by `dropping_the_snapshot_creation_guard_wakes_every_parked_waiter`.
+    #[test]
+    fn a_panicking_snapshot_creation_unwinds_the_guard_and_fails_the_slot() {
+        let root = std::env::temp_dir().join(format!("hp-snapshot-panic-{}", Uuid::new_v4()));
+        let home = root.join("home");
+        let config_dir = root.join("config");
+        std::fs::create_dir_all(&home).expect("home");
+        std::fs::create_dir_all(&config_dir).expect("config");
+        let session_id = format!("snapshot-panic-{}", Uuid::new_v4());
+        let mut host = MockBashHost::new(&root, &session_id);
+        host.home = Some(home);
+        host.config_dir = Some(config_dir);
+        host.panic_on_spawn = true;
+        // The creator's spawn signals `entered` and waits on `release`, so
+        // the waiter thread starts while the creation is still in flight,
+        // but its arrival at `snapshot_for` is not observed here. The waits
+        // are bounded so a missing home fails the main thread's
+        // `recv_timeout` instead of hanging the suite, and the waiter runs as
+        // a detached thread so a regression fails the test rather than the
+        // scope join.
+        let (entered_sender, entered_receiver) = std::sync::mpsc::channel();
+        let (release_sender, release_receiver) = std::sync::mpsc::channel();
+        host.spawn_entered = Some(entered_sender);
+        host.spawn_release = Some(Mutex::new(release_receiver));
+        let host = Arc::new(host);
+        let shell = PathBuf::from("/nonexistent/panic-bash");
+        let cache = snapshots();
+        let key = (shell.clone(), session_id.clone());
+        let (creator_sender, creator_receiver) = std::sync::mpsc::channel();
+        let creator_host = Arc::clone(&host);
+        let creator_shell = shell.clone();
+        let creator_session = session_id.clone();
+        std::thread::spawn(move || {
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                snapshot_for(&creator_shell, &creator_session, creator_host.as_ref())
+            }))
+            .is_err();
+            let _ = creator_sender.send(panicked);
+        });
+        entered_receiver
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the guarded snapshot creation reaches its spawn");
+        let (waiter_sender, waiter_receiver) = std::sync::mpsc::channel();
+        let (waiter_started_sender, waiter_started_receiver) = std::sync::mpsc::channel();
+        let waiter_host = Arc::clone(&host);
+        let waiter_shell = shell.clone();
+        let waiter_session = session_id.clone();
+        std::thread::spawn(move || {
+            let _ = waiter_started_sender.send(());
+            let answer = snapshot_for(&waiter_shell, &waiter_session, waiter_host.as_ref());
+            let _ = waiter_sender.send(answer);
+        });
+        waiter_started_receiver
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the waiter thread starts before the creator is released");
+        let _ = release_sender.send(());
+        assert!(
+            creator_receiver
+                .recv_timeout(Duration::from_secs(2))
+                .expect("the guarded snapshot creation panicked"),
+            "the spawn panic unwinds the snapshot creation"
+        );
+        let answer = waiter_receiver
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the waiter returns None within the bound");
+        assert_eq!(answer, None);
+        assert!(
+            matches!(cache.slots.lock().expect("slots").get(&key), Some(SnapshotSlot::Ready(None))),
+            "the guard releases the creating slot as a failed creation"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Dropping a `SnapshotCreationGuard` sets its slot to a failed creation
+    /// and wakes every waiter parked on the cache's condvar: two waiters on
+    /// the same key both observe `Ready(None)`, pinning `notify_all`.
+    #[test]
+    fn dropping_the_snapshot_creation_guard_wakes_every_parked_waiter() {
+        let cache = Arc::new(SnapshotCache::new());
+        let key = (PathBuf::from("/nonexistent/guard-bash"), format!("guard-{}", Uuid::new_v4()));
+        cache.slots.lock().expect("slots").insert(key.clone(), SnapshotSlot::Creating);
+        let (parked_sender, parked_receiver) = std::sync::mpsc::channel();
+        let (result_sender, result_receiver) = std::sync::mpsc::channel();
+        for _ in 0..2 {
+            let waiter_cache = Arc::clone(&cache);
+            let waiter_key = key.clone();
+            let parked_sender = parked_sender.clone();
+            let result_sender = result_sender.clone();
+            std::thread::spawn(move || {
+                let answer = (|| -> Option<Option<PathBuf>> {
+                    let mut slots = waiter_cache.slots.lock().ok()?;
+                    if !matches!(slots.get(&waiter_key), Some(SnapshotSlot::Creating)) {
+                        return None;
+                    }
+                    // Signal while still holding the slots lock: the guard's
+                    // drop cannot lock `slots` until this waiter has entered
+                    // `wait` and released it, so the notification cannot run
+                    // before the waiter is parked.
+                    let _ = parked_sender.send(());
+                    loop {
+                        match slots.get(&waiter_key) {
+                            Some(SnapshotSlot::Ready(snapshot)) => return Some(snapshot.clone()),
+                            Some(SnapshotSlot::Creating) => {
+                                slots = waiter_cache.ready.wait(slots).ok()?;
+                            }
+                            None => return None,
+                        }
+                    }
+                })();
+                let _ = result_sender.send(answer);
+            });
+        }
+        for _ in 0..2 {
+            parked_receiver
+                .recv_timeout(Duration::from_secs(2))
+                .expect("each waiter holds the slots lock before parking");
+        }
+        // Taking the lock confirms both waiters reached `wait`: each holds
+        // the slots lock from its signal until `wait` atomically releases it.
+        {
+            let slots = cache.slots.lock().expect("slots");
+            assert!(
+                matches!(slots.get(&key), Some(SnapshotSlot::Creating)),
+                "both waiters park while the slot is creating"
+            );
+        }
+        let guard = SnapshotCreationGuard { cache: cache.as_ref(), key: &key, finished: false };
+        drop(guard);
+        let answers: Vec<_> = (0..2)
+            .map(|_| {
+                result_receiver
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("the guard drop wakes every parked waiter")
+            })
+            .collect();
+        assert_eq!(
+            answers,
+            vec![Some(None), Some(None)],
+            "every waiter observes the failed creation slot"
+        );
+        assert!(
+            matches!(cache.slots.lock().expect("slots").get(&key), Some(SnapshotSlot::Ready(None))),
+            "the guard drop records the failed creation"
+        );
+    }
+
+    /// Dropping a finished `SnapshotCreationGuard` leaves the slot alone: a
+    /// `Ready(Some(path))` slot stays intact instead of being overwritten
+    /// with a failed creation.
+    #[test]
+    fn dropping_a_finished_snapshot_creation_guard_keeps_the_ready_slot() {
+        let cache = SnapshotCache::new();
+        let key = (
+            PathBuf::from("/nonexistent/guard-finished-bash"),
+            format!("guard-finished-{}", Uuid::new_v4()),
+        );
+        let snapshot = PathBuf::from("/nonexistent/snapshot-ready.sh");
+        cache
+            .slots
+            .lock()
+            .expect("slots")
+            .insert(key.clone(), SnapshotSlot::Ready(Some(snapshot.clone())));
+        let guard = SnapshotCreationGuard { cache: &cache, key: &key, finished: true };
+        drop(guard);
+        match cache.slots.lock().expect("slots").get(&key) {
+            Some(SnapshotSlot::Ready(Some(kept))) => {
+                assert_eq!(kept, &snapshot, "the finished guard keeps the ready snapshot");
+            }
+            Some(SnapshotSlot::Ready(None)) => {
+                panic!("the finished guard overwrote the ready snapshot with a failure");
+            }
+            Some(SnapshotSlot::Creating) => {
+                panic!("the finished guard reset the ready slot to creating");
+            }
+            None => panic!("the finished guard removed the ready slot"),
+        }
+    }
+
+    /// Two sessions with distinct shells and config dirs source their own
+    /// snapshots: each invocation names the snapshot its own host created.
+    #[test]
+    fn shell_invocation_sources_each_sessions_own_snapshot() {
+        let root = std::env::temp_dir().join(format!("hp-snapshot-wire-{}", Uuid::new_v4()));
+        let first_root = root.join("first");
+        let second_root = root.join("second");
+        for dir in [&first_root, &second_root] {
+            std::fs::create_dir_all(dir.join("home")).expect("home");
+            std::fs::create_dir_all(dir.join("config")).expect("config");
+        }
+        let mut first_host = MockBashHost::new(&first_root, "wire-first");
+        first_host.home = Some(first_root.join("home"));
+        first_host.config_dir = Some(first_root.join("config"));
+        let mut second_host = MockBashHost::new(&second_root, "wire-second");
+        second_host.home = Some(second_root.join("home"));
+        second_host.config_dir = Some(second_root.join("config"));
+        let first_shell = fake_snapshot_shell(&first_root, "wire-bash-a", "");
+        let second_shell = fake_snapshot_shell(&second_root, "wire-bash-b", "");
+        let first_invocation =
+            shell_invocation(&first_shell, "echo hi", false, "wire-first", &first_host);
+        let second_invocation =
+            shell_invocation(&second_shell, "echo hi", false, "wire-second", &second_host);
+        let first_snapshot = first_host
+            .snapshot_cleanups
+            .lock()
+            .expect("cleanups")
+            .first()
+            .cloned()
+            .expect("the first session's snapshot");
+        let second_snapshot = second_host
+            .snapshot_cleanups
+            .lock()
+            .expect("cleanups")
+            .first()
+            .cloned()
+            .expect("the second session's snapshot");
+        assert_ne!(first_snapshot, second_snapshot, "each session has its own snapshot path");
+        let first_text = first_snapshot.to_string_lossy().into_owned();
+        let second_text = second_snapshot.to_string_lossy().into_owned();
+        assert!(
+            first_invocation
+                .script
+                .contains(&format!("source {} 2>/dev/null", shell_quote(&first_text))),
+            "{}",
+            first_invocation.script
+        );
+        assert!(
+            second_invocation
+                .script
+                .contains(&format!("source {} 2>/dev/null", shell_quote(&second_text))),
+            "{}",
+            second_invocation.script
+        );
+        assert!(
+            !first_invocation.script.contains(&second_text),
+            "the first session does not source the second session's snapshot"
+        );
+        assert!(!first_invocation.login && !second_invocation.login);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `select_shell` reads the host's environment per call: no process-global
+    /// cache lets one session's shell stand in for another's.
+    #[test]
+    fn select_shell_reads_each_hosts_environment() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("hp-shell-select-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let first_override = root.join("my-bash");
+        let second_override = root.join("my-zsh");
+        for shell in [&first_override, &second_override] {
+            std::fs::write(shell, "#!/bin/sh\n").expect("shell stub");
+            std::fs::set_permissions(shell, std::fs::Permissions::from_mode(0o755))
+                .expect("shell executable");
+        }
+        let first_host = MockBashHost::with_env(
+            &root,
+            "select-first",
+            &[("CLAUDE_CODE_SHELL", first_override.to_str().expect("utf8"))],
+        );
+        let second_host = MockBashHost::with_env(
+            &root,
+            "select-second",
+            &[("CLAUDE_CODE_SHELL", second_override.to_str().expect("utf8"))],
+        );
+        assert_eq!(select_shell(&first_host).expect("first host"), first_override);
+        assert_eq!(select_shell(&second_host).expect("second host"), second_override);
+        assert_eq!(select_shell(&first_host).expect("first host again"), first_override);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The GitHub rate-limit hint's one-minute throttle is per session.
+    #[test]
+    fn gh_rate_limit_hint_throttles_each_session_separately() {
+        let limited = "API rate limit exceeded for user";
+        let first = format!("gh-hint-{}", Uuid::new_v4());
+        let second = format!("gh-hint-{}", Uuid::new_v4());
+        assert!(gh_rate_limit_hint(&first, "gh pr list", limited).is_some());
+        assert!(
+            gh_rate_limit_hint(&first, "gh pr list", limited).is_none(),
+            "the same session is throttled"
+        );
+        assert!(
+            gh_rate_limit_hint(&second, "gh pr list", limited).is_some(),
+            "another session is not throttled"
+        );
+        assert!(gh_rate_limit_hint(&first, "echo hi", limited).is_none(), "not a gh command");
     }
 
     /// `eo`: bare only for the safe class, `''` for an empty value, and an
@@ -3532,6 +4567,584 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A converted task's registry row exists before the first task frame is
+    /// pushed, and a child that completed inside the settle window still
+    /// reports its completed result after the monitor marks done. The short
+    /// monitor delay pins this ordering only; the wait budget itself is
+    /// pinned by `a_completed_conversion_waits_for_the_monitor_to_finish`.
+    #[test]
+    fn a_converted_task_registers_its_row_before_its_frames() {
+        let root = std::env::temp_dir().join(format!("hp-converted-row-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let session_id = format!("converted-row-{}", Uuid::new_v4());
+        let host = MockBashHost::new(&root, &session_id);
+        let BashOutcome::Ok { block, tool_use_result, .. } =
+            run_bash_timeout(&json!({"command": "echo hi", "timeout": -5}), &host)
+        else {
+            panic!("a negative timeout backgrounds immediately");
+        };
+        let content = block["content"].as_str().expect("string content");
+        assert!(content.starts_with("hi\nCommand running in background with ID: "), "{content}");
+        assert_eq!(tool_use_result["stdout"], "hi");
+        let events = host.events.lock().expect("events").clone();
+        let changed = events
+            .iter()
+            .find(|(_, event)| event["subtype"] == "background_tasks_changed")
+            .expect("a background_tasks_changed frame");
+        assert_eq!(changed.1["tasks"][0]["task_id"], "btest0");
+        let log = host.ordered.lock().expect("ordered").clone();
+        assert_eq!(log.first().map(String::as_str), Some("row:btest0"));
+        let position = |entry: &str| log.iter().position(|item| item == entry);
+        assert!(position("row:btest0") < position("event:background_tasks_changed"), "{log:?}");
+        assert!(position("event:background_tasks_changed") < position("event:task_started"));
+        assert!(position("event:task_started") < position("completions"), "{log:?}");
+        assert!(position("completions") < position("start:btest0"), "{log:?}");
+        // The mock marks done 5 ms into production's 200 ms `wait_timeout`.
+        // This proves ordering only; the wait budget is proven by
+        // `a_completed_conversion_waits_for_the_monitor_to_finish` with a
+        // stalled monitor that never marks done.
+        let monitor_done = position("monitor-done:btest0")
+            .expect("the completed conversion returned after the monitor marked done");
+        assert!(position("start:btest0") < Some(monitor_done), "{log:?}");
+        assert_eq!(log.last().map(String::as_str), Some("monitor-done:btest0"));
+        let _ = std::fs::remove_dir_all(host.tasks_dir(&root, &session_id));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A completed conversion waits out the monitor's wait budget: with a
+    /// monitor that never marks its handle done, `move_to_background` still
+    /// returns, and only after the bounded wait rather than immediately.
+    #[test]
+    fn a_completed_conversion_waits_for_the_monitor_to_finish() {
+        let root = std::env::temp_dir().join(format!("hp-converted-stall-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let session_id = format!("converted-stall-{}", Uuid::new_v4());
+        let mut host = MockBashHost::new(&root, &session_id);
+        host.stall_monitor = true;
+        let host = Arc::new(host);
+        let worker_host = Arc::clone(&host);
+        let worker_root = root.clone();
+        let worker_session = session_id.clone();
+        let (result_sender, result_receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let cwd_file = worker_root.join("cwd-stalled.txt");
+            std::fs::write(&cwd_file, "/tmp\n").expect("cwd file");
+            let child = Command::new("/bin/sh")
+                .args(["-c", "echo hi"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(0)
+                .spawn()
+                .expect("child");
+            let input = json!({"command": "echo hi"});
+            let started = Instant::now();
+            let outcome = move_to_background(
+                BackgroundMove {
+                    running: Backgrounded {
+                        child,
+                        sink: Arc::new(Mutex::new(CaptureSink::new())),
+                        reader_done: Arc::new(AtomicBool::new(true)),
+                        started: Instant::now(),
+                    },
+                    session_id: &worker_session,
+                    cwd: &worker_root,
+                    tool_use_id: "toolu_stalled",
+                    is_main_agent: true,
+                    input: &input,
+                    command: "echo hi",
+                    timeout_ms: 1000.0,
+                    prompt_shell: false,
+                    registered: false,
+                    cwd_file,
+                },
+                worker_host.as_ref(),
+            );
+            let _ = result_sender.send((outcome, started.elapsed()));
+        });
+        let (outcome, elapsed) = result_receiver
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the stalled monitor wait is bounded and does not hang the conversion");
+        assert!(matches!(outcome, BashOutcome::Ok { .. }), "{outcome:?}");
+        assert!(
+            elapsed >= Duration::from_millis(150),
+            "the conversion waited for the monitor instead of returning immediately: {elapsed:?}"
+        );
+        let _ = std::fs::remove_dir_all(host.tasks_dir(&root, &session_id));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A TaskStop that lands during the settle window sets the registered
+    /// row's killed flag, so the monitor starts on the row and sees it.
+    #[test]
+    fn a_converted_task_stopped_during_the_settle_window_is_seen_by_the_monitor() {
+        let root = std::env::temp_dir().join(format!("hp-converted-stop-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let session_id = format!("converted-stop-{}", Uuid::new_v4());
+        let mut host = MockBashHost::new(&root, &session_id);
+        host.stop_on_task_started = true;
+        let outcome = run_bash_timeout(&json!({"command": "echo hi", "timeout": -5}), &host);
+        assert!(matches!(outcome, BashOutcome::Ok { .. }), "{outcome:?}");
+        let log = host.ordered.lock().expect("ordered").clone();
+        assert!(log.contains(&"start:btest0:killed".to_owned()), "{log:?}");
+        let monitored = host
+            .rows
+            .lock()
+            .expect("rows")
+            .get("btest0")
+            .is_some_and(|row| row.monitored && row.killed);
+        assert!(monitored, "the monitor start read the row's killed flag");
+        let _ = std::fs::remove_dir_all(host.tasks_dir(&root, &session_id));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A converted task whose output file cannot be created is killed and
+    /// reported as a foreground failure, with its proxy registration and cwd
+    /// report file released.
+    #[test]
+    fn a_converted_task_without_an_output_file_releases_the_call() {
+        let root = std::env::temp_dir().join(format!("hp-attach-fail-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let session_id = format!("attach-fail-{}", Uuid::new_v4());
+        let mut host = MockBashHost::new(&root, &session_id);
+        host.sandbox_wrapped = true;
+        host.allowed_domains = Some(vec!["example.com".to_owned()]);
+        host.register_proxy_ok = true;
+        // A regular file where the tasks directory belongs makes
+        // `create_dir_all` fail for the converted task's output file.
+        let tasks_dir = host.tasks_dir(&root, &session_id);
+        std::fs::create_dir_all(tasks_dir.parent().expect("tasks parent")).expect("tasks parent");
+        std::fs::write(&tasks_dir, "blocked").expect("blocking file");
+        let cwd_file = root.join("cwd-attached.txt");
+        std::fs::write(&cwd_file, "/tmp\n").expect("cwd file");
+        // The child touches this marker only if it reaches the end of its
+        // 5 s sleep, so a wait-instead-of-kill regression writes it.
+        let marker = root.join("attach-fail-natural-exit");
+        let script = format!("sleep 5; touch {}", shell_word(&marker.to_string_lossy()));
+        let child = Command::new("/bin/sh")
+            .args(["-c", &script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .expect("child");
+        let child_pid = child.id();
+        let input = json!({"command": "sleep 5"});
+        let started = Instant::now();
+        let outcome = move_to_background(
+            BackgroundMove {
+                running: Backgrounded {
+                    child,
+                    sink: Arc::new(Mutex::new(CaptureSink::new())),
+                    reader_done: Arc::new(AtomicBool::new(false)),
+                    started: Instant::now(),
+                },
+                session_id: &session_id,
+                cwd: &root,
+                tool_use_id: "toolu_attached",
+                is_main_agent: true,
+                input: &input,
+                command: "sleep 5",
+                timeout_ms: 1000.0,
+                prompt_shell: false,
+                registered: true,
+                cwd_file: cwd_file.clone(),
+            },
+            &host,
+        );
+        assert!(matches!(outcome, BashOutcome::Failed { .. }), "{outcome:?}");
+        assert!(
+            !marker.exists(),
+            "the converted task's child was killed before its natural exit wrote the marker"
+        );
+        // The 5 s child is killed rather than waited out: a wait-only path
+        // would hold the call for the full sleep and miss this bound.
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "the converted task's child is killed without waiting out its 5 s sleep: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            host.unregistered.lock().expect("unregistered").as_slice(),
+            ["toolu_attached".to_owned()]
+        );
+        assert!(!cwd_file.exists(), "the cwd report file is removed");
+        let pid = rustix::process::Pid::from_raw(child_pid.cast_signed()).expect("child pid");
+        assert!(
+            rustix::process::test_kill_process(pid).is_err(),
+            "the converted task's child is killed and reaped"
+        );
+        let _ = std::fs::remove_file(&tasks_dir);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A converted task whose output file cannot be created through the tool
+    /// body releases the sandboxed call's proxy registration.
+    #[test]
+    fn a_converted_task_attach_failure_releases_the_sandboxed_call() {
+        let root = std::env::temp_dir().join(format!("hp-attach-exec-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let session_id = format!("attach-exec-{}", Uuid::new_v4());
+        let mut host = MockBashHost::new(&root, &session_id);
+        host.sandbox_wrapped = true;
+        host.allowed_domains = Some(vec!["example.com".to_owned()]);
+        host.register_proxy_ok = true;
+        let tasks_dir = host.tasks_dir(&root, &session_id);
+        std::fs::create_dir_all(tasks_dir.parent().expect("tasks parent")).expect("tasks parent");
+        std::fs::write(&tasks_dir, "blocked").expect("blocking file");
+        let outcome = run_bash_timeout(&json!({"command": "echo hi", "timeout": -5}), &host);
+        assert!(matches!(outcome, BashOutcome::Failed { .. }), "{outcome:?}");
+        assert_eq!(
+            host.unregistered.lock().expect("unregistered").as_slice(),
+            ["toolu_timeout".to_owned()]
+        );
+        let _ = std::fs::remove_file(&tasks_dir);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Spawns a child and reaps it outside `std::process::Child`, so its
+    /// `try_wait` and `wait` fail with `ECHILD`.
+    fn externally_reaped_child() -> Child {
+        let child = Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .expect("child");
+        let pid = rustix::process::Pid::from_raw(child.id().cast_signed()).expect("child pid");
+        rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::empty())
+            .expect("waitpid")
+            .expect("the child exited");
+        child
+    }
+
+    /// A converted task whose settle loop fails before its monitor starts is
+    /// killed, its emitted frames close with a failed notification, its
+    /// registry row is abandoned, the updated `background_tasks_changed`
+    /// excludes it, and its partial output file, proxy registration and cwd
+    /// report file are cleaned up.
+    #[test]
+    fn a_failed_settle_loop_abandons_the_converted_task() {
+        let root = std::env::temp_dir().join(format!("hp-abandon-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let session_id = format!("abandon-{}", Uuid::new_v4());
+        let host = MockBashHost::new(&root, &session_id);
+        let output_file = root.join("btest0.output");
+        let cwd_file = root.join("cwd-abandon.txt");
+        host.register_converted_task_row(BashConvertedTaskRow {
+            id: "btest0".to_owned(),
+            session_id: session_id.clone(),
+            tool_use_id: "toolu_abandon".to_owned(),
+            description: "sleep".to_owned(),
+            command: "sleep 5".to_owned(),
+            output_file: output_file.clone(),
+            cwd_file: cwd_file.clone(),
+            is_main_agent: true,
+        });
+        std::fs::write(&output_file, "partial").expect("partial output");
+        std::fs::write(&cwd_file, "/tmp\n").expect("cwd file");
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "sleep 5"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .expect("child");
+        let spec = ForegroundTaskSpec {
+            session_id: &session_id,
+            tool_use_id: "toolu_abandon",
+            description: "sleep",
+        };
+        abandon_failed_converted_task(
+            &host,
+            &mut child,
+            "btest0",
+            &spec,
+            &output_file,
+            "toolu_abandon",
+            true,
+            &cwd_file,
+        );
+        assert!(!host.rows.lock().expect("rows").contains_key("btest0"));
+        assert_eq!(
+            host.unregistered.lock().expect("unregistered").as_slice(),
+            ["toolu_abandon".to_owned()]
+        );
+        assert!(!output_file.exists(), "the partial output file is removed");
+        assert!(!cwd_file.exists(), "the cwd report file is removed");
+        let events = host.events.lock().expect("events").clone();
+        let notification = events
+            .iter()
+            .find(|(_, event)| event["subtype"] == "task_notification")
+            .expect("a task_notification frame");
+        assert_eq!(notification.1["task_id"], "btest0");
+        assert_eq!(notification.1["tool_use_id"], "toolu_abandon");
+        assert_eq!(notification.1["status"], "failed");
+        assert_eq!(notification.1["summary"], "sleep");
+        let changed = events
+            .iter()
+            .filter(|(_, event)| event["subtype"] == "background_tasks_changed")
+            .collect::<Vec<_>>();
+        assert_eq!(changed.len(), 1, "the abandonment pushes an updated task list");
+        assert_eq!(changed[0].1["tasks"], json!([]), "the list excludes the abandoned task");
+        let log = host.ordered.lock().expect("ordered").clone();
+        let position = |entry: &str| log.iter().position(|item| item == entry);
+        assert!(position("event:task_notification") < position("abandon:btest0"), "{log:?}");
+        assert!(position("abandon:btest0") < position("event:background_tasks_changed"), "{log:?}");
+        assert!(child.try_wait().expect("reaped").is_some(), "the child is killed and reaped");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The settle loop's `try_wait` failure abandons the converted task
+    /// through the real conversion path: the call fails, the registry row,
+    /// output file, cwd report file and proxy registration are cleaned up,
+    /// the frame closes with a `failed` notification and the updated
+    /// `background_tasks_changed` excludes the abandoned task while keeping
+    /// the session's other live rows.
+    #[test]
+    fn a_failed_settle_loop_through_move_to_background_abandons_the_converted_task() {
+        let root = std::env::temp_dir().join(format!("hp-settle-fail-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let session_id = format!("settle-fail-{}", Uuid::new_v4());
+        let host = MockBashHost::new(&root, &session_id);
+        host.register_converted_task_row(BashConvertedTaskRow {
+            id: "btest1".to_owned(),
+            session_id: session_id.clone(),
+            tool_use_id: "toolu_other".to_owned(),
+            description: "other task".to_owned(),
+            command: "sleep 1".to_owned(),
+            output_file: root.join("btest1.output"),
+            cwd_file: root.join("cwd-other.txt"),
+            is_main_agent: true,
+        });
+        let cwd_file = root.join("cwd-settle.txt");
+        std::fs::write(&cwd_file, "/tmp\n").expect("cwd file");
+        let child = externally_reaped_child();
+        let input = json!({"command": "echo hi"});
+        let outcome = move_to_background(
+            BackgroundMove {
+                running: Backgrounded {
+                    child,
+                    sink: Arc::new(Mutex::new(CaptureSink::new())),
+                    reader_done: Arc::new(AtomicBool::new(true)),
+                    started: Instant::now(),
+                },
+                session_id: &session_id,
+                cwd: &root,
+                tool_use_id: "toolu_settle",
+                is_main_agent: true,
+                input: &input,
+                command: "echo hi",
+                timeout_ms: 1000.0,
+                prompt_shell: false,
+                registered: true,
+                cwd_file: cwd_file.clone(),
+            },
+            &host,
+        );
+        assert!(matches!(outcome, BashOutcome::Failed { .. }), "{outcome:?}");
+        assert!(
+            !host.rows.lock().expect("rows").contains_key("btest0"),
+            "the abandoned row is dropped"
+        );
+        assert!(host.rows.lock().expect("rows").contains_key("btest1"));
+        let output_file = host.tasks_dir(&root, &session_id).join("btest0.output");
+        assert!(!output_file.exists(), "the partial output file is removed");
+        assert!(!cwd_file.exists(), "the cwd report file is removed");
+        assert_eq!(
+            host.unregistered.lock().expect("unregistered").as_slice(),
+            ["toolu_settle".to_owned()]
+        );
+        let events = host.events.lock().expect("events").clone();
+        let notification = events
+            .iter()
+            .find(|(_, event)| event["subtype"] == "task_notification")
+            .expect("a task_notification frame");
+        assert_eq!(notification.1["task_id"], "btest0");
+        assert_eq!(notification.1["tool_use_id"], "toolu_settle");
+        assert_eq!(notification.1["status"], "failed");
+        let changed: Vec<&Value> = events
+            .iter()
+            .filter(|(_, event)| event["subtype"] == "background_tasks_changed")
+            .map(|(_, event)| event)
+            .collect();
+        assert_eq!(changed.len(), 2, "the registration and the abandonment each push the list");
+        assert_eq!(changed[0]["tasks"].as_array().expect("tasks").len(), 2);
+        assert_eq!(changed[1]["tasks"].as_array().expect("tasks").len(), 1);
+        assert_eq!(changed[1]["tasks"][0]["task_id"], "btest1");
+        assert!(
+            !changed[1]["tasks"]
+                .as_array()
+                .expect("tasks")
+                .iter()
+                .any(|task| task["task_id"] == "btest0"),
+            "the updated list excludes the abandoned task"
+        );
+        let log = host.ordered.lock().expect("ordered").clone();
+        let position = |entry: &str| log.iter().position(|item| item == entry);
+        assert!(position("row:btest0") < position("event:background_tasks_changed"), "{log:?}");
+        assert!(position("event:task_notification") < position("abandon:btest0"), "{log:?}");
+        let last_changed = log.iter().rposition(|item| item == "event:background_tasks_changed");
+        assert!(position("abandon:btest0") < last_changed, "{log:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A foreground task registered at the 3 s threshold closes with the
+    /// kill path's status when that path fails; a successful kill or a run
+    /// with no registered task emits nothing.
+    #[test]
+    fn a_failed_kill_closes_the_registered_foreground_task() {
+        let host = MockBashHost::new(Path::new("/tmp"), "foreground-close");
+        let spec = ForegroundTaskSpec {
+            session_id: "foreground-close",
+            tool_use_id: "toolu_fg",
+            description: "sleep",
+        };
+        close_registered_foreground_task(&host, Some(&spec), Some("btest7"), "stopped");
+        close_registered_foreground_task(&host, Some(&spec), None, "failed");
+        close_registered_foreground_task(&host, None, Some("btest8"), "failed");
+        let events = host.events.lock().expect("events").clone();
+        assert_eq!(events.len(), 1, "only the registered task closes: {events:?}");
+        let event = &events[0].1;
+        assert_eq!(event["subtype"], "task_notification");
+        assert_eq!(event["task_id"], "btest7");
+        assert_eq!(event["tool_use_id"], "toolu_fg");
+        assert_eq!(event["status"], "stopped");
+        assert_eq!(event["output_file"], "");
+        assert_eq!(event["summary"], "sleep");
+
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "sleep 5"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .expect("child");
+        let pid = child.id().cast_signed();
+        let status =
+            kill_foreground_group(&mut child, pid, &host, Some(&spec), Some("btest9"), "failed")
+                .expect("the kill succeeds");
+        assert!(!status.success());
+        assert_eq!(
+            host.events.lock().expect("events").len(),
+            1,
+            "a successful kill does not close the frame"
+        );
+
+        // An externally reaped child makes `kill_group`'s `try_wait` and
+        // `wait` fail with ECHILD: the helper returns the error and closes
+        // the registered frame with the caller's status.
+        for (status, task_id, session_id) in [
+            ("failed", "btest9", "foreground-close-failed"),
+            ("stopped", "btest10", "foreground-close-stopped"),
+        ] {
+            let failure_host = MockBashHost::new(Path::new("/tmp"), session_id);
+            let mut child = externally_reaped_child();
+            let pid = child.id().cast_signed();
+            let result = kill_foreground_group(
+                &mut child,
+                pid,
+                &failure_host,
+                Some(&spec),
+                Some(task_id),
+                status,
+            );
+            assert!(result.is_err(), "the reaped child's kill fails");
+            let events = failure_host.events.lock().expect("events").clone();
+            assert_eq!(events.len(), 1, "the failed kill closes the frame: {events:?}");
+            let event = &events[0].1;
+            assert_eq!(event["subtype"], "task_notification");
+            assert_eq!(event["task_id"], task_id);
+            assert_eq!(event["tool_use_id"], "toolu_fg");
+            assert_eq!(event["status"], status);
+        }
+    }
+
+    /// `MonitorDone` wakes a waiter on `mark_done` and reports a timeout
+    /// while the monitor has not finished.
+    #[test]
+    fn monitor_done_wakes_a_waiter_and_times_out_until_marked() {
+        let done = MonitorDone::new();
+        assert!(!done.is_done());
+        assert!(!done.wait_timeout(Duration::from_millis(10)));
+        let marked = done.clone();
+        let finisher = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            marked.mark_done();
+        });
+        assert!(done.wait_timeout(Duration::from_secs(2)));
+        assert!(done.is_done());
+        assert!(done.wait_timeout(Duration::from_millis(1)), "an already-done handle returns true");
+        finisher.join().expect("marker thread");
+    }
+
+    /// `MonitorDone` reports a poisoned state as not done and treats a
+    /// timeout that overflows the clock as an unbounded wait that still wakes
+    /// on `mark_done`.
+    #[test]
+    fn monitor_done_handles_poisoned_and_overflowing_waits() {
+        let done = MonitorDone::new();
+        let poisoned = done.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoned.state.0.lock().expect("lock");
+            panic!("poison the monitor state");
+        })
+        .join();
+        assert!(done.state.0.is_poisoned());
+        assert!(!done.is_done());
+        assert!(!done.wait_timeout(Duration::from_millis(1)));
+        done.mark_done();
+        assert!(!done.is_done(), "a poisoned handle never reports done");
+
+        let overflow = MonitorDone::new();
+        let marked = overflow.clone();
+        let finisher = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            marked.mark_done();
+        });
+        assert!(overflow.wait_timeout(Duration::MAX), "an overflowing timeout waits until marked");
+        finisher.join().expect("marker thread");
+    }
+
+    /// A foreground call that fails after registering its proxy releases the
+    /// registration and removes the shell's cwd report file.
+    #[test]
+    fn a_failed_foreground_call_releases_its_proxy_and_cwd_file() {
+        let root = std::env::temp_dir().join(format!("hp-failed-call-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let mut host = MockBashHost::new(&root, "failed-call");
+        host.sandbox_wrapped = true;
+        host.allowed_domains = Some(vec!["example.com".to_owned()]);
+        host.register_proxy_ok = true;
+        host.fail_spawn = true;
+        match execute(&json!({"command": "echo hi"}), "toolu_failed", None, &host) {
+            BashOutcome::Failed { message } => assert_eq!(message, "spawn failed"),
+            other => panic!("a failed spawn reports Failed: {other:?}"),
+        }
+        assert_eq!(
+            host.unregistered.lock().expect("unregistered").as_slice(),
+            ["toolu_failed".to_owned()]
+        );
+
+        // The cleanup helper removes the cwd report file on both branches
+        // and only unregisters a proxy that was registered.
+        let cwd_file = root.join("cwd-cleaned.txt");
+        std::fs::write(&cwd_file, "/tmp\n").expect("cwd file");
+        release_call(&host, "toolu_cleanup", false, &cwd_file);
+        assert!(!cwd_file.exists());
+        assert_eq!(
+            host.unregistered.lock().expect("unregistered").as_slice(),
+            ["toolu_failed".to_owned()],
+            "an unregistered call has no proxy to release"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn run_foreground_captures_merged_output() {
         let host = MockBashHost::new(Path::new("/tmp"), "test");
@@ -3562,6 +5175,34 @@ mod tests {
         assert_eq!(capture.code, 0);
         assert_eq!(capture.output, "hi\nerr\n");
         assert!(!capture.timed_out);
+    }
+
+    /// An explicit background launch that fails after its sandboxed call
+    /// registered a proxy releases that registration.
+    #[test]
+    fn a_failed_background_launch_releases_its_proxy() {
+        let root = std::env::temp_dir().join(format!("hp-background-fail-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let mut host = MockBashHost::new(&root, "background-fail");
+        host.sandbox_wrapped = true;
+        host.allowed_domains = Some(vec!["example.com".to_owned()]);
+        host.register_proxy_ok = true;
+        match execute(
+            &json!({"command": "echo hi", "run_in_background": true}),
+            "toolu_background_fail",
+            None,
+            &host,
+        ) {
+            BashOutcome::Failed { message } => {
+                assert_eq!(message, "the moved tests do not start background spawns");
+            }
+            other => panic!("a failed background launch reports Failed: {other:?}"),
+        }
+        assert_eq!(
+            host.unregistered.lock().expect("unregistered").as_slice(),
+            ["toolu_background_fail".to_owned()]
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A capture keeps the child's bytes as they arrived, so a persisted
@@ -3800,6 +5441,8 @@ mod tests {
     /// The foreground pipe's ends stay out of every sibling's exec: an
     /// inherited write end delays the reader's EOF to the sibling's exit and
     /// the call's result lands late, in submission order (row c2d587a3).
+    /// This pins the `CLOEXEC` flag on both ends, not that the flag was set
+    /// atomically with creation (`pipe2` on platforms that have it).
     #[test]
     fn the_foreground_pipe_ends_are_close_on_exec() {
         let (read, write) = foreground_pipe().expect("pipe");
@@ -3899,6 +5542,63 @@ mod tests {
         assert_eq!(shape_output("\n\nhello\nworld\n\n"), "hello\nworld");
         assert_eq!(shape_output("  \n\t\n"), "");
         assert_eq!(shape_output("a\n\nb"), "a\n\nb");
+    }
+
+    /// The line-split reference the one-pass `shape_output` matches byte for
+    /// byte on every edge shape.
+    fn shape_output_line_split_reference(raw: &str) -> String {
+        let mut lines: Vec<&str> = raw.split('\n').collect();
+        while lines.first().is_some_and(|line| line.trim().is_empty()) {
+            lines.remove(0);
+        }
+        while lines.last().is_some_and(|line| line.trim().is_empty()) {
+            lines.pop();
+        }
+        lines.join("\n").trim_end().to_owned()
+    }
+
+    #[test]
+    fn shape_output_matches_the_line_split_reference() {
+        for raw in [
+            "",
+            "\n",
+            "\n\n\n",
+            "   \n\t\n \r\n",
+            "hello",
+            "hello\n",
+            "\nhello",
+            "\n\nhello\n\n",
+            "  hello  ",
+            "  hello  \n",
+            "a\n\nb",
+            "a \nb \n\n",
+            "a\r\nb\r\n",
+            "  \n a \n \n b \n \t\n",
+            "one\n\ntwo\n\nthree",
+            "\n\tfirst\nlast\t \n  \n",
+            "   \r\n\r\n\u{a0}\n",
+            "line\u{2028}sep\n",
+        ] {
+            assert_eq!(shape_output(raw), shape_output_line_split_reference(raw), "input {raw:?}");
+        }
+    }
+
+    /// A large capture with a long blank edge is shaped in one linear pass.
+    /// The generous bound guards against a quadratic shaper; it is an output
+    /// check, not a benchmark.
+    #[test]
+    fn shape_output_handles_large_blank_edges_quickly() {
+        let mut raw = "\n".repeat(200_000);
+        raw.push_str("first\n\nlast\n");
+        raw.push_str(&" \n".repeat(200_000));
+        let started = Instant::now();
+        let shaped = shape_output(&raw);
+        assert_eq!(shaped, "first\n\nlast");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "shape_output took {:?} on a large raw capture",
+            started.elapsed()
+        );
     }
 
     #[test]
