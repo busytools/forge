@@ -1219,6 +1219,32 @@ describe('a tool-search call on its row', () => {
     ]);
   });
 
+  it('keeps a denied tool search error body free of the refusal reason', () => {
+    const leaf = leafOf(
+      't-denied-error-select',
+      'ToolSearch',
+      { query: twoAsk },
+      {
+        type: 'tool_result',
+        content: '<tool_use_error>Tool search failed\nno search backend</tool_use_error>',
+        is_error: true,
+      },
+      undefined,
+      undefined,
+      true,
+      null,
+      { mark: 'permission_denied', reason: 'denied by policy' },
+    );
+    expect(leaf.status).toBe('failed');
+    expect(leaf.title).toBe(neutralTwo);
+    expect(leaf.body).toEqual([
+      { kind: 'error', message: 'Tool search failed', detail: 'no search backend' },
+    ]);
+    expect(JSON.stringify(leaf.body), 'the refusal does not repeat under the error').not.toContain(
+      'denied by policy',
+    );
+  });
+
   it('keeps a denied non-search mutation body free of the refusal reason when the result spoke', () => {
     const leaf = leafOf(
       't-denied-edit',
