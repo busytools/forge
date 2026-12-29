@@ -2340,10 +2340,29 @@ struct BackgroundMove<'a> {
     cwd_file: PathBuf,
 }
 
+/// Pushes the whole-list `background_tasks_changed` frame the reference sends
+/// whenever a session's background task registry changes.
+fn push_background_tasks_changed(
+    host: &dyn BashHost,
+    session_id: &str,
+    id: &str,
+    description: &str,
+) {
+    host.push_event(
+        session_id,
+        system_event(
+            session_id,
+            "background_tasks_changed",
+            &[("tasks", host.live_tasks_with(session_id, id, description, "local_bash"))],
+        ),
+    );
+}
+
 /// Cleans up a converted task that failed before its monitor started: kills
 /// the child group, closes the emitted task frame with a `failed`
-/// notification, drops the registered row, removes the partial output file
-/// and releases the call's proxy registration and cwd report file.
+/// notification, drops the registered row, pushes the updated
+/// `background_tasks_changed` list without it, removes the partial output
+/// file and releases the call's proxy registration and cwd report file.
 fn abandon_failed_converted_task(
     host: &dyn BashHost,
     child: &mut std::process::Child,
@@ -2358,6 +2377,7 @@ fn abandon_failed_converted_task(
     let _ = kill_group(child, pid);
     emit_foreground_task_notification(host, spec, id, "failed");
     host.abandon_converted_task(id);
+    push_background_tasks_changed(host, spec.session_id, id, spec.description);
     let _ = std::fs::remove_file(output_file);
     release_call(host, tool_use_id, registered, cwd_file);
 }
@@ -2429,14 +2449,7 @@ fn move_to_background(move_: BackgroundMove<'_>, host: &dyn BashHost) -> BashOut
         cwd_file: cwd_file.clone(),
         is_main_agent,
     });
-    host.push_event(
-        session_id,
-        system_event(
-            session_id,
-            "background_tasks_changed",
-            &[("tasks", host.live_tasks_with(session_id, &id, &description, "local_bash"))],
-        ),
-    );
+    push_background_tasks_changed(host, session_id, &id, &description);
     host.push_event(
         session_id,
         system_event(
@@ -3103,6 +3116,8 @@ mod tests {
     /// The converted-task registry row the mock host inserts before the task
     /// frames: the `killed` flag is what the connector's TaskStop path sets.
     struct MockConvertedRow {
+        session_id: String,
+        description: String,
         killed: bool,
         monitored: bool,
     }
@@ -3428,25 +3443,45 @@ mod tests {
 
         fn live_tasks_with(
             &self,
-            _session_id: &str,
-            id: &str,
-            description: &str,
-            task_type: &str,
+            session_id: &str,
+            _id: &str,
+            _description: &str,
+            _task_type: &str,
         ) -> Value {
-            let registered = self.rows.lock().is_ok_and(|rows| rows.contains_key(id));
-            if !registered {
+            let Ok(rows) = self.rows.lock() else {
                 return json!([]);
-            }
-            json!([{
-                "task_id": id,
-                "task_type": task_type,
-                "description": description,
-            }])
+            };
+            let mut tasks: Vec<(String, String)> = rows
+                .iter()
+                .filter(|(_, row)| row.session_id == session_id)
+                .map(|(id, row)| (id.clone(), row.description.clone()))
+                .collect();
+            tasks.sort();
+            Value::Array(
+                tasks
+                    .into_iter()
+                    .map(|(id, description)| {
+                        json!({
+                            "task_id": id,
+                            "task_type": "local_bash",
+                            "description": description,
+                        })
+                    })
+                    .collect(),
+            )
         }
 
         fn register_converted_task_row(&self, task: BashConvertedTaskRow) {
             if let Ok(mut rows) = self.rows.lock() {
-                rows.insert(task.id.clone(), MockConvertedRow { killed: false, monitored: false });
+                rows.insert(
+                    task.id.clone(),
+                    MockConvertedRow {
+                        session_id: task.session_id,
+                        description: task.description,
+                        killed: false,
+                        monitored: false,
+                    },
+                );
             }
             if let Ok(mut ordered) = self.ordered.lock() {
                 ordered.push(format!("row:{}", task.id));
@@ -4457,10 +4492,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Spawns a child and reaps it outside `std::process::Child`, so its
+    /// `try_wait` and `wait` fail with `ECHILD`.
+    fn externally_reaped_child() -> Child {
+        let child = Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .expect("child");
+        let pid = rustix::process::Pid::from_raw(child.id().cast_signed()).expect("child pid");
+        rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::empty())
+            .expect("waitpid")
+            .expect("the child exited");
+        child
+    }
+
     /// A converted task whose settle loop fails before its monitor starts is
     /// killed, its emitted frames close with a failed notification, its
-    /// registry row is abandoned, and its partial output file, proxy
-    /// registration and cwd report file are cleaned up.
+    /// registry row is abandoned, the updated `background_tasks_changed`
+    /// excludes it, and its partial output file, proxy registration and cwd
+    /// report file are cleaned up.
     #[test]
     fn a_failed_settle_loop_abandons_the_converted_task() {
         let root = std::env::temp_dir().join(format!("hp-abandon-{}", Uuid::new_v4()));
@@ -4520,9 +4574,111 @@ mod tests {
         assert_eq!(notification.1["tool_use_id"], "toolu_abandon");
         assert_eq!(notification.1["status"], "failed");
         assert_eq!(notification.1["summary"], "sleep");
+        let changed = events
+            .iter()
+            .filter(|(_, event)| event["subtype"] == "background_tasks_changed")
+            .collect::<Vec<_>>();
+        assert_eq!(changed.len(), 1, "the abandonment pushes an updated task list");
+        assert_eq!(changed[0].1["tasks"], json!([]), "the list excludes the abandoned task");
         let log = host.ordered.lock().expect("ordered").clone();
-        assert!(log.contains(&"abandon:btest0".to_owned()), "{log:?}");
+        let position = |entry: &str| log.iter().position(|item| item == entry);
+        assert!(position("event:task_notification") < position("abandon:btest0"), "{log:?}");
+        assert!(position("abandon:btest0") < position("event:background_tasks_changed"), "{log:?}");
         assert!(child.try_wait().expect("reaped").is_some(), "the child is killed and reaped");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The settle loop's `try_wait` failure abandons the converted task
+    /// through the real conversion path: the call fails, the registry row,
+    /// output file, cwd report file and proxy registration are cleaned up,
+    /// the frame closes with a `failed` notification and the updated
+    /// `background_tasks_changed` excludes the abandoned task while keeping
+    /// the session's other live rows.
+    #[test]
+    fn a_failed_settle_loop_through_move_to_background_abandons_the_converted_task() {
+        let root = std::env::temp_dir().join(format!("hp-settle-fail-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let session_id = format!("settle-fail-{}", Uuid::new_v4());
+        let host = MockBashHost::new(&root, &session_id);
+        host.register_converted_task_row(BashConvertedTaskRow {
+            id: "btest1".to_owned(),
+            session_id: session_id.clone(),
+            tool_use_id: "toolu_other".to_owned(),
+            description: "other task".to_owned(),
+            command: "sleep 1".to_owned(),
+            output_file: root.join("btest1.output"),
+            cwd_file: root.join("cwd-other.txt"),
+            is_main_agent: true,
+        });
+        let cwd_file = root.join("cwd-settle.txt");
+        std::fs::write(&cwd_file, "/tmp\n").expect("cwd file");
+        let child = externally_reaped_child();
+        let input = json!({"command": "echo hi"});
+        let outcome = move_to_background(
+            BackgroundMove {
+                running: Backgrounded {
+                    child,
+                    sink: Arc::new(Mutex::new(CaptureSink::new())),
+                    reader_done: Arc::new(AtomicBool::new(true)),
+                    started: Instant::now(),
+                },
+                session_id: &session_id,
+                cwd: &root,
+                tool_use_id: "toolu_settle",
+                is_main_agent: true,
+                input: &input,
+                command: "echo hi",
+                timeout_ms: 1000.0,
+                prompt_shell: false,
+                registered: true,
+                cwd_file: cwd_file.clone(),
+            },
+            &host,
+        );
+        assert!(matches!(outcome, BashOutcome::Failed { .. }), "{outcome:?}");
+        assert!(
+            !host.rows.lock().expect("rows").contains_key("btest0"),
+            "the abandoned row is dropped"
+        );
+        assert!(host.rows.lock().expect("rows").contains_key("btest1"));
+        let output_file = host.tasks_dir(&root, &session_id).join("btest0.output");
+        assert!(!output_file.exists(), "the partial output file is removed");
+        assert!(!cwd_file.exists(), "the cwd report file is removed");
+        assert_eq!(
+            host.unregistered.lock().expect("unregistered").as_slice(),
+            ["toolu_settle".to_owned()]
+        );
+        let events = host.events.lock().expect("events").clone();
+        let notification = events
+            .iter()
+            .find(|(_, event)| event["subtype"] == "task_notification")
+            .expect("a task_notification frame");
+        assert_eq!(notification.1["task_id"], "btest0");
+        assert_eq!(notification.1["tool_use_id"], "toolu_settle");
+        assert_eq!(notification.1["status"], "failed");
+        let changed: Vec<&Value> = events
+            .iter()
+            .filter(|(_, event)| event["subtype"] == "background_tasks_changed")
+            .map(|(_, event)| event)
+            .collect();
+        assert_eq!(changed.len(), 2, "the registration and the abandonment each push the list");
+        assert_eq!(changed[0]["tasks"].as_array().expect("tasks").len(), 2);
+        assert_eq!(changed[1]["tasks"].as_array().expect("tasks").len(), 1);
+        assert_eq!(changed[1]["tasks"][0]["task_id"], "btest1");
+        assert!(
+            !changed[1]["tasks"]
+                .as_array()
+                .expect("tasks")
+                .iter()
+                .any(|task| task["task_id"] == "btest0"),
+            "the updated list excludes the abandoned task"
+        );
+        let log = host.ordered.lock().expect("ordered").clone();
+        let position = |entry: &str| log.iter().position(|item| item == entry);
+        assert!(position("row:btest0") < position("event:background_tasks_changed"), "{log:?}");
+        assert!(position("event:task_notification") < position("abandon:btest0"), "{log:?}");
+        let last_changed = log.iter().rposition(|item| item == "event:background_tasks_changed");
+        assert!(position("abandon:btest0") < last_changed, "{log:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

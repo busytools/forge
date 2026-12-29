@@ -762,7 +762,9 @@ pub trait BashHost: Send + Sync {
     /// session's live task rows. [`Self::register_converted_task_row`] has
     /// already inserted the converted task's row before this is called, so
     /// the host returns the registry's live rows including that row and must
-    /// not append the conversion entry a second time.
+    /// not append the conversion entry a second time; the same call after
+    /// [`Self::abandon_converted_task`] reports the registry's post-removal
+    /// rows.
     fn live_tasks_with(
         &self,
         session_id: &str,
