@@ -1205,6 +1205,10 @@ describe('a tool-search call on its row', () => {
     );
     expect(leaf.status).toBe('completed');
     expect(leaf.title).toBe(neutralTwo);
+    expect(leaf.denied, 'the refusal stays on the row').toEqual({
+      mark: 'permission_denied',
+      reason: 'denied by policy',
+    });
     expect(leaf.body).toEqual([
       {
         kind: 'tools',
