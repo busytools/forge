@@ -4,7 +4,7 @@
 
 use serde_json::Value;
 
-use super::js::js_trim;
+use super::js::{js_trim, js_whitespace};
 use super::yaml;
 
 /// The leading `---` block's lines, without the fences.
@@ -401,11 +401,20 @@ fn heading_text(line: &str) -> Option<&str> {
 }
 
 /// The frontmatter `arguments` names (`wY`): a YAML array (`[target, path]`
-/// or `- target` lines) keeps its entries whole; a scalar splits on
-/// whitespace only (so `a,b` is one name). Empty and numeric entries drop.
+/// or `- target` lines) keeps string entries whole, and entries that are
+/// empty after JavaScript trimming or all digits drop; a scalar splits on
+/// JavaScript whitespace only (so `a,b` is one name); booleans, numbers,
+/// null and mappings yield no names.
+///
+/// Residual: a non-finite YAML number (`.inf`, `-.inf`, `.nan`, or a float
+/// overflow) parses as the scalar string `Infinity`, `-Infinity` or `NaN`,
+/// indistinguishable from a quoted string, so it follows the scalar-string
+/// rule here (`arguments: .nan` yields `["NaN"]`) where the reference yields
+/// no names.
 pub(super) fn argument_names(text: &str) -> Vec<String> {
-    let keep =
-        |name: &str| !name.is_empty() && !name.chars().all(|character| character.is_ascii_digit());
+    let keep = |name: &str| {
+        !js_trim(name).is_empty() && !name.chars().all(|character| character.is_ascii_digit())
+    };
     let Some(document) = yaml::parse_frontmatter(text) else {
         return Vec::new();
     };
@@ -422,14 +431,9 @@ pub(super) fn argument_names(text: &str) -> Vec<String> {
             .filter(|name| keep(name))
             .collect(),
         Value::String(scalar) => {
-            scalar.split_whitespace().filter(|name| keep(name)).map(str::to_owned).collect()
+            scalar.split(js_whitespace).filter(|name| keep(name)).map(str::to_owned).collect()
         }
-        Value::Bool(_) | Value::Number(_) => yaml::js_string(value)
-            .split_whitespace()
-            .filter(|name| keep(name))
-            .map(str::to_owned)
-            .collect(),
-        Value::Null | Value::Object(_) => Vec::new(),
+        Value::Bool(_) | Value::Number(_) | Value::Null | Value::Object(_) => Vec::new(),
     }
 }
 
@@ -743,6 +747,11 @@ mod tests {
             "a scalar splits on whitespace only"
         );
         assert_eq!(
+            argument_names("---\narguments: target 42\n---\n"),
+            vec!["target"],
+            "the scalar arm applies the name filter to every token"
+        );
+        assert_eq!(
             argument_names("---\narguments: a,b\n---\n"),
             vec!["a,b"],
             "a scalar comma is not a separator"
@@ -765,6 +774,49 @@ mod tests {
             argument_names("\u{feff}---\narguments:\n  - target\n---\n"),
             vec!["target"],
             "a BOM does not hide the block list"
+        );
+        assert!(
+            argument_names("---\narguments: true\n---\n").is_empty(),
+            "a boolean yields no names"
+        );
+        assert!(
+            argument_names("---\narguments: 1.5\n---\n").is_empty(),
+            "a number yields no names"
+        );
+        assert_eq!(
+            argument_names("---\narguments: [\"  \", \"x\", true]\n---\n"),
+            vec!["x"],
+            "whitespace-only and non-string entries drop"
+        );
+        assert_eq!(
+            argument_names("---\narguments: [\" x \", \" 42 \"]\n---\n"),
+            vec![" x ", " 42 "],
+            "array entries stay untrimmed and the digit test runs on the raw entry"
+        );
+        assert_eq!(
+            argument_names("---\narguments: [\"a\", \"2\"]\n---\n"),
+            vec!["a"],
+            "an all-digit array entry drops"
+        );
+        assert_eq!(
+            argument_names("---\narguments: [\"\u{85}\", \"x\"]\n---\n"),
+            vec!["\u{85}", "x"],
+            "U+0085 is not JS whitespace, so the entry is kept"
+        );
+        assert_eq!(
+            argument_names("---\narguments: [\"\u{feff}\", \"x\"]\n---\n"),
+            vec!["x"],
+            "U+FEFF is JS whitespace, so the entry drops"
+        );
+        assert_eq!(
+            argument_names("---\narguments: a\u{feff}b\n---\n"),
+            vec!["a", "b"],
+            "U+FEFF is JS whitespace, so the scalar splits on it"
+        );
+        assert_eq!(
+            argument_names("---\narguments: a\u{85}b\n---\n"),
+            vec!["a\u{85}b"],
+            "U+0085 is not JS whitespace, so the scalar keeps it"
         );
     }
 
