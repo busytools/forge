@@ -230,14 +230,14 @@ whose label is `revoke <purpose> on <device>`. Under the card the note reads
 `A revoked device falls back to the Vaultwarden password on its next start
 until someone enrols it again. The list is the core's runtime state, not a
 forge.toml key.` The note describes a client whose row is gone: a release
-attempt (`biometric_release`) answers `null`, the client drops its local
-gate record and falls back to the password; before that attempt, when the
-enrolment list read succeeded, the this-client row reads `the server has no
-row - enrol again`. It is not a guarantee that revocation invalidates
-material already released, which stays usable until the session's refresh
-token next rotates (see "Enrolment is a person's press" above). Ages are
-recomputed on a 30-second clock, so a sitting page re-ages its rows without
-a new wire and agrees with a fresh mount.
+attempt (`biometric_release`) answers `null`, the client drops its minted
+enrolment id and the local gate record and falls back to the password;
+before that attempt, when the enrolment list read succeeded, the this-client
+row reads `the server has no row - enrol again`. It is not a guarantee that
+revocation invalidates material already released, which stays usable until
+the session's refresh token next rotates (see "Enrolment is a person's
+press" above). Ages are recomputed on a 30-second clock, so a sitting page
+re-ages its rows without a new wire and agrees with a fresh mount.
 
 **Revoke.** Pressing `revoke` dispatches `biometric_revoke { enrolment,
 purpose }` and holds a pending press until the wire answers: while it waits,
