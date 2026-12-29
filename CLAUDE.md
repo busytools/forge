@@ -13,7 +13,7 @@ forge-tts        ───── leaf (speech synthesis; depends on no forge-* c
 forge-system-one ───→ tools (decision-model client + its host-native tool family)
 forge-terminal   ───→ primitives + tools (the PTY and screen model + its host-native tool family)
 forge-supervise  ───── leaf (subsystem supervision; depends on no forge-* crate)
-forge-mcp        ───── leaf (the retired tool-provider seam; depends on no forge-* crate)
+forge-mcp        ───→ primitives (the external MCP client)
 forge-paths      ───── leaf (machine-local path helpers; depends on no forge-* crate)
 forge-env        ───→ primitives (live environment probes)
 forge-userdata   ───→ primitives + sdk (on-disk Claude user data)
@@ -97,15 +97,39 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   and the TLS-trust client arrive through the `ProviderHost` port
   forge-agent implements, so the crate stays HTTP + mapping and never
   spawns the CLI.
-- **`forge-mcp`** - the retired tool-provider seam: the description an
-  MCP-shaped tool carries, the output it answers with, and the
-  `ToolProvider` trait a crate owning a forge tool family implemented
-  before the families became host-native tools. No host, no transport. A
-  leaf: it depends on no forge-* crate, and no workspace crate depends on
-  it. The external MCP client's move into `forge-mcp` is a later change;
-  today the crate holds only the seam, and the external MCP client -
-  transports, config load, the ToolSearch deferred-tool loader and the
-  five MCP glue tools - lives in the `claude-headless` port.
+- **`forge-mcp`** - forge's external MCP client: the server config load,
+  normalization, policy, status rows and `McpHost` lifecycle (`config`);
+  the stdio and remote transports - SSE and streamable HTTP - with their
+  schema and stream layers, and the WebSocket client its ws transport uses
+  (`transport`, `websocket`); the `Client` enum over stdio, remote
+  and WebSocket, input-required replay, the call watchdog and cancel, and
+  pagination (`client`, `list`, `call`); the `mcp_call` and
+  `control_read_resource` control path, the tool catalogue surface,
+  `ToolDisplay`, the `headersHelper` runner and the staged `mcp_call`
+  envelope (`control`, `control/staged`); URL elicitation over the
+  `-32042` JSON-RPC error with its context and roots (`elicitation`); the
+  resource handlers and the five MCP glue tool schemas
+  (`ListMcpResourcesTool`, `ReadMcpResourceTool`,
+  `ReadMcpResourceDirTool`, `RefreshMcpTools`, `WaitForMcpServers`) in
+  `resources`; the MCP skills extension (`skills`); the ToolSearch
+  schema, matcher and empty-result guidance (`deferred`); the wire names,
+  server capability checks and tools-changed supervisor (`tools`);
+  status-error redaction (`redact`), the image pipeline (`image`) and the
+  pure helpers (`support`). Its `host` module is the seam it runs behind
+  (`SettingsHost`, `ChildEnvHost`, `HttpHost`, `ControlBridgeHost`,
+  `HookHost`, `SessionHost`, `SkillsHost` and `StderrHost`, the host's
+  stderr sink, carrying the reference's raw stderr sentences and the
+  crate's own diagnostics (the settings-load failure, the dropped
+  over-deep JSON payload report and the JSON parser-unavailable
+  report), composed as
+  `Host`, with `McpHost::new(host)`, `McpHost::connect(host, specs,
+  user_agent)` and `McpHost::launch(host, ...)`), so the crate carries no
+  host of its own. External servers only: the crate carries no in-process
+  SDK-server transport and no JavaScript-formatting JSON layer. It depends
+  on `forge-primitives` and no other forge crate, and no workspace crate
+  depends on it yet. The `claude-headless` port has not switched to it:
+  its own `src/mcp.rs` still carries its client until the port adopts it,
+  replacing its `src/mcp.rs` with a facade over `forge-mcp`.
 - **`forge-paths`** - the machine-local path helpers: forge's app-support
   base (the logs, the single-instance lock and the state store sit under
   it), the config-dir digests the lock and the store key on, and the
@@ -471,13 +495,23 @@ ahead of the domain items below.
    and systemone in their own crates' `tools` module, review and voice in
    the workspace until their crates land.
    **External MCP client I/O** - the transports, config load, status and
-   policies, pagination, `tools/call`, staged control calls, elicitation,
-   resources, the MCP skills extension, the MCP image pipeline and
-   redaction, the ToolSearch deferred-tool matcher and the five MCP glue
-   tools - goes in `forge-mcp` when the external MCP client's move lands;
-   today that client lives in the `claude-headless` port, and `forge-mcp`
-   holds only the retired tool-provider seam. forge's own families are
-   host-native tools rather than an MCP server and do not depend on it.
+   policies, pagination, `tools/call`, staged control calls, URL
+   elicitation over the `-32042` JSON-RPC error, resources, the MCP skills
+   extension, the MCP image pipeline and redaction, the ToolSearch schema,
+   matcher and empty-result guidance and the five MCP glue tools - lives
+   in `forge-mcp`, behind the `host` seam a caller will implement, which
+   carries the settings, child environment, HTTP trust, control bridge,
+   hooks, session and skills answers the client cannot work out itself, plus
+   the host's stderr sink, carrying the reference's raw stderr sentences
+   and the crate's own diagnostics (the settings-load failure, the dropped
+   over-deep JSON payload report and the JSON parser-unavailable
+   report). It
+   depends on `forge-primitives` and no other forge crate, and no workspace
+   crate depends on it yet; the `claude-headless` port has not switched to
+   it, and its own `src/mcp.rs` still carries its client until the port
+   adopts it, replacing its `src/mcp.rs` with a facade over `forge-mcp`.
+   forge's own families are host-native tools rather than an MCP server and
+   do not depend on it.
 8. **Speaks stream-json to the agent subprocess?** (decoder,
    control_request subtype, transport, host-native tool transport,
    OptionsBuilder) -> `forge-sdk`. The CLI wire is tested by forge-sdk's
@@ -612,8 +646,8 @@ and a deeper one, bias toward the deeper crate.
 - **Cross-crate type duplication.** Same-shaped `Foo` in two crates
   means one is wrong; lift to primitives or import the re-export. The
   exceptions are the crates at the edge of the graph - `forge-capture`,
-  `forge-tts`, `forge-system-one`, `forge-mcp` (the retired tool-provider
-  seam, which no forge crate depends on), and `forge-dictate` (which
+  `forge-tts`, `forge-system-one`, `forge-mcp` (the external MCP client,
+  which no workspace crate depends on yet), and `forge-dictate` (which
   leans on the capture leaf and on primitives, and on nothing else of the
   workspace): their types stay in them and consumers import them from
   there.
