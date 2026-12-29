@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::parser::Node;
+use super::parser::{Node, PARSER_WORKER, ParserUnavailable, ParserWorker};
 
 /// A compiled constant regex pattern. A literal that fails to compile leaves
 /// the pattern unset, so matching degrades to no match (fail-open); the
@@ -852,27 +852,41 @@ static GLUED_KINDS: LazyLock<std::collections::HashSet<&'static str>> = LazyLock
 static KEYWORDS: LazyLock<std::collections::HashSet<&'static str>> =
     LazyLock::new(|| ["if", "elif", "else", "while", "until", "case"].into_iter().collect());
 
-/// `Tre`: parse and classify a command.
+/// `Tre`: parse and classify a command, treating an unavailable parser
+/// worker as a parse abort. Safety gates that must fail closed call
+/// `try_classify`.
 pub fn classify(source: &str) -> (Complexity, Option<Node>) {
+    try_classify(source).unwrap_or_else(|_| (parse_aborted(), None))
+}
+
+/// `Tre`: parse and classify a command, returning [`ParserUnavailable`] when
+/// the parser worker cannot run the job.
+pub fn try_classify(source: &str) -> Result<(Complexity, Option<Node>), ParserUnavailable> {
+    try_classify_with(&PARSER_WORKER, source)
+}
+
+/// [`try_classify`] on an explicit parser worker.
+pub(crate) fn try_classify_with(
+    worker: &ParserWorker,
+    source: &str,
+) -> Result<(Complexity, Option<Node>), ParserUnavailable> {
     if let Some(result) = source_gate(source) {
-        return (result, None);
+        return Ok((result, None));
     }
     // `Let`'s length ceiling is `me` UTF-16 units; a longer command never
     // reaches the parser and answers the abort sentence.
     if source.encode_utf16().count() > 10_000 {
-        return (parse_aborted(), None);
+        return Ok((parse_aborted(), None));
     }
     // The parse and the tree walk are both recursive; they run on the
     // persistent parser worker's depth budget so deeply nested commands
-    // classify the way the reference classifies them. A parser worker that
-    // cannot run the job answers the same parse-abort classification as a
-    // reference parser throw.
+    // classify the way the reference classifies them. A panic in the job
+    // answers the same parse-abort classification as a reference parser
+    // throw; an unavailable worker is returned so a safety gate fails closed.
     let source = source.to_owned();
-    match super::parser::with_parser_stack((parse_aborted(), None), move || classify_inner(&source))
-    {
-        Ok(result) => result,
-        Err(_) => (parse_aborted(), None),
-    }
+    super::parser::with_parser_stack_on(worker, (parse_aborted(), None), move || {
+        classify_inner(&source)
+    })
 }
 
 fn classify_inner(source: &str) -> (Complexity, Option<Node>) {

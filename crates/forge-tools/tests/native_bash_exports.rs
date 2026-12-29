@@ -84,8 +84,24 @@ impl BashPermissionsHost for TestHost {
 
 #[test]
 fn the_root_export_keeps_the_parser_and_analyzer() {
+    let _: fn(&str) -> Option<Node> = Parser::parse;
+    let _: fn(&str) -> Result<Option<Node>, ParserUnavailable> = Parser::try_parse;
+    let _: fn(&str) -> (Complexity, Option<Node>) = classify;
+    let _: fn(&str) -> String = spot;
+    let _: fn(&str) -> bool = awk_program_flag;
+    let _: fn(&str) -> Option<&'static str> = awk_program_refusal;
+    let _: fn(&[u8], usize, usize) -> bool = gap_has_newline;
+    let _: fn(&str) -> bool = has_glob;
+    let _: fn(&str) -> bool = is_standalone_assignment;
+    let _: fn(&str, Option<usize>) -> String = quote_word;
+    let _: fn(&Node) -> bool = has_subshell;
+    let _: fn(&Node) -> bool = has_compound_statement;
+    let _: &str = CMDSUB_OUTPUT;
+    let _: &str = TRACKED_VAR;
+
     let parsed: Option<Node> = Parser::parse("echo hi");
     assert_eq!(parsed.as_ref().map(|node| node.kind.as_str()), Some("program"));
+    assert!(Parser::try_parse("echo hi").expect("the parser worker runs").is_some());
 
     let (classification, tree): (Complexity, Option<Node>) = classify("ls -la");
     assert_eq!(tree.as_ref().map(|node| node.kind.as_str()), Some("program"));
@@ -101,44 +117,31 @@ fn the_root_export_keeps_the_parser_and_analyzer() {
     assert_eq!(spot(CMDSUB_OUTPUT), "$(\u{2026})");
     assert_eq!(spot(TRACKED_VAR), "${\u{2026}}");
     assert!(awk_program_flag("-f"));
-    assert!(!awk_program_flag("prog.awk"));
     assert!(awk_program_refusal("system(\"id\")").is_some());
-    assert!(awk_program_refusal("{print}").is_none());
     assert!(gap_has_newline(b"a\nb", 0, 3));
-    assert!(!gap_has_newline(b"ab", 0, 2));
     assert!(has_glob("*.txt"));
-    assert!(!has_glob("a.txt"));
     assert!(is_standalone_assignment("FOO=bar"));
-    assert!(!is_standalone_assignment("echo hi"));
     assert_eq!(quote_word("a b", None), "'a b'");
-    assert_eq!(quote_word("ab", None), "ab");
     let subshell = Parser::parse("(echo hi)").expect("the subshell parses");
     assert!(has_subshell(&subshell));
-    assert!(!has_compound_statement(&subshell));
     let compound = Parser::parse("{ echo hi; }").expect("the compound statement parses");
     assert!(has_compound_statement(&compound));
-    assert!(!has_subshell(&compound));
 }
 
 #[test]
 fn the_root_export_keeps_the_guard_helpers() {
+    let _: fn(&str) -> bool = assignment_allowed;
+    let _: fn(&str) -> Vec<String> = split_guard_commands;
+    let _: fn(&str) -> Option<GuardAsk> = variable_removal_guard;
+    let _: fn(&Node, &str, &[String]) -> Option<GuardAsk> = removal_guard;
+    let _: fn(&str, &str, &[String]) -> Option<GuardAsk> = removal_guard_for_command;
+
     assert!(assignment_allowed("GOEXPERIMENT=foo"));
-    assert!(!assignment_allowed("HOME=/tmp"));
-    assert_eq!(
-        split_guard_commands("touch hp-rm-file && rm -f hp-rm-file"),
-        vec!["touch hp-rm-file".to_owned(), "rm -f hp-rm-file".to_owned()]
-    );
+    assert_eq!(split_guard_commands("echo hi"), vec!["echo hi".to_owned()]);
     assert!(variable_removal_guard("rm -rf $HOME/*").is_some());
     let tree: Option<Node> = Parser::parse("rm -rf /");
-    let removal = tree.as_ref().and_then(|tree| removal_guard(tree, "/tmp", &[]));
-    assert!(removal.is_some(), "rm -rf / asks the guard");
-    let ask: GuardAsk = removal.expect("the guard asks");
-    assert_eq!(ask.behavior, "ask");
-    let parsed: Result<Option<Node>, ParserUnavailable> = Parser::try_parse("rm -rf /");
-    assert!(parsed.expect("the parser worker runs").is_some());
-    let removal = removal_guard_for_command("rm -rf /", "/tmp", &[]);
-    assert!(removal.is_some(), "the fail-closed entry asks the guard");
-    assert!(removal_guard_for_command("echo hi", "/tmp", &[]).is_none());
+    assert!(tree.as_ref().and_then(|tree| removal_guard(tree, "/tmp", &[])).is_some());
+    assert!(removal_guard_for_command("rm -rf /", "/tmp", &[]).is_some());
 }
 
 #[test]

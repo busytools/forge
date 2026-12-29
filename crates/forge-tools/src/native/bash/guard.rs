@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::ast;
-use super::parser::{Node, Parser, ParserUnavailable};
+use super::parser::{Node, PARSER_WORKER, Parser, ParserUnavailable, ParserWorker};
 
 /// A compiled constant regex pattern. A literal that fails to compile leaves
 /// the pattern unset, so matching degrades to no match (fail-open); the
@@ -450,12 +450,12 @@ fn lre(chars: &[char], index: usize, quote: Option<char>) -> bool {
     matches!(chars.get(index + 1), Some('"' | '\\' | '$' | '`'))
 }
 
-/// `l_().parse`: parse a command, `Ok(None)` when the parser aborts, and
-/// `Err(ParserUnavailable)` when the parser worker cannot run. The parser has
-/// no wall-clock limit: a load-induced deadline abort dropped the removal
-/// guard (fail-open, measured 2026-11-16).
-fn parse(source: &str) -> Result<Option<Node>, ParserUnavailable> {
-    Parser::try_parse(source)
+/// `l_().parse`: parse a command on an explicit parser worker, `Ok(None)`
+/// when the parser aborts, and `Err(ParserUnavailable)` when the worker
+/// cannot run. The parser has no wall-clock limit: a load-induced deadline
+/// abort dropped the removal guard (fail-open, measured 2026-11-16).
+fn parse_with(worker: &ParserWorker, source: &str) -> Result<Option<Node>, ParserUnavailable> {
+    Parser::try_parse_with(worker, source)
 }
 
 /// `WIt`: mask comments and quoted-text runs, optionally collapsing the
@@ -547,9 +547,12 @@ fn has_error(e: &Node) -> bool {
     e.kind == "ERROR" || e.children.iter().any(has_error)
 }
 
-/// `Hl`: split a command into its command texts, failing closed when the
-/// parser worker is unavailable.
-fn split_guard_commands_checked(source: &str) -> Result<Vec<String>, ParserUnavailable> {
+/// `Hl`: split a command into its command texts on an explicit parser worker,
+/// failing closed when the worker is unavailable.
+fn split_guard_commands_checked(
+    worker: &ParserWorker,
+    source: &str,
+) -> Result<Vec<String>, ParserUnavailable> {
     fn walk(node: &Node, out: &mut Vec<String>) {
         if VPE.contains(node.kind.as_str()) || node.kind == "comment" {
             return;
@@ -576,7 +579,7 @@ fn split_guard_commands_checked(source: &str) -> Result<Vec<String>, ParserUnava
     if js_len(source) > YP {
         return Ok(vec![source.to_owned()]);
     }
-    let Some(tree) = parse(source)? else {
+    let Some(tree) = parse_with(worker, source)? else {
         return Ok(vec![source.to_owned()]);
     };
     let mut out = Vec::new();
@@ -589,11 +592,9 @@ fn split_guard_commands_checked(source: &str) -> Result<Vec<String>, ParserUnava
     Ok(out)
 }
 
-/// `Hl`: split a command into its command texts. Textual callers use this;
-/// the removal path uses [`split_guard_commands_checked`] so an unavailable
-/// parser cannot silently skip a guard.
+/// `Hl`: split a command into its command texts.
 pub fn split_guard_commands(source: &str) -> Vec<String> {
-    split_guard_commands_checked(source).unwrap_or_else(|_| vec![source.to_owned()])
+    split_guard_commands_checked(&PARSER_WORKER, source).unwrap_or_else(|_| vec![source.to_owned()])
 }
 
 /// `TVe`: is the command one trailing command (no earlier statement)?
@@ -602,7 +603,7 @@ fn single_trailing_command(source: &str) -> bool {
     if js_len(source) > YP {
         return true;
     }
-    let Ok(Some(tree)) = parse(source) else {
+    let Ok(Some(tree)) = Parser::try_parse(source) else {
         return true;
     };
     if tree.kind != "program" {
@@ -637,7 +638,7 @@ fn substitution_scripts(source: &str) -> Vec<String> {
     if source.is_empty() || js_len(source) > YP {
         return Vec::new();
     }
-    let Ok(Some(tree)) = parse(source) else {
+    let Ok(Some(tree)) = Parser::try_parse(source) else {
         return Vec::new();
     };
     expansion_scripts(&tree)
@@ -670,7 +671,7 @@ fn expansion_scripts(tree: &Node) -> Vec<String> {
             return;
         }
         if let Some(script) = expansion {
-            if let Ok(Some(inner)) = parse(&script) {
+            if let Ok(Some(inner)) = Parser::try_parse(&script) {
                 walk(&inner, out, text_budget, count_budget, stop);
             }
             return;
@@ -824,7 +825,7 @@ fn expansion_with_parens(source: &str) -> bool {
     if js_len(source) > YP {
         return true;
     }
-    let Ok(Some(tree)) = parse(source) else {
+    let Ok(Some(tree)) = Parser::try_parse(source) else {
         return true;
     };
     walk(&tree)
@@ -836,7 +837,7 @@ fn guarded_commands(source: &str) -> Option<Vec<String>> {
     if source.is_empty() || js_len(source) > YP {
         return None;
     }
-    let Ok(Some(tree)) = parse(source) else {
+    let Ok(Some(tree)) = Parser::try_parse(source) else {
         return None;
     };
     simple_command_texts(&tree)
@@ -849,7 +850,7 @@ fn candidate_commands(source: &str) -> Option<Vec<String>> {
     if source.is_empty() || js_len(source) > YP {
         return None;
     }
-    let Ok(Some(tree)) = parse(source) else {
+    let Ok(Some(tree)) = Parser::try_parse(source) else {
         return None;
     };
     if has_error(&tree)
@@ -1136,11 +1137,14 @@ fn command_words(e: &Node) -> Vec<String> {
 }
 
 /// `Fc`: the command words of the first command in the source.
-fn command_head_words(source: &str) -> Result<Vec<String>, ParserUnavailable> {
+fn command_head_words(
+    worker: &ParserWorker,
+    source: &str,
+) -> Result<Vec<String>, ParserUnavailable> {
     if source.is_empty() || js_len(source) > YP {
         return Ok(Vec::new());
     }
-    let Some(tree) = parse(source)? else {
+    let Some(tree) = parse_with(worker, source)? else {
         return Ok(Vec::new());
     };
     let Some(command) = first_command(&tree, None) else {
@@ -1150,17 +1154,20 @@ fn command_head_words(source: &str) -> Result<Vec<String>, ParserUnavailable> {
 }
 
 /// `Kk`: does the source change directory?
-fn changes_directory(source: &str) -> Result<bool, ParserUnavailable> {
+fn changes_directory(worker: &ParserWorker, source: &str) -> Result<bool, ParserUnavailable> {
     let cleaned = drop_comment_lines(source);
-    let head = command_head_words(&cleaned)?;
+    let head = command_head_words(worker, &cleaned)?;
     Ok(matches!(head.first().map(String::as_str), Some("cd" | "pushd" | "popd" | "chdir")))
 }
 
 /// `lP`: does the command (or any part of it) change directory, failing
 /// closed when the parser worker is unavailable?
-fn has_directory_change_checked(source: &str) -> Result<bool, ParserUnavailable> {
-    for part in split_guard_commands_checked(source)? {
-        if changes_directory(part.trim())? {
+fn has_directory_change_checked(
+    worker: &ParserWorker,
+    source: &str,
+) -> Result<bool, ParserUnavailable> {
+    for part in split_guard_commands_checked(worker, source)? {
+        if changes_directory(worker, part.trim())? {
             return Ok(true);
         }
     }
@@ -1172,7 +1179,7 @@ fn has_directory_change_checked(source: &str) -> Result<bool, ParserUnavailable>
 /// conservative; the removal path uses [`has_directory_change_checked`].
 #[cfg(test)]
 fn has_directory_change(source: &str) -> bool {
-    has_directory_change_checked(source).unwrap_or(true)
+    has_directory_change_checked(&PARSER_WORKER, source).unwrap_or(true)
 }
 
 /// `Cre`: drop whole-line comments.
@@ -1827,6 +1834,7 @@ fn pasted_script(text: &str, foreign: bool, depth: usize) -> Option<VariableTarg
 
 /// `iMe`: the guard's variable-target removal scan over a whole command.
 fn variable_removal(
+    worker: &ParserWorker,
     source: &str,
     _inside_substitution: bool,
 ) -> Result<Option<VariableTarget>, ParserUnavailable> {
@@ -1836,7 +1844,7 @@ fn variable_removal(
     let cleaned = PRIVATE_USE.replace_all(source, "").into_owned();
     let strict =
         !ABR.is_match(&mask_command(&cleaned, true)) && !pbr_match(&mask_command(&cleaned, false));
-    let parts = split_guard_commands_checked(&cleaned)?;
+    let parts = split_guard_commands_checked(worker, &cleaned)?;
     for part in &parts {
         if let Some(found) = scan_fragment(part, strict, 0, true, false) {
             return Ok(Some(found));
@@ -1854,7 +1862,15 @@ fn variable_removal(
 /// command whose parse aborted (the reference still runs it before `jOt`).
 /// An unavailable parser answers the fail-closed ask instead of skipping.
 pub fn variable_removal_guard(command: &str) -> Option<GuardAsk> {
-    match variable_removal(command, true) {
+    variable_removal_guard_with(&PARSER_WORKER, command)
+}
+
+/// [`variable_removal_guard`] on an explicit parser worker.
+pub(crate) fn variable_removal_guard_with(
+    worker: &ParserWorker,
+    command: &str,
+) -> Option<GuardAsk> {
+    match variable_removal(worker, command, true) {
         Ok(found) => found.map(|found| variable_removal_ask(&found, false)),
         Err(_) => Some(unavailable_guard_ask()),
     }
@@ -1883,20 +1899,31 @@ pub fn removal_guard_for_command(
     cwd: &str,
     workspace: &[String],
 ) -> Option<GuardAsk> {
-    removal_guard_decision(Parser::try_parse(command), command, cwd, workspace)
+    removal_guard_for_command_with(&PARSER_WORKER, command, cwd, workspace)
+}
+
+/// [`removal_guard_for_command`] on an explicit parser worker.
+pub(crate) fn removal_guard_for_command_with(
+    worker: &ParserWorker,
+    command: &str,
+    cwd: &str,
+    workspace: &[String],
+) -> Option<GuardAsk> {
+    removal_guard_decision(worker, Parser::try_parse_with(worker, command), command, cwd, workspace)
 }
 
 /// The entry's decision over the parse outcome, factored out so tests can
 /// drive the unavailable path without failing thread spawns.
 fn removal_guard_decision(
+    worker: &ParserWorker,
     parsed: Result<Option<Node>, ParserUnavailable>,
     command: &str,
     cwd: &str,
     workspace: &[String],
 ) -> Option<GuardAsk> {
     match parsed {
-        Ok(Some(tree)) => removal_guard(&tree, cwd, workspace),
-        Ok(None) => variable_removal_guard(command),
+        Ok(Some(tree)) => removal_guard_with(worker, &tree, cwd, workspace),
+        Ok(None) => variable_removal_guard_with(worker, command),
         Err(_) => Some(unavailable_guard_ask()),
     }
 }
@@ -1930,6 +1957,16 @@ impl GuardAsk {
 
 /// `jOt`: the guard's entry over a parsed command.
 pub fn removal_guard(tree: &Node, cwd: &str, workspace: &[String]) -> Option<GuardAsk> {
+    removal_guard_with(&PARSER_WORKER, tree, cwd, workspace)
+}
+
+/// [`removal_guard`] on an explicit parser worker.
+pub(crate) fn removal_guard_with(
+    worker: &ParserWorker,
+    tree: &Node,
+    cwd: &str,
+    workspace: &[String],
+) -> Option<GuardAsk> {
     let mut scripts = Vec::new();
     collect_scripts(tree, &mut scripts);
     if scripts.len() > 64 {
@@ -1945,12 +1982,12 @@ pub fn removal_guard(tree: &Node, cwd: &str, workspace: &[String]) -> Option<Gua
         }
         return None;
     }
-    let Ok(mut changed) = has_directory_change_checked(&tree.text) else {
+    let Ok(mut changed) = has_directory_change_checked(worker, &tree.text) else {
         return Some(unavailable_guard_ask());
     };
     if !changed {
         for script in &scripts {
-            match has_directory_change_checked(script) {
+            match has_directory_change_checked(worker, script) {
                 Ok(true) => {
                     changed = true;
                     break;
@@ -1963,7 +2000,7 @@ pub fn removal_guard(tree: &Node, cwd: &str, workspace: &[String]) -> Option<Gua
     let mut sources: Vec<String> = vec![tree.text.clone()];
     sources.extend(scripts);
     for source in sources {
-        let Ok(parts) = split_guard_commands_checked(&source) else {
+        let Ok(parts) = split_guard_commands_checked(worker, &source) else {
             return Some(unavailable_guard_ask());
         };
         for part in parts {
@@ -1975,7 +2012,7 @@ pub fn removal_guard(tree: &Node, cwd: &str, workspace: &[String]) -> Option<Gua
                 command = TRAILING_CLOSE.replace(&command, "").into_owned();
                 command = command.trim().to_owned();
             }
-            match variable_removal(&command, true) {
+            match variable_removal(worker, &command, true) {
                 Ok(Some(found)) => return Some(variable_removal_ask(&found, true)),
                 Ok(None) => {}
                 Err(_) => return Some(unavailable_guard_ask()),
@@ -1991,7 +2028,9 @@ pub fn removal_guard(tree: &Node, cwd: &str, workspace: &[String]) -> Option<Gua
                     SIMPLE_COMMAND_SUBSTITUTION.replace_all(&masked, "__CMDSUB__").into_owned();
             }
             let reparsed = masked != command;
-            let (classification, _) = ast::classify(&masked);
+            let Ok((classification, _)) = ast::try_classify_with(worker, &masked) else {
+                return Some(unavailable_guard_ask());
+            };
             let ast::Complexity::Simple { commands, .. } = classification else {
                 continue;
             };
@@ -2430,15 +2469,17 @@ mod tests {
             "candidates": candidate_commands(input),
             "directoryChange": has_directory_change(input),
         });
-        out["removal"] =
-            variable_removal(input, false).ok().flatten().map_or(Value::Null, |found| {
+        out["removal"] = variable_removal(&PARSER_WORKER, input, false).ok().flatten().map_or(
+            Value::Null,
+            |found| {
                 json!({
                     "command": found.command,
                     "target": found.target,
                     "invocation": found.invocation,
                     "reparsed": found.reparsed,
                 })
-            });
+            },
+        );
         out["invocation"] = removal_invocation(input).map_or(Value::Null, |found| {
             json!({
                 "command": found.command,
@@ -2456,7 +2497,7 @@ mod tests {
                 })
                 .collect(),
         );
-        if let Ok(Some(found)) = variable_removal(input, false) {
+        if let Ok(Some(found)) = variable_removal(&PARSER_WORKER, input, false) {
             out["ask"] = variable_removal_ask(&found, false).to_value();
             out["askInSub"] = variable_removal_ask(&found, true).to_value();
         }
@@ -2620,12 +2661,15 @@ mod tests {
         assert!(answer.is_none(), "the over-length nested command asks nothing");
     }
 
-    /// An unavailable parser answers an explicit approval ask instead of
-    /// skipping the removal guard, and the fail-closed entry still runs the
-    /// ordinary guard when the parser worker is available.
+    /// An unavailable parser worker fails every guard entry closed: the
+    /// parse, the classify and both guard entries answer the explicit
+    /// approval ask instead of skipping the guard.
     #[test]
-    fn removal_guard_for_command_answers_an_ask_when_the_parser_is_unavailable() {
-        let ask = removal_guard_decision(Err(ParserUnavailable), "echo hi", "/tmp", &[])
+    fn a_parser_worker_that_cannot_spawn_fails_closed() {
+        let worker = ParserWorker::new(|| None);
+        assert_eq!(Parser::try_parse_with(&worker, "echo hi"), Err(ParserUnavailable));
+        assert!(super::super::ast::try_classify_with(&worker, "echo hi").is_err());
+        let ask = removal_guard_for_command_with(&worker, "rm -rf /", "/tmp", &[])
             .expect("an unavailable parser answers an ask instead of skipping");
         assert_eq!(ask.behavior, "ask");
         assert!(
@@ -2634,8 +2678,83 @@ mod tests {
             ask.message
         );
         assert!(ask.reason.contains("parser"), "the reason names the parser: {}", ask.reason);
+        let variable = variable_removal_guard_with(&worker, "rm -rf $DIR")
+            .expect("the variable scan fails closed when the worker is unavailable");
+        assert_eq!(variable.behavior, "ask");
+        assert!(variable.message.contains("parser"));
         assert!(removal_guard_for_command("rm -rf /", "/tmp", &[]).is_some());
         assert!(removal_guard_for_command("echo hi", "/tmp", &[]).is_none());
+    }
+
+    /// A parser worker that serves `jobs` jobs and then dies.
+    fn worker_for_jobs(jobs: usize) -> ParserWorker {
+        let spawned = std::sync::atomic::AtomicBool::new(false);
+        ParserWorker::new(move || {
+            if spawned.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return None;
+            }
+            let (sender, receiver) = std::sync::mpsc::channel::<super::super::parser::ParserJob>();
+            let spawned_worker = std::thread::Builder::new()
+                .name("forge-bash-parser-budget".to_owned())
+                .stack_size(1024 * 1024)
+                .spawn(move || {
+                    for job in receiver.into_iter().take(jobs) {
+                        job();
+                    }
+                });
+            match spawned_worker {
+                Ok(_handle) => Some(sender),
+                Err(_) => None,
+            }
+        })
+    }
+
+    fn unavailable_ask(ask: Option<GuardAsk>, context: &str) -> GuardAsk {
+        let ask = ask.expect(context);
+        assert_eq!(ask.behavior, "ask", "{context}");
+        assert!(
+            ask.message.contains("parser") && ask.message.contains("explicit approval"),
+            "{context}: {}",
+            ask.message
+        );
+        ask
+    }
+
+    /// Each inner guard arm (`has_directory_change_checked`,
+    /// `split_guard_commands_checked`, `variable_removal` and the new fallible
+    /// classify) fails closed when the worker dies at that step.
+    #[test]
+    fn the_removal_guard_arms_fail_closed_when_the_worker_dies() {
+        let healthy = ParserWorker::new(super::super::parser::spawn_parser_worker);
+        let parse = |command: &str| {
+            Parser::try_parse_with(&healthy, command)
+                .expect("the healthy worker runs")
+                .expect("the command parses")
+        };
+        unavailable_ask(
+            removal_guard_with(&ParserWorker::new(|| None), &parse("rm -rf /"), "/tmp", &[]),
+            "a dead worker fails closed at the directory-change check",
+        );
+        unavailable_ask(
+            removal_guard_with(&worker_for_jobs(1), &parse("rm -rf /"), "/tmp", &[]),
+            "the directory-change parse fails closed",
+        );
+        unavailable_ask(
+            removal_guard_with(&worker_for_jobs(2), &parse("rm -rf /"), "/tmp", &[]),
+            "the command split fails closed",
+        );
+        unavailable_ask(
+            removal_guard_with(&worker_for_jobs(3), &parse("rm -rf /"), "/tmp", &[]),
+            "the classify fails closed",
+        );
+        unavailable_ask(
+            removal_guard_with(&worker_for_jobs(2), &parse("rm -rf / $(echo hi)"), "/tmp", &[]),
+            "a script directory-change check fails closed",
+        );
+        unavailable_ask(
+            removal_guard_with(&worker_for_jobs(3), &parse("rm -rf $DIR"), "/tmp", &[]),
+            "the variable scan fails closed",
+        );
     }
 
     /// Every module-level pattern literal must compile: a bad literal would

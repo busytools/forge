@@ -764,18 +764,88 @@ pub struct ParserUnavailable;
 
 /// One job the persistent parser worker runs: a closure that owns its input
 /// and sends its result back to the caller on its own channel.
-type ParserJob = Box<dyn FnOnce() + Send>;
+pub(crate) type ParserJob = Box<dyn FnOnce() + Send>;
 
-/// The persistent parser worker's job sender. The worker thread is spawned on
-/// the first job and reused for every later parse or classify; when the
-/// thread dies the cached sender's send fails and the next caller respawns
-/// it once.
-static PARSER_WORKER: std::sync::LazyLock<
-    std::sync::Mutex<Option<std::sync::mpsc::Sender<ParserJob>>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+/// One parser worker slot: the cached job sender and the spawner that fills
+/// it. A worker is created either as the process-wide [`PARSER_WORKER`] or
+/// locally so tests can drive the parser's failure paths without touching the
+/// global worker.
+pub(crate) struct ParserWorker {
+    slot: std::sync::Mutex<Option<std::sync::mpsc::Sender<ParserJob>>>,
+    spawn: Box<dyn Fn() -> Option<std::sync::mpsc::Sender<ParserJob>> + Send + Sync>,
+}
+
+impl ParserWorker {
+    pub(crate) fn new(
+        spawn: impl Fn() -> Option<std::sync::mpsc::Sender<ParserJob>> + Send + Sync + 'static,
+    ) -> Self {
+        Self { slot: std::sync::Mutex::new(None), spawn: Box::new(spawn) }
+    }
+
+    /// Sends one job to the cached worker, spawning it when absent and
+    /// respawning it once when the cached worker thread has died. A spawn or
+    /// second send failure is [`ParserUnavailable`].
+    fn dispatch(&self, mut job: ParserJob) -> Result<(), ParserUnavailable> {
+        let mut cached = match self.slot.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        for attempt in 0..2 {
+            if cached.is_none() {
+                *cached = (self.spawn)();
+            }
+            let Some(sender) = cached.as_ref() else {
+                return Err(ParserUnavailable);
+            };
+            match sender.send(job) {
+                Ok(()) => return Ok(()),
+                Err(std::sync::mpsc::SendError(returned)) => {
+                    // The worker thread is gone: forget the dead sender and give
+                    // a fresh worker one chance.
+                    job = returned;
+                    *cached = None;
+                    if attempt == 1 {
+                        return Err(ParserUnavailable);
+                    }
+                }
+            }
+        }
+        Err(ParserUnavailable)
+    }
+
+    /// Runs a recursive parse or tree walk on this worker's thread, which
+    /// carries the reference's depth budget. A panic inside the job is the
+    /// reference's caught parser throw (`$e` returns null), so it yields
+    /// `fallback` instead of escaping the worker. `Err(ParserUnavailable)`
+    /// means no worker could run the job.
+    pub(crate) fn run<T: Send + 'static>(
+        &self,
+        fallback: T,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, ParserUnavailable> {
+        let (result_sender, result_receiver) =
+            std::sync::mpsc::sync_channel::<std::thread::Result<T>>(1);
+        let job: ParserJob = Box::new(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+            let _ = result_sender.send(result);
+        });
+        self.dispatch(job)?;
+        match result_receiver.recv() {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(_)) => Ok(fallback),
+            Err(_) => Err(ParserUnavailable),
+        }
+    }
+}
+
+/// The persistent parser worker's slot. The worker thread is spawned on the
+/// first job and reused for every later parse or classify; when the thread
+/// dies the cached sender's send fails and the next caller respawns it once.
+pub(crate) static PARSER_WORKER: std::sync::LazyLock<ParserWorker> =
+    std::sync::LazyLock::new(|| ParserWorker::new(spawn_parser_worker));
 
 /// Spawns the persistent parser worker thread and returns its job sender.
-fn spawn_parser_worker() -> Option<std::sync::mpsc::Sender<ParserJob>> {
+pub(crate) fn spawn_parser_worker() -> Option<std::sync::mpsc::Sender<ParserJob>> {
     let (sender, receiver) = std::sync::mpsc::channel::<ParserJob>();
     let spawned = std::thread::Builder::new()
         .name("forge-bash-parser".to_owned())
@@ -791,41 +861,6 @@ fn spawn_parser_worker() -> Option<std::sync::mpsc::Sender<ParserJob>> {
     }
 }
 
-/// Sends one job to the worker in `slot`, spawning it when absent and
-/// respawning it once when the cached worker thread has died. A spawn or
-/// second send failure is [`ParserUnavailable`].
-fn dispatch_parser_job(
-    slot: &std::sync::Mutex<Option<std::sync::mpsc::Sender<ParserJob>>>,
-    spawn: fn() -> Option<std::sync::mpsc::Sender<ParserJob>>,
-    mut job: ParserJob,
-) -> Result<(), ParserUnavailable> {
-    let mut cached = match slot.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    for attempt in 0..2 {
-        if cached.is_none() {
-            *cached = spawn();
-        }
-        let Some(sender) = cached.as_ref() else {
-            return Err(ParserUnavailable);
-        };
-        match sender.send(job) {
-            Ok(()) => return Ok(()),
-            Err(std::sync::mpsc::SendError(returned)) => {
-                // The worker thread is gone: forget the dead sender and give
-                // a fresh worker one chance.
-                job = returned;
-                *cached = None;
-                if attempt == 1 {
-                    return Err(ParserUnavailable);
-                }
-            }
-        }
-    }
-    Err(ParserUnavailable)
-}
-
 /// Runs a recursive parse or tree walk on the persistent parser worker
 /// thread, which carries the reference's depth budget. A panic inside the
 /// job is the reference's caught parser throw (`$e` returns null), so it
@@ -835,18 +870,16 @@ pub(crate) fn with_parser_stack<T: Send + 'static>(
     fallback: T,
     f: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, ParserUnavailable> {
-    let (result_sender, result_receiver) =
-        std::sync::mpsc::sync_channel::<std::thread::Result<T>>(1);
-    let job: ParserJob = Box::new(move || {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
-        let _ = result_sender.send(result);
-    });
-    dispatch_parser_job(&PARSER_WORKER, spawn_parser_worker, job)?;
-    match result_receiver.recv() {
-        Ok(Ok(value)) => Ok(value),
-        Ok(Err(_)) => Ok(fallback),
-        Err(_) => Err(ParserUnavailable),
-    }
+    PARSER_WORKER.run(fallback, f)
+}
+
+/// [`with_parser_stack`] on an explicit worker.
+pub(crate) fn with_parser_stack_on<T: Send + 'static>(
+    worker: &ParserWorker,
+    fallback: T,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, ParserUnavailable> {
+    worker.run(fallback, f)
 }
 
 /// The parser state (`$e`'s object).
@@ -1021,6 +1054,15 @@ impl Parser {
     pub fn try_parse(source: &str) -> Result<Option<Node>, ParserUnavailable> {
         let source = source.to_owned();
         with_parser_stack(None, move || Self::parse_inner(&source))
+    }
+
+    /// [`Self::try_parse`] on an explicit parser worker.
+    pub(crate) fn try_parse_with(
+        worker: &ParserWorker,
+        source: &str,
+    ) -> Result<Option<Node>, ParserUnavailable> {
+        let source = source.to_owned();
+        with_parser_stack_on(worker, None, move || Self::parse_inner(&source))
     }
 
     /// `$e`: parse the source, treating an unavailable parser as a parse
@@ -5987,15 +6029,25 @@ mod tests {
 
     #[test]
     fn a_panic_in_the_parser_thread_becomes_the_fallback() {
+        let worker = ParserWorker::new(spawn_parser_worker);
+        let caller = std::thread::current().id();
+        let before = worker
+            .run(caller, || std::thread::current().id())
+            .expect("the parser worker runs the first job");
+        assert_ne!(before, caller, "the job runs on the parser worker, not the caller");
         assert_eq!(
-            with_parser_stack(7, || panic!("parser probe panic")),
+            worker.run(7, || panic!("parser probe panic")),
             Ok(7),
             "a worker panic yields the caller's fallback instead of escaping"
         );
-        // The persistent worker survives the caught panic and serves the
-        // next job on the same thread.
+        let after = worker
+            .run(caller, || std::thread::current().id())
+            .expect("the parser worker runs the job after the panic");
+        assert_eq!(before, after, "the caught panic keeps the same worker thread");
         assert_eq!(
-            Parser::parse("echo hi").map(|node| node.kind.clone()),
+            Parser::try_parse_with(&worker, "echo hi")
+                .expect("the parser worker still runs")
+                .map(|node| node.kind.clone()),
             Some("program".to_owned()),
             "the parser worker keeps serving after a caught panic"
         );
@@ -6003,74 +6055,212 @@ mod tests {
 
     #[test]
     fn the_parser_worker_is_reused_across_jobs() {
+        let worker = ParserWorker::new(spawn_parser_worker);
         let caller = std::thread::current().id();
-        let first = with_parser_stack((caller, None), || {
-            (std::thread::current().id(), std::thread::current().name().map(str::to_owned))
-        })
-        .expect("the parser worker runs the first job");
-        let second = with_parser_stack((caller, None), || {
-            (std::thread::current().id(), std::thread::current().name().map(str::to_owned))
-        })
-        .expect("the parser worker runs the second job");
-        assert_ne!(first.0, caller, "the job runs on the parser worker, not the caller");
+        let first = worker
+            .run(caller, || std::thread::current().id())
+            .expect("the parser worker runs the first job");
+        let second = worker
+            .run(caller, || std::thread::current().id())
+            .expect("the parser worker runs the second job");
+        assert_ne!(first, caller, "the job runs on the parser worker, not the caller");
         assert_eq!(first, second, "both jobs reuse the same persistent worker");
-        assert_eq!(first.1.as_deref(), Some("forge-bash-parser"));
-    }
-
-    fn no_parser_worker() -> Option<std::sync::mpsc::Sender<ParserJob>> {
-        None
     }
 
     #[test]
     fn an_unavailable_parser_worker_is_an_error() {
         // No worker can be spawned.
-        let slot = std::sync::Mutex::new(None);
-        assert_eq!(
-            dispatch_parser_job(&slot, no_parser_worker, Box::new(|| {})),
-            Err(ParserUnavailable)
-        );
+        let no_worker = ParserWorker::new(|| None);
+        assert_eq!(Parser::try_parse_with(&no_worker, "echo hi"), Err(ParserUnavailable));
+        assert_eq!(with_parser_stack_on(&no_worker, 7, || 7), Err(ParserUnavailable));
         // A cached sender whose worker thread is gone, and no fresh worker.
-        let (sender, receiver) = std::sync::mpsc::channel::<ParserJob>();
-        drop(receiver);
-        let dead = std::sync::Mutex::new(Some(sender));
-        assert_eq!(
-            dispatch_parser_job(&dead, no_parser_worker, Box::new(|| {})),
-            Err(ParserUnavailable)
-        );
-        // With the real spawner a dead cached sender is respawned once and
-        // the job runs on the fresh worker.
-        let (sender, receiver) = std::sync::mpsc::channel::<ParserJob>();
-        drop(receiver);
+        let dead = ParserWorker::new(|| None);
         {
-            let mut slot = PARSER_WORKER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            *slot = Some(sender);
+            let (sender, receiver) = std::sync::mpsc::channel::<ParserJob>();
+            drop(receiver);
+            *dead.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sender);
+        }
+        assert_eq!(with_parser_stack_on(&dead, 7, || 7), Err(ParserUnavailable));
+        // With a real spawner a dead cached sender is respawned once and
+        // the job runs on the fresh worker.
+        let worker = ParserWorker::new(spawn_parser_worker);
+        {
+            let (sender, receiver) = std::sync::mpsc::channel::<ParserJob>();
+            drop(receiver);
+            *worker.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sender);
         }
         let (done_sender, done_receiver) = std::sync::mpsc::channel::<()>();
-        dispatch_parser_job(
-            &PARSER_WORKER,
-            spawn_parser_worker,
-            Box::new(move || {
-                let _ = done_sender.send(());
-            }),
-        )
+        with_parser_stack_on(&worker, (), move || {
+            let _ = done_sender.send(());
+        })
         .expect("a dead cached worker is respawned once");
         assert_eq!(done_receiver.recv(), Ok(()), "the respawned worker runs the job");
     }
 
-    /// Deep nesting still parses and classifies: both run on the persistent
-    /// parser worker's large stack, so a depth that would overflow a 2 MiB
-    /// caller stack completes. The trees drop iteratively on this thread now.
+    #[test]
+    fn a_second_send_failure_is_an_error() {
+        let spawns = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let spawns_in = std::sync::Arc::clone(&spawns);
+        let worker = ParserWorker::new(move || {
+            spawns_in.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let (sender, receiver) = std::sync::mpsc::channel::<ParserJob>();
+            drop(receiver);
+            Some(sender)
+        });
+        assert_eq!(with_parser_stack_on(&worker, 7, || 7), Err(ParserUnavailable));
+        assert_eq!(
+            spawns.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "the dead sender is respawned once before giving up"
+        );
+    }
+
+    #[test]
+    fn an_in_flight_worker_death_is_an_error_and_the_next_call_recovers() {
+        let spawns = std::sync::atomic::AtomicUsize::new(0);
+        let one_shot_handle: std::sync::Arc<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+        let handle_slot = std::sync::Arc::clone(&one_shot_handle);
+        let worker = ParserWorker::new(move || {
+            if spawns.fetch_add(1, std::sync::atomic::Ordering::SeqCst) != 0 {
+                return spawn_parser_worker();
+            }
+            let (sender, receiver) = std::sync::mpsc::channel::<ParserJob>();
+            let handle = std::thread::spawn(move || {
+                let job = receiver.recv();
+                drop(job);
+            });
+            *handle_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
+            Some(sender)
+        });
+        assert_eq!(
+            with_parser_stack_on(&worker, None::<Node>, || Parser::parse_inner("echo hi")),
+            Err(ParserUnavailable),
+            "a worker that dies in flight fails the job"
+        );
+        if let Some(handle) =
+            one_shot_handle.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+        {
+            handle.join().expect("the one-shot worker thread exits");
+        }
+        let tree = Parser::try_parse_with(&worker, "echo hi")
+            .expect("the respawned healthy worker runs")
+            .expect("the command parses");
+        assert_eq!(tree.text, "echo hi");
+    }
+
+    #[test]
+    fn concurrent_callers_share_a_parser_worker_without_cross_talk() {
+        let worker = ParserWorker::new(spawn_parser_worker);
+        let results: Vec<(usize, String)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8)
+                .map(|index| {
+                    let command = format!("echo {index}");
+                    let worker = &worker;
+                    scope.spawn(move || {
+                        let tree = Parser::try_parse_with(worker, &command)
+                            .expect("the worker runs")
+                            .expect("the command parses");
+                        (index, tree.text.clone())
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("the caller thread finishes"))
+                .collect()
+        });
+        for (index, text) in results {
+            assert_eq!(text, format!("echo {index}"), "caller {index} gets its own parse");
+        }
+    }
+
+    #[test]
+    fn concurrent_callers_respawn_one_dead_worker_between_them() {
+        let worker = ParserWorker::new(spawn_parser_worker);
+        {
+            let (sender, receiver) = std::sync::mpsc::channel::<ParserJob>();
+            drop(receiver);
+            *worker.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sender);
+        }
+        let results: Vec<(usize, String)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8)
+                .map(|index| {
+                    let command = format!("printf {index}");
+                    let worker = &worker;
+                    scope.spawn(move || {
+                        let tree = Parser::try_parse_with(worker, &command)
+                            .expect("the respawned worker runs")
+                            .expect("the command parses");
+                        (index, tree.text.clone())
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("the caller thread finishes"))
+                .collect()
+        });
+        for (index, text) in results {
+            assert_eq!(text, format!("printf {index}"), "caller {index} gets its own parse");
+        }
+    }
+
+    /// Deep nesting still parses and classifies: both run on a parser worker's
+    /// large stack, so a call from a 2 MiB caller stack completes where a
+    /// recursive parse on that stack would overflow.
     #[test]
     fn deep_nesting_parses_and_classifies_on_the_parser_worker() {
+        let worker = ParserWorker::new(spawn_parser_worker);
         let command = format!("{}echo hi{}", "(".repeat(4_000), ")".repeat(4_000));
-        let tree = Parser::try_parse(&command)
-            .expect("the parser worker runs")
-            .expect("the deep command parses");
-        let (classification, classified) = super::super::ast::classify(&command);
-        assert!(classified.is_some(), "the deep command classifies");
-        drop(classification);
-        drop(tree);
-        drop(classified);
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .name("deep-parse-small-stack".to_owned())
+                .stack_size(2 * 1024 * 1024)
+                .spawn_scoped(scope, || {
+                    let caller = std::thread::current().id();
+                    let worker_thread = worker
+                        .run(caller, || std::thread::current().id())
+                        .expect("the parser worker runs");
+                    assert_ne!(
+                        worker_thread, caller,
+                        "the parse runs on the parser worker, not the 2 MiB caller"
+                    );
+                    let tree = Parser::try_parse_with(&worker, &command)
+                        .expect("the parser worker runs")
+                        .expect("the deep command parses");
+                    let (classification, classified) =
+                        super::super::ast::try_classify_with(&worker, &command)
+                            .expect("the parser worker runs");
+                    assert!(classified.is_some(), "the deep command classifies");
+                    drop(classification);
+                    drop(tree);
+                    drop(classified);
+                })
+                .expect("the small-stack thread spawns")
+                .join()
+                .expect("the deep parse, classify and drops finish inside 2 MiB");
+        });
+    }
+
+    fn nested_chain(depth: usize) -> Node {
+        let mut node = Node {
+            kind: "word".to_owned(),
+            text: "x".to_owned(),
+            start: 0,
+            end: 1,
+            children: Vec::new(),
+        };
+        for _ in 0..depth {
+            node = Node {
+                kind: "subshell".to_owned(),
+                text: "x".to_owned(),
+                start: 0,
+                end: 1,
+                children: vec![node],
+            };
+        }
+        node
     }
 
     /// `Node`'s `Clone`, `PartialEq`, `Debug` and `Drop` are iterative, so a
@@ -6078,22 +6268,7 @@ mod tests {
     /// 2 MiB stack completes there.
     #[test]
     fn deep_tree_clone_eq_debug_and_drop_run_on_a_small_stack() {
-        let mut deep = Node {
-            kind: "word".to_owned(),
-            text: "x".to_owned(),
-            start: 0,
-            end: 1,
-            children: Vec::new(),
-        };
-        for _ in 0..13_500 {
-            deep = Node {
-                kind: "subshell".to_owned(),
-                text: "x".to_owned(),
-                start: 0,
-                end: 1,
-                children: vec![deep],
-            };
-        }
+        let deep = nested_chain(13_500);
         let clone = std::thread::scope(|scope| {
             std::thread::Builder::new()
                 .name("deep-tree-small-stack".to_owned())
@@ -6104,12 +6279,38 @@ mod tests {
                     let mut different = clone.clone();
                     different.end += 1;
                     assert!(deep != different, "a changed field fails equality");
+                    let mut leaf_different = deep.clone();
+                    {
+                        let mut cursor = &mut leaf_different;
+                        while let Some(child) = cursor.children.first_mut() {
+                            cursor = child;
+                        }
+                        cursor.end += 1;
+                    }
+                    assert!(deep != leaf_different, "a changed deepest leaf fails equality");
                     let debug = format!("{deep:?}");
                     assert!(
                         debug.starts_with("Node { kind: \"subshell\""),
                         "the deep tree debugs: {}",
                         &debug[..debug.len().min(80)]
                     );
+                    // Alternate Debug's indentation grows quadratically with
+                    // depth (a 13,500-deep tree would format gigabytes), so the
+                    // alternate branch runs on a shorter deep tree on the same
+                    // 2 MiB stack.
+                    let alternate = format!("{:#?}", nested_chain(300));
+                    assert!(
+                        alternate.starts_with("Node {\n    kind: \"subshell\""),
+                        "the alternate debug shape: {}",
+                        &alternate[..alternate.len().min(80)]
+                    );
+                    assert!(
+                        alternate.len() > 300 * 300,
+                        "the alternate debug covers every level: {}",
+                        alternate.len()
+                    );
+                    drop(leaf_different);
+                    drop(different);
                     drop(deep);
                     clone
                 })
@@ -6119,6 +6320,86 @@ mod tests {
         });
         assert_eq!(clone.kind, "subshell");
         assert_eq!(clone.children.len(), 1);
+    }
+
+    fn branching_node(label: &str, depth: usize) -> Node {
+        if depth == 0 {
+            return Node {
+                kind: "word".to_owned(),
+                text: label.to_owned(),
+                start: 0,
+                end: 1,
+                children: Vec::new(),
+            };
+        }
+        let children =
+            (0..3).map(|index| branching_node(&format!("{label}.{index}"), depth - 1)).collect();
+        Node { kind: "list".to_owned(), text: label.to_owned(), start: 0, end: 1, children }
+    }
+
+    /// A wide, branching tree keeps child order, compares equal after an
+    /// iterative clone, formats in both Debug shapes and drops on a 2 MiB
+    /// stack; a difference at one sibling still fails equality.
+    #[test]
+    fn wide_branching_tree_clone_eq_debug_and_drop_run_on_a_small_stack() {
+        let root = Node {
+            kind: "program".to_owned(),
+            text: "root".to_owned(),
+            start: 0,
+            end: 1,
+            children: (0..32).map(|index| branching_node(&format!("c{index}"), 2)).collect(),
+        };
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .name("wide-tree-small-stack".to_owned())
+                .stack_size(2 * 1024 * 1024)
+                .spawn_scoped(scope, move || {
+                    let clone = root.clone();
+                    assert!(root == clone, "the branching clone compares equal");
+                    let order: Vec<String> =
+                        clone.children.iter().map(|child| child.text.clone()).collect();
+                    let expected: Vec<String> =
+                        (0..32).map(|index| format!("c{index}")).collect();
+                    assert_eq!(order, expected, "the clone keeps child order");
+                    let inline = format!("{root:?}");
+                    assert!(
+                        inline.starts_with(
+                            "Node { kind: \"program\", text: \"root\", start: 0, end: 1, children: [Node { kind: \"list\", text: \"c0\""
+                        ),
+                        "the inline debug shape: {}",
+                        &inline[..inline.len().min(120)]
+                    );
+                    assert!(
+                        inline.contains("text: \"c31\""),
+                        "the inline debug keeps the last sibling"
+                    );
+                    let alternate = format!("{root:#?}");
+                    assert!(
+                        alternate.starts_with(
+                            "Node {\n    kind: \"program\",\n    text: \"root\","
+                        ),
+                        "the alternate debug shape: {}",
+                        &alternate[..alternate.len().min(120)]
+                    );
+                    assert!(
+                        alternate.contains("text: \"c31\""),
+                        "the alternate debug keeps the last sibling"
+                    );
+                    let mut different = root.clone();
+                    different.children[5].children[1].text.push('!');
+                    assert!(root != different, "a difference at a sibling fails equality");
+                    assert_eq!(
+                        root.children[4], different.children[4],
+                        "the other siblings are unchanged"
+                    );
+                    drop(different);
+                    drop(clone);
+                    drop(root);
+                })
+                .expect("the small-stack thread spawns")
+                .join()
+                .expect("clone, eq, debug and drop finish inside 2 MiB");
+        });
     }
 
     #[test]
