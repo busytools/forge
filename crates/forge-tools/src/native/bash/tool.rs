@@ -3095,6 +3095,7 @@ mod tests {
         events: Mutex<Vec<(String, Value)>>,
         post_events: Mutex<Vec<(String, Value)>>,
         spawned_cwds: Mutex<Vec<PathBuf>>,
+        spawned_scripts: Mutex<Vec<String>>,
         unregistered: Mutex<Vec<String>>,
         allowed_domains: Option<Vec<String>>,
         register_proxy_ok: bool,
@@ -3103,6 +3104,9 @@ mod tests {
         spawn_delay: Duration,
         spawn_active: AtomicUsize,
         spawn_max_active: AtomicUsize,
+        spawn_barrier: Option<Arc<std::sync::Barrier>>,
+        spawn_rendezvous: Option<Arc<SpawnRendezvous>>,
+        panic_on_spawn: bool,
         home: Option<PathBuf>,
         snapshot_cleanups: Mutex<Vec<PathBuf>>,
         interrupt_after: Mutex<Option<Duration>>,
@@ -3122,6 +3126,39 @@ mod tests {
         monitored: bool,
     }
 
+    /// Holds each foreground spawn until `target` spawns are active together,
+    /// bounded so a serialized implementation fails the assertion instead of
+    /// hanging the test.
+    struct SpawnRendezvous {
+        active: Mutex<usize>,
+        arrived: Condvar,
+        target: usize,
+    }
+
+    impl SpawnRendezvous {
+        fn new(target: usize) -> Self {
+            Self { active: Mutex::new(0), arrived: Condvar::new(), target }
+        }
+
+        fn wait_for_peers(&self) {
+            let Ok(mut active) = self.active.lock() else {
+                return;
+            };
+            *active += 1;
+            self.arrived.notify_all();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while *active < self.target {
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                match self.arrived.wait_timeout(active, remaining) {
+                    Ok((guard, _)) => active = guard,
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+
     impl MockBashHost {
         fn new(root: &Path, session_id: &str) -> Self {
             Self {
@@ -3133,6 +3170,7 @@ mod tests {
                 events: Mutex::new(Vec::new()),
                 post_events: Mutex::new(Vec::new()),
                 spawned_cwds: Mutex::new(Vec::new()),
+                spawned_scripts: Mutex::new(Vec::new()),
                 unregistered: Mutex::new(Vec::new()),
                 allowed_domains: None,
                 register_proxy_ok: false,
@@ -3141,6 +3179,9 @@ mod tests {
                 spawn_delay: Duration::ZERO,
                 spawn_active: AtomicUsize::new(0),
                 spawn_max_active: AtomicUsize::new(0),
+                spawn_barrier: None,
+                spawn_rendezvous: None,
+                panic_on_spawn: false,
                 home: std::env::var_os("HOME").map(PathBuf::from),
                 snapshot_cleanups: Mutex::new(Vec::new()),
                 interrupt_after: Mutex::new(None),
@@ -3364,8 +3405,18 @@ mod tests {
             if let Ok(mut cwds) = self.spawned_cwds.lock() {
                 cwds.push(spawn.cwd.to_path_buf());
             }
+            if let Ok(mut scripts) = self.spawned_scripts.lock() {
+                scripts.push(spawn.script.to_owned());
+            }
             let active = self.spawn_active.fetch_add(1, Ordering::SeqCst) + 1;
             self.spawn_max_active.fetch_max(active, Ordering::SeqCst);
+            if let Some(rendezvous) = &self.spawn_rendezvous {
+                rendezvous.wait_for_peers();
+            }
+            if let Some(barrier) = &self.spawn_barrier {
+                barrier.wait();
+            }
+            assert!(!self.panic_on_spawn, "spawn_foreground panicked");
             if !self.spawn_delay.is_zero() {
                 std::thread::sleep(self.spawn_delay);
             }
@@ -3739,7 +3790,8 @@ mod tests {
     }
 
     /// A missing home directory fails snapshot creation rather than
-    /// embedding a relative fallback CLI binary path.
+    /// embedding a relative fallback CLI binary path; a known home derives
+    /// the absolute `<home>/.local/bin/claude` the creation embeds.
     #[test]
     fn a_missing_home_directory_creates_no_snapshot() {
         let root = std::env::temp_dir().join(format!("hp-snapshot-nohome-{}", Uuid::new_v4()));
@@ -3749,22 +3801,31 @@ mod tests {
         host.config_dir = Some(root.clone());
         assert_eq!(create_snapshot(Path::new("/bin/bash"), &host), None);
         assert!(host.spawned_cwds.lock().expect("spawn record").is_empty());
+        assert!(host.spawned_scripts.lock().expect("spawn record").is_empty());
         assert!(host.snapshot_cleanups.lock().expect("cleanups").is_empty());
-        // The rendered script embeds only the absolute fallback binary the
-        // caller derives from a known home; with no home it never falls back
-        // to a relative `.local/bin/claude`.
-        let script = snapshot_creation_script(
-            "bash",
-            Path::new("/tmp/hp-snapshot-nohome.sh"),
-            None,
-            Path::new("/opt/forge/bin/claude"),
-            &host,
-        );
+
+        let home = root.join("home");
+        let config_dir = root.join("config");
+        std::fs::create_dir_all(&home).expect("home");
+        std::fs::create_dir_all(&config_dir).expect("config");
+        let mut healthy = MockBashHost::new(&root, "snapshot-home");
+        healthy.home = Some(home.clone());
+        healthy.config_dir = Some(config_dir);
+        let shell = fake_snapshot_shell(&root, "home-bash", "");
+        let snapshot = create_snapshot(&shell, &healthy).expect("a snapshot");
+        let expected = home.join(".local/bin/claude").to_string_lossy().into_owned();
+        let scripts = healthy.spawned_scripts.lock().expect("spawn record").clone();
+        assert_eq!(scripts.len(), 1, "the healthy creation runs one spawn");
         assert!(
-            script.contains("_cc_bin=/opt/forge/bin/claude"),
-            "the absolute fallback binary is embedded: {script}"
+            scripts[0].contains(&expected),
+            "the creation script embeds the absolute fallback binary {expected}: {}",
+            scripts[0]
         );
-        assert!(!script.contains(".local/bin/claude"), "no relative fallback binary is embedded");
+        let content = std::fs::read_to_string(&snapshot).expect("snapshot file");
+        assert!(
+            content.contains(&expected),
+            "the snapshot embeds the absolute fallback binary {expected}: {content}"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3847,7 +3908,7 @@ mod tests {
         let mut host = MockBashHost::new(&root, "snapshot-parallel");
         host.home = Some(home);
         host.config_dir = Some(config_dir);
-        host.spawn_delay = Duration::from_millis(150);
+        host.spawn_rendezvous = Some(Arc::new(SpawnRendezvous::new(2)));
         let shell = fake_snapshot_shell(&root, "parallel-bash", "");
         let first_session = format!("parallel-a-{}", Uuid::new_v4());
         let second_session = format!("parallel-b-{}", Uuid::new_v4());
@@ -3871,40 +3932,61 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// A snapshot creation that unwinds drops its guard: the slot becomes a
-    /// failed creation and a waiter on that key returns `None` instead of
-    /// waiting forever.
+    /// A snapshot creation that unwinds inside `create_snapshot` releases its
+    /// guarded slot through `snapshot_for`: the slot becomes a failed
+    /// creation and a waiter on that key returns `None` instead of waiting
+    /// forever.
     #[test]
     fn a_panicking_snapshot_creation_releases_its_waiters() {
+        let root = std::env::temp_dir().join(format!("hp-snapshot-panic-{}", Uuid::new_v4()));
+        let config_dir = root.join("config");
+        std::fs::create_dir_all(&config_dir).expect("config");
+        let session_id = format!("snapshot-panic-{}", Uuid::new_v4());
+        let mut host = MockBashHost::new(&root, &session_id);
+        host.config_dir = Some(config_dir);
+        host.panic_on_spawn = true;
+        // The barrier holds the guarded creation inside its spawn until the
+        // waiter thread exists on the same key.
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        host.spawn_barrier = Some(Arc::clone(&barrier));
+        let shell = Path::new("/nonexistent/panic-bash");
         let cache = snapshots();
-        let key = (
-            PathBuf::from("/nonexistent/panic-bash"),
-            format!("snapshot-panic-{}", Uuid::new_v4()),
-        );
-        cache.slots.lock().expect("slots").insert(key.clone(), SnapshotSlot::Creating);
-        let waiter_shell = key.0.clone();
-        let waiter_session = key.1.clone();
-        let waiter_host = MockBashHost::new(Path::new("/tmp"), &waiter_session);
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let waiter = std::thread::spawn(move || {
-            let answer = snapshot_for(&waiter_shell, &waiter_session, &waiter_host);
-            let _ = sender.send(answer);
+        let key = (shell.to_path_buf(), session_id.clone());
+        let (creator_sender, creator_receiver) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let creator_host = &host;
+            let creator_session = session_id.as_str();
+            scope.spawn(move || {
+                let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    snapshot_for(shell, creator_session, creator_host)
+                }))
+                .is_err();
+                let _ = creator_sender.send(panicked);
+            });
+            barrier.wait();
+            let (waiter_sender, waiter_receiver) = std::sync::mpsc::channel();
+            let waiter_host = &host;
+            let waiter_session = session_id.as_str();
+            scope.spawn(move || {
+                let answer = snapshot_for(shell, waiter_session, waiter_host);
+                let _ = waiter_sender.send(answer);
+            });
+            assert!(
+                creator_receiver
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("the guarded snapshot creation panicked"),
+                "the spawn panic unwinds the snapshot creation"
+            );
+            let answer = waiter_receiver
+                .recv_timeout(Duration::from_secs(2))
+                .expect("the waiter returns once the guard releases the slot");
+            assert_eq!(answer, None);
         });
-        std::thread::sleep(Duration::from_millis(20));
-        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = SnapshotCreationGuard { cache, key: &key, finished: false };
-            panic!("snapshot creation panicked");
-        }));
-        assert!(panicked.is_err(), "the snapshot creation unwinds");
         assert!(
             matches!(cache.slots.lock().expect("slots").get(&key), Some(SnapshotSlot::Ready(None))),
             "the guard releases the creating slot as a failed creation"
         );
-        let answer = receiver
-            .recv_timeout(Duration::from_secs(2))
-            .expect("the waiter returns once the guard releases the slot");
-        assert_eq!(answer, None);
-        waiter.join().expect("waiter thread");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Two sessions with distinct shells and config dirs source their own
