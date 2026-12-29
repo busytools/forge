@@ -8,8 +8,8 @@
 //! view: `Message` drops explicit nulls, folds `isMeta` into `isSynthetic`,
 //! normalizes string user content to `[Text]` and stores usage counters as
 //! `f64`, while the reference CLI's outbound frames keep every explicit
-//! null, a string user content and a counter's JavaScript spelling (a
-//! number, a string or null).
+//! null, a string user content and a counter as a number, a string or
+//! null.
 //!
 //! Each type serializes its fields in its own fixed declaration order: a
 //! canonical order chosen by this module, not the reference's. Key order is
@@ -18,10 +18,12 @@
 //! orders (a success result puts `duration_api_ms` first and `type` near the
 //! end, `error_during_execution` another order, user tool-result frames put
 //! `parent_tool_use_id` before `session_id`, a replay echo another) are not
-//! replicated. Presence follows the reference: a tag first, every
-//! always-emitted field including its explicit null, then the optional
+//! replicated. Presence follows the reference: a tag first, the
+//! always-emitted fields including their explicit nulls, then the optional
 //! fields the builder supplied, then the carried extra keys flattened at the
-//! top level, always after the modelled fields.
+//! top level, always after the modelled fields. In [`ResultFrame`] the
+//! always-emitted `uuid` follows the optional fields and precedes the
+//! extras.
 
 use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
@@ -29,7 +31,8 @@ use serde_json::Value;
 
 use super::{Extras, TerminalReason, serialize_js_number};
 
-/// An `f64` serialized through [`serialize_js_number`]'s JavaScript spelling.
+/// An `f64` serialized through [`serialize_js_number`]: an integral value
+/// prints without a fraction and a non-finite value as `null`.
 struct JsNumber(f64);
 
 impl Serialize for JsNumber {
@@ -38,12 +41,12 @@ impl Serialize for JsNumber {
     }
 }
 
-/// A usage counter as the reference's JavaScript prints it.
+/// A usage counter as the outbound writer prints it.
 ///
 /// A finite numeric sum is a JSON number, written without a fractional part
-/// when it is integral like JavaScript's `JSON.stringify`; a non-finite sum
-/// is `null`; a counter that arrived as a string stays a string, keeping
-/// spellings like `"010"` that numeric parsing would lose.
+/// when it is integral; a non-finite sum is `null`. Both follow
+/// [`serialize_js_number`]. A counter that arrived as a string stays a
+/// string, keeping spellings like `"010"` that numeric parsing would lose.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UsageCount {
     /// A numeric counter. Non-finite values serialize as `null`.
@@ -126,10 +129,11 @@ pub struct UsageFrame {
 ///
 /// `type`, `subtype`, `session_id`, `is_error`, `num_turns`, `duration_ms`,
 /// `duration_api_ms`, `stop_reason` (null when absent), `total_cost_usd`
-/// (null when non-finite), `usage`, `modelUsage`, `permission_denials` and
-/// `uuid` are always emitted, in that documented order. `terminal_reason`,
-/// `errors`, `result` and `structured_output` are omitted when `None`.
-/// `extras` flattens the carried keys (`fast_mode_state`, `subagent_stats`,
+/// (null when non-finite), `usage`, `modelUsage` and `permission_denials`
+/// are always emitted, in that order, followed by any supplied optional
+/// fields and then the always-emitted `uuid`. `terminal_reason`, `errors`,
+/// `result` and `structured_output` are omitted when `None`. `extras`
+/// flattens the carried keys (`fast_mode_state`, `subagent_stats`,
 /// `result_index`, `queued_turn_count`, `local_command`, timings and the
 /// rest) at the end.
 #[derive(Debug, Clone, PartialEq)]
@@ -148,9 +152,8 @@ pub struct ResultFrame {
     pub duration_api_ms: u64,
     /// Stop reason, emitted as `null` when `None`.
     pub stop_reason: Option<String>,
-    /// Total cost in USD, written in JavaScript's number spelling (an
-    /// integral value prints without a fraction) and emitted as `null` when
-    /// non-finite.
+    /// Total cost in USD, written through `JsNumber` (an integral value
+    /// prints without a fraction) and emitted as `null` when non-finite.
     pub total_cost_usd: f64,
     /// Usage block, always emitted.
     pub usage: UsageFrame,
@@ -167,7 +170,7 @@ pub struct ResultFrame {
     pub result: Option<String>,
     /// Structured output value, omitted when `None`.
     pub structured_output: Option<Value>,
-    /// Result frame uuid, always emitted.
+    /// Result frame uuid, always emitted after the optional fields.
     pub uuid: String,
     /// Wire fields forge does not model, emitted at the top level.
     pub extras: Extras,
@@ -327,7 +330,7 @@ impl Serialize for UserContent {
 pub struct UserMessageFrame {
     /// Message role, `"user"`.
     pub role: String,
-    /// String or block-array content.
+    /// String, block-array or null content.
     pub content: UserContent,
     /// Wire fields forge does not model, emitted inside the message.
     #[serde(flatten, skip_serializing_if = "serde_json::Map::is_empty")]
