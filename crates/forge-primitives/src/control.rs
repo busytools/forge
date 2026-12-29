@@ -187,7 +187,7 @@ impl Serialize for ControlRequestKind {
                     decision_reason_type.is_some(),
                     decision_reason_code.is_some(),
                     classifier_approvable.is_some(),
-                    matched_ask_rule.is_some(),
+                    matched_ask_rule.as_ref().is_some_and(|v| !v.is_null()),
                     agent_id.is_some(),
                     suppress_always_allow_rule.is_some(),
                     requires_user_interaction.is_some(),
@@ -230,7 +230,9 @@ impl Serialize for ControlRequestKind {
                 if let Some(flag) = classifier_approvable {
                     map.serialize_entry("classifier_approvable", flag)?;
                 }
-                if let Some(rule) = matched_ask_rule {
+                if let Some(rule) = matched_ask_rule
+                    && !rule.is_null()
+                {
                     map.serialize_entry("matched_ask_rule", rule)?;
                 }
                 map.serialize_entry("tool_use_id", tool_use_id)?;
@@ -296,6 +298,7 @@ impl<'de> Deserialize<'de> for ControlRequestKind {
                 let input = raw.get("input").cloned().unwrap_or(Value::Null);
                 let permission_suggestions = raw
                     .get("permission_suggestions")
+                    .filter(|v| !v.is_null())
                     .map(|v| v.as_array().cloned().unwrap_or_default());
                 let blocked_path =
                     raw.get("blocked_path").and_then(Value::as_str).map(str::to_string);
@@ -744,6 +747,40 @@ mod tests_control_types {
         assert_eq!(value["permission_suggestions"], json!([]));
         assert_eq!(value["matched_ask_rule"], json!({"tool": "Bash"}));
         assert_eq!(value["suppress_always_allow_rule"], true);
+    }
+
+    #[test]
+    fn can_use_tool_null_matched_ask_rule_omits_key_and_decodes_none() {
+        let kind = ControlRequestKind::CanUseTool {
+            tool_name: "Bash".to_owned(),
+            mcp_server: None,
+            display_name: None,
+            title: None,
+            input: json!({"command": "git status"}),
+            description: None,
+            permission_suggestions: None,
+            blocked_path: None,
+            decision_reason: None,
+            decision_reason_type: None,
+            decision_reason_code: None,
+            classifier_approvable: None,
+            matched_ask_rule: Some(Value::Null),
+            tool_use_id: "toolu_06".to_owned(),
+            agent_id: None,
+            suppress_always_allow_rule: None,
+            requires_user_interaction: None,
+        };
+        let wire = serde_json::to_value(&kind).expect("serialize");
+        assert!(
+            !wire.as_object().expect("request object").contains_key("matched_ask_rule"),
+            "Some(Value::Null) must omit the matched_ask_rule key"
+        );
+        match serde_json::from_value::<ControlRequestKind>(wire).expect("deserialize") {
+            ControlRequestKind::CanUseTool { matched_ask_rule, .. } => {
+                assert_eq!(matched_ask_rule, None, "an omitted matched_ask_rule decodes to None");
+            }
+            other => panic!("expected CanUseTool, got: {other:?}"),
+        }
     }
 
     #[test]
