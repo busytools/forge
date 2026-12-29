@@ -3099,7 +3099,8 @@ mod tests {
         spawn_delay: Duration,
         spawn_active: AtomicUsize,
         spawn_max_active: AtomicUsize,
-        spawn_barrier: Option<Arc<std::sync::Barrier>>,
+        spawn_entered: Option<std::sync::mpsc::Sender<()>>,
+        spawn_release: Option<Mutex<std::sync::mpsc::Receiver<()>>>,
         spawn_rendezvous: Option<Arc<SpawnRendezvous>>,
         panic_on_spawn: bool,
         home: Option<PathBuf>,
@@ -3174,7 +3175,8 @@ mod tests {
                 spawn_delay: Duration::ZERO,
                 spawn_active: AtomicUsize::new(0),
                 spawn_max_active: AtomicUsize::new(0),
-                spawn_barrier: None,
+                spawn_entered: None,
+                spawn_release: None,
                 spawn_rendezvous: None,
                 panic_on_spawn: false,
                 home: std::env::var_os("HOME").map(PathBuf::from),
@@ -3408,8 +3410,15 @@ mod tests {
             if let Some(rendezvous) = &self.spawn_rendezvous {
                 rendezvous.wait_for_peers();
             }
-            if let Some(barrier) = &self.spawn_barrier {
-                barrier.wait();
+            if let Some(entered) = &self.spawn_entered {
+                let _ = entered.send(());
+            }
+            if let Some(release) = &self.spawn_release
+                && let Ok(receiver) = release.lock()
+            {
+                // Bounded so an unreleased spawn fails the test's own
+                // `recv_timeout` instead of hanging the suite.
+                let _ = receiver.recv_timeout(Duration::from_secs(5));
             }
             assert!(!self.panic_on_spawn, "spawn_foreground panicked");
             if !self.spawn_delay.is_zero() {
@@ -3930,54 +3939,120 @@ mod tests {
     #[test]
     fn a_panicking_snapshot_creation_releases_its_waiters() {
         let root = std::env::temp_dir().join(format!("hp-snapshot-panic-{}", Uuid::new_v4()));
+        let home = root.join("home");
         let config_dir = root.join("config");
+        std::fs::create_dir_all(&home).expect("home");
         std::fs::create_dir_all(&config_dir).expect("config");
         let session_id = format!("snapshot-panic-{}", Uuid::new_v4());
         let mut host = MockBashHost::new(&root, &session_id);
+        host.home = Some(home);
         host.config_dir = Some(config_dir);
         host.panic_on_spawn = true;
-        // The barrier holds the guarded creation inside its spawn until the
-        // waiter thread exists on the same key.
-        let barrier = Arc::new(std::sync::Barrier::new(2));
-        host.spawn_barrier = Some(Arc::clone(&barrier));
-        let shell = Path::new("/nonexistent/panic-bash");
+        // The creator's spawn signals `entered` and waits on `release`, so
+        // the waiter thread starts while the creation is still in flight. The
+        // waits are bounded so a missing home fails the main thread's
+        // `recv_timeout` instead of hanging the suite, and the waiter runs as
+        // a detached thread so a regression fails the test rather than the
+        // scope join.
+        let (entered_sender, entered_receiver) = std::sync::mpsc::channel();
+        let (release_sender, release_receiver) = std::sync::mpsc::channel();
+        host.spawn_entered = Some(entered_sender);
+        host.spawn_release = Some(Mutex::new(release_receiver));
+        let host = Arc::new(host);
+        let shell = PathBuf::from("/nonexistent/panic-bash");
         let cache = snapshots();
-        let key = (shell.to_path_buf(), session_id.clone());
+        let key = (shell.clone(), session_id.clone());
         let (creator_sender, creator_receiver) = std::sync::mpsc::channel();
-        std::thread::scope(|scope| {
-            let creator_host = &host;
-            let creator_session = session_id.as_str();
-            scope.spawn(move || {
-                let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    snapshot_for(shell, creator_session, creator_host)
-                }))
-                .is_err();
-                let _ = creator_sender.send(panicked);
-            });
-            barrier.wait();
-            let (waiter_sender, waiter_receiver) = std::sync::mpsc::channel();
-            let waiter_host = &host;
-            let waiter_session = session_id.as_str();
-            scope.spawn(move || {
-                let answer = snapshot_for(shell, waiter_session, waiter_host);
-                let _ = waiter_sender.send(answer);
-            });
-            assert!(
-                creator_receiver
-                    .recv_timeout(Duration::from_secs(2))
-                    .expect("the guarded snapshot creation panicked"),
-                "the spawn panic unwinds the snapshot creation"
-            );
-            let answer = waiter_receiver
-                .recv_timeout(Duration::from_secs(2))
-                .expect("the waiter returns once the guard releases the slot");
-            assert_eq!(answer, None);
+        let creator_host = Arc::clone(&host);
+        let creator_shell = shell.clone();
+        let creator_session = session_id.clone();
+        std::thread::spawn(move || {
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                snapshot_for(&creator_shell, &creator_session, creator_host.as_ref())
+            }))
+            .is_err();
+            let _ = creator_sender.send(panicked);
         });
+        entered_receiver
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the guarded snapshot creation reaches its spawn");
+        let (waiter_sender, waiter_receiver) = std::sync::mpsc::channel();
+        let (waiting_sender, waiting_receiver) = std::sync::mpsc::channel();
+        let waiter_host = Arc::clone(&host);
+        let waiter_shell = shell.clone();
+        let waiter_session = session_id.clone();
+        std::thread::spawn(move || {
+            let _ = waiting_sender.send(());
+            let answer = snapshot_for(&waiter_shell, &waiter_session, waiter_host.as_ref());
+            let _ = waiter_sender.send(answer);
+        });
+        waiting_receiver
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the waiter thread starts before the creator is released");
+        let _ = release_sender.send(());
+        assert!(
+            creator_receiver
+                .recv_timeout(Duration::from_secs(2))
+                .expect("the guarded snapshot creation panicked"),
+            "the spawn panic unwinds the snapshot creation"
+        );
+        let answer = waiter_receiver
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the waiter returns once the guard releases the slot");
+        assert_eq!(answer, None);
         assert!(
             matches!(cache.slots.lock().expect("slots").get(&key), Some(SnapshotSlot::Ready(None))),
             "the guard releases the creating slot as a failed creation"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Dropping a `SnapshotCreationGuard` sets its slot to a failed creation
+    /// and wakes a waiter parked on the cache's condvar.
+    #[test]
+    fn dropping_the_snapshot_creation_guard_wakes_a_parked_waiter() {
+        let cache = Arc::new(SnapshotCache::new());
+        let key = (PathBuf::from("/nonexistent/guard-bash"), format!("guard-{}", Uuid::new_v4()));
+        cache.slots.lock().expect("slots").insert(key.clone(), SnapshotSlot::Creating);
+        let (parked_sender, parked_receiver) = std::sync::mpsc::channel();
+        let (result_sender, result_receiver) = std::sync::mpsc::channel();
+        let waiter_cache = Arc::clone(&cache);
+        let waiter_key = key.clone();
+        std::thread::spawn(move || {
+            let answer = (|| -> Option<Option<PathBuf>> {
+                let mut slots = waiter_cache.slots.lock().ok()?;
+                if !matches!(slots.get(&waiter_key), Some(SnapshotSlot::Creating)) {
+                    return None;
+                }
+                let _ = parked_sender.send(());
+                loop {
+                    match slots.get(&waiter_key) {
+                        Some(SnapshotSlot::Ready(snapshot)) => return Some(snapshot.clone()),
+                        Some(SnapshotSlot::Creating) => {
+                            slots = waiter_cache.ready.wait(slots).ok()?;
+                        }
+                        None => return None,
+                    }
+                }
+            })();
+            let _ = result_sender.send(answer);
+        });
+        parked_receiver
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the waiter holds the slots lock before parking");
+        let guard = SnapshotCreationGuard { cache: cache.as_ref(), key: &key, finished: false };
+        drop(guard);
+        assert_eq!(
+            result_receiver
+                .recv_timeout(Duration::from_secs(2))
+                .expect("the guard drop wakes the parked waiter"),
+            Some(None),
+            "the waiter observes the failed creation slot"
+        );
+        assert!(
+            matches!(cache.slots.lock().expect("slots").get(&key), Some(SnapshotSlot::Ready(None))),
+            "the guard drop records the failed creation"
+        );
     }
 
     /// Two sessions with distinct shells and config dirs source their own
