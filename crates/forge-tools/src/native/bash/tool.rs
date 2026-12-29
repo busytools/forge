@@ -2664,7 +2664,10 @@ fn execute_with(
             effort,
         }) {
             Ok(task) => task,
-            Err(error) => return BashOutcome::Failed { message: error },
+            Err(error) => {
+                release_call(host, tool_use_id, registered, &invocation.cwd_file);
+                return BashOutcome::Failed { message: error };
+            }
         };
         let output_path = host.tasks_dir(host.cwd(), session_id).join(format!("{task}.output"));
         let mut content = format!(
@@ -4246,6 +4249,34 @@ mod tests {
         assert_eq!(capture.code, 0);
         assert_eq!(capture.output, "hi\nerr\n");
         assert!(!capture.timed_out);
+    }
+
+    /// An explicit background launch that fails after its sandboxed call
+    /// registered a proxy releases that registration.
+    #[test]
+    fn a_failed_background_launch_releases_its_proxy() {
+        let root = std::env::temp_dir().join(format!("hp-background-fail-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let mut host = MockBashHost::new(&root, "background-fail");
+        host.sandbox_wrapped = true;
+        host.allowed_domains = Some(vec!["example.com".to_owned()]);
+        host.register_proxy_ok = true;
+        match execute(
+            &json!({"command": "echo hi", "run_in_background": true}),
+            "toolu_background_fail",
+            None,
+            &host,
+        ) {
+            BashOutcome::Failed { message } => {
+                assert_eq!(message, "the moved tests do not start background spawns");
+            }
+            other => panic!("a failed background launch reports Failed: {other:?}"),
+        }
+        assert_eq!(
+            host.unregistered.lock().expect("unregistered").as_slice(),
+            ["toolu_background_fail".to_owned()]
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A capture keeps the child's bytes as they arrived, so a persisted
