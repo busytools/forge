@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { familyOf, iconOf, isEdit, rowOf, taskStatus } from './families';
+import { familyOf, forgeToolName, iconOf, isEdit, rowOf, taskStatus } from './families';
 
 describe('the row a call is summarised under', () => {
   it('keys a family tool on its family', () => {
@@ -49,7 +49,7 @@ describe('the row a call is summarised under', () => {
     for (const name of [
       'mcp__playwright__browser_click',
       'mcp__playwright__browser_navigate',
-      'mcp__forge__browser_snapshot',
+      'browser_snapshot',
       'browser_hand_off',
     ]) {
       expect(rowOf(name), `${name} is a browser call`).toEqual({ kind: 'browser' });
@@ -63,11 +63,7 @@ describe('the row a call is summarised under', () => {
     // The three decisions are the one MCP group with a class of its own: a
     // reader scanning for what the session decided must not find them mixed
     // among the cron and peer calls that share the forge server.
-    for (const name of [
-      'mcp__forge__systemone__ask_noul',
-      'mcp__forge__systemone__ask_choice',
-      'mcp__forge__systemone__ask_score',
-    ]) {
+    for (const name of ['systemone__ask_noul', 'systemone__ask_choice', 'systemone__ask_score']) {
       expect(rowOf(name), `${name} is a decision call`).toEqual({ kind: 'systemone' });
       expect(iconOf(rowOf(name)), `${name} draws the fork`).toBe('decide');
     }
@@ -78,28 +74,58 @@ describe('the row a call is summarised under', () => {
     // than listed: a family the server grows arrives here by being called.
     // `agents__handoff` is the one exception, named in `forgeFamilyOf`.
     for (const [name, family, glyph] of [
-      ['mcp__forge__tasks__update', 'tasks', 'tasks'],
-      ['mcp__forge__cron__create', 'cron', 'schedules'],
-      ['mcp__forge__gotify__subscribe', 'gotify', 'gotify'],
-      ['mcp__forge__slack__post', 'slack', 'slack'],
-      ['mcp__forge__review__reply', 'review', 'review'],
-      ['mcp__forge__agents__spawn', 'agents', 'subagents'],
-      ['mcp__forge__agents__handoff', 'handoff', 'handoff'],
-      ['mcp__forge__documents__hand_off', 'documents', 'file'],
-      ['mcp__forge__settings__get', 'settings', 'settings'],
-      ['mcp__forge__settings__set', 'settings', 'settings'],
-      ['mcp__forge__terminal__open', 'terminal', 'square-terminal'],
-      ['mcp__forge__terminal__run', 'terminal', 'square-terminal'],
-      ['mcp__forge__vault__create', 'vault', 'vault'],
-      ['mcp__forge__vault__folder_list', 'vault', 'vault'],
-      ['mcp__forge__voice__say', 'voice', 'sound'],
+      ['tasks__update', 'tasks', 'tasks'],
+      ['cron__create', 'cron', 'schedules'],
+      ['gotify__subscribe', 'gotify', 'gotify'],
+      ['slack__post', 'slack', 'slack'],
+      ['review__reply', 'review', 'review'],
+      ['agents__spawn', 'agents', 'subagents'],
+      ['agents__handoff', 'handoff', 'handoff'],
+      ['documents__hand_off', 'documents', 'file'],
+      ['settings__get', 'settings', 'settings'],
+      ['settings__set', 'settings', 'settings'],
+      ['terminal__open', 'terminal', 'square-terminal'],
+      ['terminal__run', 'terminal', 'square-terminal'],
+      ['vault__create', 'vault', 'vault'],
+      ['vault__folder_list', 'vault', 'vault'],
+      ['voice__say', 'voice', 'sound'],
     ] as const) {
       expect(rowOf(name), `${name} is a forge family call`).toEqual({ kind: 'forge', family });
       expect(iconOf(rowOf(name)), `${name} draws its family glyph`).toBe(glyph);
     }
-    // The class is the three decision names, not the server prefix: a future
-    // `systemone__*` tool that is not one of the decisions stays an mcp row.
-    expect(rowOf('mcp__forge__systemone__something_else')).toEqual({ kind: 'mcp' });
+    // The class is the three decision names, not the family prefix: a future
+    // `systemone__*` tool that is not one of the decisions draws as a plain
+    // call rather than a decision.
+    expect(rowOf('systemone__something_else')).toEqual({ kind: 'family', family: 'tool' });
+  });
+
+  it('reads a legacy mcp__forge__ tool name the same way on replay', () => {
+    // A transcript recorded before forge tools became bare names carries the
+    // in-process MCP server prefix on every call; replay resolves it to the
+    // same tool and row as the bare spelling.
+    const legacy: [string, ReturnType<typeof rowOf>][] = [
+      ['mcp__forge__tasks__update', { kind: 'forge', family: 'tasks' }],
+      ['mcp__forge__browser_navigate', { kind: 'browser' }],
+      ['mcp__forge__systemone__ask_noul', { kind: 'systemone' }],
+      ['mcp__forge__agents__handoff', { kind: 'forge', family: 'handoff' }],
+      ['mcp__forge__vault__folder_list', { kind: 'forge', family: 'vault' }],
+      ['mcp__forge__systemone__something_else', { kind: 'mcp' }],
+      ['mcp__otherserver__thing', { kind: 'mcp' }],
+    ];
+    for (const [name, row] of legacy) {
+      expect(rowOf(name), `${name} classifies as it did before the move`).toEqual(row);
+    }
+    expect(forgeToolName('mcp__forge__tasks__update'), 'the legacy prefix resolves').toBe(
+      'tasks__update',
+    );
+    expect(forgeToolName('tasks__update'), 'the bare name is its own tool name').toBe(
+      'tasks__update',
+    );
+    expect(forgeToolName('browser_navigate'), 'the bare browser name is forge own').toBe(
+      'browser_navigate',
+    );
+    expect(forgeToolName('mcp__otherserver__thing'), 'another server keeps its prefix').toBeNull();
+    expect(forgeToolName('Read'), 'a built-in is not a forge tool').toBeNull();
   });
 
   it('draws a tool the table has no row for as the generic one', () => {

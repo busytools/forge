@@ -61,7 +61,8 @@ describe('the protocol version', () => {
    * client-driven model lifecycle commands moved it to 64; the dispatch
    * transcript read and live watch moved it to 65; removing the agent row's
    * `has_background_work` and the settings write ask's `removed` flag moved
-   * it to 66.
+   * it to 66; removing `mcp_families` from the thread spawn command and its
+   * reply moved it to 67.
    */
   it("agrees with the server's", () => {
     expect(PROTOCOL_VERSION).toBe(serverProtocolVersion());

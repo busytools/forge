@@ -1,5 +1,5 @@
 /**
- * A `forge` MCP call's own card, read off the call's result.
+ * A forge tool call's own card, read off the call's result.
  *
  * The server answers each family in a shape of its own, and this module turns
  * that JSON into the parts a row draws: what the row is titled with (the
@@ -710,7 +710,7 @@ function slackFallbackTitle(verb: string, held: Record<string, unknown>): string
  * names a subject - in the SUCCESS card's own wording, so a failed write
  * reads `spawned thread 'reviewer'` under a tail that says it failed - and
  * from the family's own noun where the input names nothing. Never the tool:
- * `forge: slack__list` is the plumbing a reader scans past.
+ * `slack__list` is the plumbing a reader scans past.
  */
 export function forgeRowTitle(
   name: string,
@@ -1152,15 +1152,6 @@ function agentsCard(verb: string, input: unknown, answer: unknown): ForgeCard | 
   const chips: ForgeChip[] = [
     held['resumed'] === true ? { text: 'resumed', tone: 'info' } : { text: 'fresh', tone: 'plain' },
   ];
-  const families = held['mcp_families'];
-  if (Array.isArray(families)) {
-    chips.push({
-      text: families.length === 0 ? 'all families' : families.join(', '),
-      tone: 'dim',
-    });
-  } else {
-    chips.push({ text: 'all families', tone: 'dim' });
-  }
   const pieces: ForgePiece[] = [];
   const worktree = str(held, 'worktree');
   if (worktree !== null) pieces.push({ kind: 'kv', pairs: [['worktree', worktree]] });
@@ -1987,7 +1978,8 @@ function tsOf(answer: unknown): string[] | null {
 }
 
 /**
- * A tool name's own verb, the last segment of `mcp__<server>__<family>__<verb>`.
+ * A tool name's own verb, the last segment of the tool's name (`tasks__update`
+ * -> `update`, the legacy `mcp__forge__tasks__update` alike).
  *
  * The family segment is what picks the card; the verb picks the arm inside it.
  */
