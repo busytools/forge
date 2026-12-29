@@ -17,7 +17,16 @@ use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
 use serde_json::Value;
 
-use super::{Extras, serialize_js_number};
+use super::{Extras, TerminalReason, serialize_js_number};
+
+/// An `f64` serialized through [`serialize_js_number`]'s JavaScript spelling.
+struct JsNumber(f64);
+
+impl Serialize for JsNumber {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serialize_js_number(&self.0, serializer)
+    }
+}
 
 /// A usage counter as the reference's JavaScript prints it.
 ///
@@ -128,7 +137,9 @@ pub struct ResultFrame {
     pub duration_api_ms: u64,
     /// Stop reason, emitted as `null` when `None`.
     pub stop_reason: Option<String>,
-    /// Total cost in USD, emitted as `null` when non-finite.
+    /// Total cost in USD, written in JavaScript's number spelling (an
+    /// integral value prints without a fraction) and emitted as `null` when
+    /// non-finite.
     pub total_cost_usd: f64,
     /// Usage block, always emitted.
     pub usage: UsageFrame,
@@ -136,8 +147,9 @@ pub struct ResultFrame {
     pub model_usage: Value,
     /// Permission denials recorded for the turn.
     pub permission_denials: Vec<Value>,
-    /// Terminal reason, omitted when `None`.
-    pub terminal_reason: Option<String>,
+    /// Terminal reason, omitted when `None`; an `Unknown` value passes its
+    /// raw wire string through.
+    pub terminal_reason: Option<TerminalReason>,
     /// Error strings, omitted when `None`.
     pub errors: Option<Vec<String>>,
     /// Result text, omitted when `None`.
@@ -161,7 +173,7 @@ impl Serialize for ResultFrame {
         map.serialize_entry("duration_ms", &self.duration_ms)?;
         map.serialize_entry("duration_api_ms", &self.duration_api_ms)?;
         map.serialize_entry("stop_reason", &self.stop_reason)?;
-        map.serialize_entry("total_cost_usd", &self.total_cost_usd)?;
+        map.serialize_entry("total_cost_usd", &JsNumber(self.total_cost_usd))?;
         map.serialize_entry("usage", &self.usage)?;
         map.serialize_entry("modelUsage", &self.model_usage)?;
         map.serialize_entry("permission_denials", &self.permission_denials)?;
@@ -496,7 +508,7 @@ mod tests {
         frame.stop_reason = Some("end_turn".to_owned());
         frame.model_usage = json!({"claude-x": {"inputTokens": 12}});
         frame.permission_denials = vec![json!({"tool_name": "Bash"})];
-        frame.terminal_reason = Some("api_error".to_owned());
+        frame.terminal_reason = Some(TerminalReason::ApiError);
         frame.errors = Some(vec!["boom".to_owned()]);
         frame.result = Some("finished".to_owned());
         frame.structured_output = Some(json!({"answer": 42}));
@@ -549,6 +561,32 @@ mod tests {
         assert_eq!(value["total_cost_usd"], Value::Null);
         let text = serde_json::to_string(&frame).expect("serialize");
         assert!(text.contains("\"total_cost_usd\":null"));
+    }
+
+    #[test]
+    fn total_cost_serializes_in_js_number_spelling() {
+        let mut frame = result_frame();
+        frame.total_cost_usd = 0.0;
+        assert_eq!(serde_json::to_value(&frame).expect("serialize")["total_cost_usd"], json!(0),);
+        frame.total_cost_usd = 12.0;
+        assert_eq!(serde_json::to_value(&frame).expect("serialize")["total_cost_usd"], json!(12),);
+        frame.total_cost_usd = 0.25;
+        assert_eq!(serde_json::to_value(&frame).expect("serialize")["total_cost_usd"], json!(0.25),);
+    }
+
+    #[test]
+    fn terminal_reason_serializes_known_and_unknown_reasons_as_wire_strings() {
+        let mut frame = result_frame();
+        frame.terminal_reason = Some(TerminalReason::ApiError);
+        assert_eq!(
+            serde_json::to_value(&frame).expect("serialize")["terminal_reason"],
+            "api_error",
+        );
+        frame.terminal_reason = Some(TerminalReason::Unknown("future_reason".to_owned()));
+        assert_eq!(
+            serde_json::to_value(&frame).expect("serialize")["terminal_reason"],
+            "future_reason",
+        );
     }
 
     #[test]
