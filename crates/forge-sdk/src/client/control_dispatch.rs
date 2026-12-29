@@ -262,6 +262,7 @@ impl ControlDispatchHandle {
                     let suggestions: Vec<forge_primitives::PermissionUpdate> =
                         permission_suggestions
                             .iter()
+                            .flatten()
                             .filter_map(|v| match serde_json::from_value(v.clone()) {
                                 Ok(s) => Some(s),
                                 Err(e) => {
