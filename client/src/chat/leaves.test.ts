@@ -1259,6 +1259,35 @@ describe('a tool-search call on its row', () => {
     ]);
   });
 
+  it('keeps a denied keyword search neutral with no suffix and its reason under the loaded tools', () => {
+    const leaf = leafOf(
+      't-denied-keyword',
+      'ToolSearch',
+      { query: 'busymail' },
+      refs('mcp__forge__tasks__list'),
+      undefined,
+      undefined,
+      false,
+      null,
+      { mark: 'permission_denied', reason: 'denied by policy' },
+    );
+    expect(leaf.status).toBe('completed');
+    expect(leaf.title).toBe("tool search \u{b7} 'busymail'");
+    expect(leaf.denied, 'the refusal stays on the row').toEqual({
+      mark: 'permission_denied',
+      reason: 'denied by policy',
+    });
+    expect(leaf.body).toEqual([
+      {
+        kind: 'tools',
+        query: 'busymail',
+        loaded: [{ short: 'tasks list', wire: 'mcp__forge__tasks__list' }],
+        note: null,
+      },
+      { kind: 'text', text: 'denied by policy' },
+    ]);
+  });
+
   const noneLoaded: { why: string; content: unknown; note: string | null }[] = [
     {
       why: 'a no-match string says so in the note',
