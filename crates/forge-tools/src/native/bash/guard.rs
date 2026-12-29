@@ -593,18 +593,30 @@ fn split_guard_commands_checked(
 }
 
 /// `Hl`: split a command into its command texts. This is the textual
-/// fallback: it answers `[source]` when the parser worker is unavailable or
-/// the parse aborts, so an unavailable parser cannot silently skip a guard.
-/// Permission callers that need the failure signal use
+/// fallback: it returns the unsplit source when the parser worker is
+/// unavailable or the parse aborts, so callers that gate each part must use
 /// [`try_split_guard_commands`].
 pub fn split_guard_commands(source: &str) -> Vec<String> {
-    try_split_guard_commands(source).unwrap_or_else(|_| vec![source.to_owned()])
+    split_guard_commands_with(&PARSER_WORKER, source)
+}
+
+/// [`split_guard_commands`] on an explicit parser worker.
+pub(crate) fn split_guard_commands_with(worker: &ParserWorker, source: &str) -> Vec<String> {
+    split_guard_commands_checked(worker, source).unwrap_or_else(|_| vec![source.to_owned()])
 }
 
 /// `Hl`: split a command into its command texts, returning
 /// [`ParserUnavailable`] when the parser worker cannot run the job.
 pub fn try_split_guard_commands(source: &str) -> Result<Vec<String>, ParserUnavailable> {
-    split_guard_commands_checked(&PARSER_WORKER, source)
+    try_split_guard_commands_with(&PARSER_WORKER, source)
+}
+
+/// [`try_split_guard_commands`] on an explicit parser worker.
+pub(crate) fn try_split_guard_commands_with(
+    worker: &ParserWorker,
+    source: &str,
+) -> Result<Vec<String>, ParserUnavailable> {
+    split_guard_commands_checked(worker, source)
 }
 
 /// `TVe`: is the command one trailing command (no earlier statement)?
@@ -2695,15 +2707,33 @@ mod tests {
             .expect("the variable scan fails closed when the worker is unavailable");
         assert_eq!(variable.behavior, "ask");
         assert!(variable.message.contains("parser"));
-        assert!(removal_guard_for_command("rm -rf /", "/tmp", &[]).is_some());
+        let healthy = removal_guard_for_command("rm -rf /", "/tmp", &[])
+            .expect("the healthy global worker asks the guard");
+        assert_eq!(healthy.behavior, "ask");
+        assert!(
+            healthy.message.contains('/'),
+            "the healthy ask names the target: {}",
+            healthy.message
+        );
+        assert!(
+            !healthy.message.contains("parser")
+                && !healthy.message.contains("could not be analyzed"),
+            "the healthy ask does not use the unavailable wording: {}",
+            healthy.message
+        );
         assert!(removal_guard_for_command("echo hi", "/tmp", &[]).is_none());
     }
 
-    /// A parser worker that serves `jobs` jobs and then dies.
-    fn worker_for_jobs(jobs: usize) -> ParserWorker {
-        let spawned = std::sync::atomic::AtomicBool::new(false);
-        ParserWorker::new(move || {
-            if spawned.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    /// A parser worker that serves `jobs` jobs and then dies, with a counter of
+    /// the worker threads that actually started.
+    fn worker_for_jobs(
+        jobs: usize,
+    ) -> (ParserWorker, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let spawned = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let spawned_in = std::sync::Arc::clone(&spawned);
+        let refused = std::sync::atomic::AtomicBool::new(false);
+        let worker = ParserWorker::new(move || {
+            if refused.swap(true, std::sync::atomic::Ordering::SeqCst) {
                 return None;
             }
             let (sender, receiver) = std::sync::mpsc::channel::<super::super::parser::ParserJob>();
@@ -2716,10 +2746,25 @@ mod tests {
                     }
                 });
             match spawned_worker {
-                Ok(_handle) => Some(sender),
+                Ok(_handle) => {
+                    spawned_in.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Some(sender)
+                }
                 Err(_) => None,
             }
-        })
+        });
+        (worker, spawned)
+    }
+
+    fn died_worker_ask(jobs: usize, tree: &Node, context: &str) -> GuardAsk {
+        let (worker, spawned) = worker_for_jobs(jobs);
+        let ask = unavailable_ask(removal_guard_with(&worker, tree, "/tmp", &[]), context);
+        assert_eq!(
+            spawned.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "{context}: the worker must have started before it died"
+        );
+        ask
     }
 
     fn unavailable_ask(ask: Option<GuardAsk>, context: &str) -> GuardAsk {
@@ -2748,30 +2793,60 @@ mod tests {
             removal_guard_with(&ParserWorker::new(|| None), &parse("rm -rf /"), "/tmp", &[]),
             "a dead worker fails closed at the directory-change check",
         );
-        unavailable_ask(
-            removal_guard_with(&worker_for_jobs(1), &parse("rm -rf /"), "/tmp", &[]),
-            "the directory-change parse fails closed",
-        );
-        unavailable_ask(
-            removal_guard_with(&worker_for_jobs(2), &parse("rm -rf /"), "/tmp", &[]),
-            "the command split fails closed",
-        );
-        unavailable_ask(
-            removal_guard_with(&worker_for_jobs(3), &parse("rm -rf /"), "/tmp", &[]),
-            "the classify fails closed",
-        );
-        unavailable_ask(
-            removal_guard_with(&worker_for_jobs(2), &parse("rm -rf / $(echo hi)"), "/tmp", &[]),
+        died_worker_ask(1, &parse("rm -rf /"), "the directory-change parse fails closed");
+        died_worker_ask(2, &parse("rm -rf /"), "the command split fails closed");
+        died_worker_ask(3, &parse("rm -rf /"), "the classify fails closed");
+        died_worker_ask(
+            2,
+            &parse("rm -rf / $(echo hi)"),
             "a script directory-change check fails closed",
         );
+        died_worker_ask(3, &parse("rm -rf $DIR"), "the variable scan fails closed");
+    }
+
+    /// The parse-aborted arm still runs the variable scan: a healthy worker
+    /// answers the variable ask, and a worker that dies before the scan
+    /// answers the unavailable ask.
+    #[test]
+    fn the_aborted_parse_arm_runs_the_variable_scan() {
+        let healthy = ParserWorker::new(super::super::parser::spawn_parser_worker);
+        let ask = removal_guard_decision(&healthy, Ok(None), "rm -rf $DIR/*", "/tmp", &[])
+            .expect("the aborted-parse arm runs the variable scan");
+        assert_eq!(ask.behavior, "ask");
+        assert!(
+            ask.message.contains("shell variable expansion") && ask.message.contains("$DIR"),
+            "the variable ask names the target: {}",
+            ask.message
+        );
         unavailable_ask(
-            removal_guard_with(&worker_for_jobs(3), &parse("rm -rf $DIR"), "/tmp", &[]),
-            "the variable scan fails closed",
+            removal_guard_decision(
+                &ParserWorker::new(|| None),
+                Ok(None),
+                "rm -rf $DIR/*",
+                "/tmp",
+                &[],
+            ),
+            "the variable scan fails closed when the worker dies before it",
         );
     }
 
     #[test]
-    fn try_split_guard_commands_and_the_variable_scan_fail_closed() {
+    fn the_guard_split_wrappers_fail_closed_without_a_worker() {
+        let dead = ParserWorker::new(|| None);
+        assert_eq!(
+            split_guard_commands_with(&dead, "echo hi && rm -rf /"),
+            vec!["echo hi && rm -rf /".to_owned()],
+            "the fallback answers the unsplit source"
+        );
+        assert_eq!(
+            try_split_guard_commands_with(&dead, "echo hi && rm -rf /"),
+            Err(ParserUnavailable),
+            "the checked wrapper propagates the failure"
+        );
+    }
+
+    #[test]
+    fn try_split_guard_commands_fail_closed_and_the_variable_prefilter_skips_the_parse() {
         let dead = ParserWorker::new(|| None);
         assert_eq!(
             split_guard_commands_checked(&dead, "echo hi; echo bye"),
@@ -2781,10 +2856,6 @@ mod tests {
         assert_eq!(
             try_split_guard_commands("echo hi; echo bye").expect("the healthy worker runs"),
             vec!["echo hi".to_owned(), "echo bye".to_owned()]
-        );
-        unavailable_ask(
-            variable_removal_guard_with(&dead, "rm -rf $DIR"),
-            "the variable scan fails closed",
         );
         assert!(
             variable_removal_guard_with(&dead, "echo hi").is_none(),
