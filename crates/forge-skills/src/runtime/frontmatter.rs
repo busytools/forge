@@ -402,12 +402,12 @@ fn heading_text(line: &str) -> Option<&str> {
 
 /// The frontmatter `arguments` names (`wY`): a YAML array (`[target, path]`
 /// or `- target` lines) keeps string entries whole, and entries that are
-/// empty after trimming or all digits drop; a scalar splits on whitespace
-/// only (so `a,b` is one name); booleans, numbers, null and mappings yield
-/// no names.
+/// empty after JavaScript trimming or all digits drop; a scalar splits on
+/// whitespace only (so `a,b` is one name); booleans, numbers, null and
+/// mappings yield no names.
 pub(super) fn argument_names(text: &str) -> Vec<String> {
     let keep = |name: &str| {
-        !name.trim().is_empty() && !name.chars().all(|character| character.is_ascii_digit())
+        !js_trim(name).is_empty() && !name.chars().all(|character| character.is_ascii_digit())
     };
     let Some(document) = yaml::parse_frontmatter(text) else {
         return Vec::new();
@@ -781,6 +781,16 @@ mod tests {
             argument_names("---\narguments: [\"a\", \"2\"]\n---\n"),
             vec!["a"],
             "an all-digit array entry drops"
+        );
+        assert_eq!(
+            argument_names("---\narguments: [\"\u{85}\", \"x\"]\n---\n"),
+            vec!["\u{85}", "x"],
+            "U+0085 is not JS whitespace, so the entry is kept"
+        );
+        assert_eq!(
+            argument_names("---\narguments: [\"\u{feff}\", \"x\"]\n---\n"),
+            vec!["x"],
+            "U+FEFF is JS whitespace, so the entry drops"
         );
     }
 
