@@ -14,7 +14,7 @@ use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -353,9 +353,10 @@ fn is_gh_command(command: &str) -> bool {
     false
 }
 
-/// `LZr`: the GitHub rate-limit system reminder, throttled to once a minute.
-fn gh_rate_limit_hint(command: &str, output: &str) -> Option<String> {
-    static BACKOFF: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+/// `LZr`: the GitHub rate-limit system reminder, throttled to once a minute
+/// per session, so one session's hint does not silence another's.
+fn gh_rate_limit_hint(session_id: &str, command: &str, output: &str) -> Option<String> {
+    static BACKOFF: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
     if !is_gh_command(command) {
         return None;
     }
@@ -367,13 +368,14 @@ fn gh_rate_limit_hint(command: &str, output: &str) -> Option<String> {
     if !limited {
         return None;
     }
-    let backoff = BACKOFF.get_or_init(|| Mutex::new(None));
+    let backoff = BACKOFF.get_or_init(|| Mutex::new(HashMap::new()));
     let mut until = backoff.lock().ok()?;
     let now = Instant::now();
-    if until.is_some_and(|until| now < until) {
+    until.retain(|_, deadline| now < *deadline);
+    if until.contains_key(session_id) {
         return None;
     }
-    *until = Some(now + Duration::from_secs(60));
+    until.insert(session_id.to_owned(), now + Duration::from_secs(60));
     Some("<system-reminder>GitHub API rate limit exceeded (5,000/hr shared across all tools and agents). Run `gh api rate_limit --jq .resources` and sleep until reset before further gh calls. If polling in a loop, use ScheduleWakeup instead of retrying.</system-reminder>".to_owned())
 }
 
@@ -490,84 +492,73 @@ fn which_on_path(name: &str, host: &dyn BashHost) -> Option<String> {
 
 /// `SPn`: the shell the command runs in. The override is honoured for a
 /// bash/zsh path; otherwise the login shell when it is one of those, then zsh
-/// and bash on the standard paths.
+/// and bash on the standard paths. Computed per call from the host's
+/// environment, so one session's answer never stands in for another's.
 pub fn select_shell(host: &dyn BashHost) -> Result<PathBuf, String> {
-    static SHELL: OnceLock<Result<PathBuf, String>> = OnceLock::new();
-    SHELL
-        .get_or_init(|| {
-            if let Some(override_path) = host.env_value("CLAUDE_CODE_SHELL")
-                && !override_path.is_empty()
-            {
-                if (override_path.contains("bash") || override_path.contains("zsh"))
-                    && executable(&override_path)
-                {
-                    return Ok(PathBuf::from(override_path));
-                }
-                tracing::debug!(
-                    target: "forge_tools::native::bash",
-                    event_name = "bash_shell_override_invalid",
-                    value = override_path.as_str(),
-                    "CLAUDE_CODE_SHELL is not a valid bash/zsh path, falling back to detection",
-                );
-            }
-            let login = host.env_value("SHELL");
-            let login_bash = login
-                .as_deref()
-                .is_some_and(|value| value.contains("bash"));
-            let login_ok = login
-                .as_deref()
-                .is_some_and(|value| value.contains("bash") || value.contains("zsh"));
-            let dirs = ["/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"];
-            let zsh = which_on_path("zsh", host);
-            let bash = which_on_path("bash", host);
-            let order: Vec<&str> = if login_bash {
-                vec!["bash", "zsh"]
-            } else {
-                vec!["zsh", "bash"]
-            };
-            let mut candidates: Vec<String> = Vec::new();
-            for name in order {
-                for dir in dirs {
-                    candidates.push(format!("{dir}/{name}"));
-                }
-            }
-            if login_bash {
-                if let Some(path) = &bash {
-                    candidates.insert(0, path.clone());
-                }
-                if let Some(path) = &zsh {
-                    candidates.push(path.clone());
-                }
-            } else {
-                if let Some(path) = &zsh {
-                    candidates.insert(0, path.clone());
-                }
-                if let Some(path) = &bash {
-                    candidates.push(path.clone());
-                }
-            }
-            if login_ok
-                && let Some(path) = &login
-                && executable(path)
-            {
-                candidates.insert(0, path.clone());
-            }
-            for candidate in candidates {
-                if executable(&candidate) {
-                    return Ok(PathBuf::from(candidate));
-                }
-            }
-            let message = "No suitable shell found. Forge CLI requires a Posix shell environment. \
-                 Please ensure you have a valid shell installed and the SHELL environment variable set.";
-            tracing::debug!(
-                target: "forge_tools::native::bash",
-                event_name = "bash_shell_not_found",
-                message,
-                "no suitable shell found",
-            );
-            Err(message.to_owned())
-        })
-        .clone()
+    if let Some(override_path) = host.env_value("CLAUDE_CODE_SHELL")
+        && !override_path.is_empty()
+    {
+        if (override_path.contains("bash") || override_path.contains("zsh"))
+            && executable(&override_path)
+        {
+            return Ok(PathBuf::from(override_path));
+        }
+        tracing::debug!(
+            target: "forge_tools::native::bash",
+            event_name = "bash_shell_override_invalid",
+            value = override_path.as_str(),
+            "CLAUDE_CODE_SHELL is not a valid bash/zsh path, falling back to detection",
+        );
+    }
+    let login = host.env_value("SHELL");
+    let login_bash = login.as_deref().is_some_and(|value| value.contains("bash"));
+    let login_ok =
+        login.as_deref().is_some_and(|value| value.contains("bash") || value.contains("zsh"));
+    let dirs = ["/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"];
+    let zsh = which_on_path("zsh", host);
+    let bash = which_on_path("bash", host);
+    let order: Vec<&str> = if login_bash { vec!["bash", "zsh"] } else { vec!["zsh", "bash"] };
+    let mut candidates: Vec<String> = Vec::new();
+    for name in order {
+        for dir in dirs {
+            candidates.push(format!("{dir}/{name}"));
+        }
+    }
+    if login_bash {
+        if let Some(path) = &bash {
+            candidates.insert(0, path.clone());
+        }
+        if let Some(path) = &zsh {
+            candidates.push(path.clone());
+        }
+    } else {
+        if let Some(path) = &zsh {
+            candidates.insert(0, path.clone());
+        }
+        if let Some(path) = &bash {
+            candidates.push(path.clone());
+        }
+    }
+    if login_ok
+        && let Some(path) = &login
+        && executable(path)
+    {
+        candidates.insert(0, path.clone());
+    }
+    for candidate in candidates {
+        if executable(&candidate) {
+            return Ok(PathBuf::from(candidate));
+        }
+    }
+    let message = "No suitable shell found. Forge CLI requires a Posix shell environment. \
+         Please ensure you have a valid shell installed and the SHELL environment variable set.";
+    tracing::debug!(
+        target: "forge_tools::native::bash",
+        event_name = "bash_shell_not_found",
+        message,
+        "no suitable shell found",
+    );
+    Err(message.to_owned())
 }
 
 /// `ni`-style single-quote escaping for one shell word.
@@ -709,26 +700,81 @@ fn shell_kind(shell: &Path) -> &'static str {
     }
 }
 
-/// The shell snapshots this process created, keyed by shell.
-static SNAPSHOTS: OnceLock<Mutex<HashMap<PathBuf, Option<PathBuf>>>> = OnceLock::new();
-
-fn snapshots() -> &'static Mutex<HashMap<PathBuf, Option<PathBuf>>> {
-    SNAPSHOTS.get_or_init(|| Mutex::new(HashMap::new()))
+/// One shell snapshot cache entry: a creation in progress, or its finished
+/// answer (a failed creation caches `None`, so the login shell is used).
+enum SnapshotSlot {
+    Creating,
+    Ready(Option<PathBuf>),
 }
 
-/// The snapshot file the reference writes for this shell, created once per
-/// process. A failure falls back to the login shell.
-fn snapshot_for(shell: &Path, host: &dyn BashHost) -> Option<PathBuf> {
-    let snapshots = snapshots();
-    if let Ok(cache) = snapshots.lock()
-        && let Some(snapshot) = cache.get(shell)
-    {
-        return snapshot.clone();
+/// The shell snapshots this process created, keyed by shell and session: the
+/// reference caches per process while a forge process hosts many sessions, so
+/// each session keeps its own snapshot file.
+struct SnapshotCache {
+    slots: Mutex<HashMap<SnapshotKey, SnapshotSlot>>,
+    ready: Condvar,
+}
+
+type SnapshotKey = (PathBuf, String);
+
+impl SnapshotCache {
+    fn new() -> Self {
+        Self { slots: Mutex::new(HashMap::new()), ready: Condvar::new() }
     }
+}
+
+/// Releases a `Creating` slot when its creation unwinds, so a waiter sees a
+/// failed creation instead of waiting forever.
+struct SnapshotCreationGuard<'a> {
+    cache: &'a SnapshotCache,
+    key: &'a SnapshotKey,
+    finished: bool,
+}
+
+impl Drop for SnapshotCreationGuard<'_> {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        if let Ok(mut slots) = self.cache.slots.lock() {
+            slots.insert(self.key.clone(), SnapshotSlot::Ready(None));
+            self.cache.ready.notify_all();
+        }
+    }
+}
+
+static SNAPSHOTS: OnceLock<SnapshotCache> = OnceLock::new();
+
+fn snapshots() -> &'static SnapshotCache {
+    SNAPSHOTS.get_or_init(SnapshotCache::new)
+}
+
+/// The snapshot file the reference writes for this shell and session, created
+/// once per (shell, session) key. Concurrent calls for one key wait for the
+/// single creation; different keys create independently. A failure falls back
+/// to the login shell.
+fn snapshot_for(shell: &Path, session_id: &str, host: &dyn BashHost) -> Option<PathBuf> {
+    let cache = snapshots();
+    let key = (shell.to_path_buf(), session_id.to_owned());
+    let mut slots = cache.slots.lock().ok()?;
+    loop {
+        match slots.get(&key) {
+            Some(SnapshotSlot::Ready(snapshot)) => return snapshot.clone(),
+            Some(SnapshotSlot::Creating) => {
+                slots = cache.ready.wait(slots).ok()?;
+            }
+            None => break,
+        }
+    }
+    slots.insert(key.clone(), SnapshotSlot::Creating);
+    drop(slots);
+    let mut guard = SnapshotCreationGuard { cache, key: &key, finished: false };
     let created = create_snapshot(shell, host);
-    if let Ok(mut cache) = snapshots.lock() {
-        cache.insert(shell.to_path_buf(), created.clone());
+    if let Ok(mut slots) = cache.slots.lock() {
+        slots.insert(key.clone(), SnapshotSlot::Ready(created.clone()));
+        cache.ready.notify_all();
     }
+    guard.finished = true;
     created
 }
 
@@ -1091,7 +1137,7 @@ pub fn shell_invocation(
     }
     guards.push_str(UNSETENV_GUARD);
     guards.push('\n');
-    let (script, login) = match snapshot_for(shell, host) {
+    let (script, login) = match snapshot_for(shell, session_id, host) {
         Some(snapshot) => (
             format!(
                 "source {} 2>/dev/null || true\n{session_env}{guards}eval {quoted}{tail}\n",
@@ -2810,7 +2856,11 @@ fn execute_with(
     };
     let image = persisted.is_none().then(|| image_data(&stdout)).flatten();
     let stale_hint = if image.is_none() { host.stale_read_hint(command, started) } else { None };
-    let gh_hint = if image.is_none() { gh_rate_limit_hint(command, &capture.output) } else { None };
+    let gh_hint = if image.is_none() {
+        gh_rate_limit_hint(session_id, command, &capture.output)
+    } else {
+        None
+    };
     let content = match (&persisted, &image) {
         (_, Some((media_type, data))) => json!([{
             "type": "image",
@@ -2920,6 +2970,7 @@ mod tests {
         register_proxy_ok: bool,
         sandbox_wrapped: bool,
         fail_spawn: bool,
+        spawn_delay: Duration,
         ordered: Mutex<Vec<String>>,
         rows: Mutex<HashMap<String, MockConvertedRow>>,
         stop_on_task_started: bool,
@@ -2949,6 +3000,7 @@ mod tests {
                 register_proxy_ok: false,
                 sandbox_wrapped: false,
                 fail_spawn: false,
+                spawn_delay: Duration::ZERO,
                 ordered: Mutex::new(Vec::new()),
                 rows: Mutex::new(HashMap::new()),
                 stop_on_task_started: false,
@@ -3159,6 +3211,9 @@ mod tests {
         ) -> Result<Child, String> {
             if let Ok(mut cwds) = self.spawned_cwds.lock() {
                 cwds.push(spawn.cwd.to_path_buf());
+            }
+            if !self.spawn_delay.is_zero() {
+                std::thread::sleep(self.spawn_delay);
             }
             if self.fail_spawn {
                 return Err("spawn failed".to_owned());
@@ -3372,6 +3427,83 @@ mod tests {
         assert_eq!(spawned, vec![root.clone()]);
         assert_ne!(std::env::current_dir().expect("process cwd"), root);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Concurrent `snapshot_for` calls for one (shell, session) key share a
+    /// single creation; distinct sessions create their own snapshots.
+    #[test]
+    fn concurrent_snapshot_creations_serialize_per_session() {
+        let root = std::env::temp_dir().join(format!("hp-snapshot-cache-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let session_id = format!("snapshot-cache-{}", Uuid::new_v4());
+        let mut host = MockBashHost::new(&root, &session_id);
+        host.config_dir = Some(root.clone());
+        host.spawn_delay = Duration::from_millis(100);
+        let shell = Path::new("/nonexistent/bash");
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| snapshot_for(shell, &session_id, &host));
+            let second = scope.spawn(|| snapshot_for(shell, &session_id, &host));
+            assert_eq!(first.join().expect("first creation"), None);
+            assert_eq!(second.join().expect("second creation"), None);
+        });
+        let spawned = host.spawned_cwds.lock().expect("spawn record").len();
+        assert_eq!(spawned, 1, "one creation serves concurrent calls for the same key");
+        let other_session = format!("snapshot-other-{}", Uuid::new_v4());
+        assert_eq!(snapshot_for(shell, &other_session, &host), None);
+        assert_eq!(
+            host.spawned_cwds.lock().expect("spawn record").len(),
+            2,
+            "another session creates its own snapshot"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `select_shell` reads the host's environment per call: no process-global
+    /// cache lets one session's shell stand in for another's.
+    #[test]
+    fn select_shell_reads_each_hosts_environment() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("hp-shell-select-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let first_override = root.join("my-bash");
+        let second_override = root.join("my-zsh");
+        for shell in [&first_override, &second_override] {
+            std::fs::write(shell, "#!/bin/sh\n").expect("shell stub");
+            std::fs::set_permissions(shell, std::fs::Permissions::from_mode(0o755))
+                .expect("shell executable");
+        }
+        let first_host = MockBashHost::with_env(
+            &root,
+            "select-first",
+            &[("CLAUDE_CODE_SHELL", first_override.to_str().expect("utf8"))],
+        );
+        let second_host = MockBashHost::with_env(
+            &root,
+            "select-second",
+            &[("CLAUDE_CODE_SHELL", second_override.to_str().expect("utf8"))],
+        );
+        assert_eq!(select_shell(&first_host).expect("first host"), first_override);
+        assert_eq!(select_shell(&second_host).expect("second host"), second_override);
+        assert_eq!(select_shell(&first_host).expect("first host again"), first_override);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The GitHub rate-limit hint's one-minute throttle is per session.
+    #[test]
+    fn gh_rate_limit_hint_throttles_each_session_separately() {
+        let limited = "API rate limit exceeded for user";
+        let first = format!("gh-hint-{}", Uuid::new_v4());
+        let second = format!("gh-hint-{}", Uuid::new_v4());
+        assert!(gh_rate_limit_hint(&first, "gh pr list", limited).is_some());
+        assert!(
+            gh_rate_limit_hint(&first, "gh pr list", limited).is_none(),
+            "the same session is throttled"
+        );
+        assert!(
+            gh_rate_limit_hint(&second, "gh pr list", limited).is_some(),
+            "another session is not throttled"
+        );
+        assert!(gh_rate_limit_hint(&first, "echo hi", limited).is_none(), "not a gh command");
     }
 
     /// `eo`: bare only for the safe class, `''` for an empty value, and an
