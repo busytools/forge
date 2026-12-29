@@ -1279,6 +1279,44 @@ enum ForegroundOutcome {
     Backgrounded(Backgrounded),
 }
 
+/// The `task_notification` that closes the `task_started` frame a foreground
+/// command registered under `id`.
+fn emit_foreground_task_notification(
+    host: &dyn BashHost,
+    spec: &ForegroundTaskSpec<'_>,
+    id: &str,
+    status: &str,
+) {
+    host.emit_foreground_task_frame(
+        spec.session_id,
+        system_event(
+            spec.session_id,
+            "task_notification",
+            &[
+                ("task_id", json!(id)),
+                ("tool_use_id", json!(spec.tool_use_id)),
+                ("status", json!(status)),
+                ("output_file", json!("")),
+                ("summary", json!(spec.description)),
+            ],
+        ),
+    );
+}
+
+/// Best-effort release of a call that ended without a result: the proxy
+/// registration goes when one succeeded, and the shell's cwd report file is
+/// removed.
+fn release_call(host: &dyn BashHost, tool_use_id: &str, registered: bool, cwd_file: &Path) {
+    if registered {
+        host.unregister_proxy(tool_use_id);
+    }
+    remove_cwd_file(cwd_file);
+}
+
+fn remove_cwd_file(path: &Path) {
+    let _ = std::fs::remove_file(path);
+}
+
 /// SIGTERM the command's process group, SIGKILL it after the backstop, and
 /// reap it. Shared by the timeout path and an interrupt of a running turn.
 fn kill_group(child: &mut std::process::Child, pid: i32) -> Result<ExitStatus, String> {
@@ -1290,7 +1328,16 @@ fn kill_group(child: &mut std::process::Child, pid: i32) -> Result<ExitStatus, S
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
             Ok(None) => {}
-            Err(error) => return Err(error.to_string()),
+            Err(error) => {
+                // A try_wait failure must not leave the group running:
+                // escalate to SIGKILL and reap, and report the error only
+                // when the cleanup itself cannot proceed.
+                if let Some(group) = rustix::process::Pid::from_raw(pid) {
+                    let _ =
+                        rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+                }
+                return child.wait().map_err(|_| error.to_string());
+            }
         }
         if backstop.elapsed() >= KILL_BACKSTOP {
             if let Some(group) = rustix::process::Pid::from_raw(pid) {
@@ -1465,7 +1512,13 @@ fn run_foreground(
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {}
-            Err(error) => return Err(error.to_string()),
+            Err(error) => {
+                let _ = kill_group(&mut child, pid);
+                if let (Some(spec), Some(id)) = (task, registered_task.as_deref()) {
+                    emit_foreground_task_notification(host, spec, id, "failed");
+                }
+                return Err(error.to_string());
+            }
         }
         // A command past the threshold registers as a local shell task while
         // it still runs, so the frame is already on the wire when a later
@@ -1532,20 +1585,7 @@ fn run_foreground(
         } else {
             "failed"
         };
-        host.emit_foreground_task_frame(
-            spec.session_id,
-            system_event(
-                spec.session_id,
-                "task_notification",
-                &[
-                    ("task_id", json!(id)),
-                    ("tool_use_id", json!(spec.tool_use_id)),
-                    ("status", json!(task_status)),
-                    ("output_file", json!("")),
-                    ("summary", json!(spec.description)),
-                ],
-            ),
-        );
+        emit_foreground_task_notification(host, spec, id, task_status);
     }
     Ok(ForegroundOutcome::Finished(Capture {
         code,
@@ -1598,13 +1638,17 @@ pub fn run_skill_block(
         Ok(ForegroundOutcome::Finished(capture)) => capture,
         // `auto_background` is off, so a foreground run cannot hand one back.
         Ok(ForegroundOutcome::Backgrounded(_)) => {
+            remove_cwd_file(&invocation.cwd_file);
             return Err(BashPromptShellFailure::Unstarted {
                 message: "the block shell was moved to the background".to_owned(),
             });
         }
-        Err(message) => return Err(BashPromptShellFailure::Unstarted { message }),
+        Err(message) => {
+            remove_cwd_file(&invocation.cwd_file);
+            return Err(BashPromptShellFailure::Unstarted { message });
+        }
     };
-    let _ = std::fs::remove_file(&invocation.cwd_file);
+    remove_cwd_file(&invocation.cwd_file);
     if capture.timed_out {
         // The reference's shell task writes the timeout sentence into the
         // captured stderr, and the block's own output follows it.
@@ -2191,6 +2235,7 @@ fn move_to_background(move_: BackgroundMove<'_>, host: &dyn BashHost) -> BashOut
         // command is killed and reported as the ordinary foreground failure.
         let pid = child.id().cast_signed();
         let _ = kill_group(&mut child, pid);
+        release_call(host, tool_use_id, registered, &cwd_file);
         return BashOutcome::Failed { message };
     }
     host.push_event(
@@ -2232,6 +2277,9 @@ fn move_to_background(move_: BackgroundMove<'_>, host: &dyn BashHost) -> BashOut
             }
             Ok(None) => {}
             Err(error) => {
+                let pid = child.id().cast_signed();
+                let _ = kill_group(&mut child, pid);
+                release_call(host, tool_use_id, registered, &cwd_file);
                 return BashOutcome::Failed { message: error.to_string() };
             }
         }
@@ -2562,6 +2610,7 @@ fn execute_with(
         // into exit code 1 with no output, so the prompt shell sees an empty
         // failed block rather than the OS message.
         Err(error) => {
+            release_call(host, tool_use_id, registered, &invocation.cwd_file);
             return if prompt_shell {
                 BashOutcome::PromptShellFailed(BashPromptShellFailure::Shell {
                     stdout: String::new(),
@@ -2582,7 +2631,7 @@ fn execute_with(
     // silently instead.
     let maintain = host.maintain_project_working_dir();
     let cwd_change = host.read_back_cwd(&invocation.cwd_file);
-    let _ = std::fs::remove_file(&invocation.cwd_file);
+    remove_cwd_file(&invocation.cwd_file);
     let reset_note = match &cwd_change {
         Some(change) if !maintain && change.base_cwd != change.new_cwd => {
             Some(format!("Shell cwd was reset to {}", host.cwd().to_string_lossy()))
@@ -2831,6 +2880,11 @@ mod tests {
         events: Mutex<Vec<(String, Value)>>,
         post_events: Mutex<Vec<(String, Value)>>,
         spawned_cwds: Mutex<Vec<PathBuf>>,
+        unregistered: Mutex<Vec<String>>,
+        allowed_domains: Option<Vec<String>>,
+        register_proxy_ok: bool,
+        sandbox_wrapped: bool,
+        fail_spawn: bool,
         task_counter: AtomicUsize,
     }
 
@@ -2845,6 +2899,11 @@ mod tests {
                 events: Mutex::new(Vec::new()),
                 post_events: Mutex::new(Vec::new()),
                 spawned_cwds: Mutex::new(Vec::new()),
+                unregistered: Mutex::new(Vec::new()),
+                allowed_domains: None,
+                register_proxy_ok: false,
+                sandbox_wrapped: false,
+                fail_spawn: false,
                 task_counter: AtomicUsize::new(0),
             }
         }
@@ -3019,18 +3078,26 @@ mod tests {
             _shell: &Path,
             _tool_use_id: &str,
         ) -> BashSandboxed {
-            BashSandboxed::Off
+            if self.sandbox_wrapped {
+                BashSandboxed::Wrapped("true".to_owned())
+            } else {
+                BashSandboxed::Off
+            }
         }
 
         fn take_allowed_domains(&self, _tool_use_id: &str, _command: &str) -> Option<Vec<String>> {
-            None
+            self.allowed_domains.clone()
         }
 
         fn register_proxy(&self, _tool_use_id: &str, _hosts: &[String]) -> bool {
-            false
+            self.register_proxy_ok
         }
 
-        fn unregister_proxy(&self, _tool_use_id: &str) {}
+        fn unregister_proxy(&self, tool_use_id: &str) {
+            if let Ok(mut unregistered) = self.unregistered.lock() {
+                unregistered.push(tool_use_id.to_owned());
+            }
+        }
 
         fn violation_block(&self, _tool_use_id: &str) -> String {
             String::new()
@@ -3044,6 +3111,9 @@ mod tests {
         ) -> Result<Child, String> {
             if let Ok(mut cwds) = self.spawned_cwds.lock() {
                 cwds.push(spawn.cwd.to_path_buf());
+            }
+            if self.fail_spawn {
+                return Err("spawn failed".to_owned());
             }
             let mut command = match spawn.sandboxed {
                 Some(line) => {
@@ -3529,6 +3599,40 @@ mod tests {
         assert_eq!(tool_use_result["timedOutAfterMs"], -5);
         assert!(tool_use_result["backgroundTaskId"].is_string());
         let _ = std::fs::remove_dir_all(host.tasks_dir(&root, &session_id));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A foreground call that fails after registering its proxy releases the
+    /// registration and removes the shell's cwd report file.
+    #[test]
+    fn a_failed_foreground_call_releases_its_proxy_and_cwd_file() {
+        let root = std::env::temp_dir().join(format!("hp-failed-call-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let mut host = MockBashHost::new(&root, "failed-call");
+        host.sandbox_wrapped = true;
+        host.allowed_domains = Some(vec!["example.com".to_owned()]);
+        host.register_proxy_ok = true;
+        host.fail_spawn = true;
+        match execute(&json!({"command": "echo hi"}), "toolu_failed", None, &host) {
+            BashOutcome::Failed { message } => assert_eq!(message, "spawn failed"),
+            other => panic!("a failed spawn reports Failed: {other:?}"),
+        }
+        assert_eq!(
+            host.unregistered.lock().expect("unregistered").as_slice(),
+            ["toolu_failed".to_owned()]
+        );
+
+        // The cleanup helper removes the cwd report file on both branches
+        // and only unregisters a proxy that was registered.
+        let cwd_file = root.join("cwd-cleaned.txt");
+        std::fs::write(&cwd_file, "/tmp\n").expect("cwd file");
+        release_call(&host, "toolu_cleanup", false, &cwd_file);
+        assert!(!cwd_file.exists());
+        assert_eq!(
+            host.unregistered.lock().expect("unregistered").as_slice(),
+            ["toolu_failed".to_owned()],
+            "an unregistered call has no proxy to release"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
