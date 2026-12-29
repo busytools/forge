@@ -4589,6 +4589,7 @@ mod tests {
             .expect("child");
         let child_pid = child.id();
         let input = json!({"command": "sleep 5"});
+        let started = Instant::now();
         let outcome = move_to_background(
             BackgroundMove {
                 running: Backgrounded {
@@ -4609,6 +4610,13 @@ mod tests {
                 cwd_file: cwd_file.clone(),
             },
             &host,
+        );
+        // The 5 s child is killed rather than waited out: a wait-only path
+        // would hold the call for the full sleep and miss this bound.
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the converted task's child is killed without waiting out its 5 s sleep: {:?}",
+            started.elapsed()
         );
         assert!(matches!(outcome, BashOutcome::Failed { .. }), "{outcome:?}");
         assert_eq!(
