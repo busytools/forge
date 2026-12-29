@@ -14,12 +14,14 @@
 //! reads everything session-shaped through [`BashHost`]. `edit_diff` carries
 //! the `bashEditDiff` engine moved from the port: the enablement gates and
 //! the shadow-repository snapshot with its diff shape behind
-//! [`BashEditDiffHost`], with [`reference_read_only_command`] and the
-//! wrapper and timeout helpers it is built from exposed at the module root
-//! for the connector's Bash permission analyzer. The settings read,
-//! canonicalised temp root and child git resolution arrive through
-//! [`BashEditDiffHost`]. The port's permission engine and gate, sandbox,
-//! shell-task registry, the Bash child's process spawn and child
+//! [`BashEditDiffHost`], with [`reference_read_only_command`], the wrapper
+//! and timeout helpers it is built from, and the analyzer helpers the
+//! connector's Cmr pass shares ([`edit_contains_placeholder`],
+//! [`edit_owe`], [`edit_lat`], [`EDIT_DIFF_FIND_VALUE_FLAGS`]) exposed at
+//! the module root for the connector's Bash permission analyzer. The
+//! settings read, canonicalised temp root and child git resolution arrive
+//! through [`BashEditDiffHost`]. The port's permission engine and gate,
+//! sandbox, shell-task registry, the Bash child's process spawn and child
 //! environment, and hooks stay connector-side, so only the path-gate
 //! answers arrive through [`BashPermissionsHost`], the rest through
 //! [`BashHost`], and the edit-diff host values through
@@ -49,8 +51,9 @@ pub use ast::{
     is_standalone_assignment, quote_word, spot,
 };
 pub use edit_diff::{
-    begin_edit_diff, reference_read_only_command, simple_command_is_cd, simple_command_is_git,
-    stdbuf_prefix_end, strip_wrapper_argv, timeout_duration, timeout_prefix_end,
+    EDIT_DIFF_FIND_VALUE_FLAGS, begin_edit_diff, edit_contains_placeholder, edit_lat, edit_owe,
+    reference_read_only_command, simple_command_is_cd, simple_command_is_git, stdbuf_prefix_end,
+    strip_wrapper_argv, timeout_duration, timeout_prefix_end,
 };
 pub use guard::{
     GuardAsk, assignment_allowed, removal_guard, split_guard_commands, variable_removal_guard,
