@@ -401,11 +401,14 @@ fn heading_text(line: &str) -> Option<&str> {
 }
 
 /// The frontmatter `arguments` names (`wY`): a YAML array (`[target, path]`
-/// or `- target` lines) keeps its entries whole; a scalar splits on
-/// whitespace only (so `a,b` is one name). Empty and numeric entries drop.
+/// or `- target` lines) keeps string entries whole, and entries that are
+/// empty after trimming or all digits drop; a scalar splits on whitespace
+/// only (so `a,b` is one name); booleans, numbers, null and mappings yield
+/// no names.
 pub(super) fn argument_names(text: &str) -> Vec<String> {
-    let keep =
-        |name: &str| !name.is_empty() && !name.chars().all(|character| character.is_ascii_digit());
+    let keep = |name: &str| {
+        !name.trim().is_empty() && !name.chars().all(|character| character.is_ascii_digit())
+    };
     let Some(document) = yaml::parse_frontmatter(text) else {
         return Vec::new();
     };
@@ -424,12 +427,7 @@ pub(super) fn argument_names(text: &str) -> Vec<String> {
         Value::String(scalar) => {
             scalar.split_whitespace().filter(|name| keep(name)).map(str::to_owned).collect()
         }
-        Value::Bool(_) | Value::Number(_) => yaml::js_string(value)
-            .split_whitespace()
-            .filter(|name| keep(name))
-            .map(str::to_owned)
-            .collect(),
-        Value::Null | Value::Object(_) => Vec::new(),
+        Value::Bool(_) | Value::Number(_) | Value::Null | Value::Object(_) => Vec::new(),
     }
 }
 
@@ -765,6 +763,24 @@ mod tests {
             argument_names("\u{feff}---\narguments:\n  - target\n---\n"),
             vec!["target"],
             "a BOM does not hide the block list"
+        );
+        assert!(
+            argument_names("---\narguments: true\n---\n").is_empty(),
+            "a boolean yields no names"
+        );
+        assert!(
+            argument_names("---\narguments: 1.5\n---\n").is_empty(),
+            "a number yields no names"
+        );
+        assert_eq!(
+            argument_names("---\narguments: [\"  \", \"x\", \"42\", 7]\n---\n"),
+            vec!["x"],
+            "whitespace-only, all-digit and non-string entries drop"
+        );
+        assert_eq!(
+            argument_names("---\narguments: [\"a\", \"2\"]\n---\n"),
+            vec!["a"],
+            "an all-digit array entry drops"
         );
     }
 
