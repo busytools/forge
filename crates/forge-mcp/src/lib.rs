@@ -1,243 +1,97 @@
-//! `forge-mcp` - the retired tool-provider seam.
+//! `forge-mcp` - forge's external MCP client.
 //!
-//! This crate holds the tool-provider shape the forge tool families used
-//! before they became host-native tools: a family describes the name, the
-//! description and the input schema a host advertises, and the call that
-//! answers one invocation. `forge-sdk` carries no MCP host and no workspace
-//! crate depends on this crate.
+//! Four names this crate's comments use: **the claude-headless port** is the
+//! engine repository this client moved from (forge drives it as the built-in
+//! engine), and **this crate** is the moved implementation that lives here.
+//! **The reference CLI** is the `claude` binary whose behaviour both follow,
+//! and **the reference SDK** is the TypeScript MCP SDK the reference CLI
+//! bundles.
 //!
-//! [`ToolOutput`] is the output shape a tool returns: content blocks that
-//! cross as the MCP `tools/call` response shape, text and image alike.
+//! The crate owns everything a session needs to drive the external MCP
+//! servers a user configures in files: the server config shape and its
+//! project filters, the stdio and remote transports. When negotiation is
+//! enabled (`MCP_PROTOCOL_NEGOTIATION` or the transport's feature gate;
+//! stdio's defaults off) and the endpoint is not on the era denylist, stdio
+//! and streamable HTTP negotiate one of two protocol eras - the pre-2026-07-28
+//! legacy initialize wire (falling back to it when the probe fails) and the
+//! 2026-07-28 modern `server/discover` wire; HTTP+SSE and ws use the legacy
+//! wire only. It also owns the WebSocket client the ws transport uses (the
+//! Monitor tool's `ws` source will share it once the claude-headless port
+//! adopts the crate),
+//! the ToolSearch schema, matcher and empty-result guidance, the five glue tools
+//! (`ListMcpResourcesTool`, `ReadMcpResourceDirTool`, `ReadMcpResourceTool`,
+//! `RefreshMcpTools` and `WaitForMcpServers`), the status-error redaction,
+//! the image pipeline and the pure helpers in [`support`].
 //!
-//! Nothing here is a host: no registry keyed by name, no JSON-RPC, no
-//! transport. [`Providers`] is the one composition helper - a host holds
-//! the providers it registered and asks them in order, so "which family
-//! answers this name" is the provider's own answer and never a table the
-//! host keeps.
+//! It serves external servers only: there is no in-process SDK-server
+//! transport and no JavaScript-formatting JSON layer. JSON text is plain
+//! `serde_json` (with `preserve_order`), and the JavaScript-shaped helpers in
+//! [`support`] keep the behavioural coercions (`Number(value)`,
+//! `String(value)`, trim, truthiness, UTF-16 lengths), not formatting
+//! emulation.
+//!
+//! It carries no host of its own. Everything the client cannot work out for
+//! itself - settings and feature gates, the child environment, HTTP trust,
+//! the control channel, hooks, the session paths, skills frontmatter and the
+//! stderr sink - arrives through the [`host`] seam's eight traits
+//! ([`SettingsHost`], [`ChildEnvHost`], [`HttpHost`], [`ControlBridgeHost`],
+//! [`HookHost`], [`SessionHost`], [`SkillsHost`] and [`StderrHost`]),
+//! composed as a [`Host`].
 
-use base64::Engine as _;
-use futures::future::BoxFuture;
-use serde_json::Value;
-
-/// The future a [`ToolProvider::call`] returns, re-exported so an owning
-/// crate names it here rather than taking its own `futures` dependency.
-pub use futures::future::BoxFuture as ProviderFuture;
-
-/// One tool as its owning family describes it: the name the model calls,
-/// the description it reads, and the JSON Schema of the arguments.
-///
-/// Named `ToolSpec` rather than `Tool` because it names the specification a
-/// family advertises rather than an executable tool object.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ToolSpec {
-    pub name: String,
-    pub description: String,
-    pub schema: Value,
-}
-
-/// Output a tool returns.
-#[derive(Debug, Clone)]
-pub struct ToolOutput {
-    /// Content blocks - matches MCP `tools/call` response shape.
-    pub blocks: Vec<ToolOutputBlock>,
-    /// Whether this represents a tool failure.
-    pub is_error: bool,
-}
-
-impl ToolOutput {
-    /// Build a text-only successful output.
-    pub fn text(s: impl Into<String>) -> Self {
-        Self { blocks: vec![ToolOutputBlock::Text { text: s.into() }], is_error: false }
-    }
-
-    /// Build a text-only failed output: the reason the call did not do what
-    /// it was asked.
-    pub fn error(s: impl Into<String>) -> Self {
-        Self { blocks: vec![ToolOutputBlock::Text { text: s.into() }], is_error: true }
-    }
-
-    /// The JSON shape MCP expects a content list in.
-    pub fn to_mcp_content(&self) -> Vec<Value> {
-        self.blocks
-            .iter()
-            .map(|b| match b {
-                ToolOutputBlock::Text { text } => {
-                    serde_json::json!({ "type": "text", "text": text })
-                }
-                // The MCP image shape, which carries the bytes base64 - the
-                // encoding the CLI's own image blocks arrive in.
-                ToolOutputBlock::Image { mime_type, data } => serde_json::json!({
-                    "type": "image",
-                    "data": base64::engine::general_purpose::STANDARD.encode(data),
-                    "mimeType": mime_type,
-                }),
-            })
-            .collect()
-    }
-}
-
-/// A single content block returned from a tool. MCP supports resources
-/// too; add a variant here when the binary actually asks for one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ToolOutputBlock {
-    /// The text payload.
-    Text { text: String },
-    /// An image's bytes and the mime type they are in. Encoded as the MCP
-    /// image content shape at the boundary, which carries `data` base64.
-    Image { mime_type: String, data: Vec<u8> },
-}
-
-/// The envelope a family answers a delete with: the status word a reader
-/// matches and the record that was removed. One shape across families, so a
-/// reader that learned it on one tool reads the next the same way.
-pub fn removed_record(removed: &Value) -> Value {
-    serde_json::json!({ "status": "deleted", "removed": removed })
-}
-
-/// One crate's family of tools.
-///
-/// [`ToolProvider::call`] answers `None` for a name this family does not
-/// own, which is how a host composes several providers into one server: it
-/// asks each in registration order and the first that claims the name
-/// answers. A provider must name every tool it answers in
-/// [`ToolProvider::tools`], because that list is what the host advertises.
-pub trait ToolProvider: Send + Sync {
-    /// Every tool this family offers, in the order it should be advertised.
-    fn tools(&self) -> Vec<ToolSpec>;
-
-    /// Answer one call. `None` means "not mine"; the host answers unknown
-    /// only when no provider claims it.
-    fn call<'a>(
-        &'a self,
-        name: &'a str,
-        input: Value,
-    ) -> BoxFuture<'a, Option<Result<ToolOutput, String>>>;
-}
-
-/// The providers one host serves, in registration order.
-///
-/// The host advertises the union of their tools and dispatches a call to
-/// the first provider that claims its name - the composition is the
-/// provider's own answer, so a new family is one more registration rather
-/// than a row in the host's table.
-#[derive(Default)]
-pub struct Providers {
-    providers: Vec<std::sync::Arc<dyn ToolProvider>>,
-}
-
-impl Providers {
-    pub fn new(providers: Vec<std::sync::Arc<dyn ToolProvider>>) -> Self {
-        Self { providers }
-    }
-
-    /// Every tool the registered families describe, in registration order.
-    pub fn tools(&self) -> Vec<ToolSpec> {
-        self.providers.iter().flat_map(|provider| provider.tools()).collect()
-    }
-
-    /// Ask each provider in turn; the first that claims `name` answers.
-    pub async fn call(&self, name: &str, input: Value) -> Option<Result<ToolOutput, String>> {
-        for provider in &self.providers {
-            if let Some(answer) = provider.call(name, input.clone()).await {
-                return Some(answer);
-            }
-        }
-        None
-    }
-}
+pub mod call;
+pub mod client;
+pub mod config;
+pub mod control;
+pub mod deferred;
+pub mod elicitation;
+pub mod host;
+pub mod image;
+pub mod list;
+pub mod redact;
+pub mod resources;
+pub mod skills;
+pub mod support;
+pub mod tools;
+pub mod transport;
+pub mod websocket;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod tests;
 
-    /// The envelope is a contract every adopting family shares: the status
-    /// word a reader matches and the key the record sits under. Pinned
-    /// once here so the families cannot drift apart on it.
-    #[test]
-    fn the_envelope_names_the_status_and_the_removed_record() {
-        let envelope = removed_record(&serde_json::json!({ "id": "x" }));
-        assert_eq!(envelope["status"], "deleted");
-        assert_eq!(envelope["removed"]["id"], "x");
-    }
-
-    /// An image reaches the CLI as the MCP image content shape, which carries
-    /// the bytes base64 under `data` and the mime beside them - the same shape
-    /// a screenshot from any MCP server arrives in.
-    #[test]
-    fn an_image_block_crosses_as_an_mcp_image_content_block() {
-        let output = ToolOutput {
-            blocks: vec![ToolOutputBlock::Image {
-                mime_type: "image/png".to_owned(),
-                data: vec![0x00, 0xff, 0x10],
-            }],
-            is_error: false,
-        };
-        let content = output.to_mcp_content();
-        assert_eq!(content.len(), 1, "one block in, one block out");
-        assert_eq!(content[0]["type"], "image");
-        assert_eq!(content[0]["mimeType"], "image/png");
-        assert_eq!(content[0]["data"], "AP8Q", "the bytes base64-encoded, in order");
-        assert!(!output.is_error, "an image is a result, not a failure");
-    }
-
-    /// Text and failure keep the shapes they had: a text block, and the same
-    /// block marked as the call's error.
-    #[test]
-    fn text_and_failure_cross_as_text_blocks() {
-        let output = ToolOutput::error("no browser-capable client connected");
-        assert!(output.is_error, "the failure arm marks the call failed");
-        let content = output.to_mcp_content();
-        assert_eq!(content[0]["type"], "text");
-        assert_eq!(content[0]["text"], "no browser-capable client connected");
-    }
-
-    struct FixedProvider {
-        name: &'static str,
-        answer: &'static str,
-    }
-
-    impl ToolProvider for FixedProvider {
-        fn tools(&self) -> Vec<ToolSpec> {
-            vec![ToolSpec {
-                name: self.name.to_owned(),
-                description: format!("the {} tool", self.name),
-                schema: serde_json::json!({ "type": "object", "additionalProperties": false }),
-            }]
-        }
-
-        fn call<'a>(
-            &'a self,
-            name: &'a str,
-            _input: Value,
-        ) -> BoxFuture<'a, Option<Result<ToolOutput, String>>> {
-            Box::pin(async move { (name == self.name).then(|| Ok(ToolOutput::text(self.answer))) })
-        }
-    }
-
-    /// The composition advertises every registered family's tools and asks
-    /// them in order: a name the first does not own reaches the second, and
-    /// a name nobody owns answers `None`.
-    #[tokio::test]
-    async fn the_composition_asks_each_provider_and_only_claims_its_own() {
-        let providers = Providers::new(vec![
-            std::sync::Arc::new(FixedProvider { name: "a__one", answer: "first" }),
-            std::sync::Arc::new(FixedProvider { name: "b__two", answer: "second" }),
-        ]);
-
-        let names: Vec<String> = providers.tools().into_iter().map(|tool| tool.name).collect();
-        assert_eq!(names, ["a__one", "b__two"], "both families are advertised, in order");
-
-        let second = providers.call("b__two", serde_json::json!({})).await;
-        let Some(Ok(output)) = second else { panic!("the second provider answers its own name") };
-        assert_eq!(
-            output.blocks,
-            vec![ToolOutputBlock::Text { text: "second".to_owned() }],
-            "the second provider's answer crosses",
-        );
-
-        assert!(
-            providers.call("nobody__owns_this", serde_json::json!({})).await.is_none(),
-            "a name no provider claims is the host's unknown, not a provider's error",
-        );
-    }
-}
+pub use call::mcp_call_connect_deadline;
+pub use config::{
+    DeferredToolsOwner, HeadersHelper, McpHost, ProjectMcpFilters, RemoteAuth, load, status_rows,
+};
+pub use control::staged::{StagedOutcome, control_sanitize};
+pub use control::{ControlCallError, ToolDisplay};
+pub use deferred::{
+    Entry, SearchMcp, TOOL_SEARCH_SCHEMA_JSON, decide, search_hint, search_max_results,
+    tool_search_empty_message, tool_search_empty_message_with_gate, tool_search_schema,
+    tool_search_validation,
+};
+pub use elicitation::{
+    ElicitationContext, elicitation_complete_row, install_elicitation_context, note_turn_recording,
+    roots_list, set_workspace_roots, take_pending_elicitation_completions,
+    take_streamed_elicitation_completions,
+};
+pub use host::{
+    AbortHandle, AbortReason, AbortSetter, AllowRule, AskCanceller, BoxFuture, ChildEnvHost,
+    ControlAnswer, ControlBridgeHost, ControlChannel, ElicitationHook, ElicitationResultHook,
+    HookCancel, HookEvent, HookHost, HookRunOutcome, Host, HttpHost, LiveSession, LiveSessionCell,
+    Mode, PendingAsk, SessionHost, SettingsHost, SettingsView, SkillsHost, StderrHost, TrustState,
+    TunnelStatus, elicitation_input, elicitation_result_input,
+};
+pub use image::{
+    DEFAULT_IMAGE_LIMITS, IMAGE_BYTE_BUDGET, ImageDimensions, ImageLimits, MAX_BASE64_SIZE,
+    ProcessedImage, process_image, shrink_inline_image,
+};
+pub use redact::{RedactionSource, sanitize_status_error};
+pub use resources::{
+    RESOURCE_DIR_DISABLED, RESOURCE_TOOL_NAMES, refresh_mcp_tools_schema, resource_tool_schemas,
+    wait_for_mcp_servers_schema,
+};
+pub use skills::McpSkill;
+pub use transport::{
+    Handshake, McpPromptCommand, McpServer, ServerSpec, Transport, connect_failure,
+};
+pub use websocket::{Connection, DialError, MAX_MESSAGE_BYTES, Reader, Writer};

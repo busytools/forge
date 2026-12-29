@@ -6,16 +6,39 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "The retired tool-provider seam: the description a tool carries, the output it answers with, and the trait a crate owning a tool family implemented. No host, no transport, and no workspace crate depends on it."
+description = "The external MCP client: server config, stdio and remote transports, the ToolSearch schema, matcher and empty-result guidance, the five glue tools, redaction, the image pipeline and the WebSocket client the ws transport uses. Depends on forge-primitives and no other forge crate."
 publish = false
+
+[features]
+# Test-only constructors the claude-headless port's tests build their MCP
+# hosts with.
+testing = []
 
 [lints]
 workspace = true
 
 [dependencies]
-base64 = { workspace = true }
-futures = { workspace = true }
+forge-primitives = { workspace = true }
+tokio = { workspace = true, features = ["net"] }
+futures-util = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
+reqwest = { workspace = true }
+bytes = { workspace = true }
+uuid = { workspace = true }
+unicode-normalization = { workspace = true }
+rustls = { workspace = true }
+sha2 = { workspace = true }
+regex = "1"
+regress = "0.12"
+fancy-regex = "0.17"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+sha1 = "0.11"
+tokio-rustls = "0.26"
+webpki-roots = "1"
+libc = "0.2"
+# Process-group kills for `HookCancel` (the workspace forbids unsafe `libc::kill`).
+rustix = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }

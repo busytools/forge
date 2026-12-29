@@ -1,0 +1,480 @@
+//! End-to-end control-plane integration tests: `control_call` and
+//! `control_read_resource` gates over a connected stdio fixture, the MCP
+//! skills extension through `McpHost::connect`, the staged `mcp_call`
+//! envelope outcomes, and a real `.mcp.json` feeding a live connection.
+
+use std::time::Duration;
+
+use serde_json::json;
+
+use crate::config::{McpHost, ProjectMcpFilters};
+use crate::host::AbortHandle;
+
+use super::TestHost;
+use super::it_support::{stdio_spec, wait_within};
+use super::stdio_it::STDIO_SERVER_IT;
+use super::{TempDir, python_program, write_python_server};
+
+/// A stdio MCP server advertising the `io.modelcontextprotocol/skills`
+/// extension over a resources capability, serving one `skills/list` entry
+/// whose `SKILL.md` is read through `resources/read`.
+pub const STDIO_SKILLS_SERVER: &str = r#"import json
+import sys
+
+
+def send(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+
+SKILL_URI = "skill://srv/probe-skill/SKILL.md"
+SKILL = """---
+name: probe-skill
+description: Probe MCP skill
+arguments: who
+when-to-use: when testing this skill
+argument-hint: Who to greet
+---
+Hello $who from MCP.
+"""
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        message = json.loads(line)
+    except Exception:
+        continue
+    method = message.get("method")
+    request_id = message.get("id")
+    if method == "initialize":
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {
+                        "tools": {},
+                        "resources": {},
+                        "extensions": {
+                            "io.modelcontextprotocol/skills": {}
+                        },
+                    },
+                    "serverInfo": {"name": "skillsmock", "version": "1.0.0"},
+                },
+            }
+        )
+    elif method == "notifications/initialized":
+        continue
+    elif method == "tools/list":
+        send({"jsonrpc": "2.0", "id": request_id, "result": {"tools": []}})
+    elif method == "resources/list":
+        send({"jsonrpc": "2.0", "id": request_id, "result": {"resources": []}})
+    elif method == "skills/list":
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "skills": [
+                        {
+                            "frontmatter": {
+                                "name": "probe-skill",
+                                "description": "Probe MCP skill",
+                            },
+                            "uri": SKILL_URI,
+                        }
+                    ]
+                },
+            }
+        )
+    elif method == "resources/read":
+        params = message.get("params") or {}
+        uri = params.get("uri", "")
+        text = SKILL if uri == SKILL_URI else ""
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "contents": [
+                        {
+                            "uri": uri,
+                            "mimeType": "text/markdown",
+                            "text": text,
+                        }
+                    ]
+                },
+            }
+        )
+    elif request_id is not None:
+        send({"jsonrpc": "2.0", "id": request_id, "result": {}})
+"#;
+
+fn echo_tools() -> String {
+    json!([{"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}}]).to_string()
+}
+
+#[tokio::test]
+async fn control_read_resource_and_control_call_enforce_the_gates() {
+    let temp = TempDir::new("control-gates-it");
+    let script = write_python_server(temp.path(), STDIO_SERVER_IT);
+    let tools = echo_tools();
+    let resources = json!([
+        {
+            "name": "notes",
+            "uri": "file:///notes.txt",
+            "description": "Notes",
+            "mimeType": "text/plain",
+        }
+    ])
+    .to_string();
+    let capabilities = json!({"tools": {}, "resources": {}}).to_string();
+    let test = TestHost::new();
+    let mut spec = stdio_spec(
+        "srv",
+        "project",
+        &script,
+        &[
+            ("MCP_TEST_TOOLS", tools.as_str()),
+            ("MCP_TEST_RESOURCES", resources.as_str()),
+            ("MCP_TEST_RESOURCE_TEXT", "hello resource"),
+            ("MCP_TEST_CAPABILITIES", capabilities.as_str()),
+        ],
+    );
+    spec.config = Some(crate::support::DeepJson::new(json!({
+        "type": "stdio",
+        "command": python_program(),
+        "args": ["-u", script.to_string_lossy().into_owned()],
+    })));
+    let host = McpHost::connect(test.host(), vec![spec], "ua").await;
+    assert_eq!(host.status_of("srv"), Some("connected"));
+    let cwd = temp.path();
+    let filters =
+        ProjectMcpFilters { user_source_enabled: true, source_enabled: true, disabled: Vec::new() };
+
+    let (_, abort) = AbortHandle::pair();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let error = host
+        .control_call("ghost", "echo", &json!({}), abort, deadline)
+        .await
+        .expect_err("unknown server");
+    assert_eq!(error.message(), "MCP server not connected: ghost");
+    let error = host
+        .control_read_resource("ghost", "file:///x", cwd, cwd, None, &filters, false)
+        .await
+        .expect_err("unknown server read");
+    assert_eq!(error, "Server not found: ghost");
+
+    test.settings_value(json!({"deniedMcpServers": [{"serverName": "srv"}]}));
+    let error = host
+        .control_read_resource("srv", "file:///notes.txt", cwd, cwd, None, &filters, false)
+        .await
+        .expect_err("policy block");
+    assert_eq!(error, "MCP server srv is blocked by enterprise managed policy");
+    test.settings_value(json!({}));
+
+    test.disabled(["srv"]);
+    let error = host
+        .control_read_resource("srv", "file:///notes.txt", cwd, cwd, None, &filters, false)
+        .await
+        .expect_err("disabled server");
+    assert_eq!(error, "MCP server srv is disabled \u{2014} enable it (mcp_toggle) before reading");
+    test.disabled(Vec::<String>::new());
+
+    test.project_approved(false);
+    let error = host
+        .control_read_resource("srv", "file:///notes.txt", cwd, cwd, None, &filters, false)
+        .await
+        .expect_err("unapproved project server");
+    assert_eq!(
+        error,
+        "MCP server srv is not approved for this project \u{2014} approve it in /mcp before reading"
+    );
+    test.project_approved(true);
+
+    let read = host
+        .control_read_resource("srv", "file:///notes.txt", cwd, cwd, None, &filters, false)
+        .await
+        .expect("read resource");
+    assert_eq!(
+        read,
+        json!({
+            "contents": [{
+                "uri": "file:///notes.txt",
+                "mimeType": "text/plain",
+                "text": "hello resource",
+            }]
+        })
+    );
+
+    let (_, abort) = AbortHandle::pair();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let result = host
+        .control_call("srv", "echo", &json!({"text": "via control"}), abort, deadline)
+        .await
+        .expect("control call");
+    assert_eq!(result["structuredContent"], json!({"text": "via control"}));
+
+    let (setter, abort) = AbortHandle::pair();
+    setter.cancel();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let error = host
+        .control_call("srv", "echo", &json!({}), abort, deadline)
+        .await
+        .expect_err("pre-cancelled control call");
+    assert_eq!(error.message(), "mcp_call cancelled by client: srv");
+}
+
+#[tokio::test]
+async fn skills_extension_loads_skill_commands_and_renders_prompt() {
+    let temp = TempDir::new("skills-on-it");
+    let script = write_python_server(temp.path(), STDIO_SKILLS_SERVER);
+    let test = TestHost::new().feature("tengu_mcp_skills", true);
+    let host =
+        McpHost::connect(test.host(), vec![stdio_spec("srv", "user", &script, &[])], "ua").await;
+    assert_eq!(host.status_of("srv"), Some("connected"));
+
+    let commands = host.prompt_commands();
+    assert_eq!(commands.len(), 1);
+    let row = &commands[0];
+    assert_eq!(row["name"], json!("srv:probe-skill"));
+    assert_eq!(row["description"], json!("Probe MCP skill"));
+    assert_eq!(row["source"], json!("mcp"));
+    assert_eq!(row["userInvocable"], json!(true));
+    assert_eq!(row["isHidden"], json!(false));
+    assert_eq!(row["argNames"], json!(["who"]));
+    assert_eq!(row["arguments"], json!([{"name": "who"}]));
+    assert_eq!(row["whenToUse"], json!("when testing this skill"));
+    assert_eq!(row["argumentHint"], json!("Who to greet"));
+    assert_eq!(
+        row["mcpResourceRoot"],
+        json!({
+            "server": "srv",
+            "uri": "skill://srv/probe-skill",
+            "directoryRead": false,
+        })
+    );
+    assert_eq!(host.prompt_command_names(), vec!["srv:probe-skill".to_owned()]);
+    let resolved = host.prompt_command("srv:probe-skill").expect("resolved skill command");
+    assert!(resolved.is_skill);
+    assert_eq!(resolved.server, "srv");
+    assert_eq!(resolved.prompt, "srv:probe-skill");
+    assert_eq!(resolved.arguments, vec![json!({"name": "who"})]);
+
+    let skill = host.mcp_skill("srv:probe-skill").expect("MCP skill");
+    assert_eq!(skill.name, "srv:probe-skill");
+    assert_eq!(skill.description, "Probe MCP skill");
+    assert_eq!(skill.argument_names, vec!["who".to_owned()]);
+    assert!(skill.user_invocable);
+    assert!(!skill.disable_model_invocation);
+    assert_eq!(
+        row["contentLength"],
+        json!(crate::support::utf16_len(skill.markdown_content.as_str()))
+    );
+    let rendered = skill.render_prompt("Ved");
+    assert!(
+        rendered
+            .starts_with("This skill is served by MCP server \"srv\" at skill://srv/probe-skill."),
+        "{rendered}"
+    );
+    assert!(rendered.contains("Hello Ved from MCP."), "{rendered}");
+    assert!(!rendered.contains("$who"), "{rendered}");
+
+    let prompt = host.get_skill_prompt("srv", "srv:probe-skill", "Ved").expect("skill prompt");
+    assert_eq!(prompt.len(), 1);
+    assert_eq!(prompt[0]["role"], json!("user"));
+    assert_eq!(prompt[0]["content"][0]["type"], json!("text"));
+    assert_eq!(prompt[0]["content"][0]["text"], json!(rendered));
+    assert!(host.get_skill_prompt("ghost", "srv:probe-skill", "Ved").is_err());
+}
+
+#[tokio::test]
+async fn skills_extension_is_hidden_when_the_feature_gate_is_off() {
+    let temp = TempDir::new("skills-off-it");
+    let script = write_python_server(temp.path(), STDIO_SKILLS_SERVER);
+    let test = TestHost::new();
+    let host =
+        McpHost::connect(test.host(), vec![stdio_spec("srv", "user", &script, &[])], "ua").await;
+    assert_eq!(host.status_of("srv"), Some("connected"));
+    assert!(host.prompt_commands().is_empty());
+    assert!(host.prompt_command_names().is_empty());
+    assert!(host.mcp_skill("srv:probe-skill").is_none());
+    assert!(host.prompt_command("srv:probe-skill").is_none());
+    assert!(host.resources_available(), "the resources capability still advertises");
+    assert_eq!(host.list_resources_value(None).await.expect("resources list"), json!([]));
+}
+
+#[tokio::test]
+async fn staged_control_call_maps_success_content_and_rejects_unmapped_results() {
+    let temp = TempDir::new("staged-success-it");
+    let script = write_python_server(temp.path(), STDIO_SERVER_IT);
+    let tools = echo_tools();
+    let capabilities = json!({"tools": {}}).to_string();
+    let test = TestHost::new()
+        .temp_root(temp.path())
+        .control_content(Some(json!([{"type": "text", "text": "mapped content"}])));
+    let spec = stdio_spec(
+        "srv",
+        "user",
+        &script,
+        &[("MCP_TEST_TOOLS", tools.as_str()), ("MCP_TEST_CAPABILITIES", capabilities.as_str())],
+    );
+    let host = McpHost::connect(test.host(), vec![spec], "ua").await;
+    assert_eq!(host.status_of("srv"), Some("connected"));
+
+    let (_, abort) = AbortHandle::pair();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let outcome = wait_within(
+        "staged success call",
+        host.control_call_staged(
+            &json!({"arguments": {"text": "staged"}}),
+            "srv",
+            "echo",
+            abort,
+            deadline,
+        ),
+    )
+    .await
+    .expect("staged call");
+    assert_eq!(outcome.staging, json!({"ok": true, "outputs": [], "inputs_used": []}));
+    let tool = outcome.tool.expect("mapped tool result");
+    assert_eq!(tool["content"], json!([{"type": "text", "text": "mapped content"}]));
+    assert_eq!(tool["structuredContent"], json!({"text": "staged"}));
+    assert!(tool.get("_meta").is_none());
+
+    test.control_content(None);
+    let (_, abort) = AbortHandle::pair();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let outcome = wait_within(
+        "unmapped staged call",
+        host.control_call_staged(&json!({}), "srv", "echo", abort, deadline),
+    )
+    .await
+    .expect("staged call outcome");
+    assert_eq!(
+        outcome.staging,
+        json!({
+            "ok": false,
+            "error_code": "tool_error",
+            "detail": "tool call failed: MCP server \"srv\" tool \"echo\": unexpected response format",
+        })
+    );
+    assert!(outcome.tool.is_none());
+}
+
+#[tokio::test]
+async fn staged_call_failures_map_is_error_timeout_and_cancel() {
+    let temp = TempDir::new("staged-failures-it");
+    let script = write_python_server(temp.path(), STDIO_SERVER_IT);
+    let tools = json!([
+        {"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}},
+        {"name": "fail", "description": "Fail", "inputSchema": {"type": "object"}},
+        {"name": "slow", "description": "Slow", "inputSchema": {"type": "object"}},
+    ])
+    .to_string();
+    let capabilities = json!({"tools": {}}).to_string();
+    let test = TestHost::new()
+        .temp_root(temp.path())
+        .control_content(Some(json!([{"type": "text", "text": "never"}])));
+    let spec = stdio_spec(
+        "srv",
+        "user",
+        &script,
+        &[
+            ("MCP_TEST_TOOLS", tools.as_str()),
+            ("MCP_TEST_CAPABILITIES", capabilities.as_str()),
+            ("MCP_TEST_DELAY_MS", "10000"),
+        ],
+    );
+    let host = McpHost::connect(test.host(), vec![spec], "ua").await;
+    assert_eq!(host.status_of("srv"), Some("connected"));
+
+    let (_, abort) = AbortHandle::pair();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let outcome = wait_within(
+        "isError staged call",
+        host.control_call_staged(&json!({}), "srv", "fail", abort, deadline),
+    )
+    .await
+    .expect("staged outcome");
+    assert_eq!(
+        outcome.staging,
+        json!({"ok": false, "error_code": "tool_error", "detail": "tool call failed: boom"})
+    );
+    assert!(outcome.tool.is_none());
+
+    let (_, abort) = AbortHandle::pair();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let outcome = wait_within(
+        "timed-out staged call",
+        host.control_call_staged(&json!({"timeout_ms": 1000}), "srv", "slow", abort, deadline),
+    )
+    .await
+    .expect("staged outcome");
+    assert_eq!(
+        outcome.staging,
+        json!({"ok": false, "error_code": "timeout", "detail": "tool call exceeded 1000ms"})
+    );
+    assert!(outcome.tool.is_none());
+
+    let (setter, abort) = AbortHandle::pair();
+    setter.cancel();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let outcome = wait_within(
+        "cancelled staged call",
+        host.control_call_staged(&json!({}), "srv", "echo", abort, deadline),
+    )
+    .await
+    .expect("staged outcome");
+    assert_eq!(
+        outcome.staging,
+        json!({"ok": false, "error_code": "tool_error", "detail": "cancelled by client"})
+    );
+    assert!(outcome.tool.is_none());
+}
+
+#[tokio::test]
+async fn config_file_load_feeds_a_live_connection_and_status_rows() {
+    let temp = TempDir::new("config-file-it");
+    let script = write_python_server(temp.path(), STDIO_SERVER_IT);
+    let tools = echo_tools();
+    let mcp_json = json!({
+        "mcpServers": {
+            "proj": {
+                "type": "stdio",
+                "command": python_program(),
+                "args": ["-u", script.to_string_lossy().into_owned()],
+                "env": {
+                    "MCP_TEST_TOOLS": tools,
+                    "MCP_TEST_CAPABILITIES": "{\"tools\": {}}",
+                },
+            }
+        }
+    });
+    temp.write(".mcp.json", serde_json::to_string_pretty(&mcp_json).expect("render config"));
+    let test = TestHost::new();
+    let filters =
+        ProjectMcpFilters { user_source_enabled: true, source_enabled: true, disabled: Vec::new() };
+    let host = test.host();
+    let rows = crate::config::status_rows(&host, temp.path(), &filters);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["name"], json!("proj"));
+    assert_eq!(rows[0]["status"], json!("pending"));
+    assert_eq!(rows[0]["source"], json!("project"));
+
+    let specs = crate::config::load(&host, temp.path(), temp.path(), None, &[], false, &filters)
+        .expect("load config");
+    assert_eq!(specs.len(), 1);
+    assert_eq!(specs[0].name, "proj");
+    assert_eq!(specs[0].source, "project");
+    let mcp = McpHost::connect(host.clone(), specs, "ua").await;
+    assert_eq!(mcp.status_of("proj"), Some("connected"));
+    assert_eq!(mcp.tool_names(), vec!["mcp__proj__echo".to_owned()]);
+    let live = mcp.status_rows_live();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0]["status"], json!("connected"));
+    assert_eq!(live[0]["source"], json!("project"));
+}

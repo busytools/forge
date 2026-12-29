@@ -1,0 +1,895 @@
+//! End-to-end integration tests over the remote transports: a streamable-HTTP
+//! mock session (JSON answers plus an SSE response stream carrying a
+//! notification, server requests and the result), a legacy HTTP+SSE server,
+//! the HTTP connect failure sentences, and a minimal RFC6455 WebSocket server
+//! driven through `WsClient`, including the connect's retry-once on a closed
+//! handshake.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+use crate::config::{ConnectBudget, ConnectFailure, McpHost, RemoteAuth};
+use crate::transport::{ServerSpec, WsClient, connect_transport_within};
+
+use super::it_support::{
+    HttpRequest, MockResponse, http_spec, read_http_request, spawn_mock_server, sse_spec,
+    wait_until, wait_within, ws_spec,
+};
+use super::{TestHost, spawn_json_server, sse_frame};
+
+async fn connect_and_status_row(test: &TestHost, spec: ServerSpec) -> (McpHost, Value) {
+    let host =
+        Box::pin(wait_within("remote connect", McpHost::connect(test.host(), vec![spec], "ua")))
+            .await;
+    let rows = host.status_rows_live();
+    assert_eq!(rows.len(), 1);
+    (host, rows[0].clone())
+}
+
+#[tokio::test]
+async fn streamable_http_connect_lists_calls_and_serves_a_response_stream_request() {
+    let recorded: Arc<Mutex<Vec<HttpRequest>>> = Arc::new(Mutex::new(Vec::new()));
+    let replies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded_handler = Arc::clone(&recorded);
+    let replies_handler = Arc::clone(&replies);
+    let server = spawn_mock_server(move |request| {
+        recorded_handler.lock().expect("recorded").push(request.clone());
+        if request.method == "GET" {
+            return MockResponse::EventStream { frames: Vec::new(), keep_open: true };
+        }
+        let body = request.json().unwrap_or(Value::Null);
+        let method = body.get("method").and_then(Value::as_str).map(str::to_owned);
+        let id = body.get("id").cloned().unwrap_or(Value::Null);
+        match method.as_deref() {
+            Some("initialize") => MockResponse::Json {
+                status: 200,
+                body: json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "httpmock", "version": "1.0.0"},
+                    },
+                })
+                .to_string(),
+            },
+            Some("tools/list") => MockResponse::Json {
+                status: 200,
+                body: json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "tools": [
+                            {
+                                "name": "echo",
+                                "description": "Echo HTTP",
+                                "inputSchema": {"type": "object"},
+                            },
+                            {
+                                "name": "sse",
+                                "description": "SSE call",
+                                "inputSchema": {"type": "object"},
+                            },
+                        ]
+                    },
+                })
+                .to_string(),
+            },
+            Some("tools/call") => {
+                let name = body["params"]["name"].as_str().unwrap_or_default();
+                if name == "sse" {
+                    let mut frames = Vec::new();
+                    frames.push(sse_frame(
+                        Some("message"),
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "method": "notifications/progress",
+                            "params": {"progressToken": id, "progress": 1},
+                        })
+                        .to_string(),
+                    ));
+                    frames.push(sse_frame(
+                        Some("message"),
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": "srv-ping-1",
+                            "method": "ping",
+                            "params": {},
+                        })
+                        .to_string(),
+                    ));
+                    frames.push(sse_frame(
+                        Some("message"),
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "content": [{"type": "text", "text": "sse result"}]
+                            },
+                        })
+                        .to_string(),
+                    ));
+                    frames.push(sse_frame(
+                        Some("message"),
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": "srv-ping-2",
+                            "method": "ping",
+                            "params": {},
+                        })
+                        .to_string(),
+                    ));
+                    MockResponse::EventStream { frames, keep_open: false }
+                } else {
+                    MockResponse::Json {
+                        status: 200,
+                        body: json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "content": [{"type": "text", "text": "http echo"}]
+                            },
+                        })
+                        .to_string(),
+                    }
+                }
+            }
+            None => {
+                if body.get("id").is_some() {
+                    replies_handler.lock().expect("replies").push(body);
+                }
+                MockResponse::Status(202)
+            }
+            Some(_) => MockResponse::Status(202),
+        }
+    })
+    .await;
+
+    let test = TestHost::new().env("MCP_PROTOCOL_NEGOTIATION", "legacy");
+    let spec = http_spec("http", "user", &server.url("/mcp"));
+    let host =
+        Box::pin(wait_within("http connect", McpHost::connect(test.host(), vec![spec], "ua")))
+            .await;
+    assert_eq!(host.status_of("http"), Some("connected"));
+    assert_eq!(host.tool_names(), vec!["mcp__http__echo".to_owned(), "mcp__http__sse".to_owned()]);
+
+    let echoed = host.call("http", "echo", &json!({}), "toolu-http-echo").await.expect("echo call");
+    assert_eq!(echoed["content"][0]["text"], json!("http echo"));
+
+    let streamed = Box::pin(wait_within(
+        "sse tool call",
+        host.call("http", "sse", &json!({}), "toolu-http-sse"),
+    ))
+    .await
+    .expect("sse call");
+    assert_eq!(streamed["content"][0]["text"], json!("sse result"));
+
+    wait_until("both ping replies", || replies.lock().expect("replies").len() >= 2).await;
+    let replies = replies.lock().expect("replies").clone();
+    let mut ping_ids: Vec<String> = replies
+        .iter()
+        .filter_map(|reply| reply.get("id").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    ping_ids.sort();
+    assert_eq!(ping_ids, vec!["srv-ping-1".to_owned(), "srv-ping-2".to_owned()]);
+    for reply in &replies {
+        assert_eq!(reply["jsonrpc"], json!("2.0"));
+        assert_eq!(reply["result"], json!({}));
+    }
+
+    let recorded = recorded.lock().expect("recorded").clone();
+    assert!(recorded.iter().any(|request| request.method == "GET"));
+    assert!(recorded.iter().all(|request| request.path == "/mcp"));
+    let call_request = recorded
+        .iter()
+        .find(|request| {
+            request.json().is_some_and(|body| {
+                body["method"] == json!("tools/call") && body["params"]["name"] == json!("sse")
+            })
+        })
+        .expect("the sse tools/call request reaches the server");
+    let parsed = call_request.json().expect("tools/call body json");
+    assert_eq!(parsed["params"]["name"], json!("sse"));
+    assert_eq!(call_request.header("mcp-method"), Some("tools/call"));
+    assert_eq!(call_request.header("user-agent"), Some("ua"));
+}
+
+struct SseServerState {
+    writer: tokio::sync::Mutex<Option<tokio::net::tcp::OwnedWriteHalf>>,
+}
+
+async fn serve_sse_connection(socket: TcpStream, state: Arc<SseServerState>) {
+    let Some((mut socket, request)) = read_http_request(socket).await else {
+        return;
+    };
+    if request.method == "GET" {
+        let (mut read_half, mut write_half) = socket.into_split();
+        let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\nconnection: close\r\n\r\n";
+        let endpoint = sse_frame(Some("endpoint"), "/messages?session=it-1");
+        {
+            let mut slot = state.writer.lock().await;
+            let _ = write_half.write_all(head.as_bytes()).await;
+            let _ = write_half.write_all(endpoint.as_bytes()).await;
+            let _ = write_half.flush().await;
+            *slot = Some(write_half);
+        }
+        let mut buffer = [0_u8; 64];
+        loop {
+            match read_half.read(&mut buffer).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+        return;
+    }
+    let body = request.json().unwrap_or(Value::Null);
+    let method = body.get("method").and_then(Value::as_str).unwrap_or_default();
+    let id = body.get("id").cloned().unwrap_or(Value::Null);
+    let frame = match method {
+        "initialize" => Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "ssemock", "version": "1.0.0"},
+            },
+        })),
+        "tools/list" => Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "tools": [{
+                    "name": "sse_echo",
+                    "description": "Echo SSE",
+                    "inputSchema": {"type": "object"},
+                }]
+            },
+        })),
+        "tools/call" => Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "content": [{"type": "text", "text": "sse echo result"}]
+            },
+        })),
+        _ => None,
+    };
+    if let Some(frame) = frame {
+        let mut slot = state.writer.lock().await;
+        if let Some(write_half) = slot.as_mut() {
+            let text = sse_frame(Some("message"), &frame.to_string());
+            let _ = write_half.write_all(text.as_bytes()).await;
+            let _ = write_half.flush().await;
+        }
+    }
+    let head = "HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+    let _ = socket.write_all(head.as_bytes()).await;
+    let _ = socket.shutdown().await;
+}
+
+#[tokio::test]
+async fn legacy_sse_connect_lists_tools_and_calls_a_tool() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind sse server");
+    let address = listener.local_addr().expect("sse server address");
+    let state = Arc::new(SseServerState { writer: tokio::sync::Mutex::new(None) });
+    let accept_state = Arc::clone(&state);
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((socket, _)) = listener.accept().await else {
+                return;
+            };
+            let state = Arc::clone(&accept_state);
+            tokio::spawn(async move { serve_sse_connection(socket, state).await });
+        }
+    });
+
+    let test = TestHost::new();
+    let spec = sse_spec("sse", "user", &format!("http://{address}/sse"));
+    let host =
+        Box::pin(wait_within("sse connect", McpHost::connect(test.host(), vec![spec], "ua"))).await;
+    assert_eq!(host.status_of("sse"), Some("connected"));
+    assert_eq!(host.tool_names(), vec!["mcp__sse__sse_echo".to_owned()]);
+    let result = Box::pin(wait_within(
+        "sse tool call",
+        host.call("sse", "sse_echo", &json!({"text": "hi"}), "toolu-sse"),
+    ))
+    .await
+    .expect("sse tool call");
+    assert_eq!(result["content"][0]["text"], json!("sse echo result"));
+    task.abort();
+}
+
+#[tokio::test]
+async fn http_connect_reports_a_non_200_json_error() {
+    let (address, task) = spawn_json_server(500, json!({"error": "boom"}).to_string()).await;
+    let test = TestHost::new().env("MCP_PROTOCOL_NEGOTIATION", "legacy");
+    let spec = http_spec("err", "user", &format!("http://{address}/mcp"));
+    let (host, row) = Box::pin(connect_and_status_row(&test, spec)).await;
+    assert_eq!(host.status_of("err"), Some("failed"));
+    assert_eq!(row["status"], json!("failed"));
+    assert_eq!(row["error"], json!("Error POSTing to endpoint: {\"error\":\"boom\"}"));
+    assert_eq!(host.failed_tool_search_rows()[0]["errorCode"], json!("500"));
+    task.abort();
+}
+
+#[tokio::test]
+async fn http_connect_reports_a_json_parse_error_sentence() {
+    let (address, task) = spawn_json_server(200, "not json".to_owned()).await;
+    let test = TestHost::new()
+        .env("MCP_PROTOCOL_NEGOTIATION", "legacy")
+        .parse_error_text("Unexpected identifier \"not\"");
+    let spec = http_spec("bad", "user", &format!("http://{address}/mcp"));
+    let (host, row) = Box::pin(connect_and_status_row(&test, spec)).await;
+    assert_eq!(host.status_of("bad"), Some("failed"));
+    assert_eq!(row["status"], json!("failed"));
+    assert_eq!(row["error"], json!("JSON Parse error: Unexpected identifier \"not\""));
+    task.abort();
+}
+
+#[tokio::test]
+async fn http_connect_reports_a_too_deep_json_body_once_with_the_depth_sentence() {
+    let deep = format!(
+        "{}0{}",
+        "[".repeat(crate::support::JSON_MAX_DEPTH + 1),
+        "]".repeat(crate::support::JSON_MAX_DEPTH + 1)
+    );
+    let (address, task) = spawn_json_server(200, deep).await;
+    let test = TestHost::new()
+        .env("MCP_PROTOCOL_NEGOTIATION", "legacy")
+        .parse_error_text("serde recursion limit exceeded");
+    let spec = http_spec("deep", "user", &format!("http://{address}/mcp"));
+    let (host, row) = Box::pin(connect_and_status_row(&test, spec)).await;
+    assert_eq!(host.status_of("deep"), Some("failed"));
+    assert_eq!(row["status"], json!("failed"));
+    assert_eq!(
+        row["error"],
+        json!(format!(
+            "JSON Parse error: response nested deeper than {} levels",
+            crate::support::JSON_MAX_DEPTH
+        ))
+    );
+    assert_eq!(
+        test.stderr_lines(),
+        vec![format!(
+            "MCP server deep: dropped a JSON payload nested deeper than {} levels",
+            crate::support::JSON_MAX_DEPTH
+        )]
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn http_connect_reports_a_404_endpoint_not_found() {
+    let (address, task) = spawn_json_server(404, "Not Found".to_owned()).await;
+    let test = TestHost::new().env("MCP_PROTOCOL_NEGOTIATION", "legacy");
+    let spec = http_spec("gone", "user", &format!("http://{address}/mcp"));
+    let (host, row) = Box::pin(connect_and_status_row(&test, spec)).await;
+    assert_eq!(host.status_of("gone"), Some("failed"));
+    assert_eq!(row["status"], json!("failed"));
+    assert_eq!(
+        row["error"],
+        json!(format!(
+            "MCP endpoint not found at http://127.0.0.1:{}. Check the URL in your MCP config.",
+            address.port()
+        ))
+    );
+    assert_eq!(host.failed_tool_search_rows()[0]["errorCode"], json!("ENDPOINT_NOT_FOUND"));
+    task.abort();
+}
+
+#[tokio::test]
+async fn http_connect_refusal_reports_the_dial_sentence() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("reserve a port");
+    let address = listener.local_addr().expect("reserved address");
+    drop(listener);
+    let test = TestHost::new().env("MCP_PROTOCOL_NEGOTIATION", "legacy");
+    let spec = http_spec("down", "user", &format!("http://{address}/mcp"));
+    let (host, row) = Box::pin(connect_and_status_row(&test, spec)).await;
+    assert_eq!(host.status_of("down"), Some("failed"));
+    assert_eq!(row["status"], json!("failed"));
+    assert_eq!(
+        row["error"],
+        json!("ECONNREFUSED: Unable to connect. Is the computer able to access the url?")
+    );
+    assert_eq!(host.failed_tool_search_rows()[0]["errorCode"], json!("ECONNREFUSED"));
+}
+
+struct WsAction {
+    messages: Vec<Value>,
+    close_after: bool,
+}
+
+fn ws_reply(id: &Value, result: &Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+fn handle_ws_message(message: &Value) -> WsAction {
+    let method = message.get("method").and_then(Value::as_str).unwrap_or_default();
+    let id = message.get("id").cloned().unwrap_or(Value::Null);
+    match method {
+        "initialize" => WsAction {
+            messages: vec![ws_reply(
+                &id,
+                &json!({
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "wsmock", "version": "1.0.0"},
+                }),
+            )],
+            close_after: false,
+        },
+        "tools/list" => WsAction {
+            messages: vec![ws_reply(
+                &id,
+                &json!({"tools": [
+                    {"name": "echo", "description": "Echo WS", "inputSchema": {"type": "object"}},
+                    {"name": "close_now", "description": "Close now", "inputSchema": {"type": "object"}},
+                ]}),
+            )],
+            close_after: false,
+        },
+        "tools/call" => {
+            let name = message["params"]["name"].as_str().unwrap_or_default();
+            if name == "echo" {
+                WsAction {
+                    messages: vec![
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": "srv-ws-1",
+                            "method": "ping",
+                            "params": {},
+                        }),
+                        ws_reply(&id, &json!({"content": [{"type": "text", "text": "ws echo"}]})),
+                    ],
+                    close_after: false,
+                }
+            } else if name == "close_now" {
+                WsAction {
+                    messages: vec![ws_reply(
+                        &id,
+                        &json!({"content": [{"type": "text", "text": "closing"}]}),
+                    )],
+                    close_after: true,
+                }
+            } else {
+                WsAction {
+                    messages: vec![ws_reply(
+                        &id,
+                        &json!({"content": [{"type": "text", "text": "ok"}]}),
+                    )],
+                    close_after: false,
+                }
+            }
+        }
+        _ => WsAction { messages: Vec::new(), close_after: false },
+    }
+}
+
+fn ws_accept(key: &str) -> String {
+    use sha1::Digest as _;
+    let mut hasher = sha1::Sha1::new();
+    hasher.update(key.as_bytes());
+    hasher.update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+    crate::support::base64_encode(&hasher.finalize())
+}
+
+fn encode_server_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(payload.len() + 10);
+    frame.push(0x80 | (opcode & 0x0f));
+    if let Ok(len) = u8::try_from(payload.len()) {
+        if len < 126 {
+            frame.push(len);
+        } else {
+            frame.push(126);
+            frame.extend_from_slice(&u16::from(len).to_be_bytes());
+        }
+    } else if let Ok(len) = u16::try_from(payload.len()) {
+        frame.push(126);
+        frame.extend_from_slice(&len.to_be_bytes());
+    } else {
+        frame.push(127);
+        frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+    }
+    frame.extend_from_slice(payload);
+    frame
+}
+
+async fn read_client_frame(
+    socket: &mut TcpStream,
+    buffer: &mut Vec<u8>,
+) -> Option<(u8, bool, Vec<u8>, usize)> {
+    loop {
+        if let Some(frame) = crate::websocket::frame(buffer) {
+            return Some(frame);
+        }
+        let mut chunk = [0_u8; 4096];
+        let read = socket.read(&mut chunk).await.ok()?;
+        if read == 0 {
+            return None;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+    }
+}
+
+async fn serve_ws_connection(
+    mut socket: TcpStream,
+    received: &Arc<Mutex<Vec<Value>>>,
+    close_after_first_message: bool,
+    extra_after_initialize: &[String],
+) {
+    let mut buffer = Vec::new();
+    let mut chunk = [0_u8; 4096];
+    let head_end = loop {
+        match socket.read(&mut chunk).await {
+            Ok(0) | Err(_) => return,
+            Ok(read) => {
+                buffer.extend_from_slice(&chunk[..read]);
+                if let Some(position) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+                    break position + 4;
+                }
+            }
+        }
+    };
+    let head = String::from_utf8_lossy(&buffer[..head_end]).into_owned();
+    let key = head.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim().eq_ignore_ascii_case("sec-websocket-key").then(|| value.trim().to_owned())
+    });
+    let Some(key) = key else {
+        return;
+    };
+    let response = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\nSec-WebSocket-Protocol: mcp\r\n\r\n",
+        ws_accept(&key)
+    );
+    if socket.write_all(response.as_bytes()).await.is_err() {
+        return;
+    }
+    let mut frames = buffer.split_off(head_end);
+    let mut first_message = true;
+    loop {
+        let Some((opcode, _fin, payload, consumed)) =
+            read_client_frame(&mut socket, &mut frames).await
+        else {
+            return;
+        };
+        frames.drain(..consumed);
+        match opcode {
+            0x1 => {
+                let Ok(message) = serde_json::from_slice::<Value>(&payload) else {
+                    continue;
+                };
+                received.lock().expect("received").push(message.clone());
+                let close_handshake = close_after_first_message && first_message;
+                first_message = false;
+                if close_handshake {
+                    let close = encode_server_frame(0x8, &[]);
+                    let _ = socket.write_all(&close).await;
+                    let _ = socket.shutdown().await;
+                    return;
+                }
+                let action = handle_ws_message(&message);
+                for outgoing in action.messages {
+                    let frame = encode_server_frame(0x1, outgoing.to_string().as_bytes());
+                    if socket.write_all(&frame).await.is_err() {
+                        return;
+                    }
+                }
+                if message.get("method") == Some(&json!("initialize")) {
+                    for extra in extra_after_initialize {
+                        let frame = encode_server_frame(0x1, extra.as_bytes());
+                        if socket.write_all(&frame).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+                if action.close_after {
+                    let close = encode_server_frame(0x8, &[]);
+                    let _ = socket.write_all(&close).await;
+                    let _ = socket.shutdown().await;
+                    return;
+                }
+            }
+            0x8 => {
+                let close = encode_server_frame(0x8, &[]);
+                let _ = socket.write_all(&close).await;
+                let _ = socket.shutdown().await;
+                return;
+            }
+            0x9 => {
+                let pong = encode_server_frame(0xA, &payload);
+                let _ = socket.write_all(&pong).await;
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn spawn_ws_server()
+-> (std::net::SocketAddr, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ws server");
+    let address = listener.local_addr().expect("ws server address");
+    let received: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let accept_received = Arc::clone(&received);
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((socket, _)) = listener.accept().await else {
+                return;
+            };
+            let received = Arc::clone(&accept_received);
+            tokio::spawn(async move { serve_ws_connection(socket, &received, false, &[]).await });
+        }
+    });
+    (address, received, server)
+}
+
+/// A ws server that sends `frames` as unsolicited text frames right after the
+/// initialize answer, before later client messages are handled.
+async fn spawn_ws_server_sending_after_initialize(
+    frames: Vec<String>,
+) -> (std::net::SocketAddr, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ws server");
+    let address = listener.local_addr().expect("ws server address");
+    let received: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let accept_received = Arc::clone(&received);
+    let frames = Arc::new(frames);
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((socket, _)) = listener.accept().await else {
+                return;
+            };
+            let received = Arc::clone(&accept_received);
+            let frames = Arc::clone(&frames);
+            tokio::spawn(async move {
+                serve_ws_connection(socket, &received, false, frames.as_slice()).await;
+            });
+        }
+    });
+    (address, received, server)
+}
+
+/// A ws server whose first `closing_connections` accepted sockets close right
+/// after reading their first client message (the initialize request), as a
+/// server whose connection dies during the MCP handshake does. Later
+/// connections serve the normal [`handle_ws_message`] replies. The connection
+/// counter lets a test assert the client retried exactly once.
+async fn spawn_ws_server_closing_handshakes(
+    closing_connections: usize,
+) -> (std::net::SocketAddr, Arc<Mutex<Vec<Value>>>, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ws server");
+    let address = listener.local_addr().expect("ws server address");
+    let received: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let connections = Arc::new(AtomicUsize::new(0));
+    let accept_received = Arc::clone(&received);
+    let accept_connections = Arc::clone(&connections);
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((socket, _)) = listener.accept().await else {
+                return;
+            };
+            let received = Arc::clone(&accept_received);
+            let index = accept_connections.fetch_add(1, Ordering::SeqCst);
+            let close = index < closing_connections;
+            tokio::spawn(async move {
+                serve_ws_connection(socket, &received, close, &[]).await;
+            });
+        }
+    });
+    (address, received, connections, server)
+}
+
+fn initialize_count(received: &Arc<Mutex<Vec<Value>>>) -> usize {
+    received
+        .lock()
+        .expect("received")
+        .iter()
+        .filter(|message| message.get("method") == Some(&json!("initialize")))
+        .count()
+}
+
+#[tokio::test]
+async fn websocket_client_handshakes_lists_calls_and_handles_close() {
+    let (address, received, server) = spawn_ws_server().await;
+
+    let test = TestHost::new();
+    let url = format!("ws://{address}/mcp");
+    let mut client = wait_within(
+        "ws connect",
+        WsClient::connect(test.host(), &url, &BTreeMap::new(), "ua", "wsrv", None),
+    )
+    .await
+    .expect("ws dial");
+    let handshake = wait_within("ws handshake", client.handshake()).await.expect("ws handshake");
+    assert_eq!(handshake.tools.len(), 2);
+    assert_eq!(handshake.protocol_version.as_deref(), Some("2024-11-05"));
+
+    let listed = client.list_all("tools/list").await;
+    assert_eq!(listed.len(), 2);
+    let echoed = wait_within(
+        "ws echo call",
+        client.call_tool("echo", &json!({"text": "hi"}), Some("toolu-ws"), None, None),
+    )
+    .await
+    .expect("ws echo");
+    assert_eq!(echoed["content"][0]["text"], json!("ws echo"));
+
+    wait_until("the ws ping reply", || {
+        received
+            .lock()
+            .expect("received")
+            .iter()
+            .any(|message| message.get("id") == Some(&json!("srv-ws-1")))
+    })
+    .await;
+    let reply = received
+        .lock()
+        .expect("received")
+        .iter()
+        .find(|message| message.get("id") == Some(&json!("srv-ws-1")))
+        .cloned()
+        .expect("ping reply");
+    assert!(reply.get("method").is_none());
+    assert_eq!(reply["result"], json!({}));
+
+    let closing = wait_within(
+        "ws close_now call",
+        client.call_tool("close_now", &json!({}), None, None, None),
+    )
+    .await
+    .expect("close_now result");
+    assert_eq!(closing["content"][0]["text"], json!("closing"));
+    let second = wait_within("post-close request", client.request("tools/list", json!({}))).await;
+    assert_eq!(second, Err(crate::transport::WS_CONNECTION_CLOSED.to_owned()));
+    server.abort();
+}
+
+#[tokio::test]
+async fn ws_spec_connect_lists_and_calls_tools() {
+    let (address, _received, server) = spawn_ws_server().await;
+    let test = TestHost::new();
+    let spec = ws_spec("wshost", "user", &format!("ws://{address}/mcp"));
+    let host =
+        Box::pin(wait_within("ws host connect", McpHost::connect(test.host(), vec![spec], "ua")))
+            .await;
+    assert_eq!(host.status_of("wshost"), Some("connected"));
+    assert_eq!(
+        host.tool_names(),
+        vec!["mcp__wshost__close_now".to_owned(), "mcp__wshost__echo".to_owned()]
+    );
+    let echoed = Box::pin(wait_within(
+        "ws host call",
+        host.call("wshost", "echo", &json!({"text": "hi"}), "toolu-wshost"),
+    ))
+    .await
+    .expect("ws host echo");
+    assert_eq!(echoed["content"][0]["text"], json!("ws echo"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn websocket_too_deep_frame_is_reported_once_and_the_connection_keeps_serving() {
+    let deep = format!(
+        "{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{{\"deep\":{}0{}}}}}",
+        "[".repeat(crate::support::JSON_MAX_DEPTH + 1),
+        "]".repeat(crate::support::JSON_MAX_DEPTH + 1),
+    );
+    let (address, _received, server) =
+        spawn_ws_server_sending_after_initialize(vec![deep.clone(), deep]).await;
+    let test = TestHost::new();
+    let spec = ws_spec("wsdeep", "user", &format!("ws://{address}/mcp"));
+    let host =
+        Box::pin(wait_within("ws deep connect", McpHost::connect(test.host(), vec![spec], "ua")))
+            .await;
+    assert_eq!(host.status_of("wsdeep"), Some("connected"));
+    let echoed = Box::pin(wait_within(
+        "ws too-deep host call",
+        host.call("wsdeep", "echo", &json!({"text": "hi"}), "toolu-ws-deep"),
+    ))
+    .await
+    .expect("the connection keeps serving calls after a dropped too-deep frame");
+    assert_eq!(echoed["content"][0]["text"], json!("ws echo"));
+    assert_eq!(
+        test.stderr_lines(),
+        vec![format!(
+            "MCP server wsdeep: dropped a JSON payload nested deeper than {} levels",
+            crate::support::JSON_MAX_DEPTH
+        )],
+        "exactly one too-deep report per connection"
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn ws_spec_connect_to_a_refused_port_reports_the_dial_sentence() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("reserve a port");
+    let address = listener.local_addr().expect("reserved address");
+    drop(listener);
+    let test = TestHost::new();
+    let url = format!("ws://{address}/mcp");
+    let spec = ws_spec("down", "user", &url);
+    let (host, row) = Box::pin(connect_and_status_row(&test, spec)).await;
+    assert_eq!(host.status_of("down"), Some("failed"));
+    assert_eq!(row["status"], json!("failed"));
+    assert_eq!(
+        row["error"],
+        json!(format!("WebSocket connection to 'ws://{address}' failed: Failed to connect"))
+    );
+}
+
+#[tokio::test]
+async fn websocket_connect_retries_a_closed_handshake_once_and_succeeds() {
+    let (address, received, connections, server) = spawn_ws_server_closing_handshakes(1).await;
+    let test = TestHost::new();
+    let spec = ws_spec("flaky", "user", &format!("ws://{address}/mcp"));
+    let host =
+        Box::pin(wait_within("ws retry connect", McpHost::connect(test.host(), vec![spec], "ua")))
+            .await;
+    assert_eq!(host.status_of("flaky"), Some("connected"));
+    assert_eq!(
+        connections.load(Ordering::SeqCst),
+        2,
+        "the closed handshake is retried exactly once"
+    );
+    assert_eq!(
+        initialize_count(&received),
+        2,
+        "the initialize is re-sent on the rebuilt connection"
+    );
+    assert_eq!(
+        host.tool_names(),
+        vec!["mcp__flaky__close_now".to_owned(), "mcp__flaky__echo".to_owned()]
+    );
+    let echoed = Box::pin(wait_within(
+        "ws retried host call",
+        host.call("flaky", "echo", &json!({"text": "hi"}), "toolu-ws-retry"),
+    ))
+    .await
+    .expect("the rebuilt connection serves calls");
+    assert_eq!(echoed["content"][0]["text"], json!("ws echo"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn websocket_connect_abandons_when_both_handshake_attempts_close() {
+    let (address, received, connections, server) = spawn_ws_server_closing_handshakes(2).await;
+    let test = TestHost::new();
+    let spec = ws_spec("flaky", "user", &format!("ws://{address}/mcp"));
+    let host = Box::pin(wait_within(
+        "ws abandoned connect",
+        McpHost::connect(test.host(), vec![spec], "ua"),
+    ))
+    .await;
+    assert_eq!(host.status_of("flaky"), Some("pending"), "Abandoned leaves the row pending");
+    let rows = host.status_rows_live();
+    assert_eq!(rows[0]["status"], json!("pending"));
+    assert!(rows[0].get("error").is_none(), "Abandoned carries no error sentence");
+    assert_eq!(connections.load(Ordering::SeqCst), 2, "the handshake is retried once, not looped");
+    assert_eq!(initialize_count(&received), 2);
+    server.abort();
+
+    let (address, _received, connections, server) = spawn_ws_server_closing_handshakes(2).await;
+    let transport = crate::transport::Transport::Ws {
+        url: format!("ws://{address}/mcp"),
+        headers: BTreeMap::new(),
+    };
+    let result = connect_transport_within(
+        &test.host(),
+        &transport,
+        "ua",
+        "flaky",
+        &RemoteAuth::default(),
+        ConnectBudget::DEFAULT,
+    )
+    .await;
+    let failure = result.err().expect("a second closed handshake abandons the connect");
+    assert!(matches!(failure, ConnectFailure::Abandoned), "{failure:?}");
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
+    server.abort();
+}

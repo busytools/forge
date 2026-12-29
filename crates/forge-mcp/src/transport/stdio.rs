@@ -1,0 +1,2136 @@
+//! The stdio MCP transport: spawning a server child in its own process group
+//! and closing it on drop, the reader task that answers legacy server
+//! requests and routes responses by id, and the result-schema validation the
+//! tool and prompt paths share.
+
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::process::Stdio;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use serde_json::{Map, Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{ChildStdin, ChildStdout};
+
+use crate::call::{CallActivity, ConnectionActivity};
+use crate::client::{
+    Client, DecodedModernResult, InputRequiredError, InputRequiredReplay, PendingToolCall,
+    call_params_with_replay, decode_modern_input_required_result, stdio_cancel_handle,
+};
+use crate::config::{
+    CLIENT_INFO, DISCOVER_PROBE_ID, DISCOVER_VERSION, PROTOCOL_VERSION, connect_budget,
+    modern_protocol,
+};
+use crate::control::staged::CONTROL_RESOURCE_MAX_CHARS;
+use crate::elicitation::{elicitation_complete, spawn_answer_server_request_stdio};
+use crate::host::Host;
+use crate::list::{
+    fetch_resource_rows, list_all_walk, list_modern_tools_checked, list_walk_checked,
+};
+use crate::skills::parse_skill_read_text;
+use crate::support::{
+    DeepJson, ParseFailure, clone_deep, json_pretty, json_text, parse_json_checked, utf16_len,
+};
+use crate::tools::{ToolsChanged, capability_advertised, tools_capability_advertised};
+use crate::transport::remote::{AbortOnDrop, MAX_SSE_BUFFER, RemoteKind, SharedCell, until};
+use crate::transport::schema::{
+    CompiledOutputSchema, ListPageFailure, ModernListings, classify_probe_message, envelope_meta,
+    enveloped_params, initialize_result_failure, modern_server_info, output_validator_for_tool,
+};
+use crate::transport::stream::message_union_dump;
+use crate::transport::{
+    Handshake, NegotiatedEra, Negotiation, report_json_parser_unavailable_for,
+    report_json_too_deep_for,
+};
+
+/// Kills the helper's process group and reaps the shell. The group is the
+/// shell's own (`process_group(0)`), so a helper's children die with it
+/// instead of reparenting to launchd. The pid is the one captured at spawn:
+/// `Child::id()` answers `None` once the child has been polled to
+/// completion, which would make the group kill a silent no-op. The guard's
+/// pid is retired here, after the reap, so every failure arm that reaps
+/// through this call leaves nothing for a later group signal to aim at.
+pub(crate) async fn kill_helper_group(group: &mut GroupGuard) {
+    // A pid of zero would address this process's own group, so an unknown pid
+    // skips the group signal.
+    if group.pid != 0 {
+        signal_group(group.pid);
+    }
+    let _ = group.child.kill().await;
+    let _ = group.child.wait().await;
+    group.mark_reaped();
+}
+
+/// The pid as a `rustix` process id: a zero or out-of-range value names no
+/// process.
+fn raw_pid(pid: u32) -> Option<rustix::process::Pid> {
+    i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw)
+}
+
+/// Signals the child's process group. The pre-reap call sites run while the
+/// leader is unreaped, so a zombie keeps the pid allocated and the group id
+/// cannot name a stranger; the non-zero-exit arm calls it immediately after
+/// the reap, where a backgrounded child keeps the group id allocated.
+pub(crate) fn signal_group(pid: u32) {
+    if pid != 0
+        && let Some(pgrp) = raw_pid(pid)
+    {
+        let _ = rustix::process::kill_process_group(pgrp, rustix::process::Signal::KILL);
+    }
+}
+
+/// Owns a spawned child that leads its own process group. While armed, Drop
+/// signals the whole group and the child: a future dropped mid-flight (the
+/// whole-connect budget) cannot leak the shell or its subtree, and a dropped
+/// stdio client takes its grandchildren with it. `disarm` keeps a clean
+/// helper exit's group, which the reference leaves alone.
+pub(crate) struct GroupGuard {
+    pid: u32,
+    pub(crate) child: tokio::process::Child,
+    armed: bool,
+    /// The MCP server this guard fronts, when its close follows the
+    /// reference's SIGINT-then-wait protocol; the helper guard has none.
+    server: Option<String>,
+}
+
+impl GroupGuard {
+    pub(crate) fn new(pid: u32, child: tokio::process::Child) -> Self {
+        Self { pid, child, armed: true, server: None }
+    }
+
+    /// Marks a stdio client's guard connected: its drop then runs the
+    /// reference's close. A guard whose handshake never completed keeps the
+    /// silent group kill (measured 2026-11-26: a timed-out connect closes
+    /// nothing).
+    pub(crate) fn mark_connected(&mut self, server: &str) {
+        self.server = Some(server.to_owned());
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.armed = false;
+    }
+
+    /// The leader has been reaped: its pid is free for reuse, so a later
+    /// group signal could name a stranger. `kill_helper_group` then skips its
+    /// group signal and only reaps the (dead) child; an arm that must still
+    /// reach a backgrounded child signals the spawn-captured pid itself
+    /// before calling it.
+    pub(crate) fn mark_reaped(&mut self) {
+        self.pid = 0;
+    }
+}
+
+impl Drop for GroupGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if self.server.take().is_some() {
+            self.close_stdio_server();
+            return;
+        }
+        // `id()` is None once a leader has been polled to completion: its pid
+        // is free for reuse, so its group must not be signalled.
+        if self.child.id().is_some() {
+            signal_group(self.pid);
+        }
+        // A plain kill_on_drop only reaches the direct child; this reaches a
+        // still-running leader too. Tokio's orphan queue reaps it.
+        let _ = self.child.start_kill();
+    }
+}
+
+impl GroupGuard {
+    /// The reference's stdio close (measured 2026-11-26): SIGINT and a 100 ms
+    /// wait, then SIGTERM with a 400 ms wait, then SIGKILL; ~50 ms later
+    /// unless the process had to be SIGKILLed.
+    pub(crate) fn close_stdio_server(&mut self) {
+        const SIGINT_WAIT: Duration = Duration::from_millis(100);
+        const SIGTERM_WAIT: Duration = Duration::from_millis(400);
+        const SIGKILL_WAIT: Duration = Duration::from_millis(100);
+        let mut clean = self.signal_and_wait(rustix::process::Signal::INT, SIGINT_WAIT);
+        if !clean {
+            clean = self.signal_and_wait(rustix::process::Signal::TERM, SIGTERM_WAIT);
+            if !clean {
+                if self.pid != 0
+                    && let Some(pid) = raw_pid(self.pid)
+                {
+                    let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+                    let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+                }
+                let _ = self.child.start_kill();
+                let _ = self.wait_exit(SIGKILL_WAIT);
+            }
+        }
+        if clean {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        self.mark_reaped();
+    }
+
+    /// Sends `signal`, then polls the child for `window`; true when it exited.
+    /// `try_wait` reaps the leader, so the caller retires the pid afterwards.
+    fn signal_and_wait(&mut self, signal: rustix::process::Signal, window: Duration) -> bool {
+        if self.pid == 0 {
+            return true;
+        }
+        if let Some(pid) = raw_pid(self.pid) {
+            let _ = rustix::process::kill_process(pid, signal);
+        }
+        self.wait_exit(window)
+    }
+
+    fn wait_exit(&mut self, window: Duration) -> bool {
+        let deadline = std::time::Instant::now() + window;
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) | Err(_) => return true,
+                Ok(None) => {}
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+/// A stdio spawn failure as the reference reports it: it names the transport,
+/// not the command path (`ENOENT: ..., posix_spawn 'stdio'`; measured 2.1.280
+/// for a missing command, a non-executable file and an ENOTDIR parent).
+pub(crate) fn spawn_error(error: &std::io::Error) -> String {
+    let (code, message) = match error.raw_os_error() {
+        Some(libc::ENOENT) => ("ENOENT", "no such file or directory"),
+        Some(libc::EACCES) => ("EACCES", "permission denied"),
+        Some(libc::EPERM) => ("EPERM", "operation not permitted"),
+        Some(libc::ENOTDIR) => ("ENOTDIR", "not a directory"),
+        Some(libc::ENOEXEC) => ("ENOEXEC", "exec format error"),
+        Some(libc::ELOOP) => ("ELOOP", "too many symbolic links encountered"),
+        Some(libc::ENAMETOOLONG) => ("ENAMETOOLONG", "name too long"),
+        _ => return error.to_string(),
+    };
+    format!("{code}: {message}, posix_spawn 'stdio'")
+}
+
+/// A stdio MCP client whose reader owns the server's stdout for the whole
+/// connection, so a legacy-era server-initiated request is answered when it
+/// arrives rather than only while one of the client's own requests is in
+/// flight; while the modern-era `server/discover` probe is in flight or once
+/// the modern era is negotiated, it is dropped silently (the reference's
+/// probe wrapper and `_shouldDropInbound`).
+pub(crate) struct StdioClient {
+    /// Aborts the reader before the group guard's close protocol runs.
+    _reader: AbortOnDrop<()>,
+    /// The server's own process group: dropping the client signals the group,
+    /// so a server's grandchildren die with it (a plain kill_on_drop reaches
+    /// only the direct child).
+    group: GroupGuard,
+    /// Shared with the reader, which answers legacy-era server requests on the
+    /// same pipe (a modern-era one is dropped with no reply).
+    stdin: std::sync::Arc<tokio::sync::Mutex<ChildStdin>>,
+    /// Responses the reader forwards, keyed by JSON-RPC id so several calls
+    /// may be in flight at once; notifications and server requests never
+    /// reach this router.
+    router: std::sync::Arc<ResponseRouter>,
+    /// The connection's shared call state, updated by progress notifications
+    /// and elicitation handlers.
+    pub(crate) activity: std::sync::Arc<ConnectionActivity>,
+    pub(crate) next_id: u64,
+    /// The negotiated protocol version once the modern era is adopted; unset
+    /// on the legacy handshake, whose every request carries no envelope.
+    /// Shared with the reader so a modern-era server request is dropped with
+    /// no reply (the reference's `_shouldDropInbound`).
+    pub(crate) protocol: SharedCell<Option<String>>,
+    /// Set while the modern-era `server/discover` probe is in flight; the
+    /// reader drops inbound server requests until the era is decided.
+    probing: SharedCell<bool>,
+    /// The config key, which the elicitation hook input names.
+    server: String,
+    /// This connection's tools-changed forwarding state, advertised from the
+    /// handshake capability and shared with its reader.
+    pub(crate) tools_changed: Option<ToolsChanged>,
+    /// The newest `tools/list` entries while the connection is modern: the
+    /// modern call-time output-schema validation reads them.
+    pub(crate) tools_listing: Vec<Value>,
+    /// The host seam the probe budget's settings read arrives through.
+    host: Host,
+}
+
+/// One line the stdio reader forwards to the request path.
+pub(crate) enum Incoming {
+    /// A response message, carrying the id that settles a request.
+    Message(Value),
+    /// A message that failed the JSON-RPC union and carried this numeric id:
+    /// the request awaiting it never settles, and a later valid answer for the
+    /// id does not settle it either (measured 2026-11-25).
+    Poison(u64),
+    /// The reader stopped with an error (a line over the cap, or a read
+    /// failure), which the waiting request reports as its own.
+    Closed(String),
+}
+
+/// The id-keyed pending-response router for a connection whose reader runs in
+/// its own task. Responses are buffered until their waiter takes them, so a
+/// request may be written before its waiter starts and several requests may
+/// be in flight at once: the reference's MCP client settles concurrent calls
+/// over one connection by JSON-RPC id. A poisoned id never settles (the
+/// reader drops a malformed response line), and a closed connection answers
+/// every waiter with no buffered response by its close sentence.
+pub(crate) struct ResponseRouter {
+    state: std::sync::Mutex<ResponseRouterState>,
+    notify: tokio::sync::Notify,
+}
+
+struct ResponseRouterState {
+    events: VecDeque<RouterEvent>,
+    poisoned: HashSet<String>,
+    closed: Option<String>,
+}
+
+enum RouterEvent {
+    Message(String, Value),
+    Poison(String),
+}
+
+/// The most unclaimed events held before the oldest is dropped, so a server
+/// flooding answers nobody awaits cannot grow the buffer without bound.
+pub(crate) const MAX_ROUTER_EVENTS: usize = 4096;
+
+impl ResponseRouter {
+    pub(crate) fn new() -> Self {
+        Self {
+            state: std::sync::Mutex::new(ResponseRouterState {
+                events: VecDeque::new(),
+                poisoned: HashSet::new(),
+                closed: None,
+            }),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ResponseRouterState> {
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether the connection's reader has already closed this router, whatever
+    /// sentence it routed.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.lock().closed.is_some()
+    }
+
+    /// Routes one message from the connection's reader.
+    pub(crate) fn route(&self, incoming: Incoming) {
+        let mut state = self.lock();
+        match incoming {
+            Incoming::Message(message) => {
+                let Some(id) = message.get("id") else {
+                    return;
+                };
+                let key = response_key(id);
+                if state.poisoned.contains(&key) {
+                    return;
+                }
+                state.events.push_back(RouterEvent::Message(key, message));
+            }
+            Incoming::Poison(id) => {
+                state.events.push_back(RouterEvent::Poison(id.to_string()));
+            }
+            Incoming::Closed(error) => {
+                if state.closed.is_none() {
+                    state.closed = Some(error);
+                }
+            }
+        }
+        if state.events.len() > MAX_ROUTER_EVENTS {
+            state.events.pop_front();
+        }
+        drop(state);
+        self.notify.notify_waiters();
+    }
+
+    /// Marks the connection closed with `error` (the first close sentence
+    /// wins): buffered responses still settle their waiters, and a waiter
+    /// with none answers that sentence.
+    pub(crate) fn close(&self, error: impl Into<String>) {
+        let mut state = self.lock();
+        if state.closed.is_none() {
+            state.closed = Some(error.into());
+        }
+        drop(state);
+        self.notify.notify_waiters();
+    }
+
+    /// Waits for the response whose JSON-RPC id is `key`.
+    pub(crate) async fn wait(
+        &self,
+        key: &str,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<Value, String> {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let mut state = self.lock();
+                if let Some(message) = state.take(key) {
+                    return Ok(message);
+                }
+                if let Some(error) = &state.closed {
+                    return Err(error.clone());
+                }
+            }
+            until(deadline, notified).await?;
+        }
+    }
+
+    /// Waits for the first response among `keys`, answering its index in that
+    /// list. `Ok(None)` when `keys` is empty.
+    pub(crate) async fn wait_any(
+        &self,
+        keys: &[String],
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<Option<(usize, Value)>, String> {
+        if keys.is_empty() {
+            return Ok(None);
+        }
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let mut state = self.lock();
+                for (index, key) in keys.iter().enumerate() {
+                    if let Some(message) = state.take(key) {
+                        return Ok(Some((index, message)));
+                    }
+                }
+                if let Some(error) = &state.closed {
+                    return Err(error.clone());
+                }
+            }
+            until(deadline, notified).await?;
+        }
+    }
+}
+
+impl ResponseRouterState {
+    /// Consumes the first event settling `key`: a message before its poison
+    /// settles it, a poison first leaves it unsettled and drops any later
+    /// message for the id.
+    fn take(&mut self, key: &str) -> Option<Value> {
+        let mut poisoned = self.poisoned.contains(key);
+        let mut index = 0;
+        while index < self.events.len() {
+            let event_key = match &self.events[index] {
+                RouterEvent::Message(event_key, _) | RouterEvent::Poison(event_key) => {
+                    event_key.as_str()
+                }
+            };
+            if event_key != key {
+                index += 1;
+                continue;
+            }
+            match self.events.remove(index) {
+                Some(RouterEvent::Message(_, message)) => {
+                    if poisoned {
+                        continue;
+                    }
+                    return Some(message);
+                }
+                Some(RouterEvent::Poison(_)) => {
+                    poisoned = true;
+                    self.poisoned.insert(key.to_owned());
+                }
+                None => {}
+            }
+        }
+        None
+    }
+}
+
+/// The router key of a JSON-RPC id: its JSON text, so numeric `1` and string
+/// `"1"` stay distinct as the reference's `Map` keys do by value.
+pub(crate) fn response_key(id: &Value) -> String {
+    json_text(id)
+}
+
+/// Closes a connection's router when its reader or dispatcher task ends,
+/// including on an abort, without overriding a close sentence the reader
+/// already routed.
+pub(crate) struct RouterCloseGuard(pub(crate) std::sync::Arc<ResponseRouter>);
+
+impl Drop for RouterCloseGuard {
+    fn drop(&mut self) {
+        self.0.close("Connection closed");
+    }
+}
+
+impl StdioClient {
+    pub(crate) async fn spawn(
+        host: &Host,
+        server: &str,
+        command: &str,
+        args: &[String],
+        env: &BTreeMap<String, String>,
+        tools_changed: Option<ToolsChanged>,
+    ) -> Result<Self, String> {
+        // `CLAUDE_CODE_SHELL_PREFIX` prefixes the server command; with a
+        // prefix that is not an executable the spawn fails and the init
+        // reports the server failed (measured).
+        let shell_prefix = host.session().shell_prefix();
+        let program = shell_prefix.as_deref().unwrap_or(command);
+        // The child's `PATH` decides a bare program name: the server's own env
+        // wins over the inherited map, and the resolved path keeps std on its
+        // `posix_spawn` path (a cleared env plus a bare name takes the macOS
+        // fork+exec fallback).
+        let mut path = host.child_env().inherited_path();
+        if let Some(value) = env.get("PATH") {
+            path = Some(std::ffi::OsString::from(value.as_str()));
+        }
+        let resolved = host
+            .child_env()
+            .resolve_program(program, path.as_deref(), None)
+            .map_err(|error| spawn_error(&error))?;
+        let mut child_command = tokio::process::Command::new(&resolved);
+        child_command.arg0(program);
+        if shell_prefix.is_some() {
+            child_command.arg(command);
+        }
+        child_command.args(args);
+        // The reference launches a stdio server from the session's map minus
+        // CLAUDE_CODE_CHILD_SESSION and CLAUDE_CODE_CHROME_MCP_ORG_DENIED,
+        // then adds CLAUDE_PROJECT_DIR, CLAUDE_CODE_SESSION_ID and
+        // CLAUDECODE=1, then the server's own env (measured 2026-12-09); it
+        // also applies a browser-extension policy gate over the inherited
+        // child environment, which this crate does not. Here the child
+        // inherits the session map minus CLAUDE_CODE_CHILD_SESSION and
+        // CLAUDE_CODE_CHROME_MCP_ORG_DENIED, plus CLAUDE_PROJECT_DIR, then
+        // the server's own env. No `dNe` scrub runs on this spawn.
+        host.child_env().apply_inherited_env(&mut child_command).await;
+        child_command.env_remove("CLAUDE_CODE_CHILD_SESSION");
+        child_command.env_remove("CLAUDE_CODE_CHROME_MCP_ORG_DENIED");
+        if let Some(project_dir) = host.session().installed_session_cwd() {
+            child_command.env("CLAUDE_PROJECT_DIR", project_dir);
+        }
+        child_command.envs(env);
+        let child = child_command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .map_err(|error| spawn_error(&error))?;
+        let pid = child.id().unwrap_or_default();
+        let mut group = GroupGuard::new(pid, child);
+        let stdin = group.child.stdin.take().ok_or("no stdin")?;
+        let stdout = group.child.stdout.take().ok_or("no stdout")?;
+        if let Some(stderr) = group.child.stderr.take() {
+            // Drain stderr so a chatty server cannot block on a full pipe.
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stderr);
+                let mut line = String::new();
+                while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                    line.clear();
+                }
+            });
+        }
+        let stdin = std::sync::Arc::new(tokio::sync::Mutex::new(stdin));
+        let router = std::sync::Arc::new(ResponseRouter::new());
+        let activity = std::sync::Arc::new(ConnectionActivity::default());
+        let protocol = SharedCell::new(None);
+        let probing = SharedCell::new(false);
+        let reader = tokio::spawn(stdio_reader(
+            host.clone(),
+            server.to_owned(),
+            BufReader::new(stdout),
+            stdin.clone(),
+            router.clone(),
+            std::sync::Arc::clone(&activity),
+            protocol.clone(),
+            probing.clone(),
+            tools_changed.clone(),
+        ));
+        Ok(Self {
+            _reader: AbortOnDrop::new(reader),
+            group,
+            stdin,
+            router,
+            activity,
+            next_id: 1,
+            protocol,
+            probing,
+            server: server.to_owned(),
+            tools_changed,
+            tools_listing: Vec::new(),
+            host: host.clone(),
+        })
+    }
+
+    /// `initialize`, `notifications/initialized`, then the capability lists.
+    /// `deadline` is the whole-connect deadline during a connect (`None`
+    /// there: the outer race is the only bound) and the request's own
+    /// deadline elsewhere. In auto the version-negotiation probe runs first
+    /// over the same pipe; a 2026-07-28 DiscoverResult replaces the whole
+    /// legacy handshake (measured 2026-12-08).
+    pub(crate) async fn handshake(
+        &mut self,
+        deadline: Option<tokio::time::Instant>,
+        negotiation: Negotiation,
+    ) -> Result<Handshake, String> {
+        if let Negotiation::Stdio { probe: true } = negotiation
+            && let NegotiatedEra::Modern { version, discover } = self.negotiate_era().await
+        {
+            return self.finish_modern_connect(version, discover, deadline).await;
+        }
+        let request = format!(
+            r#"{{"method":"initialize","params":{{"protocolVersion":"{PROTOCOL_VERSION}","capabilities":{{"roots":{{"listChanged":true}},"elicitation":{{}}}},"clientInfo":{CLIENT_INFO}}},"jsonrpc":"2.0","id":0}}"#
+        );
+        // One deadline covers the write and its answer.
+        self.write_line(&request, deadline).await?;
+        let response = self.read_response(0, deadline).await?;
+        let Some(result) = response.get("result") else {
+            // A JSON-RPC error answer's own message is the row's sentence
+            // (measured 2026-11-21: a server answering initialize with
+            // `{error:{code:-32602,message:"probe failure"}}` reports
+            // `probe failure`; a /bin/cat echo reports `Method not found`).
+            if let Some(message) =
+                response.get("error").and_then(|error| error.get("message")).and_then(Value::as_str)
+            {
+                return Err(message.to_owned());
+            }
+            return Err("initialize failed".to_owned());
+        };
+        if let Some(sentence) = initialize_result_failure(result) {
+            return Err(sentence);
+        }
+        if let Some(tools_changed) = &self.tools_changed
+            && let Some(capabilities) = result.get("capabilities")
+        {
+            tools_changed.advertise(capabilities);
+        }
+        self.write_line(r#"{"method":"notifications/initialized","jsonrpc":"2.0"}"#, deadline)
+            .await?;
+        // The reference lists tools only when the initialize result
+        // advertises the capability: a prompts-only server never sees
+        // `tools/list`. A `tools/list` failure keeps the connection with no
+        // tools.
+        let capabilities = result.get("capabilities");
+        let tools = if capabilities.is_some_and(tools_capability_advertised) {
+            self.list_all("tools/list", deadline).await
+        } else {
+            Vec::new()
+        };
+        let (prompts, resource_rows) = self.list_capabilities(capabilities, deadline).await;
+        // The reader has been consuming the server's lines for the whole
+        // handshake, so a notification it wrote during the connect has
+        // already reached its handler.
+        // The reference closes a connected server with its SIGINT protocol and
+        // kills a never-connected one silently.
+        let server = self.server.clone();
+        self.group.mark_connected(&server);
+        Ok(Handshake {
+            tools,
+            prompts,
+            resource_rows,
+            instructions: result.get("instructions").and_then(Value::as_str).map(str::to_owned),
+            server_info: result.get("serverInfo").cloned(),
+            resources: capabilities
+                .is_some_and(|capabilities| capability_advertised(capabilities, "resources")),
+            capabilities: result.get("capabilities").cloned().unwrap_or(json!({})),
+            protocol_version: result
+                .get("protocolVersion")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            skills: Vec::new(),
+        })
+    }
+
+    /// `prompts/list` then `resources/list`, each only when the server
+    /// advertised the capability; a listing error keeps the connection. The
+    /// prompts are kept for the command list and the resource rows for the
+    /// connect-time memo `ListMcpResourcesTool` reads.
+    pub(crate) async fn list_capabilities(
+        &mut self,
+        capabilities: Option<&Value>,
+        deadline: Option<tokio::time::Instant>,
+    ) -> (Vec<Value>, Option<Vec<Value>>) {
+        let Some(capabilities) = capabilities else {
+            return (Vec::new(), None);
+        };
+        let mut prompts = Vec::new();
+        if capability_advertised(capabilities, "prompts") {
+            prompts = self.list_all("prompts/list", deadline).await;
+        }
+        let mut resource_rows = None;
+        if capability_advertised(capabilities, "resources") {
+            // A failed listing leaves no memo, so the tool re-lists later (the
+            // reference's `mn` drops the cache entry on any error).
+            resource_rows = fetch_resource_rows(self, deadline).await;
+        }
+        (prompts, resource_rows)
+    }
+
+    /// One JSON-RPC request; the answer's `result`, or its error sentence.
+    pub(crate) async fn request(
+        &mut self,
+        method: &str,
+        params: Option<Value>,
+    ) -> Result<Value, String> {
+        let response = self.request_full(method, params).await?;
+        if let Some(result) = response.get("result") {
+            return Ok(result.clone());
+        }
+        if let Some(message) =
+            response.get("error").and_then(|error| error.get("message")).and_then(Value::as_str)
+        {
+            return Err(message.to_owned());
+        }
+        Err("the request failed".to_owned())
+    }
+
+    /// The whole response message, so a caller can classify an error by its
+    /// `code` the way the reference's resource read does. A modern-era
+    /// request carries the `_meta` envelope in its `params`.
+    pub(crate) async fn request_full(
+        &mut self,
+        method: &str,
+        params: Option<Value>,
+    ) -> Result<Value, String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut message = json!({"method": method, "jsonrpc": "2.0", "id": id});
+        let protocol = self.protocol.get();
+        let params = match (params, protocol.as_deref()) {
+            (Some(params), Some(version)) => Some(enveloped_params(version, params)),
+            (None, Some(version)) => Some(enveloped_params(version, json!({}))),
+            (params, None) => params,
+        };
+        if let Some(params) = params {
+            message["params"] = params;
+        }
+        self.write_line(&json_text(&message), None).await?;
+        self.read_response(id, None).await
+    }
+
+    /// The skills extension's concurrent `resources/read` batch: every
+    /// request is written first, then responses are collected by id until all
+    /// settle or `deadline` passes. A failed, poisoned or late request stays
+    /// `None`.
+    pub(crate) async fn read_skill_uris(
+        &mut self,
+        uris: &[String],
+        deadline: tokio::time::Instant,
+    ) -> Vec<Option<String>> {
+        if uris.is_empty() {
+            return Vec::new();
+        }
+        let ids: Vec<u64> = (0..uris.len())
+            .map(|_| {
+                let id = self.next_id;
+                self.next_id += 1;
+                id
+            })
+            .collect();
+        let protocol = self.protocol.get();
+        for (id, uri) in ids.iter().zip(uris) {
+            let params = match protocol.as_deref() {
+                Some(version) => enveloped_params(version, json!({"uri": uri})),
+                None => json!({"uri": uri}),
+            };
+            let message = json!({
+                "method": "resources/read",
+                "params": params,
+                "jsonrpc": "2.0",
+                "id": id,
+            });
+            if self.write_line(&json_text(&message), Some(deadline)).await.is_err() {
+                return vec![None; uris.len()];
+            }
+        }
+        let mut results: Vec<Option<Option<String>>> = vec![None; uris.len()];
+        let mut pending: Vec<(usize, String)> =
+            ids.iter().enumerate().map(|(index, id)| (index, id.to_string())).collect();
+        while !pending.is_empty() {
+            let keys: Vec<String> = pending.iter().map(|(_, key)| key.clone()).collect();
+            let Ok(Some(settled)) = self.router.wait_any(&keys, Some(deadline)).await else {
+                break;
+            };
+            let (slot, message) = settled;
+            let Some((index, _)) = pending.get(slot).cloned() else {
+                break;
+            };
+            pending.remove(slot);
+            results[index] = Some(
+                called_result(&message).ok().and_then(|result| parse_skill_read_text(&result)),
+            );
+        }
+        results.into_iter().map(Option::flatten).collect()
+    }
+
+    pub(crate) async fn list_all(
+        &mut self,
+        method: &str,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Vec<Value> {
+        list_all_walk(self, method, deadline).await
+    }
+
+    /// The paginated listing behind `list_all`, reporting the failing page so
+    /// the modern cycle can classify it (the reference's shared `gn`).
+    pub(crate) async fn list_all_checked(
+        &mut self,
+        method: &str,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<Vec<Value>, ListPageFailure> {
+        list_walk_checked(self, method, deadline).await
+    }
+
+    /// Whether the modern era was negotiated; the envelope and the 2026 list
+    /// schemas apply only there.
+    pub(crate) fn modern(&self) -> bool {
+        modern_protocol(self.protocol.get().as_deref())
+    }
+
+    /// The modern era's listing pass, mirroring the remote client's: one
+    /// attempt per unfinished list per cycle at the reference's 250/500/1000
+    /// ms cadence, a rejected result retryable, and a list that gives up
+    /// leaves no entries (measured 2026-12-08). Modern `tools/list` rides the
+    /// reference SDK's `_listAllPages` walk
+    /// (`list_modern_tools_checked`), while `prompts/list` and
+    /// `resources/list` keep the shared `gn` walk.
+    pub(crate) async fn list_modern(
+        &mut self,
+        tools: bool,
+        resources: bool,
+        prompts: bool,
+        deadline: Option<tokio::time::Instant>,
+    ) -> ModernListings {
+        const RETRY_DELAYS: [Duration; 3] =
+            [Duration::from_millis(250), Duration::from_millis(500), Duration::from_millis(1000)];
+        let mut listings = ModernListings {
+            tools: if tools { None } else { Some(Vec::new()) },
+            resources: if resources { None } else { Some(Vec::new()) },
+            resources_ok: true,
+            prompts: if prompts { None } else { Some(Vec::new()) },
+        };
+        let mut attempt = 0;
+        while listings.pending() {
+            let mut retry = false;
+            if listings.tools.is_none() {
+                match list_modern_tools_checked(self, deadline).await {
+                    Ok(entries) => listings.tools = Some(entries),
+                    Err(failure) if failure.retryable() && RETRY_DELAYS.get(attempt).is_some() => {
+                        retry = true;
+                    }
+                    Err(_) => {
+                        listings.tools = Some(Vec::new());
+                    }
+                }
+            }
+            if listings.resources.is_none() {
+                match self.list_all_checked("resources/list", deadline).await {
+                    Ok(entries) => listings.resources = Some(entries),
+                    Err(failure) if failure.retryable() && RETRY_DELAYS.get(attempt).is_some() => {
+                        retry = true;
+                    }
+                    Err(_) => {
+                        listings.resources = Some(Vec::new());
+                        listings.resources_ok = false;
+                    }
+                }
+            }
+            if listings.prompts.is_none() {
+                match self.list_all_checked("prompts/list", deadline).await {
+                    Ok(entries) => listings.prompts = Some(entries),
+                    Err(failure) if failure.retryable() && RETRY_DELAYS.get(attempt).is_some() => {
+                        retry = true;
+                    }
+                    Err(_) => {
+                        listings.prompts = Some(Vec::new());
+                    }
+                }
+            }
+            // A list left unfinished can only be a retryable failure (every
+            // other outcome above sets `Some`), so a pending cycle retries.
+            if retry {
+                tokio::time::sleep(RETRY_DELAYS[attempt]).await;
+                attempt += 1;
+            }
+        }
+        listings
+    }
+
+    /// The stdio version-negotiation probe (`Gc` with `transportKind: stdio`,
+    /// measured 2026-12-08): one `server/discover` over the pipe with the
+    /// 3 s budget. A timeout, a closed pipe, an id mismatch, a malformed body
+    /// or an error answer falls back to the legacy handshake (it never fails
+    /// the connect); a DiscoverResult listing `2026-07-28` selects the modern
+    /// era.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the probe budget is a positive millisecond count rounded to microseconds"
+    )]
+    pub(crate) async fn negotiate_era(&mut self) -> NegotiatedEra {
+        let probe_millis = (connect_budget(&self.host).millis / 3.0).floor().min(3000.0);
+        let deadline = Some(
+            tokio::time::Instant::now()
+                + Duration::from_micros((probe_millis * 1000.0).round() as u64),
+        );
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": DISCOVER_PROBE_ID,
+            "method": "server/discover",
+            "params": {"_meta": envelope_meta(DISCOVER_VERSION)},
+        });
+        self.probing.set(true);
+        if self.write_line(&json_text(&request), deadline).await.is_err() {
+            self.probing.set(false);
+            return NegotiatedEra::Legacy;
+        }
+        if let Ok(response) = self.read_response_for(&json!(DISCOVER_PROBE_ID), deadline).await {
+            let era = classify_probe_message(&response);
+            if !matches!(era, NegotiatedEra::Modern { .. }) {
+                self.probing.set(false);
+            }
+            era
+        } else {
+            self.probing.set(false);
+            NegotiatedEra::Legacy
+        }
+    }
+
+    /// Completes a modern-era stdio connect: the validated DiscoverResult is
+    /// the whole handshake (no initialize, no initialized notification), the
+    /// listings run the modern cycle, and the client speaks the envelope from
+    /// here on.
+    pub(crate) async fn finish_modern_connect(
+        &mut self,
+        version: String,
+        discover: Value,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<Handshake, String> {
+        let capabilities = discover.get("capabilities").cloned().unwrap_or(Value::Null);
+        let server_info = modern_server_info(&discover);
+        self.protocol.set(Some(version.clone()));
+        // The negotiated protocol is visible before the probe gate clears, so
+        // a request read after the discover result stays dropped.
+        self.probing.set(false);
+        // The modern handshake replaces `initialize` (which spends the legacy
+        // wire's id 0) with the string-id discover probe, so the reference's
+        // first modern request is id 0 (measured: tools/list 0, tools/call 1).
+        self.next_id = 0;
+        // A modern stdio connect completes the reference's connect: its close
+        // protocol applies from here on.
+        let server = self.server.clone();
+        self.group.mark_connected(&server);
+        let has_tools = tools_capability_advertised(&capabilities);
+        let has_resources = capability_advertised(&capabilities, "resources");
+        if let Some(tools_changed) = &self.tools_changed {
+            tools_changed.advertise(&capabilities);
+        }
+        let listings = self
+            .list_modern(
+                has_tools,
+                has_resources,
+                capability_advertised(&capabilities, "prompts"),
+                deadline,
+            )
+            .await;
+        Ok(Handshake {
+            tools: listings.tools.unwrap_or_default(),
+            prompts: listings.prompts.unwrap_or_default(),
+            resource_rows: (has_resources && listings.resources_ok)
+                .then(|| listings.resources.unwrap_or_default()),
+            instructions: discover.get("instructions").and_then(Value::as_str).map(str::to_owned),
+            server_info,
+            resources: has_resources,
+            capabilities,
+            protocol_version: Some(version),
+            skills: Vec::new(),
+        })
+    }
+
+    /// Waits for the response whose `id` equals `id` (the probe's id is a
+    /// string, which `read_response`'s numeric comparison does not match).
+    pub(crate) async fn read_response_for(
+        &mut self,
+        id: &Value,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<Value, String> {
+        self.router.wait(&response_key(id), deadline).await
+    }
+
+    pub(crate) async fn write_line(
+        &self,
+        line: &str,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<(), String> {
+        until(deadline, write_stdin_line(&self.stdin, line)).await?
+    }
+
+    /// Waits for the response for `id` from the reader's router. A message
+    /// that failed the JSON-RPC union with this id poisons the request, and a
+    /// later valid answer for the id does not settle it either (measured
+    /// 2026-11-25).
+    pub(crate) async fn read_response(
+        &mut self,
+        id: u64,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<Value, String> {
+        self.router.wait(&id.to_string(), deadline).await
+    }
+
+    /// Starts one `tools/call`: the request line is written now and the
+    /// handle awaits the response by id, so a concurrent call to the same
+    /// server overlaps this one outside the client lock.
+    pub(crate) async fn start_tool_call(
+        &mut self,
+        tool: &str,
+        arguments: &Value,
+        tool_use_id: Option<&str>,
+        activity: Option<std::sync::Arc<CallActivity>>,
+        replay: Option<&InputRequiredReplay>,
+    ) -> Result<PendingToolCall, String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        if let Some(activity) = activity.as_ref() {
+            activity.set_request_id(id);
+            activity.set_cancel_handle(stdio_cancel_handle(
+                std::sync::Arc::clone(&self.stdin),
+                self.protocol.get().filter(|_| self.modern()),
+            ));
+        }
+        // The request map is built directly: the `json!` macro serialises an
+        // expression value through `serde_json::to_value`, which recurses over
+        // the deep `params`.
+        let protocol = self.protocol.get();
+        let params = match protocol.as_deref() {
+            Some(version) => enveloped_params(
+                version,
+                call_params_with_replay(tool, arguments, tool_use_id, id, replay),
+            ),
+            None => call_params_with_replay(tool, arguments, tool_use_id, id, replay),
+        };
+        let mut request = Map::new();
+        request.insert("method".to_owned(), json!("tools/call"));
+        request.insert("params".to_owned(), params);
+        request.insert("jsonrpc".to_owned(), json!("2.0"));
+        request.insert("id".to_owned(), json!(id));
+        let request = DeepJson::new(Value::Object(request));
+        // The host's tool timeout and idle watchdog bound the call; the
+        // transport itself imposes none.
+        self.write_line(&json_text(request.value()), None).await?;
+        let deadline = activity.as_ref().and_then(|activity| activity.deadline());
+        let watch = activity.map(|activity| self.activity.watch(&id.to_string(), activity));
+        Ok(PendingToolCall::Response { router: self.router.clone(), id, deadline, watch })
+    }
+
+    /// The modern `tools/call` outputSchema compile: the tool's newest
+    /// `tools/list` entry's `outputSchema` compiled into an Ajv-compatible
+    /// validator, if the listing declared one.
+    pub(crate) fn modern_output_validator(
+        &self,
+        tool: &str,
+    ) -> Result<Option<CompiledOutputSchema>, String> {
+        output_validator_for_tool(&self.tools_listing, tool)
+    }
+}
+
+/// Reads one newline-terminated line, capped at the SSE buffer bound; an
+/// over-cap line is an error instead of an unbounded allocation.
+pub(crate) async fn read_line_capped<R>(reader: &mut R, line: &mut Vec<u8>) -> Result<usize, String>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+{
+    use tokio::io::AsyncBufReadExt;
+    line.clear();
+    loop {
+        let available = reader.fill_buf().await.map_err(|error| error.to_string())?;
+        if available.is_empty() {
+            return Ok(line.len());
+        }
+        if let Some(at) = available.iter().position(|byte| *byte == b'\n') {
+            line.extend_from_slice(&available[..=at]);
+            reader.consume(at + 1);
+            return Ok(line.len());
+        }
+        let take = available.len();
+        line.extend_from_slice(available);
+        reader.consume(take);
+        if line.len() > MAX_SSE_BUFFER {
+            return Err("MCP response line exceeded the cap".to_owned());
+        }
+    }
+}
+
+/// Writes one newline-terminated line to the server's stdin. The reader and
+/// the request path share the pipe, so a reply and a request never interleave
+/// inside a line. The line is written whole on a task owning the writer guard,
+/// so a dropped caller future cannot leave a partial line for a later write
+/// (such as a cancellation notification) to append onto.
+pub(crate) async fn write_stdin_line(
+    stdin: &std::sync::Arc<tokio::sync::Mutex<ChildStdin>>,
+    line: &str,
+) -> Result<(), String> {
+    let mut framed = line.to_owned();
+    framed.push('\n');
+    let guard = std::sync::Arc::clone(stdin).lock_owned().await;
+    tokio::spawn(async move {
+        let mut stdin = guard;
+        stdin.write_all(framed.as_bytes()).await.map_err(write_error_sentence)?;
+        stdin.flush().await.map_err(write_error_sentence)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// A write that fails because the pipe is closed is the transport's close:
+/// the reference's MCP client rejects its pending request with
+/// `Connection closed` on the child's close event, not with the OS error a
+/// broken pipe carries (measured 2026-12-06: a project-scope
+/// `{"command":"false"}` row reads `Connection closed`, where the raw write
+/// error reads `Broken pipe (os error 32)`).
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "call sites pass it straight to map_err, which hands the io::Error by value"
+)]
+pub(crate) fn write_error_sentence(error: std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::BrokenPipe {
+        "Connection closed".to_owned()
+    } else {
+        error.to_string()
+    }
+}
+
+/// Reads the server's lines for the life of the connection: notifications
+/// reach their handler, server-initiated requests are answered as they
+/// arrive (dropped silently while the modern-era probe is in flight and in
+/// the modern era, the reference's probe wrapper and `_shouldDropInbound`),
+/// and responses are queued for the request path. The
+/// reference's transport runs one reader for the whole connection, so an
+/// idle server's request is answered even while the client has none of its
+/// own in flight (measured 2026-12-01).
+pub(crate) async fn stdio_reader(
+    host: Host,
+    server: String,
+    mut stdout: BufReader<ChildStdout>,
+    stdin: std::sync::Arc<tokio::sync::Mutex<ChildStdin>>,
+    router: std::sync::Arc<ResponseRouter>,
+    activity: std::sync::Arc<ConnectionActivity>,
+    protocol: SharedCell<Option<String>>,
+    probing: SharedCell<bool>,
+    tools_changed: Option<ToolsChanged>,
+) {
+    let _close = RouterCloseGuard(std::sync::Arc::clone(&router));
+    let mut line: Vec<u8> = Vec::new();
+    loop {
+        match read_line_capped(&mut stdout, &mut line).await {
+            Ok(0) => return,
+            Ok(_) => {}
+            Err(error) => {
+                // The waiting request reports the read's own error, as the
+                // polled reader did before the reader was split out.
+                router.route(Incoming::Closed(error));
+                return;
+            }
+        }
+        let text = String::from_utf8_lossy(&line);
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let message = match parse_json_checked(trimmed) {
+            Ok(message) => message,
+            Err(ParseFailure::TooDeep) => {
+                report_json_too_deep_for(&host, &server, Some(&activity));
+                continue;
+            }
+            Err(ParseFailure::Unavailable) => {
+                report_json_parser_unavailable_for(&host, &server, Some(&activity));
+                continue;
+            }
+            // The reference skips a line it cannot parse.
+            Err(ParseFailure::Invalid) => continue,
+        };
+        // The reference's reader skips a message that fails the JSON-RPC
+        // union and keeps reading; a response carrying the pending id never
+        // settles the request.
+        if message_union_dump(&message).is_some() {
+            if let Some(id) = message.get("id").and_then(Value::as_u64) {
+                router.route(Incoming::Poison(id));
+            }
+            continue;
+        }
+        if let Some(method) = message.get("method").and_then(Value::as_str)
+            && message.get("id").is_none()
+        {
+            // A server notification: progress keeps the call's idle
+            // watchdog alive, the completion row is the one the elicitation
+            // flow needs, and a tools list change asks the host to refetch
+            // this server's tools; every other is dropped as before.
+            if method == "notifications/progress" {
+                activity.progress(message.get("params").unwrap_or(&Value::Null));
+            } else if method == "notifications/elicitation/complete" {
+                elicitation_complete(&host, &server, message.get("params").unwrap_or(&Value::Null));
+            } else if method == "notifications/tools/list_changed"
+                && let Some(tools_changed) = &tools_changed
+            {
+                tools_changed.notify(&server);
+            }
+            continue;
+        }
+        if let Some(request_id) = message.get("id").cloned() {
+            if let Some(method) = message.get("method").and_then(Value::as_str).map(str::to_owned) {
+                // The reference's probe wrapper drops inbound messages while
+                // `server/discover` is in flight, and the modern-era
+                // `_shouldDropInbound` drops a server request afterwards: no
+                // handler runs and no reply is written. Legacy connections
+                // answer as before.
+                if probing.get() || modern_protocol(protocol.get().as_deref()) {
+                    continue;
+                }
+                let params = message.get("params").cloned().unwrap_or(Value::Null);
+                spawn_answer_server_request_stdio(
+                    &host,
+                    server.clone(),
+                    stdin.clone(),
+                    std::sync::Arc::clone(&activity),
+                    method,
+                    params,
+                    request_id,
+                );
+                continue;
+            }
+            router.route(Incoming::Message(message));
+        }
+    }
+}
+
+/// The `tools/call` parameters the clients send. The reference's
+/// `callMCPTool` always passes an `onprogress` callback, so every tool call
+/// carries `_meta.progressToken` set to its JSON-RPC request id - a
+/// control-channel `mcp_call` and a model-issued tool call alike; a model
+/// call also carries `_meta["claudecode/toolUseId"]`.
+pub(crate) fn call_params(
+    tool: &str,
+    arguments: &Value,
+    tool_use_id: Option<&str>,
+    id: u64,
+) -> Value {
+    let mut params = Map::new();
+    params.insert("name".to_owned(), json!(tool));
+    params.insert("arguments".to_owned(), clone_deep(arguments));
+    let meta = match tool_use_id {
+        Some(tool_use_id) => json!({"claudecode/toolUseId": tool_use_id, "progressToken": id}),
+        None => json!({"progressToken": id}),
+    };
+    params.insert("_meta".to_owned(), meta);
+    Value::Object(params)
+}
+
+/// One `tools/call` failure, keeping a JSON-RPC error's code and data so the
+/// model-facing URL-elicitation wrapper can recognize `-32042`.
+#[derive(Debug, Clone)]
+pub(crate) struct ToolCallError {
+    pub(crate) message: String,
+    pub(crate) code: Option<i64>,
+    pub(crate) data: Option<Value>,
+    /// Set when a client cancel aborted the call, so the control channel can
+    /// answer the reference's cancelled sentence.
+    pub(crate) aborted: bool,
+    /// Set when a staged `mcp_call` deadline expired, so the staged envelope
+    /// answers the reference's `timeout` failure instead of a tool error.
+    pub(crate) timeout: bool,
+}
+
+impl ToolCallError {
+    pub(crate) fn message(message: impl Into<String>) -> Self {
+        Self { message: message.into(), code: None, data: None, aborted: false, timeout: false }
+    }
+
+    pub(crate) fn aborted(message: impl Into<String>) -> Self {
+        Self { message: message.into(), code: None, data: None, aborted: true, timeout: false }
+    }
+
+    /// A staged `mcp_call` whose single deadline expired.
+    pub(crate) fn staged_timeout() -> Self {
+        Self { message: String::new(), code: None, data: None, aborted: false, timeout: true }
+    }
+
+    pub(crate) fn from_rpc_error(error: &Value) -> Self {
+        let message = error
+            .get("message")
+            .and_then(Value::as_str)
+            .map_or_else(|| json_text(error), str::to_owned);
+        Self {
+            code: error.get("code").and_then(Value::as_i64),
+            data: error.get("data").cloned(),
+            message,
+            aborted: false,
+            timeout: false,
+        }
+    }
+
+    pub(crate) fn into_message(self) -> String {
+        self.message
+    }
+}
+
+/// A response's `result`, or its JSON-RPC error with its code and data kept.
+pub(crate) fn called_tool_result(response: &Value) -> Result<Value, ToolCallError> {
+    if let Some(error) = response.get("error") {
+        return Err(ToolCallError::from_rpc_error(error));
+    }
+    Ok(response.get("result").cloned().unwrap_or(Value::Null))
+}
+
+/// A response's `result`, or its error message.
+pub(crate) fn called_result(response: &Value) -> Result<Value, String> {
+    called_tool_result(response).map_err(ToolCallError::into_message)
+}
+
+/// The reference's session-expiry classifier's 400 arm: a body naming a
+/// missing or expired session (`ref/js/cli.js` 2.1.280, measured 2026-12-13).
+pub(crate) fn names_session_expiry(body: &str) -> bool {
+    let body = body.to_lowercase();
+    body.contains("server not initialized")
+        || body.contains("no valid session id")
+        || body.contains("mcp-session-id header is required")
+}
+
+/// One zod issue the CallToolResult validation would produce, keeping the
+/// non-aborting (`continue: true`) flag the union collapse reads before the
+/// public JSON drops it.
+#[derive(Clone)]
+pub(crate) struct SchemaIssue {
+    pub(crate) value: Value,
+    pub(crate) continues: bool,
+}
+
+impl SchemaIssue {
+    pub(crate) fn invalid_type(expected: &str, path: &[Value]) -> Self {
+        Self {
+            value: json!({
+                "expected": expected,
+                "code": "invalid_type",
+                "path": path,
+                "message": "Invalid input",
+            }),
+            continues: false,
+        }
+    }
+
+    pub(crate) fn invalid_value(values: &[&str], path: &[Value]) -> Self {
+        Self {
+            value: json!({
+                "code": "invalid_value",
+                "values": values,
+                "path": path,
+                "message": "Invalid input",
+            }),
+            continues: false,
+        }
+    }
+
+    pub(crate) fn custom(path: &[Value], message: &str, continues: bool) -> Self {
+        Self {
+            value: json!({
+                "code": "custom",
+                "path": path,
+                "message": message,
+            }),
+            continues,
+        }
+    }
+
+    pub(crate) fn invalid_union(errors: &[Value], path: &[Value]) -> Self {
+        Self {
+            value: json!({
+                "code": "invalid_union",
+                "errors": errors,
+                "path": path,
+                "message": "Invalid input",
+            }),
+            continues: false,
+        }
+    }
+
+    pub(crate) fn invalid_format(
+        format: &str,
+        pattern: &str,
+        message: &str,
+        path: &[Value],
+    ) -> Self {
+        Self {
+            value: json!({
+                "origin": "string",
+                "code": "invalid_format",
+                "format": format,
+                "pattern": pattern,
+                "path": path,
+                "message": message,
+            }),
+            continues: true,
+        }
+    }
+
+    /// Zod prefixes a child issue's path when an object key or array index
+    /// wraps it; the issue object's key order stays as constructed.
+    pub(crate) fn with_prefix(mut self, part: Value) -> Self {
+        if let Some(path) = self.value.get_mut("path").and_then(Value::as_array_mut) {
+            path.insert(0, part);
+        }
+        self
+    }
+}
+
+/// The pieces of the 2025-11-25 CallToolResult schema this crate validates.
+pub(crate) enum Schema {
+    String,
+    Boolean,
+    Number,
+    /// `z.number().int()`: a finite integral value within the safe integer
+    /// range, with zod's non-aborting `too_big`/`too_small` range issues.
+    SafeInt,
+    /// `z.number().int().min(0)`: a safe integer at least zero.
+    NonNegativeInt,
+    /// `z.number().min(0).max(1)`.
+    UnitInterval,
+    Literal(&'static str),
+    Base64,
+    /// `ZodISODateTime` with `{offset: true}`: the `Gr` calendar date, an
+    /// optional seconds/fraction time and a required `Z` or `+/-HH:MM` suffix.
+    IsoDateTime,
+    Enum(&'static [&'static str]),
+    Optional(Box<Self>),
+    Array(Box<Self>),
+    Object(Vec<(&'static str, Self)>),
+    Record,
+    /// `z.record(z.string(), inner)`: the container must be a JSON object and
+    /// every value validates against `inner`.
+    RecordOf(Box<Self>),
+    Union(Vec<Self>),
+}
+
+/// zod's `.int()` safe-integer bound rejection: the issue keeps `continue`
+/// true, so a union whose sibling branch aborts collapses to this one.
+pub(crate) fn safe_int_range_issue(code: &str, bound_key: &str, limit: i64) -> SchemaIssue {
+    let mut object = serde_json::Map::new();
+    object.insert("code".to_owned(), json!(code));
+    object.insert(bound_key.to_owned(), json!(limit));
+    object.insert("note".to_owned(), json!("Integers must be within the safe integer range."));
+    object.insert("origin".to_owned(), json!("int"));
+    object.insert("inclusive".to_owned(), json!(true));
+    object.insert("path".to_owned(), json!([]));
+    object.insert("message".to_owned(), json!("Invalid input"));
+    SchemaIssue { value: Value::Object(object), continues: true }
+}
+
+pub(crate) fn schema_issues(schema: &Schema, value: Option<&Value>) -> Vec<SchemaIssue> {
+    match schema {
+        Schema::Optional(inner) => match value {
+            None => Vec::new(),
+            Some(value) => schema_issues(inner, Some(value)),
+        },
+        Schema::String => match value {
+            Some(Value::String(_)) => Vec::new(),
+            _ => vec![SchemaIssue::invalid_type("string", &[])],
+        },
+        Schema::Boolean => match value {
+            Some(Value::Bool(_)) => Vec::new(),
+            _ => vec![SchemaIssue::invalid_type("boolean", &[])],
+        },
+        Schema::Number => match value {
+            Some(Value::Number(_)) => Vec::new(),
+            _ => vec![SchemaIssue::invalid_type("number", &[])],
+        },
+        Schema::SafeInt => match value {
+            Some(Value::Number(number)) => match number.as_f64() {
+                Some(value) if !value.is_finite() || value.fract() != 0.0 => {
+                    vec![SchemaIssue {
+                        value: json!({
+                            "expected": "int",
+                            "format": "safeint",
+                            "code": "invalid_type",
+                            "path": [],
+                            "message": "Invalid input",
+                        }),
+                        continues: false,
+                    }]
+                }
+                Some(value) if value > 9_007_199_254_740_991.0 => {
+                    vec![safe_int_range_issue("too_big", "maximum", 9_007_199_254_740_991)]
+                }
+                Some(value) if value < -9_007_199_254_740_991.0 => {
+                    vec![safe_int_range_issue("too_small", "minimum", -9_007_199_254_740_991)]
+                }
+                Some(_) => Vec::new(),
+                None => vec![SchemaIssue::invalid_type("number", &[])],
+            },
+            _ => vec![SchemaIssue::invalid_type("number", &[])],
+        },
+        Schema::UnitInterval => match value {
+            Some(Value::Number(number)) => match number.as_f64() {
+                None => vec![SchemaIssue::invalid_type("number", &[])],
+                Some(value) if value < 0.0 => vec![SchemaIssue {
+                    value: json!({
+                        "origin": "number",
+                        "code": "too_small",
+                        "minimum": 0,
+                        "inclusive": true,
+                        "path": [],
+                        "message": "Invalid input",
+                    }),
+                    continues: true,
+                }],
+                Some(value) if value > 1.0 => vec![SchemaIssue {
+                    value: json!({
+                        "origin": "number",
+                        "code": "too_big",
+                        "maximum": 1,
+                        "inclusive": true,
+                        "path": [],
+                        "message": "Invalid input",
+                    }),
+                    continues: true,
+                }],
+                Some(_) => Vec::new(),
+            },
+            _ => vec![SchemaIssue::invalid_type("number", &[])],
+        },
+        Schema::NonNegativeInt => match value {
+            Some(Value::Number(number)) => match number.as_f64() {
+                None => vec![SchemaIssue::invalid_type("number", &[])],
+                Some(value) if !value.is_finite() || value.fract() != 0.0 => {
+                    vec![SchemaIssue {
+                        value: json!({
+                            "expected": "int",
+                            "format": "safeint",
+                            "code": "invalid_type",
+                            "path": [],
+                            "message": "Invalid input",
+                        }),
+                        continues: false,
+                    }]
+                }
+                Some(value) => {
+                    let mut issues = Vec::new();
+                    if value > 9_007_199_254_740_991.0 {
+                        issues.push(safe_int_range_issue(
+                            "too_big",
+                            "maximum",
+                            9_007_199_254_740_991,
+                        ));
+                    } else if value < -9_007_199_254_740_991.0 {
+                        issues.push(safe_int_range_issue(
+                            "too_small",
+                            "minimum",
+                            -9_007_199_254_740_991,
+                        ));
+                    }
+                    // zod's non-aborting safeint check is followed by the
+                    // min-0 check.
+                    if value < 0.0 {
+                        issues.push(SchemaIssue {
+                            value: json!({
+                                "origin": "number",
+                                "code": "too_small",
+                                "minimum": 0,
+                                "inclusive": true,
+                                "path": [],
+                                "message": "Invalid input",
+                            }),
+                            continues: true,
+                        });
+                    }
+                    issues
+                }
+            },
+            _ => vec![SchemaIssue::invalid_type("number", &[])],
+        },
+        Schema::Literal(expected) => match value {
+            Some(Value::String(text)) if text == expected => Vec::new(),
+            _ => vec![SchemaIssue::invalid_value(&[*expected], &[])],
+        },
+        Schema::Base64 => match value {
+            Some(Value::String(text)) if js_atob_valid(text) => Vec::new(),
+            Some(Value::String(_)) => {
+                vec![SchemaIssue::custom(&[], "Invalid Base64 string", true)]
+            }
+            _ => vec![SchemaIssue::invalid_type("string", &[])],
+        },
+        Schema::IsoDateTime => match value {
+            Some(Value::String(text)) if iso_datetime_with_offset_valid(text) => Vec::new(),
+            Some(Value::String(_)) => vec![SchemaIssue::invalid_format(
+                "datetime",
+                ZOD_ISO_DATETIME_WITH_OFFSET_PATTERN,
+                "Invalid input",
+                &[],
+            )],
+            _ => vec![SchemaIssue::invalid_type("string", &[])],
+        },
+        Schema::Enum(values) => match value {
+            Some(Value::String(text)) if values.contains(&text.as_str()) => Vec::new(),
+            _ => vec![SchemaIssue::invalid_value(values, &[])],
+        },
+        Schema::Array(element) => match value {
+            Some(Value::Array(items)) => {
+                let mut out = Vec::new();
+                for (index, item) in items.iter().enumerate() {
+                    for issue in schema_issues(element, Some(item)) {
+                        out.push(issue.with_prefix(json!(index)));
+                    }
+                }
+                out
+            }
+            _ => vec![SchemaIssue::invalid_type("array", &[])],
+        },
+        Schema::Object(fields) => match value {
+            Some(Value::Object(map)) => {
+                let mut out = Vec::new();
+                for (key, field_schema) in fields {
+                    for issue in schema_issues(field_schema, map.get(*key)) {
+                        out.push(issue.with_prefix(json!(key)));
+                    }
+                }
+                out
+            }
+            _ => vec![SchemaIssue::invalid_type("object", &[])],
+        },
+        Schema::Record => match value {
+            Some(Value::Object(_)) => Vec::new(),
+            _ => vec![SchemaIssue::invalid_type("record", &[])],
+        },
+        Schema::RecordOf(inner) => match value {
+            Some(Value::Object(map)) => {
+                let mut out = Vec::new();
+                for key in map.keys() {
+                    // Zod's record parse iterates Reflect.ownKeys and skips
+                    // `__proto__` without validating its value.
+                    if key == "__proto__" {
+                        continue;
+                    }
+                    for issue in schema_issues(inner, map.get(key.as_str())) {
+                        out.push(issue.with_prefix(json!(key)));
+                    }
+                }
+                out
+            }
+            _ => vec![SchemaIssue::invalid_type("record", &[])],
+        },
+        Schema::Union(options) => {
+            let mut branches: Vec<Vec<SchemaIssue>> = Vec::new();
+            for option in options {
+                let issues = schema_issues(option, value);
+                if issues.is_empty() {
+                    return Vec::new();
+                }
+                branches.push(issues);
+            }
+            // Zod collapses a union to its one non-aborting branch: an issue
+            // whose `continue` stays true (the base64 refine) lets that
+            // branch's issues through without the invalid_union wrapper.
+            let continuing: Vec<&Vec<SchemaIssue>> = branches
+                .iter()
+                .filter(|issues| issues.iter().all(|issue| issue.continues))
+                .collect();
+            if continuing.len() == 1 {
+                return continuing[0].clone();
+            }
+            let errors: Vec<Value> = branches
+                .iter()
+                .map(|issues| {
+                    Value::Array(issues.iter().map(|issue| issue.value.clone()).collect())
+                })
+                .collect();
+            vec![SchemaIssue::invalid_union(&errors, &[])]
+        }
+    }
+}
+
+pub(crate) fn annotations_schema() -> Schema {
+    Schema::Object(vec![
+        (
+            "audience",
+            Schema::Optional(Box::new(Schema::Array(Box::new(Schema::Enum(&[
+                "user",
+                "assistant",
+            ]))))),
+        ),
+        ("priority", Schema::Optional(Box::new(Schema::UnitInterval))),
+        ("lastModified", Schema::Optional(Box::new(Schema::IsoDateTime))),
+    ])
+}
+
+/// The reference's `Gr` date table plus its optional-seconds time, in the
+/// `ZodISODateTime({offset: true})` form the annotations schema uses: a `Z` or
+/// `+/-HH:MM` suffix is required and the local (offset-less) form is not
+/// accepted. Zod compiles `\d` in JS as ASCII digits, so the classes spell
+/// `[0-9]` here.
+pub(crate) const ISO_DATETIME_WITH_OFFSET_PATTERN: &str = concat!(
+    "^(?:(?:[0-9][0-9][2468][048]|[0-9][0-9][13579][26]|[0-9][0-9]0[48]|",
+    "[02468][048]00|[13579][26]00)-02-29|",
+    "[0-9]{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12][0-9]|3[01])|",
+    "(?:0[469]|11)-(?:0[1-9]|[12][0-9]|30)|",
+    "(?:02)-(?:0[1-9]|1[0-9]|2[0-8])))",
+    "T(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\\.[0-9]+)?)?",
+    "(?:Z|([+-](?:[01][0-9]|2[0-3]):[0-5][0-9]))$"
+);
+
+/// The reference's `ZodISODateTime({offset: true})` regex source as zod
+/// reports it in an `invalid_format` issue (`Hr` in the reference bundle):
+/// the bundle's `\d` spelling, wrapped in slashes, with the default
+/// `Invalid input` message.
+pub(crate) const ZOD_ISO_DATETIME_WITH_OFFSET_PATTERN: &str = r"/^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|([+-](?:[01]\d|2[0-3]):[0-5]\d)))$/";
+
+pub(crate) fn iso_datetime_with_offset_valid(text: &str) -> bool {
+    static PATTERN: OnceLock<Option<regex::Regex>> = OnceLock::new();
+    PATTERN
+        .get_or_init(|| regex::Regex::new(ISO_DATETIME_WITH_OFFSET_PATTERN).ok())
+        .as_ref()
+        .is_some_and(|pattern| pattern.is_match(text))
+}
+
+pub(crate) fn icon_schema() -> Schema {
+    Schema::Object(vec![
+        ("src", Schema::String),
+        ("mimeType", Schema::Optional(Box::new(Schema::String))),
+        ("sizes", Schema::Optional(Box::new(Schema::Array(Box::new(Schema::String))))),
+        ("theme", Schema::Optional(Box::new(Schema::Enum(&["light", "dark"])))),
+    ])
+}
+
+pub(crate) fn text_block_schema() -> Schema {
+    Schema::Object(vec![
+        ("type", Schema::Literal("text")),
+        ("text", Schema::String),
+        ("annotations", Schema::Optional(Box::new(annotations_schema()))),
+        ("_meta", Schema::Optional(Box::new(Schema::Record))),
+    ])
+}
+
+pub(crate) fn image_block_schema() -> Schema {
+    Schema::Object(vec![
+        ("type", Schema::Literal("image")),
+        ("data", Schema::Base64),
+        ("mimeType", Schema::String),
+        ("annotations", Schema::Optional(Box::new(annotations_schema()))),
+        ("_meta", Schema::Optional(Box::new(Schema::Record))),
+    ])
+}
+
+pub(crate) fn audio_block_schema() -> Schema {
+    Schema::Object(vec![
+        ("type", Schema::Literal("audio")),
+        ("data", Schema::Base64),
+        ("mimeType", Schema::String),
+        ("annotations", Schema::Optional(Box::new(annotations_schema()))),
+        ("_meta", Schema::Optional(Box::new(Schema::Record))),
+    ])
+}
+
+pub(crate) fn resource_text_schema() -> Schema {
+    Schema::Object(vec![
+        ("uri", Schema::String),
+        ("mimeType", Schema::Optional(Box::new(Schema::String))),
+        ("_meta", Schema::Optional(Box::new(Schema::Record))),
+        ("text", Schema::String),
+    ])
+}
+
+pub(crate) fn resource_blob_schema() -> Schema {
+    Schema::Object(vec![
+        ("uri", Schema::String),
+        ("mimeType", Schema::Optional(Box::new(Schema::String))),
+        ("_meta", Schema::Optional(Box::new(Schema::Record))),
+        ("blob", Schema::Base64),
+    ])
+}
+
+pub(crate) fn resource_link_schema() -> Schema {
+    Schema::Object(vec![
+        ("name", Schema::String),
+        ("title", Schema::Optional(Box::new(Schema::String))),
+        ("icons", Schema::Optional(Box::new(Schema::Array(Box::new(icon_schema()))))),
+        ("uri", Schema::String),
+        ("description", Schema::Optional(Box::new(Schema::String))),
+        ("mimeType", Schema::Optional(Box::new(Schema::String))),
+        ("size", Schema::Optional(Box::new(Schema::Number))),
+        ("annotations", Schema::Optional(Box::new(annotations_schema()))),
+        ("_meta", Schema::Optional(Box::new(Schema::Object(Vec::new())))),
+        ("type", Schema::Literal("resource_link")),
+    ])
+}
+
+pub(crate) fn resource_block_schema() -> Schema {
+    Schema::Object(vec![
+        ("type", Schema::Literal("resource")),
+        ("resource", Schema::Union(vec![resource_text_schema(), resource_blob_schema()])),
+        ("annotations", Schema::Optional(Box::new(annotations_schema()))),
+        ("_meta", Schema::Optional(Box::new(Schema::Record))),
+    ])
+}
+
+pub(crate) fn content_block_schema() -> Schema {
+    Schema::Union(vec![
+        text_block_schema(),
+        image_block_schema(),
+        audio_block_schema(),
+        resource_link_schema(),
+        resource_block_schema(),
+    ])
+}
+
+pub(crate) fn meta_schema() -> Schema {
+    Schema::Object(vec![
+        (
+            "progressToken",
+            Schema::Optional(Box::new(Schema::Union(vec![Schema::String, Schema::SafeInt]))),
+        ),
+        (
+            "io.modelcontextprotocol/related-task",
+            Schema::Optional(Box::new(Schema::Object(vec![("taskId", Schema::String)]))),
+        ),
+    ])
+}
+
+pub(crate) fn call_tool_result_schema() -> Schema {
+    Schema::Object(vec![
+        ("_meta", Schema::Optional(Box::new(meta_schema()))),
+        ("content", Schema::Array(Box::new(content_block_schema()))),
+        ("structuredContent", Schema::Optional(Box::new(Schema::Record))),
+        ("isError", Schema::Optional(Box::new(Schema::Boolean))),
+    ])
+}
+
+/// The reference's `aM` schema for an `mcp_read_resource` result:
+/// `{contents: [{uri, mimeType?, text?, blob?, _meta?}]}`.
+pub(crate) fn read_resource_result_schema() -> Schema {
+    Schema::Object(vec![(
+        "contents",
+        Schema::Array(Box::new(Schema::Object(vec![
+            ("uri", Schema::String),
+            ("mimeType", Schema::Optional(Box::new(Schema::String))),
+            ("text", Schema::Optional(Box::new(Schema::String))),
+            ("blob", Schema::Optional(Box::new(Schema::String))),
+            ("_meta", Schema::Optional(Box::new(Schema::Record))),
+        ]))),
+    )])
+}
+
+/// The validated and projected `mcp_read_resource` result: the `aM` schema
+/// check, each content projected in reference order `uri`, `mimeType`,
+/// `text`, `blob`, `_meta` with unknown fields dropped and absent keys
+/// omitted, then the `it` 10,485,760 UTF-16-unit cap over the projected
+/// `contents` array.
+pub(crate) fn read_control_resource_result(result: &Value) -> Result<Value, String> {
+    let issues = schema_issues(&read_resource_result_schema(), Some(result));
+    if !issues.is_empty() {
+        let values: Vec<Value> = issues.into_iter().map(|issue| issue.value).collect();
+        let pretty = json_pretty(&Value::Array(values)).unwrap_or_default();
+        return Err(format!("mcp_read_resource: Invalid result for resources/read: {pretty}"));
+    }
+    let contents: Vec<Value> = result
+        .get("contents")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .map(|content| {
+                    let mut projected = Map::new();
+                    for key in ["uri", "mimeType", "text", "blob", "_meta"] {
+                        if let Some(value) = content.get(key) {
+                            projected.insert(key.to_owned(), value.clone());
+                        }
+                    }
+                    Value::Object(projected)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let serialized = json_text(&Value::Array(contents.clone()));
+    if utf16_len(&serialized) > CONTROL_RESOURCE_MAX_CHARS {
+        return Err(format!(
+            "mcp_read_resource: the resource exceeds the {CONTROL_RESOURCE_MAX_CHARS}-character limit"
+        ));
+    }
+    Ok(json!({ "contents": contents }))
+}
+
+/// The reference's `GetPromptResultSchema`: `{_meta?, description?,
+/// messages: [{role: "user" | "assistant", content: ContentBlock}]}`. Each
+/// message's `content` is one content block, not an array; the reference SDK
+/// validates every `prompts/get` result against this schema.
+pub(crate) fn get_prompt_result_schema() -> Schema {
+    Schema::Object(vec![
+        ("_meta", Schema::Optional(Box::new(meta_schema()))),
+        ("description", Schema::Optional(Box::new(Schema::String))),
+        (
+            "messages",
+            Schema::Array(Box::new(Schema::Object(vec![
+                ("role", Schema::Enum(&["user", "assistant"])),
+                ("content", content_block_schema()),
+            ]))),
+        ),
+    ])
+}
+
+/// The 2026-07-28 era's `GetPromptResultSchema` (`yt` in chunk-x6331nnc.js):
+/// the legacy shape plus a loose object `_meta` and the string `resultType`.
+pub(crate) fn modern_get_prompt_result_schema() -> Schema {
+    Schema::Object(vec![
+        ("_meta", Schema::Optional(Box::new(Schema::Object(Vec::new())))),
+        ("resultType", Schema::Optional(Box::new(Schema::String))),
+        ("description", Schema::Optional(Box::new(Schema::String))),
+        (
+            "messages",
+            Schema::Array(Box::new(Schema::Object(vec![
+                ("role", Schema::Enum(&["user", "assistant"])),
+                ("content", content_block_schema()),
+            ]))),
+        ),
+    ])
+}
+
+/// The era-independent `resources/read` contents array: a text resource or
+/// a base64 blob resource (`resource_text_schema` / `resource_blob_schema`).
+pub(crate) fn read_resource_contents_schema() -> Schema {
+    Schema::Array(Box::new(Schema::Union(vec![resource_text_schema(), resource_blob_schema()])))
+}
+
+/// The legacy era's `ReadResourceResultSchema`: `{_meta?, contents}`. Zod
+/// strips unknown keys, so a legacy `resultType` is ignored.
+pub(crate) fn legacy_read_resource_result_schema() -> Schema {
+    Schema::Object(vec![
+        ("_meta", Schema::Optional(Box::new(meta_schema()))),
+        ("contents", read_resource_contents_schema()),
+    ])
+}
+
+/// The 2026-07-28 era's `ReadResourceResultSchema` (`wt` in
+/// chunk-x6331nnc.js): the cacheability pair is required beside `contents`,
+/// and `_meta` is a loose object with the string `resultType`.
+pub(crate) fn modern_read_resource_result_schema() -> Schema {
+    Schema::Object(vec![
+        ("_meta", Schema::Optional(Box::new(Schema::Object(Vec::new())))),
+        ("resultType", Schema::Optional(Box::new(Schema::String))),
+        ("ttlMs", Schema::NonNegativeInt),
+        ("cacheScope", Schema::Enum(&["public", "private"])),
+        ("contents", read_resource_contents_schema()),
+    ])
+}
+
+/// The reference's modern `decodeResult` envelope check (chunk-x6331nnc.js):
+/// a modern result is a plain object carrying a string `resultType`.
+/// `complete` passes this gate. A modern request driver already fulfils a
+/// conformant `input_required` before this validator runs; a body reaching
+/// this gate directly decodes through the shared `input_required` decode
+/// (malformed keeps the decodeResult carries-neither sentence; a conformant
+/// one is rejected as unsupported rather than validated as complete). `task`
+/// and any other kind are unsupported for a method with no task support.
+/// Returns the reference's sentence on failure.
+pub(crate) fn modern_result_envelope_failure(method: &str, result: &Value) -> Option<String> {
+    if !result.is_object() {
+        return Some(format!("Invalid result for {method}: not an object"));
+    }
+    let Some(result_type) = result.get("resultType") else {
+        return Some(format!(
+            "Invalid result for {method}: missing required resultType \u{2014} servers implementing protocol revision 2026-07-28 MUST include it (the absent-means-complete bridge applies only to earlier-revision servers)"
+        ));
+    };
+    let Some(result_type) = result_type.as_str() else {
+        return Some(format!("Invalid result for {method}: non-string resultType"));
+    };
+    match result_type {
+        "complete" => None,
+        "input_required" => match decode_modern_input_required_result(method, result.clone()) {
+            DecodedModernResult::Invalid(message) => Some(message),
+            DecodedModernResult::InputRequired { .. } => {
+                Some(format!("Unsupported result type 'input_required' for {method}"))
+            }
+            DecodedModernResult::Complete(_) => None,
+        },
+        // `task` is rejected for a method with no task support with the same
+        // sentence as any other unsupported kind.
+        other => Some(format!("Unsupported result type '{other}' for {method}")),
+    }
+}
+
+/// Validates a result against one method schema and renders the reference's
+/// `Invalid result for {method}: <pretty zod issues>` sentence on failure.
+pub(crate) fn result_schema_failure(
+    method: &str,
+    schema: &Schema,
+    result: &Value,
+) -> Option<String> {
+    let issues = schema_issues(schema, Some(result));
+    if issues.is_empty() {
+        return None;
+    }
+    let values: Vec<Value> = issues.into_iter().map(|issue| issue.value).collect();
+    let pretty = json_pretty(&Value::Array(values)).unwrap_or_default();
+    Some(format!("Invalid result for {method}: {pretty}"))
+}
+
+/// The `prompts/get` result validation: a modern connection decodes the
+/// `resultType` envelope before its modern schema; a legacy one validates the
+/// legacy schema and ignores `resultType`.
+pub(crate) fn prompt_result_failure(result: &Value, modern: bool) -> Option<String> {
+    if modern {
+        if let Some(reason) = modern_result_envelope_failure("prompts/get", result) {
+            return Some(reason);
+        }
+        return result_schema_failure("prompts/get", &modern_get_prompt_result_schema(), result);
+    }
+    result_schema_failure("prompts/get", &get_prompt_result_schema(), result)
+}
+
+/// The transport a prompt command's `prompts/get` runs over, for the error
+/// class the reference SDK wraps a failed request in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum PromptTransport {
+    Stdio,
+    Ws,
+    StreamableHttp,
+    Sse,
+}
+
+impl PromptTransport {
+    pub(crate) fn of(client: &Client) -> Self {
+        match client {
+            Client::Stdio(_) => Self::Stdio,
+            Client::Ws(_) => Self::Ws,
+            Client::Remote(remote) => match remote.kind {
+                RemoteKind::Http => Self::StreamableHttp,
+                RemoteKind::Sse => Self::Sse,
+            },
+        }
+    }
+}
+
+/// The reference's `String(error)` rendering of a failed `prompts/get`
+/// request: the reference SDK's client rejects a transport close with
+/// `SdkError(ConnectionClosed, "Connection closed")`, the streamable-HTTP
+/// transport's POST failure with an `SdkHttpError`, and the legacy SSE
+/// transport's POST failure is a plain `Error`. Unclassified sentences pass
+/// through unchanged.
+pub(crate) fn prompt_request_failure_sentence(transport: PromptTransport, error: String) -> String {
+    match transport {
+        PromptTransport::Stdio | PromptTransport::Ws if error == "Connection closed" => {
+            format!("SdkError: {error}")
+        }
+        PromptTransport::StreamableHttp if error.starts_with("Error POSTing to endpoint:") => {
+            format!("SdkHttpError: {error}")
+        }
+        PromptTransport::Sse if error.starts_with("Error POSTing to endpoint (HTTP ") => {
+            format!("Error: {error}")
+        }
+        _ => error,
+    }
+}
+
+/// The reference's `Zn` sentence for a prompt command whose server is not
+/// connected when its expansion runs: it resolves the connection first and
+/// throws a TelemetrySafeError.
+pub(crate) fn prompt_connection_sentence(server: &str, status: Option<&str>) -> String {
+    match status {
+        Some("needs-auth") => {
+            format!("TelemetrySafeError: MCP server \"{server}\" needs authentication")
+        }
+        Some("disabled") => format!(
+            "TelemetrySafeError: MCP server \"{server}\" is disabled \u{2014} re-enable it via /mcp to use its tools"
+        ),
+        _ => format!("TelemetrySafeError: MCP server \"{server}\" is not connected"),
+    }
+}
+
+/// The reference SDK's default per-request timeout (`Pr = 60000` ms in the
+/// reference bundle), bounding each `prompts/get` request round.
+pub(crate) const PROMPT_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// One request round bounded by the reference SDK's per-request timeout: a
+/// round that outlives it fails as `InputRequiredError::Timeout`, which the
+/// lane renders as its reference SDK timeout sentence.
+pub(crate) async fn request_round_within<T>(
+    limit: std::time::Duration,
+    request: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, InputRequiredError> {
+    match tokio::time::timeout(limit, request).await {
+        Ok(result) => result.map_err(InputRequiredError::Request),
+        Err(_) => Err(InputRequiredError::Timeout),
+    }
+}
+
+/// `atob`'s forgiving-base64 acceptance: ASCII whitespace is dropped, one or
+/// two trailing pads are dropped when the length divides by four, a length of
+/// one mod four fails, and every remaining byte must be in the alphabet.
+pub(crate) fn js_atob_valid(text: &str) -> bool {
+    let filtered: Vec<u8> =
+        text.bytes().filter(|byte| !matches!(byte, 0x09 | 0x0a | 0x0c | 0x0d | 0x20)).collect();
+    let mut end = filtered.len();
+    if end % 4 == 0 && end >= 2 && filtered[end - 1] == b'=' {
+        end -= 1;
+        if end >= 1 && filtered[end - 1] == b'=' {
+            end -= 1;
+        }
+    }
+    if end % 4 == 1 {
+        return false;
+    }
+    filtered[..end].iter().all(|byte| byte.is_ascii_alphanumeric() || matches!(*byte, b'+' | b'/'))
+}
+
+/// The `CallToolResultWireSchema` bridge: an object without `content` (and
+/// without another result family's keys) defaults to `content: []`; a body
+/// carrying `task`, `inputRequests` or `requestState` but no content is the
+/// superRefine custom issue. Other shapes pass through to the object schema.
+pub(crate) fn bridge_tool_call_result(result: &Value) -> Result<Value, Vec<SchemaIssue>> {
+    let Some(object) = result.as_object() else {
+        return Ok(result.clone());
+    };
+    if object.contains_key("content") {
+        return Ok(result.clone());
+    }
+    for family in ["task", "inputRequests", "requestState"] {
+        if object.contains_key(family) {
+            let issue = SchemaIssue {
+                value: json!({
+                    "code": "custom",
+                    "message": format!("content is required when the body carries '{family}' \u{2014} another result family cannot default into an empty tools/call success"),
+                    "path": [],
+                }),
+                continues: true,
+            };
+            return Err(vec![issue]);
+        }
+    }
+    let mut object = object.clone();
+    object.insert("content".to_owned(), json!([]));
+    Ok(Value::Object(object))
+}
+
+/// The `McpResponseSchemaError` sentence around the pretty JSON issues.
+pub(crate) fn schema_error(server: &str, issues: Vec<SchemaIssue>) -> String {
+    let values: Vec<Value> = issues.into_iter().map(|issue| issue.value).collect();
+    let pretty = json_pretty(&Value::Array(values)).unwrap_or_default();
+    format!(
+        "MCP server \"{server}\" returned a malformed result that failed schema validation: Invalid result for tools/call: {pretty}"
+    )
+}
+
+/// Validate one `tools/call` result the way the reference SDK does,
+/// returning the bridged result or the schema-error sentence (measured
+/// 2026-12-21, F239).
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "callers hand the decode's owned result to validate; borrowing would touch call sites outside this module"
+)]
+pub(crate) fn validate_tool_call_result(server: &str, result: Value) -> Result<Value, String> {
+    let bridged = match bridge_tool_call_result(&result) {
+        Ok(bridged) => bridged,
+        Err(issues) => return Err(schema_error(server, issues)),
+    };
+    let issues = schema_issues(&call_tool_result_schema(), Some(&bridged));
+    if issues.is_empty() { Ok(bridged) } else { Err(schema_error(server, issues)) }
+}
