@@ -553,9 +553,13 @@ fn the_root_export_keeps_the_edit_diff_engine() {
     assert!(timeout_duration("5"));
     assert!(timeout_duration("1.5s"));
     assert!(!timeout_duration("s"));
-    let stdbuf = ["stdbuf".to_owned(), "-o0".to_owned(), "cat".to_owned()];
+    let stdbuf = ["stdbuf".to_owned(), "-oL".to_owned(), "cat".to_owned()];
     assert_eq!(stdbuf_prefix_end(&stdbuf), Some(2));
-    assert_eq!(strip_wrapper_argv(&argv, false), ["ls".to_owned()]);
+    let newline_stdbuf = ["stdbuf".to_owned(), "-o\n".to_owned(), "cat".to_owned()];
+    assert_eq!(stdbuf_prefix_end(&newline_stdbuf), None);
+    assert_eq!(strip_wrapper_argv(&argv), ["ls".to_owned()]);
+    let xargs = ["xargs".to_owned(), "ls".to_owned()];
+    assert_eq!(strip_wrapper_argv(&xargs), xargs.as_slice());
 
     assert!(reference_read_only_command("ls -la", None));
     assert!(!reference_read_only_command("touch out.txt", None));
