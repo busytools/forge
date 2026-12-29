@@ -1731,7 +1731,7 @@
   }
 
   /* ---------- a forge call's own card ----------
-     A call into the `forge` MCP server draws as the thing it acted on
+     A call into one of forge's tool families draws as the thing it acted on
      rather than as the tool it was: the subject for a title, chips for the
      state it states, a figure at the right, and a body of facts, a quote,
      rows found, or a review comment with the code it was filed against.
@@ -2771,7 +2771,7 @@ docs: The sprite a row draws, by the class it belongs to.</div>
             <div class="body">
               <div class="fam-list">
                 <div class="fam-item"><span class="fam-id">t-11</span><span class="fam-state info">in progress</span><span class="fam-sub">Merge peers and threads into agents</span><span class="fam-when">orchestrator &#183; 1d</span></div>
-                <div class="fam-item"><span class="fam-id">t-12</span><span class="fam-state dim">pending</span><span class="fam-sub">Tool cards for the MCP families</span><span class="fam-when">unclaimed</span></div>
+                <div class="fam-item"><span class="fam-id">t-12</span><span class="fam-state dim">pending</span><span class="fam-sub">Tool cards for the host-native tool families</span><span class="fam-when">unclaimed</span></div>
               </div>
             </div>
           </details>
@@ -3025,9 +3025,9 @@ docs: The sprite a row draws, by the class it belongs to.</div>
 
           <details class="leaf" open>
             <summary><svg class="ic gl ok"><use href="#i-toolsearch"/></svg><span class="tn">loaded 2 tools &#183; vault get, search</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
-            <div class="body"><div class="panel bodytext"><span class="dim">query</span>  select:mcp__forge__vault__get,mcp__forge__vault__search
-<span class="tsn">vault get</span> &#183; <span class="dim">mcp__forge__vault__get</span>
-<span class="tsn">vault search</span> &#183; <span class="dim">mcp__forge__vault__search</span></div></div>
+            <div class="body"><div class="panel bodytext"><span class="dim">query</span>  select:vault__get,vault__search
+<span class="tsn">vault get</span> &#183; <span class="dim">vault__get</span>
+<span class="tsn">vault search</span> &#183; <span class="dim">vault__search</span></div></div>
           </details>
           <details class="leaf">
             <summary><svg class="ic gl ok"><use href="#i-toolsearch"/></svg><span class="tn">tool search &#183; 'busymail' &#183; 8 matched</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
@@ -3068,7 +3068,7 @@ docs: The sprite a row draws, by the class it belongs to.</div>
                   <span class="fam-tag">new side</span>
                   <span class="fam-chip bad">open</span>
                 </div>
-                <div class="fam-ctx">mcp__forge__agents__send_message: { body: 'message', target: 'address' },</div>
+                <div class="fam-ctx">agents__send_message: { body: 'message', target: 'address' },</div>
                 <div class="fam-turns">
                   <div class="fam-turn you"><span class="fam-au">you</span>Reading this fresh - is the reply thread-only?</div>
                   <div class="fam-turn"><span class="fam-au">thread</span>Right - that is the shipped shape.</div>
@@ -3593,7 +3593,7 @@ Contains simple_expansion</div>
               <svg class="ic arw"><use href="#i-chev"/></svg></summary>
             <div class="body"><div class="prose">
               <p>The user is listening to this seat.</p>
-              <p>Speak what they should hear as you would say it in a live conversation: send each message's substance through <code>mcp__forge__voice__say</code> as well as writing it in the chat, keeping the spoken form simpler and shorter so it lands by ear. A reply that is only written is one they will not hear. When the stop note arrives, you may stop speaking.</p></div></div>
+              <p>Speak what they should hear as you would say it in a live conversation: send each message's substance through <code>voice__say</code> as well as writing it in the chat, keeping the spoken form simpler and shorter so it lands by ear. A reply that is only written is one they will not hear. When the stop note arrives, you may stop speaking.</p></div></div>
           </details>
         </div>
       </div>

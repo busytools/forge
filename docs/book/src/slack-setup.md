@@ -93,7 +93,10 @@ token forge cannot renew.
 ## What each scope authorises
 
 These are the Slack Web API calls the connector makes, and the scope each one
-needs. The `slack__*` names are MCP tools an agent calls in a forge session.
+needs. The `slack__*` names are the
+[host tools](./architecture.md#the-host-native-tool-families) an agent
+calls in a forge session (forge's own tools, declared to the engine and
+answered by the host).
 
 | Scope | Call | What forge uses it for |
 | --- | --- | --- |
