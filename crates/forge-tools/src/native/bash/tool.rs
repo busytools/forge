@@ -4809,6 +4809,34 @@ mod tests {
             1,
             "a successful kill does not close the frame"
         );
+
+        // An externally reaped child makes `kill_group`'s `try_wait` and
+        // `wait` fail with ECHILD: the helper returns the error and closes
+        // the registered frame with the caller's status.
+        for (status, task_id, session_id) in [
+            ("failed", "btest9", "foreground-close-failed"),
+            ("stopped", "btest10", "foreground-close-stopped"),
+        ] {
+            let failure_host = MockBashHost::new(Path::new("/tmp"), session_id);
+            let mut child = externally_reaped_child();
+            let pid = child.id().cast_signed();
+            let result = kill_foreground_group(
+                &mut child,
+                pid,
+                &failure_host,
+                Some(&spec),
+                Some(task_id),
+                status,
+            );
+            assert!(result.is_err(), "the reaped child's kill fails");
+            let events = failure_host.events.lock().expect("events").clone();
+            assert_eq!(events.len(), 1, "the failed kill closes the frame: {events:?}");
+            let event = &events[0].1;
+            assert_eq!(event["subtype"], "task_notification");
+            assert_eq!(event["task_id"], task_id);
+            assert_eq!(event["tool_use_id"], "toolu_fg");
+            assert_eq!(event["status"], status);
+        }
     }
 
     /// `MonitorDone` wakes a waiter on `mark_done` and reports a timeout
