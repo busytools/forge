@@ -108,7 +108,7 @@
             kind: 'snapshot',
             subject: { session: canned.slot },
             data: {
-              header: {},
+              header: { turn_in_flight: true },
               conversation: { turns: canned.turns, cursor: '1', compaction_count: 0 },
             },
           };
@@ -127,6 +127,7 @@
       holds: () => asked,
       refresh: () => undefined,
       dispatch: () => null,
+      watchCallOutput: () => undefined,
       more: (_slot: SessionSlot, before: string | null) => {
         // A cursor asks for what is above what is held, which is the prepend
         // the reader's place has to survive. No cursor is the newest page.

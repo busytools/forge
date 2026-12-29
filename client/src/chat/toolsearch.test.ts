@@ -7,6 +7,7 @@ import {
   keywordSuffix,
   loadedNames,
   queryHeadline,
+  selectTitle,
   shortName,
   type ToolSearchBody,
 } from './toolsearch';
@@ -154,94 +155,94 @@ describe('the row title a tool-search query gives', () => {
     {
       why: 'one select tool is singular',
       query: 'select:vault__get',
-      title: 'loaded 1 tool \u{b7} vault get',
+      title: 'select 1 tool \u{b7} vault get',
     },
     {
       why: 'two vault tools group under one family in query order',
       query: 'select:vault__get,vault__search',
-      title: 'loaded 2 tools \u{b7} vault get, search',
+      title: 'select 2 tools \u{b7} vault get, search',
     },
     {
       why: 'an agents pair groups under its family',
       query: 'select:agents__send_message,agents__whoami',
-      title: 'loaded 2 tools \u{b7} agents send_message, whoami',
+      title: 'select 2 tools \u{b7} agents send_message, whoami',
     },
     {
       why: 'three tasks verbs stay in query order',
       query: 'select:tasks__list,tasks__get,tasks__update',
-      title: 'loaded 3 tools \u{b7} tasks list, get, update',
+      title: 'select 3 tools \u{b7} tasks list, get, update',
     },
     {
       why: 'bare tools join as one comma group',
       query: 'select:SendMessage,WebSearch',
-      title: 'loaded 2 tools \u{b7} SendMessage, WebSearch',
+      title: 'select 2 tools \u{b7} SendMessage, WebSearch',
     },
     {
       why: 'two groups join with a middle dot',
       query: 'select:mcp__busymail__search,vault__get',
-      title: 'loaded 2 tools \u{b7} busymail search \u{b7} vault get',
+      title: 'select 2 tools \u{b7} busymail search \u{b7} vault get',
     },
     {
       why: 'six tools across two families show both groups by name',
       query:
         'select:vault__search,vault__get,vault__fill,browser_navigate,browser_snapshot,browser_hand_off',
       title:
-        'loaded 6 tools \u{b7} vault search, get, fill \u{b7} browser navigate, snapshot, hand_off',
+        'select 6 tools \u{b7} vault search, get, fill \u{b7} browser navigate, snapshot, hand_off',
     },
     {
       why: 'a family that reappears merges into its first group',
       query: 'select:tasks__list,vault__get,tasks__get',
-      title: 'loaded 3 tools \u{b7} tasks list, get \u{b7} vault get',
+      title: 'select 3 tools \u{b7} tasks list, get \u{b7} vault get',
     },
     {
       why: 'a bare group before a family stays in first-appearance order',
       query: 'select:SendMessage,vault__get,WebSearch',
-      title: 'loaded 3 tools \u{b7} SendMessage, WebSearch \u{b7} vault get',
+      title: 'select 3 tools \u{b7} SendMessage, WebSearch \u{b7} vault get',
     },
     {
       why: 'six tools is still the name list',
       query: 'select:vault__get,vault__search,vault__fill,tasks__list,tasks__get,tasks__update',
-      title: 'loaded 6 tools \u{b7} vault get, search, fill \u{b7} tasks list, get, update',
+      title: 'select 6 tools \u{b7} vault get, search, fill \u{b7} tasks list, get, update',
     },
     {
       why: 'seven tools crosses to bucket counts',
       query:
         'select:vault__get,vault__search,vault__fill,tasks__list,tasks__get,tasks__update,tasks__approve',
-      title: 'loaded 7 tools \u{b7} vault 3, tasks 4',
+      title: 'select 7 tools \u{b7} vault 3, tasks 4',
     },
     {
       why: 'the seven-tool mock row counts tasks, cron and agents in first-appearance order',
       query:
         'select:tasks__list,tasks__get,tasks__update,cron__list,agents__list,agents__send_message,agents__despawn',
-      title: 'loaded 7 tools \u{b7} tasks 3, cron 1, agents 3',
+      title: 'select 7 tools \u{b7} tasks 3, cron 1, agents 3',
     },
     {
       why: 'the eight-tool mock row counts tasks, agents and cron',
       query:
         'select:tasks__list,tasks__get,tasks__update,tasks__approve,agents__list,agents__send_message,agents__despawn,cron__list',
-      title: 'loaded 8 tools \u{b7} tasks 4, agents 3, cron 1',
+      title: 'select 8 tools \u{b7} tasks 4, agents 3, cron 1',
     },
     {
       why: 'the thirteen-tool mock row counts cron, tasks, agents and systemone',
       query:
         'select:cron__create,cron__list,tasks__list,tasks__get,tasks__update,tasks__approve,agents__list,agents__send_message,agents__despawn,agents__whoami,systemone__ask_noul,systemone__ask_choice,systemone__ask_score',
-      title: 'loaded 13 tools \u{b7} cron 2, tasks 4, agents 4, systemone 3',
+      title: 'select 13 tools \u{b7} cron 2, tasks 4, agents 4, systemone 3',
     },
     {
       why: 'the fourteen-tool mock row counts systemone, browser and vault',
       query:
         'select:systemone__ask_noul,systemone__ask_choice,systemone__ask_score,browser_navigate,browser_snapshot,browser_hand_off,browser_click,browser_type,browser_scroll,browser_tabs,browser_screenshot,browser_wait,vault__get,vault__search',
-      title: 'loaded 14 tools \u{b7} systemone 3, browser 9, vault 2',
+      title: 'select 14 tools \u{b7} systemone 3, browser 9, vault 2',
     },
     {
       why: 'a long list counts bare and other-server buckets by their own names',
       query: 'select:vault__get,vault__search,SendMessage,mcp__busymail__search,WebFetch,Read,Bash',
-      title: 'loaded 7 tools \u{b7} vault 2, SendMessage 1, busymail 1, WebFetch 1, Read 1, Bash 1',
+      title: 'select 7 tools \u{b7} vault 2, SendMessage 1, busymail 1, WebFetch 1, Read 1, Bash 1',
     },
     {
       why: 'a padded select query trims its edges',
       query: '  select:vault__get,vault__search  ',
-      title: 'loaded 2 tools \u{b7} vault get, search',
+      title: 'select 2 tools \u{b7} vault get, search',
     },
     {
       why: 'a keyword search quotes the query as typed',
@@ -295,6 +296,166 @@ describe('the row title a tool-search query gives', () => {
   });
 });
 
+describe('the row title a settled select call gives', () => {
+  const cases: { why: string; asked: string[]; loaded: string[]; title: string }[] = [
+    {
+      why: 'all loaded reads the loaded names in result order',
+      asked: ['vault__get', 'vault__search'],
+      loaded: ['vault__search', 'vault__get'],
+      title: 'loaded 2 tools \u{b7} vault search, get',
+    },
+    {
+      why: 'one loaded is singular',
+      asked: ['vault__get'],
+      loaded: ['vault__get'],
+      title: 'loaded 1 tool \u{b7} vault get',
+    },
+    {
+      why: 'a partial load reads loaded of asked',
+      asked: ['tasks__approve', 'tasks__list'],
+      loaded: ['tasks__list'],
+      title: 'loaded 1 of 2 tools \u{b7} tasks list',
+    },
+    {
+      why: 'two of three loaded counts both sides',
+      asked: ['tasks__list', 'tasks__get', 'tasks__update'],
+      loaded: ['tasks__list', 'tasks__get'],
+      title: 'loaded 2 of 3 tools \u{b7} tasks list, get',
+    },
+    {
+      why: 'none loaded names what was asked',
+      asked: ['tasks__approve', 'tasks__list'],
+      loaded: [],
+      title: 'nothing loaded \u{b7} asked tasks approve, list',
+    },
+    {
+      why: 'none loaded for one asked names it',
+      asked: ['vault__get'],
+      loaded: [],
+      title: 'nothing loaded \u{b7} asked vault get',
+    },
+    {
+      why: 'loaded more than asked reads the loaded names',
+      asked: ['vault__get'],
+      loaded: ['vault__get', 'vault__search'],
+      title: 'loaded 2 tools \u{b7} vault get, search',
+    },
+    {
+      why: 'a partial past six counts loaded buckets against the asked total',
+      asked: [
+        'vault__get',
+        'vault__search',
+        'vault__fill',
+        'tasks__list',
+        'tasks__get',
+        'tasks__update',
+        'tasks__approve',
+      ],
+      loaded: ['vault__get', 'vault__search', 'tasks__list', 'tasks__get', 'tasks__update'],
+      title: 'loaded 5 of 7 tools \u{b7} vault 2, tasks 3',
+    },
+    {
+      why: 'none loaded past six counts asked buckets',
+      asked: [
+        'vault__get',
+        'vault__search',
+        'vault__fill',
+        'vault__create',
+        'agents__list',
+        'agents__whoami',
+        'agents__spawn',
+      ],
+      loaded: [],
+      title: 'nothing loaded \u{b7} asked vault 4, agents 3',
+    },
+    {
+      why: 'six loaded stays a name list',
+      asked: [
+        'vault__search',
+        'vault__get',
+        'vault__fill',
+        'browser_navigate',
+        'browser_snapshot',
+        'browser_hand_off',
+      ],
+      loaded: [
+        'vault__search',
+        'vault__get',
+        'vault__fill',
+        'browser_navigate',
+        'browser_snapshot',
+        'browser_hand_off',
+      ],
+      title:
+        'loaded 6 tools \u{b7} vault search, get, fill \u{b7} browser navigate, snapshot, hand_off',
+    },
+    {
+      why: 'seven loaded counts buckets',
+      asked: [
+        'vault__get',
+        'vault__search',
+        'vault__fill',
+        'tasks__list',
+        'tasks__get',
+        'tasks__update',
+        'tasks__approve',
+      ],
+      loaded: [
+        'vault__get',
+        'vault__search',
+        'vault__fill',
+        'tasks__list',
+        'tasks__get',
+        'tasks__update',
+        'tasks__approve',
+      ],
+      title: 'loaded 7 tools \u{b7} vault 3, tasks 4',
+    },
+    {
+      why: 'eight loaded counts buckets in first-appearance order',
+      asked: [
+        'tasks__list',
+        'tasks__get',
+        'tasks__update',
+        'tasks__approve',
+        'agents__list',
+        'agents__send_message',
+        'agents__despawn',
+        'cron__list',
+      ],
+      loaded: [
+        'tasks__list',
+        'tasks__get',
+        'tasks__update',
+        'tasks__approve',
+        'agents__list',
+        'agents__send_message',
+        'agents__despawn',
+        'cron__list',
+      ],
+      title: 'loaded 8 tools \u{b7} tasks 4, agents 3, cron 1',
+    },
+    {
+      why: 'loaded past six collapses by the loaded list when fewer were asked',
+      asked: ['vault__get'],
+      loaded: [
+        'vault__get',
+        'vault__search',
+        'vault__fill',
+        'tasks__list',
+        'tasks__get',
+        'tasks__update',
+        'tasks__approve',
+      ],
+      title: 'loaded 7 tools \u{b7} vault 3, tasks 4',
+    },
+  ];
+
+  it.each(cases)('$why', ({ why, asked, loaded, title }) => {
+    expect(selectTitle(asked, loaded), why).toBe(title);
+  });
+});
+
 describe('what a settled keyword search adds to its title', () => {
   const cases: { why: string; loaded: number; suffix: string }[] = [
     { why: 'no match says so', loaded: 0, suffix: ' \u{b7} no match' },
@@ -341,6 +502,30 @@ describe('the tool names a tool-search result loaded', () => {
       content: refs(''),
       record: { matches: ['vault__get'] },
       expected: [],
+    },
+    {
+      why: 'object content matches load the non-empty string names',
+      content: { matches: ['vault__get', 42, '', 'tasks__list'] },
+      record: undefined,
+      expected: ['vault__get', 'tasks__list'],
+    },
+    {
+      why: 'object content matches beat record.matches',
+      content: { matches: ['vault__get'] },
+      record: { matches: ['tasks__list'] },
+      expected: ['vault__get'],
+    },
+    {
+      why: 'object content with a non-array matches loads nothing',
+      content: { matches: 'x' },
+      record: undefined,
+      expected: [],
+    },
+    {
+      why: 'object content without matches falls back to record.matches',
+      content: { total: 1 },
+      record: { matches: ['tasks__list'] },
+      expected: ['tasks__list'],
     },
     {
       why: 'a capped record carries no matches',
@@ -462,15 +647,65 @@ describe('the open body payload a tool-search call carries', () => {
       },
     },
     {
-      why: 'an object content is drawn as its JSON and claims no loaded tools',
+      why: 'object-shaped content matches load and its other keys stay as the note',
       query: 'tasks',
       content: { matches: ['tasks__list'], total: 1 },
       record: undefined,
       expected: {
         query: 'tasks',
-        loaded: [],
-        note: '{"matches":["tasks__list"],"total":1}',
+        loaded: [{ short: 'tasks list', wire: 'tasks__list' }],
+        note: '{"total":1}',
       },
+    },
+    {
+      why: 'object-shaped content matches alone leave no note',
+      query: 'tasks',
+      content: { matches: ['tasks__list'] },
+      record: undefined,
+      expected: {
+        query: 'tasks',
+        loaded: [{ short: 'tasks list', wire: 'tasks__list' }],
+        note: null,
+      },
+    },
+    {
+      why: 'empty object-shaped content matches load nothing and keep the other key as the note',
+      query: 'tasks',
+      content: { matches: [], total: 1 },
+      record: undefined,
+      expected: { query: 'tasks', loaded: [], note: '{"total":1}' },
+    },
+    {
+      why: 'empty object-shaped content matches with no other key leave no note',
+      query: 'tasks',
+      content: { matches: [] },
+      record: undefined,
+      expected: { query: 'tasks', loaded: [], note: null },
+    },
+    {
+      why: 'a non-array object matches stays an opaque JSON note',
+      query: 'tasks',
+      content: { matches: 'x', total: 1 },
+      record: undefined,
+      expected: { query: 'tasks', loaded: [], note: '{"matches":"x","total":1}' },
+    },
+    {
+      why: 'malformed entries inside object-shaped content matches stay as a note',
+      query: 'tasks',
+      content: { matches: ['tasks__list', 42, ''], total: 1 },
+      record: undefined,
+      expected: {
+        query: 'tasks',
+        loaded: [{ short: 'tasks list', wire: 'tasks__list' }],
+        note: '{"total":1}\n{"matches":[42,""]}',
+      },
+    },
+    {
+      why: 'object-shaped content matches with only malformed entries keep the whole matches list as the note',
+      query: 'tasks',
+      content: { matches: [42] },
+      record: undefined,
+      expected: { query: 'tasks', loaded: [], note: '{"matches":[42]}' },
     },
     {
       why: 'non-object entries in content are kept as their text',

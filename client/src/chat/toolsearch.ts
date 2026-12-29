@@ -3,8 +3,9 @@
  *
  * The call's input is { query, max_results }: a `select:` list of deferred
  * tools, or a keyword (or regex) search. Its result is an array of
- * `tool_reference` blocks naming the tools whose definitions loaded, or a
- * string when nothing matched. Everything here is pure so the title path and
+ * `tool_reference` blocks naming the tools whose definitions loaded, a
+ * string when nothing matched, or an object whose `matches` array names
+ * them. Everything here is pure so the title path and
  * the leaf path share one answer.
  */
 
@@ -148,14 +149,34 @@ function countedNames(names: string[]): string {
 /** How many tools a select list spells out before it collapses to counts. */
 const NAMES_LIMIT = 6;
 
-/** The row title a tool-search query gives, before a settled keyword suffix. */
+/** A list of wire names as a row's tail: short names up to six, family counts past six. */
+function listNames(names: string[], total: number): string {
+  return total <= NAMES_LIMIT ? groupedNames(names) : countedNames(names);
+}
+
+/** The row title a tool-search query gives when no clean settled load replaces it: what it asked for (the base a clean settled keyword suffix is appended to). */
 export function queryHeadline(query: string): string {
   const typed = query.trim();
   if (typed === '') return 'ToolSearch';
   const names = selectNames(typed);
   if (names === null) return `tool search \u{b7} '${typed}'`;
-  const body = names.length <= NAMES_LIMIT ? groupedNames(names) : countedNames(names);
-  return `loaded ${names.length} ${names.length === 1 ? 'tool' : 'tools'} \u{b7} ${body}`;
+  return `select ${names.length} ${names.length === 1 ? 'tool' : 'tools'} \u{b7} ${listNames(names, names.length)}`;
+}
+
+/**
+ * The row title a clean settled (completed, result present, not error, not
+ * denied, not backgrounded) select call gives: what loaded, how many of the
+ * asked total it was when it fell short, or that nothing loaded and what was
+ * asked. Both arguments are wire names in their wire order; the collapse to
+ * family counts follows the longer of the asked and loaded lists.
+ */
+export function selectTitle(asked: string[], loaded: string[]): string {
+  const total = Math.max(asked.length, loaded.length);
+  if (loaded.length === 0) return `nothing loaded \u{b7} asked ${listNames(asked, total)}`;
+  const body = listNames(loaded, total);
+  return loaded.length < asked.length
+    ? `loaded ${loaded.length} of ${asked.length} tools \u{b7} ${body}`
+    : `loaded ${loaded.length} ${loaded.length === 1 ? 'tool' : 'tools'} \u{b7} ${body}`;
 }
 
 /** What a settled completed keyword search adds to its title. */
@@ -177,8 +198,9 @@ export interface ToolSearchBody {
 }
 
 /**
- * The tool names a result loaded: the tool_reference blocks in its content
- * when the content carries any, else the structured record's matches.
+ * The tool names a result loaded: the tool_reference blocks in array content
+ * when any exist, else array matches on object content, else the structured
+ * record's matches.
  */
 export function loadedNames(content: unknown, record: unknown): string[] {
   if (Array.isArray(content)) {
@@ -200,6 +222,11 @@ export function loadedNames(content: unknown, record: unknown): string[] {
             block.tool_name !== '',
         )
         .map((block) => block.tool_name);
+    }
+  } else if (content !== null && typeof content === 'object') {
+    const matches = (content as { matches?: unknown }).matches;
+    if (Array.isArray(matches)) {
+      return matches.filter((name): name is string => typeof name === 'string' && name !== '');
     }
   }
   const matches = (record as { matches?: unknown } | null)?.matches;
@@ -241,7 +268,17 @@ export function bodyPayload(query: string, content: unknown, record: unknown): T
       notes.push(JSON.stringify(raw));
     }
   } else if (content !== null && content !== undefined) {
-    notes.push(JSON.stringify(content));
+    const matches =
+      typeof content === 'object' ? (content as { matches?: unknown }).matches : undefined;
+    if (Array.isArray(matches)) {
+      const rest: Record<string, unknown> = { ...(content as Record<string, unknown>) };
+      delete rest['matches'];
+      if (Object.keys(rest).length > 0) notes.push(JSON.stringify(rest));
+      const malformed = matches.filter((name) => typeof name !== 'string' || name === '');
+      if (malformed.length > 0) notes.push(JSON.stringify({ matches: malformed }));
+    } else {
+      notes.push(JSON.stringify(content));
+    }
   }
   return { query: query.trim(), loaded, note: notes.length === 0 ? null : notes.join('\n') };
 }

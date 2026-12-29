@@ -31,6 +31,7 @@ import {
   loadedNames,
   queryOf,
   selectNames,
+  selectTitle,
   type LoadedTool,
 } from './toolsearch';
 
@@ -716,7 +717,7 @@ function titleOf(
   name: string,
   input: unknown,
   record: unknown,
-  searchLoaded: number | null = null,
+  searchLoaded: string[] | null = null,
 ): string {
   // A decision's row IS the question it asked: the tool word reads as plumbing
   // a reader scans past, and the question is the one thing they scan for
@@ -743,9 +744,11 @@ function titleOf(
 
   if (isToolSearch(name)) {
     const query = queryOf(input);
-    return query !== '' && selectNames(query) === null && searchLoaded !== null
-      ? `${named}${keywordSuffix(searchLoaded)}`
-      : named;
+    if (query === '' || searchLoaded === null) return named;
+    const asked = selectNames(query);
+    return asked === null
+      ? `${named}${keywordSuffix(searchLoaded.length)}`
+      : selectTitle(asked, searchLoaded);
   }
   // **A browser call says `browser`, not the driver's server name.** These
   // used to come over the wire under `playwright`, which is plumbing: the
@@ -815,11 +818,17 @@ export function leafOf(
       : task !== undefined && (task.backgrounded || task.status !== 'in_progress')
         ? task.status
         : settledBy(result, abandoned);
-  // The match suffix belongs to a call that completed: running, failed and
-  // killed rows carry no suffix even when a result frame named tools.
+  // The loaded title and match suffix belong to a clean settled call: pending,
+  // in_progress, failed, denied, killed and backgrounded rows name the query,
+  // not a load - a backgrounded call settles on its launch ack.
   const searchLoaded =
-    search && settled === 'completed' && result !== undefined && result.is_error !== true
-      ? loadedNames(result.content, record).length
+    search &&
+    settled === 'completed' &&
+    result !== undefined &&
+    result.is_error !== true &&
+    denied === null &&
+    task?.backgrounded !== true
+      ? loadedNames(result.content, record)
       : null;
   // **A settled call with no result draws no card**: its input describes work
   // that never answered, so a pending card would put "waiting for your
@@ -846,12 +855,16 @@ export function leafOf(
   // body (#1836, rule 22). A clean answer that drew no line leaves one just as
   // surely as a failure does, and a call still out is the one state that has
   // an empty body and no words, because its body is not written yet.
-  // A refusal is a settled call the result never spoke for, so the CLI's
-  // reason is the words the row owes: "no result" would name the wrong fact
-  // about a call the CLI answered, and a diff would leave the reason nowhere.
+  // A refusal whose result drew nothing (no result, or no pieces) puts its
+  // reason in the body; a tool search whose result is not an error still
+  // yields no text or error piece, so its reason draws under its loaded
+  // tools; every other call keeps what the result drew when it drew
+  // anything.
+  const refusal = denied === null ? null : denied.reason;
+  const spoken = drawn.some((piece) => piece.kind === 'text' || piece.kind === 'error');
   const shown =
-    denied !== null && denied.reason !== null && answered.length === 0
-      ? [...drawn, { kind: 'text' as const, text: denied.reason }]
+    refusal !== null && (answered.length === 0 || (search && !spoken))
+      ? [...drawn, { kind: 'text' as const, text: refusal }]
       : drawn.length === 0 && settled !== 'pending' && settled !== 'in_progress'
         ? [{ kind: 'text' as const, text: 'no result' }]
         : drawn;

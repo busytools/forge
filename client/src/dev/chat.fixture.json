@@ -785,6 +785,458 @@
           }
         }
       ]
+    },
+    {
+      "key": "2026-12-28T09:00:00.000Z",
+      "messages": [
+        {
+          "type": "user",
+          "uuid": "u-ts-partial",
+          "message": {
+            "role": "user",
+            "content": [{ "type": "text", "text": "Load the task tools I asked for." }]
+          }
+        },
+        {
+          "type": "assistant",
+          "uuid": "a-ts-partial",
+          "message": {
+            "id": "msg_ts_partial",
+            "role": "assistant",
+            "model": "claude-opus-5",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "tu-ts-partial",
+                "name": "ToolSearch",
+                "input": {
+                  "query": "select:tasks__approve,tasks__list",
+                  "max_results": 10
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "user",
+          "uuid": "r-ts-partial",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "tu-ts-partial",
+                "content": [{ "type": "tool_reference", "tool_name": "tasks__list" }]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "key": "2026-12-28T09:01:00.000Z",
+      "messages": [
+        {
+          "type": "user",
+          "uuid": "u-ts-none",
+          "message": {
+            "role": "user",
+            "content": [{ "type": "text", "text": "Load the vault tools if any match." }]
+          }
+        },
+        {
+          "type": "assistant",
+          "uuid": "a-ts-none",
+          "message": {
+            "id": "msg_ts_none",
+            "role": "assistant",
+            "model": "claude-opus-5",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "tu-ts-none",
+                "name": "ToolSearch",
+                "input": {
+                  "query": "select:vault__get,vault__search",
+                  "max_results": 10
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "user",
+          "uuid": "r-ts-none",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "tu-ts-none",
+                "content": "No matching deferred tools found"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "key": "2026-12-28T09:02:00.000Z",
+      "messages": [
+        {
+          "type": "user",
+          "uuid": "u-ts-long-partial",
+          "message": {
+            "role": "user",
+            "content": [{ "type": "text", "text": "Load seven tools; only five come back." }]
+          }
+        },
+        {
+          "type": "assistant",
+          "uuid": "a-ts-long-partial",
+          "message": {
+            "id": "msg_ts_long_partial",
+            "role": "assistant",
+            "model": "claude-opus-5",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "tu-ts-long-partial",
+                "name": "ToolSearch",
+                "input": {
+                  "query": "select:vault__get,vault__search,vault__fill,tasks__list,tasks__get,tasks__update,tasks__approve",
+                  "max_results": 10
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "user",
+          "uuid": "r-ts-long-partial",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "tu-ts-long-partial",
+                "content": [
+                  { "type": "tool_reference", "tool_name": "vault__get" },
+                  { "type": "tool_reference", "tool_name": "vault__search" },
+                  { "type": "tool_reference", "tool_name": "tasks__list" },
+                  { "type": "tool_reference", "tool_name": "tasks__get" },
+                  { "type": "tool_reference", "tool_name": "tasks__update" }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "key": "2026-12-28T09:03:00.000Z",
+      "messages": [
+        {
+          "type": "user",
+          "uuid": "u-ts-bare",
+          "message": {
+            "role": "user",
+            "content": [{ "type": "text", "text": "Load the two bare tools." }]
+          }
+        },
+        {
+          "type": "assistant",
+          "uuid": "a-ts-bare",
+          "message": {
+            "id": "msg_ts_bare",
+            "role": "assistant",
+            "model": "claude-opus-5",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "tu-ts-bare",
+                "name": "ToolSearch",
+                "input": { "query": "select:TaskStop,WebFetch", "max_results": 10 }
+              }
+            ]
+          }
+        },
+        {
+          "type": "user",
+          "uuid": "r-ts-bare",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "tu-ts-bare",
+                "content": [
+                  { "type": "tool_reference", "tool_name": "TaskStop" },
+                  { "type": "tool_reference", "tool_name": "WebFetch" }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "key": "2026-12-28T09:04:00.000Z",
+      "messages": [
+        {
+          "type": "user",
+          "uuid": "u-ts-object",
+          "message": {
+            "role": "user",
+            "content": [{ "type": "text", "text": "Search the tools by keyword." }]
+          }
+        },
+        {
+          "type": "assistant",
+          "uuid": "a-ts-object",
+          "message": {
+            "id": "msg_ts_object",
+            "role": "assistant",
+            "model": "claude-opus-5",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "tu-ts-object",
+                "name": "ToolSearch",
+                "input": { "query": "tasks", "max_results": 10 }
+              }
+            ]
+          }
+        },
+        {
+          "type": "user",
+          "uuid": "r-ts-object",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "tu-ts-object",
+                "content": { "matches": ["tasks__list"], "total": 1 }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "key": "2026-12-28T09:05:00.000Z",
+      "messages": [
+        {
+          "type": "user",
+          "uuid": "u-ts-error",
+          "message": {
+            "role": "user",
+            "content": [{ "type": "text", "text": "Load the two task tools." }]
+          }
+        },
+        {
+          "type": "assistant",
+          "uuid": "a-ts-error",
+          "message": {
+            "id": "msg_ts_error",
+            "role": "assistant",
+            "model": "claude-opus-5",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "tu-ts-error",
+                "name": "ToolSearch",
+                "input": {
+                  "query": "select:tasks__list,tasks__get",
+                  "max_results": 10
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "user",
+          "uuid": "r-ts-error",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "tu-ts-error",
+                "is_error": true,
+                "content": [
+                  { "type": "tool_reference", "tool_name": "tasks__list" },
+                  { "type": "text", "text": "Tool search failed" }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "key": "2026-12-28T09:06:00.000Z",
+      "messages": [
+        {
+          "type": "user",
+          "uuid": "u-ts-denied",
+          "message": {
+            "role": "user",
+            "content": [{ "type": "text", "text": "Load the two task tools, if allowed." }]
+          }
+        },
+        {
+          "type": "assistant",
+          "uuid": "a-ts-denied",
+          "message": {
+            "id": "msg_ts_denied",
+            "role": "assistant",
+            "model": "claude-opus-5",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "tu-ts-denied",
+                "name": "ToolSearch",
+                "input": {
+                  "query": "select:tasks__list,tasks__get",
+                  "max_results": 10
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "system",
+          "subtype": "permission_denied",
+          "tool_name": "ToolSearch",
+          "tool_use_id": "tu-ts-denied",
+          "message": "denied by policy",
+          "uuid": "s-ts-denied"
+        }
+      ]
+    },
+    {
+      "key": "2026-12-28T09:07:00.000Z",
+      "messages": [
+        {
+          "type": "user",
+          "uuid": "u-ts-bg",
+          "message": {
+            "role": "user",
+            "content": [{ "type": "text", "text": "Load the two task tools in the background." }]
+          }
+        },
+        {
+          "type": "assistant",
+          "uuid": "a-ts-bg",
+          "message": {
+            "id": "msg_ts_bg",
+            "role": "assistant",
+            "model": "claude-opus-5",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "tu-ts-bg",
+                "name": "ToolSearch",
+                "input": {
+                  "query": "select:tasks__list,tasks__get",
+                  "max_results": 10
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "system",
+          "subtype": "task_started",
+          "task_id": "t-ts-bg",
+          "tool_use_id": "tu-ts-bg",
+          "is_backgrounded": true,
+          "uuid": "s-ts-bg-start"
+        }
+      ]
+    },
+    {
+      "key": "2026-12-28T09:08:00.000Z",
+      "messages": [
+        {
+          "type": "user",
+          "uuid": "u-ts-killed",
+          "message": {
+            "role": "user",
+            "content": [{ "type": "text", "text": "Load the two task tools and stop the task." }]
+          }
+        },
+        {
+          "type": "assistant",
+          "uuid": "a-ts-killed",
+          "message": {
+            "id": "msg_ts_killed",
+            "role": "assistant",
+            "model": "claude-opus-5",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "tu-ts-killed",
+                "name": "ToolSearch",
+                "input": {
+                  "query": "select:tasks__list,tasks__get",
+                  "max_results": 10
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "system",
+          "subtype": "task_started",
+          "task_id": "t-ts-killed",
+          "tool_use_id": "tu-ts-killed",
+          "is_backgrounded": true,
+          "uuid": "s-ts-killed-start"
+        },
+        {
+          "type": "system",
+          "subtype": "task_updated",
+          "task_id": "t-ts-killed",
+          "patch": { "status": "killed" },
+          "uuid": "s-ts-killed-end"
+        }
+      ]
+    },
+    {
+      "key": "2026-12-28T09:09:00.000Z",
+      "messages": [
+        {
+          "type": "user",
+          "uuid": "u-ts-pending",
+          "message": {
+            "role": "user",
+            "content": [{ "type": "text", "text": "Load the two task tools before I edit them." }]
+          }
+        },
+        {
+          "type": "assistant",
+          "uuid": "a-ts-pending",
+          "message": {
+            "id": "msg_ts_pending",
+            "role": "assistant",
+            "model": "claude-opus-5",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "tu-ts-pending",
+                "name": "ToolSearch",
+                "input": {
+                  "query": "select:tasks__list,tasks__get",
+                  "max_results": 10
+                }
+              }
+            ]
+          }
+        }
+      ]
     }
   ],
   "cards": [

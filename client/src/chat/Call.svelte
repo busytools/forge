@@ -1100,7 +1100,7 @@
       <div class="patchline"><span class="patchmark">{omittedText(piece.bytes)}</span></div>
     {:else if piece.kind === 'tools'}
       <!-- prettier-ignore -->
-      <div class="panel bodytext">{#if piece.query !== ''}<span class="dim">query</span>{'\u{20}\u{20}'}{piece.query}{/if}{#each piece.loaded as tool, at (at)}{#if at > 0 || piece.query !== ''}<br />{/if}<span class="tsn">{tool.short}</span>{' \u{b7} '}<span class="dim">{tool.wire}</span>{/each}{#if toolNote(piece.note) !== null}{#if piece.query !== '' || piece.loaded.length > 0}<br />{/if}{toolNote(piece.note)}{/if}{#if piece.query === '' && piece.loaded.length === 0 && toolNote(piece.note) === null}ToolSearch{/if}</div>
+      <div class="panel bodytext">{#if piece.query !== ''}<span class="dim">query</span>{'\u{20}\u{20}'}{piece.query}{/if}{#each piece.loaded as tool, at (at)}{#if at > 0 || piece.query !== ''}<br />{/if}<span class="tsn">{tool.short}</span>{#if tool.wire !== tool.short}{' \u{b7} '}<span class="dim">{tool.wire}</span>{/if}{/each}{#if toolNote(piece.note) !== null}{#if piece.query !== '' || piece.loaded.length > 0}<br />{/if}{toolNote(piece.note)}{/if}{#if piece.query === '' && piece.loaded.length === 0 && toolNote(piece.note) === null}ToolSearch{/if}</div>
     {:else if asProse}
       <Prose text={stripEscapes(textOf(piece))} preserveLines />
     {:else if (mcpParts(call.name) !== null || isBrowserTool(call.name) || forgeToolName(call.name) !== null) && !commandOutput}
