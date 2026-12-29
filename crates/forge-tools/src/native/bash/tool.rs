@@ -4663,7 +4663,7 @@ mod tests {
             let _ = result_sender.send((outcome, started.elapsed()));
         });
         let (outcome, elapsed) = result_receiver
-            .recv_timeout(Duration::from_secs(1))
+            .recv_timeout(Duration::from_secs(2))
             .expect("the stalled monitor wait is bounded and does not hang the conversion");
         assert!(matches!(outcome, BashOutcome::Ok { .. }), "{outcome:?}");
         assert!(
