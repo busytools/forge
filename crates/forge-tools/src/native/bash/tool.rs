@@ -1216,16 +1216,27 @@ fn is_executable(path: &str) -> bool {
 }
 
 /// Drops blank lines at both ends (`Cvn`) and the trailing whitespace the
-/// reference trims before rendering.
+/// reference trims before rendering. One pass finds the byte span between the
+/// first and last non-blank lines, so a large capture is sliced once rather
+/// than split, joined and copied again.
 pub fn shape_output(raw: &str) -> String {
-    let mut lines: Vec<&str> = raw.split('\n').collect();
-    while lines.first().is_some_and(|line| line.trim().is_empty()) {
-        lines.remove(0);
+    let mut line_start = 0usize;
+    let mut first_start: Option<usize> = None;
+    let mut last_end = 0usize;
+    for line in raw.split('\n') {
+        let line_end = line_start + line.len();
+        if !line.trim().is_empty() {
+            if first_start.is_none() {
+                first_start = Some(line_start);
+            }
+            last_end = line_end;
+        }
+        line_start = line_end + 1;
     }
-    while lines.last().is_some_and(|line| line.trim().is_empty()) {
-        lines.pop();
+    match first_start {
+        Some(start) => raw[start..last_end].trim_end().to_owned(),
+        None => String::new(),
     }
-    lines.join("\n").trim_end().to_owned()
 }
 
 /// A system event frame: `type: "system"`, the subtype, the fields, a fresh
@@ -4446,6 +4457,54 @@ mod tests {
         assert_eq!(shape_output("\n\nhello\nworld\n\n"), "hello\nworld");
         assert_eq!(shape_output("  \n\t\n"), "");
         assert_eq!(shape_output("a\n\nb"), "a\n\nb");
+    }
+
+    /// The line-split reference the one-pass `shape_output` matches byte for
+    /// byte on every edge shape.
+    fn shape_output_line_split_reference(raw: &str) -> String {
+        let mut lines: Vec<&str> = raw.split('\n').collect();
+        while lines.first().is_some_and(|line| line.trim().is_empty()) {
+            lines.remove(0);
+        }
+        while lines.last().is_some_and(|line| line.trim().is_empty()) {
+            lines.pop();
+        }
+        lines.join("\n").trim_end().to_owned()
+    }
+
+    #[test]
+    fn shape_output_matches_the_line_split_reference() {
+        for raw in [
+            "",
+            "\n",
+            "\n\n\n",
+            "   \n\t\n \r\n",
+            "hello",
+            "hello\n",
+            "\nhello",
+            "\n\nhello\n\n",
+            "  hello  ",
+            "  hello  \n",
+            "a\n\nb",
+            "a \nb \n\n",
+            "a\r\nb\r\n",
+            "  \n a \n \n b \n \t\n",
+            "one\n\ntwo\n\nthree",
+            "\n\tfirst\nlast\t \n  \n",
+            "   \r\n\r\n\u{a0}\n",
+            "line\u{2028}sep\n",
+        ] {
+            assert_eq!(shape_output(raw), shape_output_line_split_reference(raw), "input {raw:?}");
+        }
+    }
+
+    /// A large capture with a long blank edge is shaped in one linear pass.
+    #[test]
+    fn shape_output_handles_large_blank_edges_quickly() {
+        let mut raw = "\n".repeat(200_000);
+        raw.push_str("first\n\nlast\n");
+        raw.push_str(&" \n".repeat(200_000));
+        assert_eq!(shape_output(&raw), "first\n\nlast");
     }
 
     #[test]
