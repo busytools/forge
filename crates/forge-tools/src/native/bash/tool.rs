@@ -951,19 +951,21 @@ fn shadow_helpers_script(bin: &Path, find_grep: bool) -> String {
 
 /// `xAn`: the script the login shell runs once to capture its functions,
 /// options, aliases, the shadow helpers and the harness PATH into the
-/// snapshot file.
+/// snapshot file. `bin` is the fallback CLI binary the shadow functions
+/// re-exec (`home/.local/bin/claude`), computed by the caller from a known
+/// home directory so no relative path is ever embedded.
 fn snapshot_creation_script(
     kind: &str,
     snapshot: &Path,
     config: Option<&Path>,
+    bin: &Path,
     host: &dyn BashHost,
 ) -> String {
-    let bin = host.home_dir().unwrap_or_default().join(".local/bin/claude");
     // `kAn` returns null under the `local-agent` entrypoint; the search-tools
     // launch option that also gates it is not modelled (headless runs leave
     // it off).
     let find_grep = host.launch_entrypoint() != "local-agent";
-    snapshot_creation_script_for(kind, snapshot, config, &bin, find_grep, host)
+    snapshot_creation_script_for(kind, snapshot, config, bin, find_grep, host)
 }
 
 /// The creation script with the fallback binary and the find/grep gate
@@ -1046,6 +1048,7 @@ fn create_snapshot(shell: &Path, host: &dyn BashHost) -> Option<PathBuf> {
     };
     let config = home.join(config_name);
     let config = config.is_file().then_some(config);
+    // The reference writes its snapshots under `<config_dir>/shell-snapshots`.
     let dir = host.config_dir()?.join("shell-snapshots");
     std::fs::create_dir_all(&dir).ok()?;
     let stamp = SystemTime::now()
@@ -1053,9 +1056,10 @@ fn create_snapshot(shell: &Path, host: &dyn BashHost) -> Option<PathBuf> {
         .map(|elapsed| elapsed.as_millis())
         .unwrap_or_default();
     let snapshot = dir.join(format!("snapshot-{kind}-{stamp}-{}.sh", random_suffix(6)));
-    let script = snapshot_creation_script(kind, &snapshot, config.as_deref(), host);
+    let bin = home.join(".local/bin/claude");
+    let script = snapshot_creation_script(kind, &snapshot, config.as_deref(), &bin, host);
     let cwd = host.cwd();
-    let _ = run_foreground(
+    let completed = match run_foreground(
         ForegroundRun {
             shell,
             script: &script,
@@ -1071,8 +1075,17 @@ fn create_snapshot(shell: &Path, host: &dyn BashHost) -> Option<PathBuf> {
             effort: None,
         },
         host,
-    );
-    if !snapshot.is_file() {
+    ) {
+        // A healthy creation script ends in `cat >>`, so it exits 0.
+        Ok(ForegroundOutcome::Finished(capture)) => !capture.timed_out && capture.code == 0,
+        // `auto_background` is off, so a run cannot hand one back; any other
+        // outcome is a failed creation.
+        _ => false,
+    };
+    if !completed || !snapshot.is_file() {
+        // A partial file from a timed-out, interrupted or failed creation
+        // must not be cached or registered as a snapshot.
+        let _ = std::fs::remove_file(&snapshot);
         return None;
     }
     host.register_snapshot_cleanup(&snapshot);
@@ -2971,6 +2984,10 @@ mod tests {
         sandbox_wrapped: bool,
         fail_spawn: bool,
         spawn_delay: Duration,
+        home: Option<PathBuf>,
+        snapshot_cleanups: Mutex<Vec<PathBuf>>,
+        interrupt_after: Option<Duration>,
+        created_at: Instant,
         ordered: Mutex<Vec<String>>,
         rows: Mutex<HashMap<String, MockConvertedRow>>,
         stop_on_task_started: bool,
@@ -3001,6 +3018,10 @@ mod tests {
                 sandbox_wrapped: false,
                 fail_spawn: false,
                 spawn_delay: Duration::ZERO,
+                home: std::env::var_os("HOME").map(PathBuf::from),
+                snapshot_cleanups: Mutex::new(Vec::new()),
+                interrupt_after: None,
+                created_at: Instant::now(),
                 ordered: Mutex::new(Vec::new()),
                 rows: Mutex::new(HashMap::new()),
                 stop_on_task_started: false,
@@ -3063,7 +3084,7 @@ mod tests {
         }
 
         fn home_dir(&self) -> Option<PathBuf> {
-            std::env::var_os("HOME").map(PathBuf::from)
+            self.home.clone()
         }
 
         fn default_timeout_ms(&self) -> f64 {
@@ -3119,7 +3140,7 @@ mod tests {
         }
 
         fn interrupted(&self) -> bool {
-            false
+            self.interrupt_after.is_some_and(|after| self.created_at.elapsed() >= after)
         }
 
         fn record_cwd_change(&self, _change: CwdChange) {}
@@ -3146,7 +3167,11 @@ mod tests {
             ["/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/tty"].contains(&path)
         }
 
-        fn register_snapshot_cleanup(&self, _path: &Path) {}
+        fn register_snapshot_cleanup(&self, path: &Path) {
+            if let Ok(mut cleanups) = self.snapshot_cleanups.lock() {
+                cleanups.push(path.to_path_buf());
+            }
+        }
 
         fn encode_units(&self, units: &[u16]) -> String {
             // The connector's `js_json::encode_units` writes the per-process
@@ -3401,15 +3426,33 @@ mod tests {
         let host = MockBashHost::new(Path::new("/tmp"), "snapshot");
         let snapshot = Path::new("/tmp/hp-snapshot-text.sh");
         let rc = Path::new("/home/operator/.zshrc");
-        let zsh_with_rc = snapshot_creation_script("zsh", snapshot, Some(rc), &host);
+        let zsh_with_rc = snapshot_creation_script(
+            "zsh",
+            snapshot,
+            Some(rc),
+            Path::new("/tmp/hp-home/.local/bin/claude"),
+            &host,
+        );
         assert!(zsh_with_rc.contains("echo \"# Functions\""));
         assert!(zsh_with_rc.contains("echo \"# Shell Options\""));
         assert!(zsh_with_rc.contains("echo \"# Aliases\""));
-        let zsh_without_rc = snapshot_creation_script("zsh", snapshot, None, &host);
+        let zsh_without_rc = snapshot_creation_script(
+            "zsh",
+            snapshot,
+            None,
+            Path::new("/tmp/hp-home/.local/bin/claude"),
+            &host,
+        );
         assert!(!zsh_without_rc.contains("# Functions"));
         assert!(!zsh_without_rc.contains("setopt"));
         assert!(!zsh_without_rc.contains("shopt"));
-        let bash_without_rc = snapshot_creation_script("bash", snapshot, None, &host);
+        let bash_without_rc = snapshot_creation_script(
+            "bash",
+            snapshot,
+            None,
+            Path::new("/tmp/hp-home/.local/bin/claude"),
+            &host,
+        );
         assert!(!bash_without_rc.contains("# Shopt"));
         assert!(bash_without_rc.contains("echo \"shopt -s expand_aliases\" >> \"$SNAPSHOT_FILE\""));
     }
@@ -3426,6 +3469,100 @@ mod tests {
         let spawned = host.spawned_cwds.lock().expect("spawn record").clone();
         assert_eq!(spawned, vec![root.clone()]);
         assert_ne!(std::env::current_dir().expect("process cwd"), root);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Writes an executable fake shell that runs the creation script passed
+    /// as `$3` and then runs `tail`.
+    fn fake_snapshot_shell(root: &Path, name: &str, tail: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = root.join(name);
+        let body = format!("#!/bin/sh\n/bin/sh -c \"$3\"\n{tail}\n");
+        std::fs::write(&path, body).expect("fake shell");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("fake shell executable");
+        path
+    }
+
+    /// A healthy snapshot creation writes the file under the config dir's
+    /// `shell-snapshots` directory and registers it for cleanup.
+    #[test]
+    fn a_healthy_snapshot_creation_is_registered() {
+        let root = std::env::temp_dir().join(format!("hp-snapshot-ok-{}", Uuid::new_v4()));
+        let home = root.join("home");
+        let config_dir = root.join("config");
+        std::fs::create_dir_all(&home).expect("home");
+        std::fs::create_dir_all(&config_dir).expect("config");
+        let mut host = MockBashHost::new(&root, "snapshot-ok");
+        host.home = Some(home);
+        host.config_dir = Some(config_dir.clone());
+        let shell = fake_snapshot_shell(&root, "ok-bash", "");
+        let snapshot = create_snapshot(&shell, &host).expect("a snapshot");
+        assert!(snapshot.is_file());
+        let snapshots_dir = config_dir.join("shell-snapshots");
+        assert_eq!(snapshot.parent(), Some(snapshots_dir.as_path()));
+        assert_eq!(host.snapshot_cleanups.lock().expect("cleanups").clone(), vec![snapshot]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A snapshot creation that exits non-zero (137 included) or is
+    /// interrupted leaves no file behind and registers no cleanup.
+    #[test]
+    fn a_failed_snapshot_creation_leaves_no_file_or_cleanup() {
+        let root = std::env::temp_dir().join(format!("hp-snapshot-fail-{}", Uuid::new_v4()));
+        let home = root.join("home");
+        let config_dir = root.join("config");
+        std::fs::create_dir_all(&home).expect("home");
+        std::fs::create_dir_all(&config_dir).expect("config");
+        let snapshots_dir = config_dir.join("shell-snapshots");
+        let marker = root.join("partial-seen");
+        let tail = format!(
+            "if ls '{}'/*.sh >/dev/null 2>&1; then touch '{}'; fi\nexit 137",
+            snapshots_dir.display(),
+            marker.display()
+        );
+        let shell = fake_snapshot_shell(&root, "fail-bash", &tail);
+        let mut host = MockBashHost::new(&root, "snapshot-fail");
+        host.home = Some(home.clone());
+        host.config_dir = Some(config_dir.clone());
+        assert_eq!(create_snapshot(&shell, &host), None);
+        assert!(marker.exists(), "the script wrote a partial snapshot before failing");
+        assert_eq!(
+            std::fs::read_dir(&snapshots_dir).expect("snapshot dir").count(),
+            0,
+            "the partial snapshot is removed"
+        );
+        assert!(host.snapshot_cleanups.lock().expect("cleanups").is_empty());
+
+        // An interrupt of the creation reports code 137 through the same
+        // rejection and removes whatever file the shell had written.
+        let interrupted_shell = fake_snapshot_shell(&root, "slow-bash", "sleep 5");
+        let mut interrupted_host = MockBashHost::new(&root, "snapshot-interrupted");
+        interrupted_host.home = Some(home);
+        interrupted_host.config_dir = Some(config_dir);
+        interrupted_host.interrupt_after = Some(Duration::ZERO);
+        assert_eq!(create_snapshot(&interrupted_shell, &interrupted_host), None);
+        assert!(interrupted_host.snapshot_cleanups.lock().expect("cleanups").is_empty());
+        assert_eq!(
+            std::fs::read_dir(&snapshots_dir).expect("snapshot dir").count(),
+            0,
+            "an interrupted creation leaves no partial snapshot"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A missing home directory fails snapshot creation rather than
+    /// embedding a relative fallback CLI binary path.
+    #[test]
+    fn a_missing_home_directory_creates_no_snapshot() {
+        let root = std::env::temp_dir().join(format!("hp-snapshot-nohome-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let mut host = MockBashHost::new(&root, "snapshot-nohome");
+        host.home = None;
+        host.config_dir = Some(root.clone());
+        assert_eq!(create_snapshot(Path::new("/bin/bash"), &host), None);
+        assert!(host.spawned_cwds.lock().expect("spawn record").is_empty());
+        assert!(host.snapshot_cleanups.lock().expect("cleanups").is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 
