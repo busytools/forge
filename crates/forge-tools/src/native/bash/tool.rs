@@ -3790,8 +3790,7 @@ mod tests {
     }
 
     /// A missing home directory fails snapshot creation rather than
-    /// embedding a relative fallback CLI binary path; a known home derives
-    /// the absolute `<home>/.local/bin/claude` the creation embeds.
+    /// embedding a relative fallback CLI binary path.
     #[test]
     fn a_missing_home_directory_creates_no_snapshot() {
         let root = std::env::temp_dir().join(format!("hp-snapshot-nohome-{}", Uuid::new_v4()));
@@ -3803,7 +3802,14 @@ mod tests {
         assert!(host.spawned_cwds.lock().expect("spawn record").is_empty());
         assert!(host.spawned_scripts.lock().expect("spawn record").is_empty());
         assert!(host.snapshot_cleanups.lock().expect("cleanups").is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
+    /// A known home derives the absolute `<home>/.local/bin/claude` the
+    /// creation script and the snapshot embeds.
+    #[test]
+    fn a_healthy_home_snapshot_embeds_the_absolute_fallback_binary() {
+        let root = std::env::temp_dir().join(format!("hp-snapshot-home-{}", Uuid::new_v4()));
         let home = root.join("home");
         let config_dir = root.join("config");
         std::fs::create_dir_all(&home).expect("home");
