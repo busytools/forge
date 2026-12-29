@@ -405,6 +405,12 @@ fn heading_text(line: &str) -> Option<&str> {
 /// empty after JavaScript trimming or all digits drop; a scalar splits on
 /// JavaScript whitespace only (so `a,b` is one name); booleans, numbers,
 /// null and mappings yield no names.
+///
+/// Residual: a non-finite YAML number (`.inf`, `-.inf`, `.nan`, or a float
+/// overflow) parses as the scalar string `Infinity`, `-Infinity` or `NaN`,
+/// indistinguishable from a quoted string, so it follows the scalar-string
+/// rule here (`arguments: .nan` yields `["NaN"]`) where the reference yields
+/// no names.
 pub(super) fn argument_names(text: &str) -> Vec<String> {
     let keep = |name: &str| {
         !js_trim(name).is_empty() && !name.chars().all(|character| character.is_ascii_digit())
