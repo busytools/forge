@@ -2468,11 +2468,8 @@ fn move_to_background(move_: BackgroundMove<'_>, host: &dyn BashHost) -> BashOut
             }
             Ok(None) => {}
             Err(error) => {
-                let spec = ForegroundTaskSpec {
-                    session_id,
-                    tool_use_id,
-                    description: &description,
-                };
+                let spec =
+                    ForegroundTaskSpec { session_id, tool_use_id, description: &description };
                 abandon_failed_converted_task(
                     host,
                     &mut child,
@@ -3676,8 +3673,7 @@ mod tests {
         // and sleeps; the interrupt is raised only once the marker exists, so
         // the test proves removal of a real partial file.
         let interrupted_marker = root.join("partial-written");
-        let interrupted_tail =
-            format!("touch '{}'\nsleep 5", interrupted_marker.display());
+        let interrupted_tail = format!("touch '{}'\nsleep 5", interrupted_marker.display());
         let interrupted_shell = fake_snapshot_shell(&root, "slow-bash", &interrupted_tail);
         let mut interrupted_host = MockBashHost::new(&root, "snapshot-interrupted");
         interrupted_host.home = Some(home);
@@ -4428,6 +4424,35 @@ mod tests {
             ["toolu_attached".to_owned()]
         );
         assert!(!cwd_file.exists(), "the cwd report file is removed");
+        let _ = std::fs::remove_file(&tasks_dir);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A converted task whose output file cannot be created through the tool
+    /// body releases the sandboxed call's proxy registration.
+    #[test]
+    fn a_converted_task_attach_failure_releases_the_sandboxed_call() {
+        let root = std::env::temp_dir().join(format!("hp-attach-exec-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let session_id = format!("attach-exec-{}", Uuid::new_v4());
+        let mut host = MockBashHost::new(&root, &session_id);
+        host.sandbox_wrapped = true;
+        host.allowed_domains = Some(vec!["example.com".to_owned()]);
+        host.register_proxy_ok = true;
+        let tasks_dir = host.tasks_dir(&root, &session_id);
+        std::fs::create_dir_all(tasks_dir.parent().expect("tasks parent")).expect("tasks parent");
+        std::fs::write(&tasks_dir, "blocked").expect("blocking file");
+        let outcome = run_bash_timeout(&json!({"command": "echo hi", "timeout": -5}), &host);
+        assert!(matches!(outcome, BashOutcome::Failed { .. }), "{outcome:?}");
+        assert_eq!(
+            host.unregistered.lock().expect("unregistered").as_slice(),
+            ["toolu_timeout".to_owned()]
+        );
+        let leftover_cwd = std::fs::read_dir(&root)
+            .expect("root dir")
+            .filter_map(Result::ok)
+            .any(|entry| entry.file_name().to_string_lossy().starts_with("cwd-"));
+        assert!(!leftover_cwd, "the shell's cwd report file is removed or never written");
         let _ = std::fs::remove_file(&tasks_dir);
         let _ = std::fs::remove_dir_all(&root);
     }
