@@ -588,14 +588,25 @@ fn the_root_export_keeps_the_edit_diff_engine() {
     assert!(guard.finish().is_none());
 
     assert!(edit_contains_placeholder(CMDSUB_OUTPUT));
+    assert!(edit_contains_placeholder(TRACKED_VAR));
+    assert!(edit_contains_placeholder(&format!("x{CMDSUB_OUTPUT}")));
     assert!(!edit_contains_placeholder("plain"));
     assert!(edit_owe("10"));
     assert!(edit_owe("-0x1f"));
+    assert!(edit_owe("0X1F"));
     assert!(edit_owe("2#101"));
     assert!(!edit_owe("abc"));
+    assert!(!edit_owe(""));
+    assert!(!edit_owe("0x"));
+    assert!(!edit_owe("0xzz"));
+    assert!(!edit_owe("#1"));
+    assert!(!edit_owe("2#"));
     assert!(edit_lat("-neweram"));
     assert!(!edit_lat("-newer"));
     assert!(!edit_lat("-name"));
+    assert!(!edit_lat("-newerqm"));
+    assert!(!edit_lat("-neweraz"));
+    assert!(!edit_lat("-neweramt"));
     assert!(EDIT_DIFF_FIND_VALUE_FLAGS.contains(&"-name"));
     assert!(!EDIT_DIFF_FIND_VALUE_FLAGS.contains(&"-ls"));
 }
