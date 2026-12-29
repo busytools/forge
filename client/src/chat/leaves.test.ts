@@ -1079,6 +1079,38 @@ describe('a tool-search call on its row', () => {
     expect(leaf.title).toBe(neutralTwo);
   });
 
+  it('keeps a backgrounded completed tool-search call neutral on its launch ack', () => {
+    const launchAck = answered('ToolSearch started in the background');
+    const task = {
+      status: 'completed' as const,
+      backgrounded: true,
+      note: { text: 'done', tone: null },
+    };
+    const select = leafOf(
+      't-background-select',
+      'ToolSearch',
+      { query: twoAsk },
+      launchAck,
+      undefined,
+      task,
+    );
+    expect(select.status).toBe('completed');
+    expect(select.title, 'a backgrounded select keeps the neutral title').toBe(neutralTwo);
+
+    const keyword = leafOf(
+      't-background-keyword',
+      'ToolSearch',
+      { query: 'busymail' },
+      launchAck,
+      undefined,
+      task,
+    );
+    expect(keyword.status).toBe('completed');
+    expect(keyword.title, 'a backgrounded keyword search carries no match suffix').toBe(
+      "tool search \u{b7} 'busymail'",
+    );
+  });
+
   it('names a failed select call by what it asked even when the result names refs', () => {
     const leaf = leafOf(
       't-failed-select',

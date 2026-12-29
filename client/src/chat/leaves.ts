@@ -817,13 +817,15 @@ export function leafOf(
         ? task.status
         : settledBy(result, abandoned);
   // The loaded title and match suffix belong to a clean settled call: pending,
-  // in_progress, failed, denied and killed rows name the query, not a load.
+  // in_progress, failed, denied, killed and backgrounded rows name the query,
+  // not a load - a backgrounded call settles on its launch ack.
   const searchLoaded =
     search &&
     settled === 'completed' &&
     result !== undefined &&
     result.is_error !== true &&
-    denied === null
+    denied === null &&
+    task?.backgrounded !== true
       ? loadedNames(result.content, record)
       : null;
   // **A settled call with no result draws no card**: its input describes work
