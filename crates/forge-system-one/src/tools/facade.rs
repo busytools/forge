@@ -1,4 +1,4 @@
-//! `SystemOneFacade` - the seam between the systemone MCP tools and the
+//! `SystemOneFacade` - the seam between the systemone tools and the
 //! boot-built decision client. Production holds the client directly
 //! (asking needs nothing else of a host); the mock records calls
 //! and answers canned outcomes for tool tests.
@@ -40,6 +40,28 @@ impl SystemOneFacade for ProdSystemOneFacade {
         question: Question,
     ) -> Result<AskOutcome, SystemOneError> {
         self.client.ask(&state, &question).await
+    }
+}
+
+/// A facade for a workspace with no `[systemone]` section: the family still
+/// advertises its tools, and every call answers the not-configured refusal.
+#[derive(Default)]
+pub struct UnavailableSystemOne;
+
+impl UnavailableSystemOne {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+#[async_trait::async_trait]
+impl SystemOneFacade for UnavailableSystemOne {
+    async fn ask(
+        &self,
+        _state: serde_json::Value,
+        _question: Question,
+    ) -> Result<AskOutcome, SystemOneError> {
+        Err(SystemOneError::NotConfigured)
     }
 }
 

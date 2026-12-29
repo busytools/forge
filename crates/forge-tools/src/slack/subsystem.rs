@@ -773,7 +773,7 @@ pub struct Slack {
     emit: Arc<dyn SlackEmit>,
     sink: Arc<dyn AskSink>,
     http: Arc<PumpHttp>,
-    /// Active Slack subscriptions (`mcp__forge__slack`). The set each
+    /// Active Slack subscriptions (`slack__*`). The set each
     /// workspace's pump sweeps. Durable ones are also persisted through the
     /// store and reloaded here at boot.
     slack_subs: Mutex<Vec<SlackSubscription>>,

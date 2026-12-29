@@ -272,16 +272,15 @@ fn bundled_orchestrator_charter_assumes_no_local_environment() {
     );
 }
 
-/// `review` cannot be withheld any more, so the charter must not talk
-/// about the family argument at all: any sentence about it either
-/// tells an orchestrator to select a family it can never leave out or implies
-/// one can be withheld. The tool description is where a caller meets
-/// the argument.
+/// The family selection is gone - every thread gets the whole host-native
+/// catalogue - so the charter must not mention the retired `mcp_families`
+/// argument: any sentence about it either tells an orchestrator to select a
+/// family that no longer exists or implies one can be withheld.
 #[test]
 fn the_charter_does_not_mention_mcp_families() {
     assert!(
         !DEFAULT_ORCHESTRATOR_CHARTER.contains("mcp_families"),
-        "the charter still talks about narrowing the family argument",
+        "the charter still talks about the retired family selection",
     );
 }
 

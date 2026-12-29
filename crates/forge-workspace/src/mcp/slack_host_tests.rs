@@ -666,10 +666,14 @@ token = "y"
             facade.clone(),
             SessionSlot::orchestrator("Busytools", project),
         );
-        let out = forge_mcp::ToolProvider::call(&tool, "slack__me", serde_json::json!({}))
-            .await
-            .expect("the slack family owns slack__me")
-            .expect("the tool answers");
+        let out = forge_tools::native::host::HostToolProvider::call(
+            &tool,
+            "slack__me",
+            serde_json::json!({}),
+        )
+        .await
+        .expect("the slack family owns slack__me")
+        .expect("the tool answers");
         let text = crate::mcp::test_support::text_of(&out);
         assert!(!out.is_error, "{project} answers: {text}");
         assert_eq!(
@@ -683,10 +687,14 @@ token = "y"
         facade,
         SessionSlot::orchestrator("Busytools", "gamma"),
     );
-    let out = forge_mcp::ToolProvider::call(&unbound, "slack__list", serde_json::json!({}))
-        .await
-        .expect("the slack family owns slack__list")
-        .expect("the tool answers");
+    let out = forge_tools::native::host::HostToolProvider::call(
+        &unbound,
+        "slack__list",
+        serde_json::json!({}),
+    )
+    .await
+    .expect("the slack family owns slack__list")
+    .expect("the tool answers");
     let text = crate::mcp::test_support::text_of(&out);
     assert!(out.is_error, "a project with no binding refuses: {text}");
     assert!(text.contains("Busytools/gamma"), "names the scope: {text}");
@@ -2799,7 +2807,7 @@ async fn unsubscribe_refusals_name_the_case_through_the_tool() {
         .expect("the orchestrator subscribes");
     let tool = forge_tools::slack::SlackTools::new(facade, thread);
 
-    let not_yours = forge_mcp::ToolProvider::call(
+    let not_yours = forge_tools::native::host::HostToolProvider::call(
         &tool,
         "slack__unsubscribe",
         serde_json::json!({ "id": orchestrator_sub[0].id.to_string() }),
@@ -2818,7 +2826,7 @@ async fn unsubscribe_refusals_name_the_case_through_the_tool() {
     );
 
     let ghost = Uuid::from_u128(0xdead);
-    let not_there = forge_mcp::ToolProvider::call(
+    let not_there = forge_tools::native::host::HostToolProvider::call(
         &tool,
         "slack__unsubscribe",
         serde_json::json!({ "id": ghost.to_string() }),

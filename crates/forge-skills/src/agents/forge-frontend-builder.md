@@ -1,7 +1,7 @@
 ---
 name: forge-frontend-builder
 description: Implements one approved frontend change and captures a screenshot or URL for every state; no backend changes, and the approved direction is the bound. Use when a change alters what a person sees or presses in the client - a component, layout, style or interaction - and needs rendered-state evidence; Not for non-visual TypeScript or Svelte logic (forge-ts-implementer), backend changes, or review (forge-design-reviewer, forge-ts-ui-reviewer).
-tools: Read, Write, Edit, Grep, Glob, Bash, mcp__forge__browser_navigate, mcp__forge__browser_snapshot, mcp__forge__browser_take_screenshot, mcp__forge__browser_find, mcp__forge__browser_click, mcp__forge__browser_fill_form, mcp__forge__browser_select_option, mcp__forge__browser_press_key, mcp__forge__browser_resize, mcp__forge__browser_emulate_media, mcp__forge__browser_wait_for, mcp__forge__browser_evaluate
+tools: Read, Write, Edit, Grep, Glob, Bash, browser_navigate, browser_snapshot, browser_take_screenshot, browser_find, browser_click, browser_fill_form, browser_select_option, browser_press_key, browser_resize, browser_emulate_media, browser_wait_for, browser_evaluate
 model: inherit
 effort: inherit
 ---

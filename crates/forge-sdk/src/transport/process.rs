@@ -277,9 +277,6 @@ impl Subprocess {
     /// - [`Error::CwdNotFound`] when `cwd` names a directory that isn't there.
     /// - [`Error::CwdInaccessible`] when `cwd` exists but cannot be entered.
     /// - [`Error::SpawnFailed`] when the binary exists but cannot be started.
-    /// - [`Error::McpServerNameConflict`] when one MCP server name is
-    ///   registered more than once (repeated in-process, or both in-process
-    ///   and external).
     /// - [`Error::Io`] when called outside a Tokio runtime.
     pub fn spawn(options: &Options) -> Result<Self, Error> {
         if tokio::runtime::Handle::try_current().is_err() {

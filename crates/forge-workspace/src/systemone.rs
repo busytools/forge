@@ -9,9 +9,10 @@ use forge_system_one::{SystemOneClient, SystemOneConfig};
 use crate::error::WorkspaceError;
 
 /// Build the decision client for a loaded `[systemone]` section; `None`
-/// keeps the tools unregistered for every session. The client goes
-/// through the same TLS-trust helper the Slack and Gotify legs use, so
-/// a NODE_EXTRA_CA_CERTS bundle behaves identically for decisions.
+/// leaves every session's always-declared System One tools answering the
+/// not-configured refusal. The client goes through the same TLS-trust
+/// helper the Slack and Gotify legs use, so a NODE_EXTRA_CA_CERTS bundle
+/// behaves identically for decisions.
 pub(crate) fn client_for(
     config: Option<&SystemOneConfig>,
     forge_toml: &Path,

@@ -1,6 +1,6 @@
 //! The Slack integration: the Web API client, the family's subsystem (its
 //! clients, subscription set, durable records, pumps and held drafts), the
-//! MCP facade and its fifteen tools.
+//! host-native tools and their facade.
 //!
 //! The client is one uniform POST per method, form params and a Bearer
 //! token; Slack answers `{"ok": false, "error": "..."}` with HTTP 200 for a

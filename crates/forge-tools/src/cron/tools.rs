@@ -1,4 +1,4 @@
-//! Cron MCP - durable scheduled prompts (`mcp__forge__cron__*`).
+//! Cron host-native tools - durable scheduled prompts (`cron__*`).
 //!
 //! A forge cron fires a prompt into the session that owns it, on a
 //! schedule, and survives forge restarts. Unlike the cloud routines
@@ -11,17 +11,18 @@
 //! owns. Cron-list mutations are direct state writes, not Command-bus
 //! dispatches.
 //!
-//! The family is one [`ToolProvider`], so the in-process MCP host composes
-//! it like any other group.
+//! The family is one [`HostToolProvider`], so the host composes it like any
+//! other group.
 
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use forge_mcp::{ProviderFuture, ToolOutput, ToolProvider, ToolSpec};
 use forge_primitives::SessionSlot;
 use forge_primitives::cron::{CronEntry, CronId, CronKind};
+use futures::future::BoxFuture;
 
 use crate::cron::facade::{CronCreateError, CronDeleteError, CronFacade, CronListError};
+use crate::native::host::{HostToolOutput, HostToolProvider, HostToolSpec, removed_record};
 
 /// One tool's own shape, in the family's terms.
 #[async_trait::async_trait]
@@ -29,19 +30,20 @@ trait Tool {
     fn name(&self) -> &'static str;
     fn description(&self) -> &'static str;
     fn input_schema(&self) -> serde_json::Value;
-    async fn call(&self, input: serde_json::Value) -> ToolOutput;
+    async fn call(&self, input: serde_json::Value) -> HostToolOutput;
 }
 
 /// One tool as the host advertises it.
-fn spec(tool: &dyn Tool) -> ToolSpec {
-    ToolSpec {
+fn spec(tool: &dyn Tool) -> HostToolSpec {
+    HostToolSpec {
         name: tool.name().to_owned(),
         description: tool.description().to_owned(),
-        schema: tool.input_schema(),
+        input_schema: tool.input_schema(),
+        deferred: true,
     }
 }
 
-/// The cron family's MCP tools, over one caller's facade.
+/// The cron family's host-native tools, over one caller's facade.
 pub struct CronTools {
     create: Create,
     list: List,
@@ -60,8 +62,8 @@ impl CronTools {
     }
 }
 
-impl ToolProvider for CronTools {
-    fn tools(&self) -> Vec<ToolSpec> {
+impl HostToolProvider for CronTools {
+    fn tools(&self) -> Vec<HostToolSpec> {
         vec![spec(&self.create), spec(&self.list), spec(&self.delete)]
     }
 
@@ -69,7 +71,7 @@ impl ToolProvider for CronTools {
         &'a self,
         name: &'a str,
         input: serde_json::Value,
-    ) -> ProviderFuture<'a, Option<Result<ToolOutput, String>>> {
+    ) -> BoxFuture<'a, Option<Result<HostToolOutput, String>>> {
         Box::pin(async move {
             // A name this family does not own is not its call to answer.
             let tool: &dyn Tool = match name {
@@ -83,8 +85,8 @@ impl ToolProvider for CronTools {
     }
 }
 
-fn tool_error(text: String) -> ToolOutput {
-    ToolOutput::error(text)
+fn tool_error(text: String) -> HostToolOutput {
+    HostToolOutput::error(text)
 }
 
 /// Parse an RFC3339 timestamp to a `SystemTime` via the `time` crate
@@ -238,7 +240,7 @@ impl Tool for Create {
         })
     }
 
-    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+    async fn call(&self, input: serde_json::Value) -> HostToolOutput {
         let args: CreateArgs = match serde_json::from_value(input) {
             Ok(a) => a,
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
@@ -279,7 +281,7 @@ impl Tool for Create {
             args.wake.unwrap_or(true),
         ) {
             Ok(entry) => match serde_json::to_string_pretty(&cron_to_json(&entry)) {
-                Ok(json) => ToolOutput::text(json),
+                Ok(json) => HostToolOutput::text(json),
                 Err(err) => tool_error(format!("response serialization failed: {err}")),
             },
             Err(err) => tool_error(format_create_error(&err)),
@@ -319,7 +321,7 @@ impl Tool for List {
         })
     }
 
-    async fn call(&self, _input: serde_json::Value) -> ToolOutput {
+    async fn call(&self, _input: serde_json::Value) -> HostToolOutput {
         let crons = match self.facade.list_crons(&self.slot) {
             Ok(crons) => crons,
             Err(CronListError::UnknownCallerProject) => {
@@ -336,7 +338,7 @@ impl Tool for List {
         };
         let arr: Vec<serde_json::Value> = crons.iter().map(cron_to_json).collect();
         match serde_json::to_string_pretty(&serde_json::Value::Array(arr)) {
-            Ok(json) => ToolOutput::text(json),
+            Ok(json) => HostToolOutput::text(json),
             Err(err) => tool_error(format!("cron-list serialization failed: {err}")),
         }
     }
@@ -374,16 +376,16 @@ impl Tool for Delete {
         })
     }
 
-    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+    async fn call(&self, input: serde_json::Value) -> HostToolOutput {
         let args: DeleteArgs = match serde_json::from_value(input) {
             Ok(a) => a,
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
         };
         match self.facade.delete_cron(&self.slot, &CronId::from(args.id.as_str())) {
             Ok(entry) => {
-                let envelope = forge_mcp::removed_record(&cron_to_json(&entry));
+                let envelope = removed_record(&cron_to_json(&entry));
                 match serde_json::to_string_pretty(&envelope) {
-                    Ok(json) => ToolOutput::text(json),
+                    Ok(json) => HostToolOutput::text(json),
                     Err(err) => tool_error(format!("response serialization failed: {err}")),
                 }
             }
@@ -409,13 +411,15 @@ mod tests {
     /// The text of the output's first block. The panics are the test's own
     /// failure to say which: reaching for text and finding a picture is the
     /// wrong question, not a value to return.
-    fn text_of(output: &ToolOutput) -> String {
+    fn text_of(output: &HostToolOutput) -> String {
         let Some(block) = output.blocks.first() else {
             panic!("text_of: the output carries no block at all");
         };
         match block {
-            forge_mcp::ToolOutputBlock::Text { text } => text.clone(),
-            forge_mcp::ToolOutputBlock::Image { .. } => panic!("text_of: this block is an image"),
+            crate::native::host::HostToolBlock::Text(text) => text.clone(),
+            crate::native::host::HostToolBlock::Image { .. } => {
+                panic!("text_of: this block is an image")
+            }
         }
     }
 
@@ -1097,11 +1101,9 @@ mod tests {
 
     #[test]
     fn tool_names_are_the_cron_family() {
-        // Assert the base tool names only. Combined with the `forge`
-        // server name (proven in mcp::tests::build_forge_server_*) they
-        // render as `mcp__forge__cron__<x>` on the LLM side, which the SDK
-        // auto-approve fast-path covers via the `mcp__forge__` prefix
-        // (asserted in forge-sdk options.rs).
+        // Assert the base tool names only. These are host-native tools
+        // declared under their bare names, and the auto-approve predicate
+        // matches the declared host-tool names exactly.
         let mock = MockCronFacade::new().into_arc();
         let slot = caller_slot();
         let create = Create { facade: mock.clone(), slot: slot.clone() };

@@ -6,18 +6,19 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "System One decision-model client and its MCP family: typed questions in, probabilities out. One endpoint and one model per config section."
+description = "System One decision-model client and its host-native tool family: typed questions in, probabilities out. One endpoint and one model per config section."
 publish = false
 
 [lints]
 workspace = true
 
 [dependencies]
-# The decision-model MCP family lives in this crate's `tools` module: the
-# provider seam it implements. That seam crate is a leaf, so this one stays
-# free of workspace and server coupling.
+# The decision-model host-native tool family lives in this crate's `tools`
+# module: the host-tool seam it implements. That seam crate is a leaf, so
+# this one stays free of workspace and server coupling.
 async-trait = { workspace = true }
-forge-mcp = { workspace = true }
+forge-tools = { workspace = true }
+futures = { workspace = true }
 # The family's test mock holds its canned results behind locks.
 parking_lot = { workspace = true }
 reqwest = { workspace = true }

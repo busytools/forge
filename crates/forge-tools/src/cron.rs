@@ -1,5 +1,5 @@
 //! The cron integration: the durable schedule set, the policy over it, the
-//! MCP facade and its three tools, and the schedule math.
+//! host-native tools and their facade, and the schedule math.
 //!
 //! A forge cron fires a prompt into the session that owns it, on a
 //! schedule, and survives forge restarts. The workspace keeps the spine -

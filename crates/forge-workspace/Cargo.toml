@@ -32,7 +32,6 @@ forge-primitives = { workspace = true }
 forge-skills = { workspace = true }
 forge-store = { workspace = true }
 forge-gateway = { workspace = true }
-forge-mcp = { workspace = true }
 forge-tools = { workspace = true }
 forge-agent = { workspace = true }
 forge-env = { workspace = true }
@@ -47,6 +46,7 @@ forge-system-one = { workspace = true }
 forge-supervise = { workspace = true }
 forge-terminal = { workspace = true }
 async-trait = { workspace = true }
+futures = { workspace = true }
 tokio = { workspace = true }
 time = { workspace = true }
 time-tz = { workspace = true }
