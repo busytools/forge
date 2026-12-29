@@ -685,13 +685,21 @@ impl std::fmt::Debug for Node {
                     if alternate {
                         f.write_str("Node {\n")?;
                         debug_indent(f, depth + 1)?;
-                        writeln!(f, "kind: {:?},", node.kind)?;
+                        f.write_str("kind: ")?;
+                        std::fmt::Debug::fmt(&node.kind, f)?;
+                        f.write_str(",\n")?;
                         debug_indent(f, depth + 1)?;
-                        writeln!(f, "text: {:?},", node.text)?;
+                        f.write_str("text: ")?;
+                        std::fmt::Debug::fmt(&node.text, f)?;
+                        f.write_str(",\n")?;
                         debug_indent(f, depth + 1)?;
-                        writeln!(f, "start: {},", node.start)?;
+                        f.write_str("start: ")?;
+                        std::fmt::Debug::fmt(&node.start, f)?;
+                        f.write_str(",\n")?;
                         debug_indent(f, depth + 1)?;
-                        writeln!(f, "end: {},", node.end)?;
+                        f.write_str("end: ")?;
+                        std::fmt::Debug::fmt(&node.end, f)?;
+                        f.write_str(",\n")?;
                         debug_indent(f, depth + 1)?;
                         if node.children.is_empty() {
                             f.write_str("children: [],\n")?;
@@ -703,11 +711,15 @@ impl std::fmt::Debug for Node {
                             stack.push(DebugTask::AlternateList(&node.children, depth + 2, 0));
                         }
                     } else {
-                        write!(
-                            f,
-                            "Node {{ kind: {:?}, text: {:?}, start: {}, end: {}, children: [",
-                            node.kind, node.text, node.start, node.end
-                        )?;
+                        f.write_str("Node { kind: ")?;
+                        std::fmt::Debug::fmt(&node.kind, f)?;
+                        f.write_str(", text: ")?;
+                        std::fmt::Debug::fmt(&node.text, f)?;
+                        f.write_str(", start: ")?;
+                        std::fmt::Debug::fmt(&node.start, f)?;
+                        f.write_str(", end: ")?;
+                        std::fmt::Debug::fmt(&node.end, f)?;
+                        f.write_str(", children: [")?;
                         stack.push(DebugTask::InlineClose);
                         stack.push(DebugTask::InlineList(&node.children, 0));
                     }
@@ -6408,6 +6420,29 @@ mod tests {
                 .join()
                 .expect("clone, eq, debug and drop finish inside 2 MiB");
         });
+    }
+
+    #[test]
+    fn node_debug_forwards_the_formatter_flags() {
+        let node = Node {
+            kind: "word".to_owned(),
+            text: "a".to_owned(),
+            start: 10,
+            end: 255,
+            children: Vec::new(),
+        };
+        let inline = format!("{node:x?}");
+        assert!(inline.contains("start: a,"), "the hex flag reaches start: {inline}");
+        assert!(inline.contains("end: ff,"), "the hex flag reaches end: {inline}");
+        let alternate = format!("{node:#x?}");
+        assert!(
+            alternate.contains("start: 0xa,"),
+            "the hex flag reaches alternate start: {alternate}"
+        );
+        assert!(
+            alternate.contains("end: 0xff,"),
+            "the hex flag reaches alternate end: {alternate}"
+        );
     }
 
     #[test]
