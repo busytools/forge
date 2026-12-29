@@ -54,11 +54,13 @@ pub enum ControlRequestType {
 /// error (since we have no handler) and logs a `tracing::warn!` so
 /// callers notice drift.
 /// The `CanUseTool` arm mirrors the reference's flat `can_use_tool` request
-/// (every wire field as its own named field for exhaustive matching) and
-/// serializes its fields in the reference CLI's measured emission order. A
-/// request is decoded once per ask, so the byte gap between arms is not
-/// paid in any loop; boxing a field would add an allocation per permission
-/// ask.
+/// (every wire field as its own named field for exhaustive matching). Its
+/// serialization order matches the reference CLI's measured emission for the
+/// fields the reference emits; `title` (placed after `display_name`) and
+/// `agent_id` (placed after `tool_use_id`) are unmeasured placement choices
+/// kept for decode compatibility. A request is decoded once per ask, so the
+/// byte gap between arms is not paid in any loop; boxing a field would add
+/// an allocation per permission ask.
 #[expect(
     clippy::large_enum_variant,
     reason = "the CanUseTool arm models the flat wire request, decoded once per ask"
@@ -71,7 +73,10 @@ pub enum ControlRequestKind {
         tool_name: String,
         /// The MCP server serving an `mcp__*` tool, when applicable.
         mcp_server: Option<McpServerAttribution>,
-        /// Display name for the tool call (often a humanised tool name).
+        /// Display name for the tool call (often a humanised tool name). The
+        /// reference always emits it, so a caller building a reference-shaped
+        /// request must set `Some`; the field stays `Option<String>` to
+        /// tolerate malformed frames on decode.
         display_name: Option<String>,
         /// Short title the CLI suggests for the prompt
         /// (e.g. `"Run tests"`).
@@ -165,16 +170,17 @@ impl Serialize for ControlRequestKind {
                 suppress_always_allow_rule,
                 requires_user_interaction,
             } => {
-                // The key order follows the reference CLI's measured
-                // `can_use_tool` emission: subtype, tool_name, [mcp_server],
-                // display_name, input, [description], [permission_suggestions],
+                // The key order matches the reference CLI's measured
+                // `can_use_tool` emission for the fields the reference
+                // emits: subtype, tool_name, [mcp_server], display_name,
+                // input, [description], [permission_suggestions],
                 // [blocked_path], [decision_reason], [decision_reason_type],
                 // [decision_reason_code], [classifier_approvable],
                 // [matched_ask_rule], tool_use_id,
                 // [suppress_always_allow_rule], [requires_user_interaction].
-                // `title` and `agent_id` stay optional beside their neighbours
-                // (title after display_name, agent_id after tool_use_id); the
-                // port never sets them.
+                // `title` (after display_name) and `agent_id` (after
+                // tool_use_id) are unmeasured placement choices kept for
+                // decode compatibility.
                 let mut field_count = 4;
                 for present in [
                     mcp_server.is_some(),
