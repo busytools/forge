@@ -80,14 +80,15 @@ of its own.
   with the line it asked about when it named one), or the query a symbol
   search looked for (`workspaceSymbol · renderGroup`), because the glyph
   already says lsp.
-  A tool-search call names what it asked for: a select list that completed
-  cleanly (not denied) reads `loaded 2 tools · vault get, search` when
-  everything asked loaded (loaded names in result order), `loaded 1 of 2
-  tools · tasks list` when fewer did, or `nothing loaded · asked tasks
-  approve, list` when none did (short names grouped by family; past six
-  names in the asked or loaded list the family counts, `loaded 8 tools ·
-  tasks 4, agents 3, cron 1`, `loaded 5 of 7 tools · vault 2, tasks 3`),
-  a select still pending or in progress or one that failed, was denied or
+  A tool-search call's title names what it asked for while the call is
+  unsettled, and a select list that completed cleanly (not denied) reads
+  what loaded: `loaded 2 tools · vault get, search` when everything asked
+  loaded (loaded names in result order), `loaded 1 of 2 tools · tasks
+  list` when fewer did, or `nothing loaded · asked tasks approve, list`
+  when none did (short names grouped by family; past six names in the
+  asked or loaded list the family counts, `loaded 8 tools · tasks 4,
+  agents 3, cron 1`, `loaded 5 of 7 tools · vault 2, tasks 3`), a
+  select still pending or in progress or one that failed, was denied or
   was killed reads `select 2 tools · tasks approve, list` and claims no
   load, a keyword search reads `tool search · 'busymail' · 8 matched`
   (`no match` when none matched), and the open row states the query and
