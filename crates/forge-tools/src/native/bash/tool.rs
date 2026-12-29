@@ -4014,7 +4014,8 @@ mod tests {
     }
 
     /// Dropping a `SnapshotCreationGuard` sets its slot to a failed creation
-    /// and wakes a waiter parked on the cache's condvar.
+    /// and wakes every waiter parked on the cache's condvar: two waiters on
+    /// the same key both observe `Ready(None)`, pinning `notify_all`.
     #[test]
     fn dropping_the_snapshot_creation_guard_wakes_a_parked_waiter() {
         let cache = Arc::new(SnapshotCache::new());
@@ -4022,43 +4023,99 @@ mod tests {
         cache.slots.lock().expect("slots").insert(key.clone(), SnapshotSlot::Creating);
         let (parked_sender, parked_receiver) = std::sync::mpsc::channel();
         let (result_sender, result_receiver) = std::sync::mpsc::channel();
-        let waiter_cache = Arc::clone(&cache);
-        let waiter_key = key.clone();
-        std::thread::spawn(move || {
-            let answer = (|| -> Option<Option<PathBuf>> {
-                let mut slots = waiter_cache.slots.lock().ok()?;
-                if !matches!(slots.get(&waiter_key), Some(SnapshotSlot::Creating)) {
-                    return None;
-                }
-                let _ = parked_sender.send(());
-                loop {
-                    match slots.get(&waiter_key) {
-                        Some(SnapshotSlot::Ready(snapshot)) => return Some(snapshot.clone()),
-                        Some(SnapshotSlot::Creating) => {
-                            slots = waiter_cache.ready.wait(slots).ok()?;
-                        }
-                        None => return None,
+        for _ in 0..2 {
+            let waiter_cache = Arc::clone(&cache);
+            let waiter_key = key.clone();
+            let parked_sender = parked_sender.clone();
+            let result_sender = result_sender.clone();
+            std::thread::spawn(move || {
+                let answer = (|| -> Option<Option<PathBuf>> {
+                    let mut slots = waiter_cache.slots.lock().ok()?;
+                    if !matches!(slots.get(&waiter_key), Some(SnapshotSlot::Creating)) {
+                        return None;
                     }
-                }
-            })();
-            let _ = result_sender.send(answer);
-        });
-        parked_receiver
-            .recv_timeout(Duration::from_secs(2))
-            .expect("the waiter holds the slots lock before parking");
+                    // Signal while still holding the slots lock: the guard's
+                    // drop cannot lock `slots` until this waiter has entered
+                    // `wait` and released it, so the notification cannot run
+                    // before the waiter is parked.
+                    let _ = parked_sender.send(());
+                    loop {
+                        match slots.get(&waiter_key) {
+                            Some(SnapshotSlot::Ready(snapshot)) => return Some(snapshot.clone()),
+                            Some(SnapshotSlot::Creating) => {
+                                slots = waiter_cache.ready.wait(slots).ok()?;
+                            }
+                            None => return None,
+                        }
+                    }
+                })();
+                let _ = result_sender.send(answer);
+            });
+        }
+        for _ in 0..2 {
+            parked_receiver
+                .recv_timeout(Duration::from_secs(2))
+                .expect("each waiter holds the slots lock before parking");
+        }
+        // Taking the lock confirms both waiters reached `wait`: each holds
+        // the slots lock from its signal until `wait` atomically releases it.
+        {
+            let slots = cache.slots.lock().expect("slots");
+            assert!(
+                matches!(slots.get(&key), Some(SnapshotSlot::Creating)),
+                "both waiters park while the slot is creating"
+            );
+        }
         let guard = SnapshotCreationGuard { cache: cache.as_ref(), key: &key, finished: false };
         drop(guard);
+        let answers: Vec<_> = (0..2)
+            .map(|_| {
+                result_receiver
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("the guard drop wakes every parked waiter")
+            })
+            .collect();
         assert_eq!(
-            result_receiver
-                .recv_timeout(Duration::from_secs(2))
-                .expect("the guard drop wakes the parked waiter"),
-            Some(None),
-            "the waiter observes the failed creation slot"
+            answers,
+            vec![Some(None), Some(None)],
+            "every waiter observes the failed creation slot"
         );
         assert!(
             matches!(cache.slots.lock().expect("slots").get(&key), Some(SnapshotSlot::Ready(None))),
             "the guard drop records the failed creation"
         );
+    }
+
+    /// Dropping a finished `SnapshotCreationGuard` leaves the slot alone: a
+    /// `Ready(Some(path))` slot stays intact instead of being overwritten
+    /// with a failed creation.
+    #[test]
+    fn dropping_a_finished_snapshot_creation_guard_keeps_the_ready_slot() {
+        let cache = SnapshotCache::new();
+        let key = (
+            PathBuf::from("/nonexistent/guard-finished-bash"),
+            format!("guard-finished-{}", Uuid::new_v4()),
+        );
+        let snapshot = PathBuf::from("/nonexistent/snapshot-ready.sh");
+        cache
+            .slots
+            .lock()
+            .expect("slots")
+            .insert(key.clone(), SnapshotSlot::Ready(Some(snapshot.clone())));
+        let guard = SnapshotCreationGuard { cache: &cache, key: &key, finished: true };
+        drop(guard);
+        match cache.slots.lock().expect("slots").get(&key) {
+            Some(SnapshotSlot::Ready(Some(kept))) => {
+                assert_eq!(kept, &snapshot, "the finished guard keeps the ready snapshot");
+            }
+            Some(SnapshotSlot::Ready(None)) => {
+                panic!("the finished guard overwrote the ready snapshot with a failure");
+            }
+            Some(SnapshotSlot::Creating) => {
+                panic!("the finished guard reset the ready slot to creating");
+            }
+            None => panic!("the finished guard removed the ready slot"),
+        }
     }
 
     /// Two sessions with distinct shells and config dirs source their own
