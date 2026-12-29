@@ -81,21 +81,23 @@ of its own.
   search looked for (`workspaceSymbol · renderGroup`), because the glyph
   already says lsp.
   A tool-search call's title names what it asked for while the call is
-  unsettled, and a select list that completed cleanly (not denied) reads
-  what loaded: `loaded 2 tools · vault get, search` when everything asked
-  loaded (loaded names in result order), `loaded 1 of 2 tools · tasks
-  list` when fewer did, or `nothing loaded · asked tasks approve, list`
-  when none did (short names grouped by family; past six names in the
-  asked or loaded list the family counts, `loaded 8 tools · tasks 4,
-  agents 3, cron 1`, `loaded 5 of 7 tools · vault 2, tasks 3`), a
-  select still pending or in progress or one that failed, was denied or
-  was killed reads `select 2 tools · tasks approve, list` and claims no
-  load, a keyword search that completed cleanly reads `tool search ·
-  'busymail' · 8 matched` (`no match` when none matched) while a pending,
-  in-progress, failed, denied or killed one reads `tool search ·
-  'busymail'` with no suffix, and when a tool-search result is not an
-  error its open body states the query and each loaded tool as
-  `short name · wire name` (a bare tool's name once, `TaskStop`).
+  unsettled, and a select list that completed cleanly (not denied, not
+  backgrounded - a backgrounded call's result is only its launch
+  acknowledgement) reads what loaded: `loaded 2 tools · vault get, search`
+  when everything asked loaded (loaded names in result order), `loaded 1 of
+  2 tools · tasks list` when fewer did, or `nothing loaded · asked tasks
+  approve, list` when none did (short names grouped by family; past six
+  names in the asked or loaded list the family counts, `loaded 8 tools ·`
+  tasks 4, agents 3, cron 1`, `loaded 5 of 7 tools · vault 2, tasks 3`),
+  a select still pending or in progress or one that failed, was denied,
+  was killed or was backgrounded reads `select 2 tools · tasks approve,
+  list` and claims no load, a keyword search that completed cleanly (not
+  denied, not backgrounded) reads `tool search · 'busymail' · 8 matched`
+  (`no match` when none matched) while a pending, in-progress, failed,
+  denied, killed or backgrounded one reads `tool search · 'busymail'` with
+  no suffix, and when a tool-search result is not an error its open body
+  states the query and each loaded tool as `short name · wire name` (a
+  bare tool's name once, `TaskStop`).
 - **A forge call** draws a card for its family - tasks, agents, cron,
   documents, gotify, handoff, review, settings, slack, terminal, vault, voice - and
   the
