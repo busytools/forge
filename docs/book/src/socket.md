@@ -868,7 +868,19 @@ grant of every connection that claimed, released or enrolled the revoked
 enrolment - the initiator included when it claimed, released or enrolled it
 - while a connection that unlocked and revokes an unrelated device keeps its
 grant; revoking the last purpose drops the device's row; a non-vault or
-no-op revoke clears nothing. **Each grant is bound to the session instance
+no-op revoke clears nothing.
+
+**A revoke does not rotate the session's refresh token or invalidate
+released material**: a connection that still holds the session's current
+`{refresh_token, user_key}` can `vault_unlock` with it while it matches the
+session, or redeem it at the vault server while the session is locked, earn
+a grant and `biometric_enrol` the row back until the token next rotates;
+after a rotation the retained copy is stale and the device falls back to the
+master password. This rests on the socket's trust boundary: an enrolled
+client is trusted, and the update-only rewrite is what keeps a revoked
+client from rewriting a row back.
+
+**Each grant is bound to the session instance
 its unlock proved, the session lock generation it proved there and a
 workspace epoch (a counter bumped whenever every grant is cleared)**: every
 lock of the session - a manual lock, the idle timeout, a token-refresh or
@@ -880,7 +892,10 @@ and a connection close also clear grants, while an unrelated config reload
 that reuses the same `[vault]` session does not.
 **A rewrite is update-only**: `biometric_rewrite {enrolment, purpose, blob}`
 replaces an existing row's blob and answers `false` when the id or the
-purpose is gone, so a revoked device cannot re-register itself.
+purpose is gone, so a revoked device cannot rewrite its way back into the
+list. Its retained released material is a separate matter: until the
+session's refresh token next rotates it still unlocks and can re-enrol (see
+the revoke paragraph above).
 `biometric_release {enrolment, purpose}` answers through `reply_to` with the
 sealed blob, or `null` when that purpose is not enrolled - the state a
 client falls back to the password on; when the release matched an existing
