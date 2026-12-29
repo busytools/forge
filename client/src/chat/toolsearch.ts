@@ -127,7 +127,7 @@ function listNames(names: string[], total: number): string {
   return total <= NAMES_LIMIT ? groupedNames(names) : countedNames(names);
 }
 
-/** The row title a tool-search query gives when no clean settled load replaces it: what it asked for (the base a settled keyword suffix is appended to). */
+/** The row title a tool-search query gives when no clean settled load replaces it: what it asked for (the base a clean settled keyword suffix is appended to). */
 export function queryHeadline(query: string): string {
   const typed = query.trim();
   if (typed === '') return 'ToolSearch';
