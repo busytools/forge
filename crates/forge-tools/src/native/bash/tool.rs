@@ -1457,6 +1457,15 @@ struct ForegroundRun<'a> {
 /// call's write end and delayed its result past the slow one's). The spawned
 /// child reaches its own end through the dup onto stdio, which does not carry
 /// the flag.
+///
+/// The non-Apple branch below creates the pipe atomically with `CLOEXEC`
+/// (`pipe2`/`pipe_with`), so no concurrent spawn can inherit the descriptors
+/// between creating the pipe and applying `FD_CLOEXEC`. Darwin has neither
+/// `pipe2` nor `SOCK_CLOEXEC`, so its fallback applies the flag immediately
+/// after `pipe()`: a concurrent spawn in that window can still inherit the
+/// descriptors (the D3 residual). Closing that residual on Darwin needs the
+/// host's spawn path to spawn with `CLOEXEC`-by-default (for example
+/// `POSIX_SPAWN_CLOEXEC_DEFAULT`), which no `pipe` flag can replace.
 #[cfg(not(any(
     target_vendor = "apple",
     target_os = "aix",
@@ -1475,9 +1484,13 @@ fn foreground_pipe() -> Result<(OwnedFd, OwnedFd), String> {
 }
 
 /// The foreground pipe, both ends close-on-exec. This platform has no
-/// `pipe2`, so the flag is applied right after creation; the same reason the
-/// atomic branch states applies to why the descriptors must carry it across
-/// exec.
+/// `pipe2`/`SOCK_CLOEXEC` (Darwin among them), so the flag is applied right
+/// after `pipe()` returns: a concurrent spawn in that window can still
+/// inherit the descriptors (the D3 residual the shared doc above describes).
+/// Closing that window here needs a spawn-side `CLOEXEC`-by-default change
+/// (for example `POSIX_SPAWN_CLOEXEC_DEFAULT` on Darwin) in the host's spawn
+/// path; the descriptors still must carry the flag across exec for the
+/// reason stated above.
 #[cfg(any(
     target_vendor = "apple",
     target_os = "aix",
@@ -4470,6 +4483,8 @@ mod tests {
     /// The foreground pipe's ends stay out of every sibling's exec: an
     /// inherited write end delays the reader's EOF to the sibling's exit and
     /// the call's result lands late, in submission order (row c2d587a3).
+    /// This pins the `CLOEXEC` flag on both ends, not that the flag was set
+    /// atomically with creation (`pipe2` on platforms that have it).
     #[test]
     fn the_foreground_pipe_ends_are_close_on_exec() {
         let (read, write) = foreground_pipe().expect("pipe");
