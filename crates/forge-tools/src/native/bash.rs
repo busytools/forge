@@ -49,8 +49,9 @@ pub use ast::{
     is_standalone_assignment, quote_word, spot,
 };
 pub use edit_diff::{
-    begin_edit_diff, reference_read_only_command, simple_command_is_cd, simple_command_is_git,
-    stdbuf_prefix_end, strip_wrapper_argv, timeout_duration, timeout_prefix_end,
+    EDIT_DIFF_FIND_VALUE_FLAGS, begin_edit_diff, edit_contains_placeholder, edit_lat, edit_owe,
+    reference_read_only_command, simple_command_is_cd, simple_command_is_git, stdbuf_prefix_end,
+    strip_wrapper_argv, timeout_duration, timeout_prefix_end,
 };
 pub use guard::{
     GuardAsk, assignment_allowed, removal_guard, split_guard_commands, variable_removal_guard,

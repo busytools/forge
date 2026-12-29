@@ -19,11 +19,12 @@ use forge_tools::native::bash::{
     BashBackgroundRequest, BashConvertedTask, BashEditDiffGuard, BashEditDiffHost,
     BashEditDiffSetting, BashForegroundSpawn, BashHost, BashOutcome, BashPermissionAsk,
     BashPermissionsHost, BashPromptShellFailure, BashSandboxed, CMDSUB_OUTPUT, COMMAND_DIRECTIONS,
-    CommandPart, Complexity, CwdChange, GitOperation, GuardAsk, KILL_BACKSTOP, KILLED_EXIT_CODE,
-    Node, Parser, PathAsk, PathDecision, PathOperation, PathPolicy, PathRules, PolicyContext,
-    PolicyNode, ReadBlockWalk, ShellInvocation, SimpleCommand, TRACKED_VAR, assignment_allowed,
-    awk_program_flag, awk_program_refusal, begin_edit_diff, cd_resolved_path, classify,
-    command_verb, detect_git_operation, em_path_decision, env_prefix_unsafe, execute,
+    CommandPart, Complexity, CwdChange, EDIT_DIFF_FIND_VALUE_FLAGS, GitOperation, GuardAsk,
+    KILL_BACKSTOP, KILLED_EXIT_CODE, Node, Parser, PathAsk, PathDecision, PathOperation,
+    PathPolicy, PathRules, PolicyContext, PolicyNode, ReadBlockWalk, ShellInvocation,
+    SimpleCommand, TRACKED_VAR, assignment_allowed, awk_program_flag, awk_program_refusal,
+    begin_edit_diff, cd_resolved_path, classify, command_verb, detect_git_operation,
+    edit_contains_placeholder, edit_lat, edit_owe, em_path_decision, env_prefix_unsafe, execute,
     execute_prompt_shell, first_word, gap_has_newline, has_compound_statement,
     has_directory_change, has_glob, has_subshell, home_dir, is_standalone_assignment,
     is_write_command, mask_shell_text, per_command_policy, quote_word, read_block_walk,
@@ -585,6 +586,18 @@ fn the_root_export_keeps_the_edit_diff_engine() {
     let host = TestEditDiffHost { cwd: PathBuf::from("/tmp") };
     let guard: Box<dyn BashEditDiffGuard> = begin_edit_diff(&host, "touch out.txt", false);
     assert!(guard.finish().is_none());
+
+    assert!(edit_contains_placeholder(CMDSUB_OUTPUT));
+    assert!(!edit_contains_placeholder("plain"));
+    assert!(edit_owe("10"));
+    assert!(edit_owe("-0x1f"));
+    assert!(edit_owe("2#101"));
+    assert!(!edit_owe("abc"));
+    assert!(edit_lat("-neweram"));
+    assert!(!edit_lat("-newer"));
+    assert!(!edit_lat("-name"));
+    assert!(EDIT_DIFF_FIND_VALUE_FLAGS.contains(&"-name"));
+    assert!(!EDIT_DIFF_FIND_VALUE_FLAGS.contains(&"-ls"));
 }
 
 #[test]
