@@ -31,7 +31,7 @@ use serde_json::Value;
 
 use super::{Extras, TerminalReason, serialize_js_number};
 
-/// An `f64` serialized through [`serialize_js_number`]: an integral value
+/// An `f64` serialized through `serialize_js_number`: an integral value
 /// prints without a fraction and a non-finite value as `null`.
 struct JsNumber(f64);
 
@@ -45,7 +45,7 @@ impl Serialize for JsNumber {
 ///
 /// A finite numeric sum is a JSON number, written without a fractional part
 /// when it is integral; a non-finite sum is `null`. Both follow
-/// [`serialize_js_number`]. A counter that arrived as a string stays a
+/// `serialize_js_number`. A counter that arrived as a string stays a
 /// string, keeping spellings like `"010"` that numeric parsing would lose.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UsageCount {
