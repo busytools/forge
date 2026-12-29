@@ -9,8 +9,8 @@ import Arriving from './testing/Arriving.svelte';
 /** The call before its result, and the same call once the decision parsed. */
 function pair(): { before: ToolLeaf; after: ToolLeaf } {
   const input = { state: 'a one-line import fix', instructions: 'Is this mechanical?' };
-  const before = leafOf('tu-live', 'mcp__forge__systemone__ask_noul', input, undefined);
-  const after = leafOf('tu-live', 'mcp__forge__systemone__ask_noul', input, {
+  const before = leafOf('tu-live', 'systemone__ask_noul', input, undefined);
+  const after = leafOf('tu-live', 'systemone__ask_noul', input, {
     type: 'tool_result',
     content: '{"model":"jev-1.13.0","answer":{"type":"noul","noul":0.93}}',
   });

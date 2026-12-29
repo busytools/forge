@@ -106,8 +106,8 @@ impl Workspace {
 
     /// End every write `slot` still holds as abandoned.
     ///
-    /// **A parked write outlives its own future.** The blocked MCP handler's
-    /// future is dropped when the session's task goes, but a detached control
+    /// **A parked write outlives its own future.** The blocked host-tool
+    /// handler's future is dropped when the session's task goes, but a detached control
     /// task is not aborted by the client's disconnect, so the registry sweep
     /// is what tells every other view the dock is over. Thread labels are
     /// reused, and an entry left behind would draw the previous occupant's
@@ -336,8 +336,8 @@ mod tests {
         assert!(ws.settings_write_waiting(id, &asker), "the write is still the asker's");
     }
 
-    /// **A session going away ends every write it holds.** A detached MCP
-    /// control task is not aborted by the client's disconnect, so without
+    /// **A session going away ends every write it holds.** A detached
+    /// host-tool control task is not aborted by the client's disconnect, so without
     /// this sweep the entry would outlive the session that could answer it -
     /// and a reused thread label would draw the previous occupant's write on
     /// the next session's dock.

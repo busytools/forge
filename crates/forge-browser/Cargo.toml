@@ -53,10 +53,11 @@ testing = []
 
 [dependencies]
 async-trait = { workspace = true }
-# The family's tool-provider seam: the browser MCP family lives here and is
-# registered by the workspace's host like any other provider.
-forge-mcp = { workspace = true }
+# The family's host-tool seam: the browser host-native tool family lives
+# here and is registered by the workspace's host like any other provider.
 forge-primitives = { workspace = true }
+forge-tools = { workspace = true }
+futures = { workspace = true }
 # The family's test mock holds its canned answers behind locks.
 parking_lot = { workspace = true }
 forge-paths = { workspace = true }

@@ -1,7 +1,7 @@
 //! Gotify inbound-integration wire types.
 //!
 //! A forge session subscribes to a Gotify server via the
-//! `mcp__forge__gotify__*` tool family; matching notifications deliver
+//! `gotify__*` tool family; matching notifications deliver
 //! as a user-turn into the durable subscriber. These are pure data
 //! shapes - the stream, REST lookups and match-and-route logic live in
 //! `forge-tools::gotify`, which reaches workspace state through

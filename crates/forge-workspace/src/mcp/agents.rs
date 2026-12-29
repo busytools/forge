@@ -9,9 +9,12 @@ pub mod target;
 
 use std::sync::Arc;
 
-use forge_sdk::mcp::tool::{Tool, ToolInput, ToolOutput};
+use forge_tools::native::host::{HostTool, HostToolOutput};
+use futures::future::BoxFuture;
+use serde_json::Value;
 
 use crate::SessionSlot;
+use crate::mcp::HostToolSet;
 use crate::mcp::agents::facade::AgentDispatcher;
 use crate::mcp::agents::target::{AgentTarget, TargetError};
 use crate::mcp::threads::facade::{
@@ -21,13 +24,12 @@ use crate::mcp::threads::facade::{
 use crate::peers::{MessageId, PeerStatus, WrappedKind, WrappedPrompt};
 use crate::protocol::SessionChoice;
 
-/// Attach the four any-caller verbs to an existing
-/// [`McpServerBuilder`](forge_sdk::mcp::server::McpServerBuilder).
+/// Attach the four any-caller verbs to an existing [`HostToolSet`].
 pub(crate) fn add_shared_tools(
-    builder: forge_sdk::mcp::server::McpServerBuilder,
+    builder: HostToolSet,
     dispatcher: Arc<AgentDispatcher>,
     slot: SessionSlot,
-) -> forge_sdk::mcp::server::McpServerBuilder {
+) -> HostToolSet {
     let whoami = Whoami { dispatcher: dispatcher.clone(), slot: slot.clone() };
     let list = List { dispatcher: dispatcher.clone(), slot: slot.clone() };
     let handoff = Handoff { dispatcher: dispatcher.clone(), slot: slot.clone() };
@@ -35,13 +37,13 @@ pub(crate) fn add_shared_tools(
     builder.tool(whoami).tool(list).tool(send).tool(handoff)
 }
 
-fn tool_error(text: String) -> ToolOutput {
-    ToolOutput::error(text)
+fn tool_error(text: String) -> HostToolOutput {
+    HostToolOutput::error(text)
 }
 
-fn json_output(body: &serde_json::Value) -> ToolOutput {
+fn json_output(body: &serde_json::Value) -> HostToolOutput {
     match serde_json::to_string_pretty(body) {
-        Ok(json) => ToolOutput::text(json),
+        Ok(json) => HostToolOutput::text(json),
         Err(err) => tool_error(format!("response serialization failed: {err}")),
     }
 }
@@ -140,8 +142,7 @@ struct HandoffArgs {
     brief: Option<String>,
 }
 
-#[async_trait::async_trait]
-impl Tool for Handoff {
+impl HostTool for Handoff {
     fn name(&self) -> &'static str {
         "agents__handoff"
     }
@@ -164,7 +165,7 @@ impl Tool for Handoff {
          whatever shape reads best."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
+    fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {
@@ -177,30 +178,32 @@ impl Tool for Handoff {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let args: HandoffArgs = match serde_json::from_value(input.value) {
-            Ok(args) => args,
-            Err(err) => return tool_error(format!("invalid arguments: {err}")),
-        };
-        // **A cold call gets the explanation, not a schema error.** The
-        // likeliest cold call carries no arguments at all, so `brief` is
-        // optional here and a missing note lands on the same refusal that
-        // names the two doors.
-        let note = args.brief.unwrap_or_default().trim().to_owned();
-        if note.is_empty() {
-            return tool_error(
-                "agents__handoff completes a running handoff and carries its note; a handoff \
+    fn call(&self, input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            let args: HandoffArgs = match serde_json::from_value(input) {
+                Ok(args) => args,
+                Err(err) => return tool_error(format!("invalid arguments: {err}")),
+            };
+            // **A cold call gets the explanation, not a schema error.** The
+            // likeliest cold call carries no arguments at all, so `brief` is
+            // optional here and a missing note lands on the same refusal that
+            // names the two doors.
+            let note = args.brief.unwrap_or_default().trim().to_owned();
+            if note.is_empty() {
+                return tool_error(
+                    "agents__handoff completes a running handoff and carries its note; a handoff \
                  starts at /handoff or at the automatic trigger (fill or compaction)"
-                    .to_owned(),
-            );
-        }
-        match self.dispatcher.peers().handoff(&self.slot, note) {
-            Ok(()) => json_output(&serde_json::json!({
-                "status": "handoff note accepted",
-                "runs": "after this turn ends",
-            })),
-            Err(err) => tool_error(err.to_string()),
-        }
+                        .to_owned(),
+                );
+            }
+            match self.dispatcher.peers().handoff(&self.slot, note) {
+                Ok(()) => json_output(&serde_json::json!({
+                    "status": "handoff note accepted",
+                    "runs": "after this turn ends",
+                })),
+                Err(err) => tool_error(err.to_string()),
+            }
+        })
     }
 }
 
@@ -210,8 +213,7 @@ pub(crate) struct Whoami {
     pub(crate) slot: SessionSlot,
 }
 
-#[async_trait::async_trait]
-impl Tool for Whoami {
+impl HostTool for Whoami {
     fn name(&self) -> &'static str {
         "agents__whoami"
     }
@@ -228,7 +230,7 @@ impl Tool for Whoami {
          arguments."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
+    fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {},
@@ -236,18 +238,20 @@ impl Tool for Whoami {
         })
     }
 
-    async fn call(&self, _input: ToolInput) -> ToolOutput {
-        let Some(identity) = self.dispatcher.peers().whoami(&self.slot) else {
-            return tool_error(format!(
-                "no identity resolved for caller {} (this is a forge bug; the caller slot \
+    fn call(&self, _input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            let Some(identity) = self.dispatcher.peers().whoami(&self.slot) else {
+                return tool_error(format!(
+                    "no identity resolved for caller {} (this is a forge bug; the caller slot \
                  should always resolve to a forge.toml project)",
-                self.slot.display(),
-            ));
-        };
-        match row(&self.slot, &identity) {
-            Ok(body) => json_output(&body),
-            Err(err) => tool_error(err),
-        }
+                    self.slot.display(),
+                ));
+            };
+            match row(&self.slot, &identity) {
+                Ok(body) => json_output(&body),
+                Err(err) => tool_error(err),
+            }
+        })
     }
 }
 
@@ -266,8 +270,7 @@ struct ListArgs {
     all_projects: bool,
 }
 
-#[async_trait::async_trait]
-impl Tool for List {
+impl HostTool for List {
     fn name(&self) -> &'static str {
         "agents__list"
     }
@@ -335,7 +338,7 @@ impl Tool for List {
          project. They are mutually exclusive."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
+    fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {
@@ -352,50 +355,52 @@ impl Tool for List {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let args: ListArgs = match serde_json::from_value(input.value) {
-            Ok(a) => a,
-            Err(err) => return tool_error(format!("invalid arguments: {err}")),
-        };
-        if args.all_projects && args.project.is_some() {
-            return tool_error(
-                "pass either `project` or `all_projects`, not both: `project` names one \
+    fn call(&self, input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            let args: ListArgs = match serde_json::from_value(input) {
+                Ok(a) => a,
+                Err(err) => return tool_error(format!("invalid arguments: {err}")),
+            };
+            if args.all_projects && args.project.is_some() {
+                return tool_error(
+                    "pass either `project` or `all_projects`, not both: `project` names one \
                  project and `all_projects` lists every configured project, while the default \
                  already lists your own"
-                    .to_owned(),
-            );
-        }
-        // The default is the caller's own project. A new session's first
-        // orientation call is this one, and listing every project at once
-        // is what overflowed that read (#3030); the full list is an
-        // explicit ask.
-        let filter: Option<&str> = if args.all_projects {
-            None
-        } else {
-            Some(args.project.as_deref().unwrap_or(self.slot.project()))
-        };
+                        .to_owned(),
+                );
+            }
+            // The default is the caller's own project. A new session's first
+            // orientation call is this one, and listing every project at once
+            // is what overflowed that read (#3030); the full list is an
+            // explicit ask.
+            let filter: Option<&str> = if args.all_projects {
+                None
+            } else {
+                Some(args.project.as_deref().unwrap_or(self.slot.project()))
+            };
 
-        let mut rows = Vec::new();
-        for project in self.dispatcher.peers().list_peers() {
-            if filter.is_some_and(|name| name != project.name) {
-                continue;
+            let mut rows = Vec::new();
+            for project in self.dispatcher.peers().list_peers() {
+                if filter.is_some_and(|name| name != project.name) {
+                    continue;
+                }
+                let slot = SessionSlot::orchestrator(&project.org, &project.name);
+                match row(&slot, &project) {
+                    Ok(row) => rows.push(row),
+                    Err(err) => return tool_error(err),
+                }
             }
-            let slot = SessionSlot::orchestrator(&project.org, &project.name);
-            match row(&slot, &project) {
-                Ok(row) => rows.push(row),
-                Err(err) => return tool_error(err),
+            for thread in self.dispatcher.threads().list_all_threads() {
+                if filter.is_some_and(|name| name != thread.slot.project()) {
+                    continue;
+                }
+                match row(&thread.slot, &thread) {
+                    Ok(row) => rows.push(row),
+                    Err(err) => return tool_error(err),
+                }
             }
-        }
-        for thread in self.dispatcher.threads().list_all_threads() {
-            if filter.is_some_and(|name| name != thread.slot.project()) {
-                continue;
-            }
-            match row(&thread.slot, &thread) {
-                Ok(row) => rows.push(row),
-                Err(err) => return tool_error(err),
-            }
-        }
-        json_output(&serde_json::Value::Array(rows))
+            json_output(&serde_json::Value::Array(rows))
+        })
     }
 }
 
@@ -415,8 +420,7 @@ struct SendMessageArgs {
     message: String,
 }
 
-#[async_trait::async_trait]
-impl Tool for SendMessage {
+impl HostTool for SendMessage {
     fn name(&self) -> &'static str {
         "agents__send_message"
     }
@@ -495,7 +499,7 @@ impl Tool for SendMessage {
          A decisive answer is permission to send it plainly."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
+    fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {
@@ -521,50 +525,51 @@ impl Tool for SendMessage {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let args: SendMessageArgs = match serde_json::from_value(input.value) {
-            Ok(a) => a,
-            Err(err) => return tool_error(format!("invalid arguments: {err}")),
-        };
-        let known = self.dispatcher.peers().list_peers();
-        let target = match args.target.resolve(&known) {
-            Ok(target) => target,
-            Err(message) => return tool_error(message),
-        };
+    fn call(&self, input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            let args: SendMessageArgs = match serde_json::from_value(input) {
+                Ok(a) => a,
+                Err(err) => return tool_error(format!("invalid arguments: {err}")),
+            };
+            let known = self.dispatcher.peers().list_peers();
+            let target = match args.target.resolve(&known) {
+                Ok(target) => target,
+                Err(message) => return tool_error(message),
+            };
 
-        let id = MessageId::mint();
-        let (sender_name, sender_org) = sender_identity(&self.slot);
-        let wrapped = WrappedPrompt {
-            id: id.clone(),
-            kind: WrappedKind::Message,
-            sender_name,
-            sender_org,
-            body: args.message,
-        };
-        match self.dispatcher.deliver(&self.slot, &target, wrapped).await {
-            Ok(()) => json_output(&serde_json::json!({
-                "status": "sent",
-                "id": id.as_str(),
-                "to": slot_json(&SessionSlot::new(
-                    target.org(),
-                    target.project(),
-                    target.label(),
-                )),
-            })),
-            Err(message) => tool_error(message),
-        }
+            let id = MessageId::mint();
+            let (sender_name, sender_org) = sender_identity(&self.slot);
+            let wrapped = WrappedPrompt {
+                id: id.clone(),
+                kind: WrappedKind::Message,
+                sender_name,
+                sender_org,
+                body: args.message,
+            };
+            match self.dispatcher.deliver(&self.slot, &target, wrapped).await {
+                Ok(()) => json_output(&serde_json::json!({
+                    "status": "sent",
+                    "id": id.as_str(),
+                    "to": slot_json(&SessionSlot::new(
+                        target.org(),
+                        target.project(),
+                        target.label(),
+                    )),
+                })),
+                Err(message) => tool_error(message),
+            }
+        })
     }
 }
 
-/// Attach the four orchestrator-only verbs to an existing
-/// [`McpServerBuilder`](forge_sdk::mcp::server::McpServerBuilder).
+/// Attach the four orchestrator-only verbs to an existing [`HostToolSet`].
 /// Each acts on the caller's own project, so a thread has no project to
 /// act on and is not offered the surface.
 pub(crate) fn add_orchestrator_tools(
-    builder: forge_sdk::mcp::server::McpServerBuilder,
+    builder: HostToolSet,
     facade: Arc<dyn ThreadFacade>,
     slot: SessionSlot,
-) -> forge_sdk::mcp::server::McpServerBuilder {
+) -> HostToolSet {
     let spawn = Spawn { facade: facade.clone(), slot: slot.clone() };
     let capacity = Capacity { facade: facade.clone(), slot: slot.clone() };
     let despawn = Despawn { facade: facade.clone(), slot: slot.clone() };
@@ -636,25 +641,12 @@ struct SpawnArgs {
     #[serde(default)]
     resume_session: bool,
     #[serde(default)]
-    mcp_families: Option<Vec<String>>,
-    #[serde(default)]
     cwd: Option<String>,
     #[serde(default)]
     engine: Option<String>,
 }
 
-/// Validate and canonicalise a spawn or update `mcp_families` argument:
-/// names in wire order, de-duplicated; an empty list resolves to `None`
-/// (every family) for a spawn.
-fn canonical_spawn_families(names: Option<&[String]>) -> Result<Option<Vec<String>>, String> {
-    match names {
-        Some(names) => crate::mcp::canonical_mcp_families(names),
-        None => Ok(None),
-    }
-}
-
-#[async_trait::async_trait]
-impl Tool for Spawn {
+impl HostTool for Spawn {
     fn name(&self) -> &'static str {
         "agents__spawn"
     }
@@ -834,19 +826,7 @@ impl Tool for Spawn {
          directory that is a declared project's own checkout, refuses this \
          spawn. The label 'orchestrator' is reserved (it addresses a project's \
          own agent) and rejected here. Use agents__list to see your \
-         project's current thread pool. `mcp_families` selects which \
-         MCP families this thread gets: the families the argument lists \
-         are granted, and `review` is always on in addition (the \
-         agents__* verbs are always on and cannot be listed). \
-         Omit it, or pass an empty list, and the \
-         thread gets every family on a fresh spawn. Pass a list and it gets \
-         those plus `review`; each withheld family is named in the thread's own prompt \
-         so it knows what it does not have - a thread without systemone \
-         is told to route decisions to you. The choice is stored on the \
-         thread and survives restarts; revise it with agents__update. On \
-         a resume or re-spawn that states no `mcp_families`, the \
-         thread's stored selection applies; stating one then revises \
-         it. `cwd` - WHICH TREE THE THREAD RUNS IN. A thread's git \
+         project's current thread pool. `cwd` - WHICH TREE THE THREAD RUNS IN. A thread's git \
          worktree is created in the repository `cwd` names. Omit `cwd` \
          for a thread whose work belongs to YOUR project: it runs in \
          your project's own repo, which is the default and the right \
@@ -888,9 +868,7 @@ impl Tool for Spawn {
          from a thread session; only the project orchestrator may spawn."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
-        let families: Vec<&str> =
-            crate::mcp::McpFamily::ALL.iter().map(|family| family.as_str()).collect();
+    fn input_schema(&self) -> Value {
         let engines: Vec<&str> =
             forge_agent::client::Engine::ALL.iter().map(|engine| engine.as_stored()).collect();
         serde_json::json!({
@@ -966,11 +944,6 @@ impl Tool for Spawn {
                     "type": "boolean",
                     "description": "Set true to RESUME this label's most recent prior session instead of starting fresh, so the old conversation arrives as history and the thread continues where it left off. The natural move after despawning a thread whose context you still want: re-spawn the same label with this set and restate its `cwd` and `engine`; `agents__list` does not show a thread's `cwd` or `engine`, so take both from the handoff note the session that handed you this work wrote, if any, otherwise from the spawn request that created the thread. The session is resolved from what the label is registered under, or from its own transcripts by thread tag once that is gone; if the label has no prior session at all (no row and no tagged transcript), a fresh one starts and the response says which happened. A row that names a session with no transcript on disk (a spawn that failed before connecting, or a thread that never ran a turn) cannot be resumed: the call fails and says to spawn without `resume_session` - restate its `cwd` and `engine` from the handoff note the session that handed you this work wrote, if any, otherwise from the spawn request that created the thread. A live thread on the same label is still rejected; despawn or close it first. A git thread's worktree is recreated if despawn removed it, so the resumed session lands back in its run directory when the row still exists, when the resume states the same tree again with `cwd`, or when the thread was spawned without `cwd` and so always ran in the caller's project; only a thread spawned with a `cwd` starts fresh after a despawn that does not restate it, in the caller's project where its old conversation is not found.",
                 },
-                "mcp_families": {
-                    "type": "array",
-                    "items": { "type": "string", "enum": families },
-                    "description": "The MCP families this thread gets: the families the argument lists are granted. Omit or pass an empty list for every family on a fresh spawn; a resume adopts the stored selection. `agents__*` is always on and cannot be listed. `review` is always on for every thread and cannot be withheld; listing it is accepted but redundant. Each withheld family is named in the thread's own prompt. What each gives the thread: `review` - read and answer reviews filed on its branch or under a document it handed off; always on, so an orchestrator never withholds it. `cron` - schedule and manage durable work of its own; give it to any thread that needs a recurring or deferred task. `tasks` - claim, file and update rows on the project board; give it to any thread whose work is on the board. `gotify` - subscribe to and read Gotify notifications; give it to any thread that acts on them. `slack` - read Slack, subscribe, and post through held approval; give it to any thread that works in Slack. `systemone` - put a yes/no, a choice or a score to the decision model; give it to any thread that weighs decisions itself. `voice` - speak one utterance aloud to the person listening to this seat; give it to any thread whose replies someone should hear. `vault` - read and change credentials in the Vaultwarden vault, every call held for approval; give it to any thread that needs its own credentials.",
-                },
                 "cwd": {
                     "type": "string",
                     "description": "Optional. The repository tree the thread runs in. Omit it for a thread whose work belongs to YOUR project - it runs in your project's own repo, the default. Pass it when the thread's work belongs to a DIFFERENT repository (a port repo, a sibling checkout): pass that repo's root, absolute or `~`-prefixed; a bare relative path is refused and a subdirectory resolves to its repo root. A port thread spawned without `cwd` runs in your project's tree and edits the wrong repo. A path inside a project declared in forge.toml is refused when it is your own or another project's: another project is driven by its own agent, so message it instead; for your own project, omit `cwd`. Recorded on the thread's row, so a resume of a thread whose row still exists lands back in the same tree; while the row exists a DIFFERENT tree on a `resume_session` is refused - move a thread between trees by despawning and spawning fresh. A despawn deletes the row and a fresh spawn over an existing row does not adopt the row's recorded tree: state `cwd` again whenever a new spawn of a thread whose spawn named one runs (after a despawn, or on the fresh-spawn recovery after a failed spawn); `agents__list` does not show a thread's `cwd` or `engine`, so take both from the handoff note the session that handed you this work wrote, if any, otherwise from the spawn request that created the thread.",
@@ -986,101 +959,97 @@ impl Tool for Spawn {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let args: SpawnArgs = match serde_json::from_value(input.value) {
-            Ok(a) => a,
-            Err(err) => return tool_error(format!("invalid arguments: {err}")),
-        };
+    fn call(&self, input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            let args: SpawnArgs = match serde_json::from_value(input) {
+                Ok(a) => a,
+                Err(err) => return tool_error(format!("invalid arguments: {err}")),
+            };
 
-        // An empty one is `Some`, so it would beat the restart-note
-        // fallback and dispatch a blank first turn on every resume - the
-        // same contract agents__update holds this arg to.
-        if args.resume_kick.as_ref().is_some_and(|text| text.trim_end().is_empty()) {
-            return tool_error("resume_kick must be non-empty after trim when provided".to_owned());
-        }
-        let mcp_families = match canonical_spawn_families(args.mcp_families.as_deref()) {
-            Ok(families) => families,
-            Err(message) => return tool_error(message),
-        };
-        // A value outside the two engines is refused here, by name: a
-        // typo must never quietly fall through to the project's key, which
-        // is the one thing the argument exists to override.
-        let engine = match args.engine.as_deref() {
-            None => None,
-            Some(value) => match forge_agent::client::Engine::from_stored(value) {
-                Some(engine) => Some(engine),
-                None => {
-                    return tool_error(format!(
-                        "engine must be one of {}; got '{value}'. Omit it to leave the choice \
+            // An empty one is `Some`, so it would beat the restart-note
+            // fallback and dispatch a blank first turn on every resume - the
+            // same contract agents__update holds this arg to.
+            if args.resume_kick.as_ref().is_some_and(|text| text.trim_end().is_empty()) {
+                return tool_error(
+                    "resume_kick must be non-empty after trim when provided".to_owned(),
+                );
+            }
+            // A value outside the two engines is refused here, by name: a
+            // typo must never quietly fall through to the project's key, which
+            // is the one thing the argument exists to override.
+            let engine = match args.engine.as_deref() {
+                None => None,
+                Some(value) => match forge_agent::client::Engine::from_stored(value) {
+                    Some(engine) => Some(engine),
+                    None => {
+                        return tool_error(format!(
+                            "engine must be one of {}; got '{value}'. Omit it to leave the choice \
                          to the thread's record on a resume, or to the project's `engine` key \
                          (else its org's) on a fresh spawn.",
-                        forge_agent::client::Engine::ACCEPTED,
-                    ));
+                            forge_agent::client::Engine::ACCEPTED,
+                        ));
+                    }
+                },
+            };
+            let label = args.label.clone();
+            match self
+                .facade
+                .spawn_thread(
+                    &self.slot,
+                    args.label,
+                    args.charter,
+                    args.kick,
+                    args.resume_kick,
+                    args.interactive,
+                    args.resume_session,
+                    args.cwd,
+                    engine,
+                )
+                .await
+            {
+                Ok(reply) => {
+                    let resumed = reply.session_choice == SessionChoice::Resumed;
+                    let mut body = serde_json::json!({
+                        "session_id": reply.session_id,
+                        "tag": reply.tag,
+                        "resumed": resumed,
+                        "session_choice": reply.session_choice,
+                    });
+                    if let Some(worktree) = &reply.worktree {
+                        body["worktree"] = serde_json::Value::String(worktree.clone());
+                    }
+                    // The row `agents__list` draws for this thread, so a caller
+                    // reads the spawn's own record rather than making a second
+                    // call to learn the same fields. A row the registry has not
+                    // landed yet is simply absent.
+                    //
+                    // Matched by the session id the reply carries, not by the
+                    // label alone: a Failed row is deliberately kept under its
+                    // label so a re-spawn can recover, so a label lookup lands
+                    // on the PREVIOUS occupant in exactly the failure-then-recover
+                    // flow an orchestrator is most likely reading - stale status and a
+                    // dead session id beside the fresh one above it.
+                    if let Some(status) =
+                        self.facade.list_threads(&self.slot).into_iter().find(|thread| {
+                            thread.label == label && thread.session_id == reply.session_id
+                        })
+                        && let Ok(thread) = row(&status.slot, &status)
+                    {
+                        body["worker"] = thread;
+                    }
+                    if let Some(account) = &reply.rate_limited_account {
+                        body["notice"] = serde_json::Value::String(format!(
+                            "assigned account '{account}' is currently rate-limited or bailed. The thread spawns anyway but may hit a 429 right away; free up an account or wait for a reset."
+                        ));
+                    }
+                    if let Some(warning) = &reply.durability_warning {
+                        body["durability_warning"] = serde_json::Value::String(warning.clone());
+                    }
+                    json_output(&body)
                 }
-            },
-        };
-        let label = args.label.clone();
-        match self
-            .facade
-            .spawn_thread(
-                &self.slot,
-                args.label,
-                args.charter,
-                args.kick,
-                args.resume_kick,
-                args.interactive,
-                args.resume_session,
-                mcp_families,
-                args.cwd,
-                engine,
-            )
-            .await
-        {
-            Ok(reply) => {
-                let resumed = reply.session_choice == SessionChoice::Resumed;
-                let mut body = serde_json::json!({
-                    "session_id": reply.session_id,
-                    "tag": reply.tag,
-                    "resumed": resumed,
-                    "session_choice": reply.session_choice,
-                });
-                if let Some(families) = &reply.mcp_families {
-                    body["mcp_families"] = serde_json::json!(families);
-                }
-                if let Some(worktree) = &reply.worktree {
-                    body["worktree"] = serde_json::Value::String(worktree.clone());
-                }
-                // The row `agents__list` draws for this thread, so a caller
-                // reads the spawn's own record rather than making a second
-                // call to learn the same fields. A row the registry has not
-                // landed yet is simply absent.
-                //
-                // Matched by the session id the reply carries, not by the
-                // label alone: a Failed row is deliberately kept under its
-                // label so a re-spawn can recover, so a label lookup lands
-                // on the PREVIOUS occupant in exactly the failure-then-recover
-                // flow an orchestrator is most likely reading - stale status and a
-                // dead session id beside the fresh one above it.
-                if let Some(status) =
-                    self.facade.list_threads(&self.slot).into_iter().find(|thread| {
-                        thread.label == label && thread.session_id == reply.session_id
-                    })
-                    && let Ok(thread) = row(&status.slot, &status)
-                {
-                    body["worker"] = thread;
-                }
-                if let Some(account) = &reply.rate_limited_account {
-                    body["notice"] = serde_json::Value::String(format!(
-                        "assigned account '{account}' is currently rate-limited or bailed. The thread spawns anyway but may hit a 429 right away; free up an account or wait for a reset."
-                    ));
-                }
-                if let Some(warning) = &reply.durability_warning {
-                    body["durability_warning"] = serde_json::Value::String(warning.clone());
-                }
-                json_output(&body)
+                Err(err) => tool_error(format_spawn_error(&err)),
             }
-            Err(err) => tool_error(format_spawn_error(&err)),
-        }
+        })
     }
 }
 
@@ -1100,8 +1069,7 @@ struct DespawnArgs {
     force: Option<bool>,
 }
 
-#[async_trait::async_trait]
-impl Tool for Despawn {
+impl HostTool for Despawn {
     fn name(&self) -> &'static str {
         "agents__despawn"
     }
@@ -1184,7 +1152,7 @@ impl Tool for Despawn {
          a thread session; only the project orchestrator may despawn."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
+    fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {
@@ -1202,39 +1170,47 @@ impl Tool for Despawn {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let args: DespawnArgs = match serde_json::from_value(input.value) {
-            Ok(a) => a,
-            Err(err) => return tool_error(format!("invalid arguments: {err}")),
-        };
+    fn call(&self, input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            let args: DespawnArgs = match serde_json::from_value(input) {
+                Ok(a) => a,
+                Err(err) => return tool_error(format!("invalid arguments: {err}")),
+            };
 
-        match self.facade.despawn_thread(&self.slot, &args.label, args.force.unwrap_or(false)).await
-        {
-            Ok(DespawnOutcome::Despawned { worktree_cleanup_warning, branch_cleanup_warning }) => {
-                let mut body = serde_json::json!({ "status": "despawned" });
-                if let Some(warning) = worktree_cleanup_warning
-                    && let Some(map) = body.as_object_mut()
-                {
-                    map.insert(
-                        "worktree_cleanup_warning".to_owned(),
-                        serde_json::Value::String(warning),
-                    );
+            match self
+                .facade
+                .despawn_thread(&self.slot, &args.label, args.force.unwrap_or(false))
+                .await
+            {
+                Ok(DespawnOutcome::Despawned {
+                    worktree_cleanup_warning,
+                    branch_cleanup_warning,
+                }) => {
+                    let mut body = serde_json::json!({ "status": "despawned" });
+                    if let Some(warning) = worktree_cleanup_warning
+                        && let Some(map) = body.as_object_mut()
+                    {
+                        map.insert(
+                            "worktree_cleanup_warning".to_owned(),
+                            serde_json::Value::String(warning),
+                        );
+                    }
+                    if let Some(warning) = branch_cleanup_warning
+                        && let Some(map) = body.as_object_mut()
+                    {
+                        map.insert(
+                            "branch_cleanup_warning".to_owned(),
+                            serde_json::Value::String(warning),
+                        );
+                    }
+                    json_output(&body)
                 }
-                if let Some(warning) = branch_cleanup_warning
-                    && let Some(map) = body.as_object_mut()
-                {
-                    map.insert(
-                        "branch_cleanup_warning".to_owned(),
-                        serde_json::Value::String(warning),
-                    );
+                Ok(DespawnOutcome::Blocked { reason }) => {
+                    json_output(&serde_json::json!({ "status": "blocked", "reason": reason }))
                 }
-                json_output(&body)
+                Err(err) => tool_error(format_despawn_error(&err)),
             }
-            Ok(DespawnOutcome::Blocked { reason }) => {
-                json_output(&serde_json::json!({ "status": "blocked", "reason": reason }))
-            }
-            Err(err) => tool_error(format_despawn_error(&err)),
-        }
+        })
     }
 }
 
@@ -1246,8 +1222,7 @@ pub(crate) struct Capacity {
     pub(crate) slot: SessionSlot,
 }
 
-#[async_trait::async_trait]
-impl Tool for Capacity {
+impl HostTool for Capacity {
     fn name(&self) -> &'static str {
         "agents__capacity"
     }
@@ -1262,7 +1237,7 @@ impl Tool for Capacity {
          which. Takes no arguments."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
+    fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {},
@@ -1270,22 +1245,24 @@ impl Tool for Capacity {
         })
     }
 
-    async fn call(&self, _input: ToolInput) -> ToolOutput {
-        let Some(capacity) = self.facade.capacity(&self.slot) else {
-            return tool_error(
-                "could not resolve caller to a known project (forge bug)".to_owned(),
-            );
-        };
-        json_output(&serde_json::json!({
-            "project": capacity.project,
-            "cap": capacity.cap,
-            "live": capacity.live,
-            "available": capacity.cap.saturating_sub(capacity.live),
-            "cap_source": match capacity.cap_source {
-                ThreadCapSource::ProjectMaxThreads => "max_threads",
-                ThreadCapSource::Default => "default",
-            },
-        }))
+    fn call(&self, _input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            let Some(capacity) = self.facade.capacity(&self.slot) else {
+                return tool_error(
+                    "could not resolve caller to a known project (forge bug)".to_owned(),
+                );
+            };
+            json_output(&serde_json::json!({
+                "project": capacity.project,
+                "cap": capacity.cap,
+                "live": capacity.live,
+                "available": capacity.cap.saturating_sub(capacity.live),
+                "cap_source": match capacity.cap_source {
+                    ThreadCapSource::ProjectMaxThreads => "max_threads",
+                    ThreadCapSource::Default => "default",
+                },
+            }))
+        })
     }
 }
 
@@ -1310,20 +1287,17 @@ struct UpdateArgs {
     kick: Option<String>,
     #[serde(default)]
     resume_kick: Option<String>,
-    #[serde(default)]
-    mcp_families: Option<Vec<String>>,
 }
 
-#[async_trait::async_trait]
-impl Tool for Update {
+impl HostTool for Update {
     fn name(&self) -> &'static str {
         "agents__update"
     }
 
     fn description(&self) -> &'static str {
         "Revise a thread's stored instructions without despawning it \
-         (orchestrator-only). Replaces any of `charter`, `kick`, `resume_kick` and \
-         `mcp_families` on that thread's persisted record; a field you omit \
+         (orchestrator-only). Replaces any of `charter`, `kick` and \
+         `resume_kick` on that thread's persisted record; a field you omit \
          keeps its current value, and at least one must be supplied. TAKES \
          EFFECT ON THE THREAD'S NEXT RESPAWN, NOT IMMEDIATELY - a session's \
          system prompt and tool list are fixed when the session spawns, so \
@@ -1337,18 +1311,13 @@ impl Tool for Update {
          argument of the last `agents__update` call for that label that \
          supplied one - and edit from that, never from the list view. A charter set only at spawn has no update \
          call: the spawn's `charter` argument is then the record. \
-         `mcp_families` revises which MCP families the thread gets, \
-         validated exactly as agents__spawn validates it: a list replaces \
-         the stored selection, and an empty list restores every family. \
          The thread must already exist: this never creates one, so spawn \
-         it with agents__spawn first (which takes the same four texts). \
+         it with agents__spawn first (which takes the same three texts). \
          Address it by the same `label` you spawned it with, as shown by \
          agents__list."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
-        let families: Vec<&str> =
-            crate::mcp::McpFamily::ALL.iter().map(|family| family.as_str()).collect();
+    fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {
@@ -1368,87 +1337,74 @@ impl Tool for Update {
                     "type": "string",
                     "description": "Replacement re-orient message delivered when this thread is resumed while it was working - a forge restart, or a heal after a death that found it with a turn in flight, a prompt queued for the CLI, or background work - in place of the generic restart note. A thread that was idle resumes with nothing delivered. An explicit `/resume` or `/new` of a seat whose task has exited delivers the stored kick, whatever the row's recorded turn state. Kept on the thread's durable row and re-delivered on every interrupted respawn; it never expires, so write it evergreen. Omit to leave the stored value unchanged. Non-empty after trim when provided.",
                 },
-                "mcp_families": {
-                    "type": "array",
-                    "items": { "type": "string", "enum": families },
-                    "description": "Replacement MCP-family selection for this thread, validated as agents__spawn validates it. Omit to leave the stored selection unchanged; pass an empty list to restore every family. Takes effect on the next respawn. The families, and what each gives a thread, are listed on agents__spawn's `mcp_families` argument; read them there before narrowing. `review` is always on for every thread and cannot be withheld; listing it is accepted but redundant.",
-                },
             },
             "required": ["label"],
             "additionalProperties": false,
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let args: UpdateArgs = match serde_json::from_value(input.value) {
-            Ok(a) => a,
-            Err(err) => return tool_error(format!("invalid arguments: {err}")),
-        };
+    fn call(&self, input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            let args: UpdateArgs = match serde_json::from_value(input) {
+                Ok(a) => a,
+                Err(err) => return tool_error(format!("invalid arguments: {err}")),
+            };
 
-        let Some(caller_project) = self.facade.caller_project(&self.slot) else {
-            return tool_error("agents__update: caller resolves to no known project".to_owned());
-        };
-        if !caller_project.is_orchestrator {
-            return tool_error(
+            let Some(caller_project) = self.facade.caller_project(&self.slot) else {
+                return tool_error(
+                    "agents__update: caller resolves to no known project".to_owned(),
+                );
+            };
+            if !caller_project.is_orchestrator {
+                return tool_error(
                 "agents__update is orchestrator-only; this session is a thread. Threads cannot \
                  revise other threads."
                     .to_owned(),
             );
-        }
-
-        let label = args.label.trim();
-        if label.is_empty() {
-            return tool_error("label must be non-empty after trim".to_owned());
-        }
-
-        // Same non-empty contract the spawn path holds these texts to.
-        // #685 and #686 record its known gaps; match the predicate rather
-        // than inventing a stronger one here.
-        let mut updated: Vec<&str> = Vec::new();
-        for (name, value) in
-            [("charter", &args.charter), ("kick", &args.kick), ("resume_kick", &args.resume_kick)]
-        {
-            if let Some(text) = value {
-                if text.trim_end().is_empty() {
-                    return tool_error(format!(
-                        "{name} must be non-empty after trim when provided"
-                    ));
-                }
-                updated.push(name);
             }
-        }
-        // A present-but-empty list is the reset (every family); anything
-        // else is canonicalised like the spawn argument.
-        let mcp_families = match args.mcp_families.as_deref() {
-            Some([]) => Some(Vec::new()),
-            Some(names) => match crate::mcp::canonical_mcp_families(names) {
-                Ok(families) => families,
-                Err(message) => return tool_error(message),
-            },
-            None => None,
-        };
-        if mcp_families.is_some() {
-            updated.push("mcp_families");
-        }
-        if updated.is_empty() {
-            return tool_error(
-                "supply at least one of charter, kick, resume_kick or mcp_families; an update \
-                 with none of them would change nothing."
-                    .to_owned(),
-            );
-        }
 
-        match self.facade.update_thread(
-            &self.slot,
-            label,
-            args.charter,
-            args.kick,
-            args.resume_kick,
-            mcp_families,
-        ) {
-            Ok(()) => json_output(&serde_json::json!({ "label": label, "updated": updated })),
-            Err(err) => tool_error(format_update_error(&err)),
-        }
+            let label = args.label.trim();
+            if label.is_empty() {
+                return tool_error("label must be non-empty after trim".to_owned());
+            }
+
+            // Same non-empty contract the spawn path holds these texts to.
+            // #685 and #686 record its known gaps; match the predicate rather
+            // than inventing a stronger one here.
+            let mut updated: Vec<&str> = Vec::new();
+            for (name, value) in [
+                ("charter", &args.charter),
+                ("kick", &args.kick),
+                ("resume_kick", &args.resume_kick),
+            ] {
+                if let Some(text) = value {
+                    if text.trim_end().is_empty() {
+                        return tool_error(format!(
+                            "{name} must be non-empty after trim when provided"
+                        ));
+                    }
+                    updated.push(name);
+                }
+            }
+            if updated.is_empty() {
+                return tool_error(
+                    "supply at least one of charter, kick or resume_kick; an update \
+                 with none of them would change nothing."
+                        .to_owned(),
+                );
+            }
+
+            match self.facade.update_thread(
+                &self.slot,
+                label,
+                args.charter,
+                args.kick,
+                args.resume_kick,
+            ) {
+                Ok(()) => json_output(&serde_json::json!({ "label": label, "updated": updated })),
+                Err(err) => tool_error(format_update_error(&err)),
+            }
+        })
     }
 }
 
@@ -1559,11 +1515,11 @@ mod tests {
         }
     }
 
-    async fn call_send(host: &Host, to: AgentTarget, message: &str) -> ToolOutput {
+    async fn call_send(host: &Host, to: AgentTarget, message: &str) -> HostToolOutput {
         let tool = SendMessage { dispatcher: Arc::clone(&host.dispatcher), slot: caller() };
         let mut args = serde_json::json!({ "message": message });
         fill_address(&mut args, &to);
-        tool.call(ToolInput { value: args }).await
+        tool.call(args).await
     }
 
     /// `agents__handoff` is a shared verb: either kind hands its OWN seat
@@ -1573,11 +1529,8 @@ mod tests {
         for slot in [caller(), thread_caller()] {
             let host = host();
             let tool = Handoff { dispatcher: Arc::clone(&host.dispatcher), slot: slot.clone() };
-            let output = tool
-                .call(ToolInput {
-                    value: serde_json::json!({ "brief": "Now: the cut is half in." }),
-                })
-                .await;
+            let output =
+                tool.call(serde_json::json!({ "brief": "Now: the cut is half in." })).await;
             assert!(!output.is_error, "a handoff must not error: {:?}", output.blocks);
             assert_eq!(
                 host.peers.handoff_calls.lock().as_slice(),
@@ -1640,7 +1593,7 @@ mod tests {
         for value in [serde_json::json!({}), serde_json::json!({ "brief": "   " })] {
             let host = host();
             let tool = Handoff { dispatcher: Arc::clone(&host.dispatcher), slot: caller() };
-            let output = tool.call(ToolInput { value }).await;
+            let output = tool.call(value).await;
             assert!(output.is_error, "a handoff with no note is an error");
             let text = text_of(&output);
             assert!(
@@ -1665,7 +1618,7 @@ mod tests {
         if all_projects {
             args["all_projects"] = serde_json::json!(true);
         }
-        let output = tool.call(ToolInput { value: args }).await;
+        let output = tool.call(args).await;
         assert!(!output.is_error, "list must not error: {:?}", output.blocks);
         serde_json::from_str(text_of(&output)).expect("list returns a JSON array")
     }
@@ -1875,134 +1828,26 @@ mod tests {
                 );
             }
         }
-        // The empty-list default is a FRESH SPAWN's: a resume adopts the
-        // stored selection, so the unconditional wording promises a reset
-        // the spawn does not perform.
-        assert!(
-            tool.description().contains("the thread gets every family on a fresh spawn"),
-            "the top-level text scopes the default to a fresh spawn: {}",
-            tool.description(),
-        );
-        // `review` comes with every selection, so neither text may read as
-        // "exactly those listed": an orchestrator that believes it can withhold
-        // review is the state this cut removes.
-        assert!(
-            tool.description().contains(
-                "the families the argument lists are granted, and `review` is always on in addition"
-            ),
-            "the spawn prose grants review in addition to the list: {}",
-            tool.description(),
-        );
-        assert!(
-            !tool.description().contains("Pass a list and it gets exactly"),
-            "a named list no longer reads as exactly those: {}",
-            tool.description(),
-        );
-        // Each family names what a thread gets from it and who should have
-        // it; `review` names its always-on state instead of a recipient.
-        let families = schema["properties"]["mcp_families"]["description"]
-            .as_str()
-            .expect("mcp_families carries a description");
-        assert!(
-            families.contains(
-                "Omit or pass an empty list for every family on a fresh spawn; a resume \
-                 adopts the stored selection"
-            ),
-            "the argument text scopes the empty-list default to a fresh spawn: {families}",
-        );
-        // Drive the list from the enum, not a hand-written copy: a family
-        // added to `McpFamily::ALL` fails the exhaustive match below, and
-        // the shipped description then has to carry its purpose too.
-        let advertised = |schema: &serde_json::Value| -> Vec<String> {
-            schema["properties"]["mcp_families"]["items"]["enum"]
-                .as_array()
-                .expect("the family enum is advertised")
-                .iter()
-                .map(|value| value.as_str().expect("a family name is a string").to_owned())
-                .collect()
-        };
-        let enum_names: Vec<String> =
-            crate::mcp::McpFamily::ALL.iter().map(|family| family.as_str().to_owned()).collect();
-        assert_eq!(advertised(&schema), enum_names, "spawn advertises the enum's own list");
-        assert_eq!(
-            families.matches("` - ").count(),
-            enum_names.len(),
-            "the description names every family once and no retired one: {families}",
-        );
-        for family in crate::mcp::McpFamily::ALL {
-            let (purpose, guidance) = match family {
-                crate::mcp::McpFamily::Review => (
-                    "read and answer reviews filed on its branch or under a document it handed \
-                     off",
-                    "always on, so an orchestrator never withholds it",
-                ),
-                crate::mcp::McpFamily::Cron => (
-                    "schedule and manage durable work of its own",
-                    "give it to any thread that needs a recurring or deferred task",
-                ),
-                crate::mcp::McpFamily::Tasks => (
-                    "claim, file and update rows on the project board",
-                    "give it to any thread whose work is on the board",
-                ),
-                crate::mcp::McpFamily::Gotify => (
-                    "subscribe to and read Gotify notifications",
-                    "give it to any thread that acts on them",
-                ),
-                crate::mcp::McpFamily::Slack => (
-                    "read Slack, subscribe, and post through held approval",
-                    "give it to any thread that works in Slack",
-                ),
-                crate::mcp::McpFamily::Systemone => (
-                    "put a yes/no, a choice or a score to the decision model",
-                    "give it to any thread that weighs decisions itself",
-                ),
-                crate::mcp::McpFamily::Voice => (
-                    "speak one utterance aloud to the person listening to this seat",
-                    "give it to any thread whose replies someone should hear",
-                ),
-                crate::mcp::McpFamily::Vault => (
-                    "read and change credentials in the Vaultwarden vault, every call held for approval",
-                    "give it to any thread that needs its own credentials",
-                ),
-            };
-            assert!(
-                families.contains(&format!("`{}` - {purpose}; {guidance}.", family.as_str())),
-                "the mcp_families description does not say what {} gives a thread, or who \
-                 should have it: {families}",
-                family.as_str(),
-            );
-        }
-        // `review` is always on, so an orchestrator reading this list must not come
-        // away thinking it can be withheld - and listing it must not read
-        // as an error.
-        assert!(
-            families.contains(
-                "`review` is always on for every thread and cannot be withheld; listing it is \
-                 accepted but redundant"
-            ),
-            "the top-level text says review cannot be withheld: {families}",
-        );
-        // `agents__update` changes the same selection, so it points at the
-        // spawn argument for the purposes instead of restating them.
+    }
+
+    /// A thread's tool surface is not narrowed: no family argument is
+    /// advertised on either write tool, because every thread receives the
+    /// whole host-native catalogue.
+    #[test]
+    fn spawn_and_update_advertise_no_family_selection() {
+        let host = host();
+        let spawn =
+            Spawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
         let update =
             Update { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
-        let update_schema = update.input_schema();
-        assert_eq!(advertised(&update_schema), enum_names, "update advertises the enum's own list");
-        let update_families = update_schema["properties"]["mcp_families"]["description"]
-            .as_str()
-            .expect("update's mcp_families carries a description");
-        assert!(
-            update_families.contains("listed on agents__spawn's `mcp_families` argument"),
-            "the update argument points at the one list of family purposes",
-        );
-        assert!(
-            update_families.contains(
-                "`review` is always on for every thread and cannot be withheld; listing it is \
-                 accepted but redundant"
-            ),
-            "and repeats the always-on rule, since it can revise the same selection: \
-             {update_families}",
-        );
+        for (name, schema) in
+            [("agents__spawn", spawn.input_schema()), ("agents__update", update.input_schema())]
+        {
+            assert!(
+                schema["properties"].get("mcp_families").is_none(),
+                "{name} does not advertise a family selection: {schema}",
+            );
+        }
     }
 
     /// The resume kick outlives the restart it re-orients: it rides the
@@ -2652,11 +2497,8 @@ mod tests {
     async fn list_refuses_a_named_project_with_all_projects() {
         let host = host();
         let tool = List { dispatcher: Arc::clone(&host.dispatcher), slot: caller() };
-        let output = tool
-            .call(ToolInput {
-                value: serde_json::json!({ "project": "proj", "all_projects": true }),
-            })
-            .await;
+        let output =
+            tool.call(serde_json::json!({ "project": "proj", "all_projects": true })).await;
         assert!(output.is_error, "the two scopes together are refused");
         let text = text_of(&output);
         assert!(
@@ -2755,7 +2597,7 @@ mod tests {
             .lock()
             .push(PeerStatus { name: caller().label().to_owned(), ..configured("acme", "core") });
         let tool = Whoami { dispatcher: Arc::clone(&host.dispatcher), slot: caller() };
-        let output = tool.call(ToolInput { value: serde_json::json!({}) }).await;
+        let output = tool.call(serde_json::json!({})).await;
         assert!(!output.is_error, "whoami must resolve the caller: {:?}", output.blocks);
         let parsed: serde_json::Value = serde_json::from_str(text_of(&output)).expect("JSON");
         assert_eq!(parsed["slot"]["org"], "acme");
@@ -2830,7 +2672,7 @@ mod tests {
     async fn a_thread_can_read_its_own_identity() {
         let host = host();
         let tool = Whoami { dispatcher: Arc::clone(&host.dispatcher), slot: thread_caller() };
-        let output = tool.call(ToolInput { value: serde_json::json!({}) }).await;
+        let output = tool.call(serde_json::json!({})).await;
         assert!(!output.is_error, "whoami must resolve a thread caller: {:?}", output.blocks);
         let parsed: serde_json::Value = serde_json::from_str(text_of(&output)).expect("JSON");
         assert_eq!(parsed["slot"]["label"], "w2");
@@ -2842,14 +2684,12 @@ mod tests {
         let host = host();
         let tool = SendMessage { dispatcher: Arc::clone(&host.dispatcher), slot: thread_caller() };
         let output = tool
-            .call(ToolInput {
-                value: serde_json::json!({
-                    "org": "acme",
-                    "project": "core",
-                    "label": ORCHESTRATOR_LABEL,
-                    "message": "done",
-                }),
-            })
+            .call(serde_json::json!({
+                "org": "acme",
+                "project": "core",
+                "label": ORCHESTRATOR_LABEL,
+                "message": "done",
+            }))
             .await;
         assert!(
             !output.is_error,
@@ -2879,7 +2719,7 @@ mod tests {
         });
         let tool =
             Capacity { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
-        let output = tool.call(ToolInput { value: serde_json::json!({}) }).await;
+        let output = tool.call(serde_json::json!({})).await;
         assert!(!output.is_error, "capacity must answer: {:?}", output.blocks);
         let parsed: serde_json::Value = serde_json::from_str(text_of(&output)).expect("JSON");
         assert_eq!(parsed["available"], 0, "a cap under the live count leaves no free slot");
@@ -2896,7 +2736,6 @@ mod tests {
         *host.threads.spawn_reply.lock() = Some(Ok(ThreadSpawnReply {
             session_id: "reviewer-session".to_owned(),
             tag: "forge:thread:reviewer".to_owned(),
-            mcp_families: Some(vec!["tasks".to_owned(), "slack".to_owned()]),
             rate_limited_account: None,
             durability_warning: None,
             session_choice: SessionChoice::Resumed,
@@ -2913,9 +2752,7 @@ mod tests {
             Spawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
 
         let output = tool
-            .call(ToolInput {
-                value: serde_json::json!({ "label": "reviewer", "charter": "review the diff" }),
-            })
+            .call(serde_json::json!({ "label": "reviewer", "charter": "review the diff" }))
             .await;
         assert!(!output.is_error, "the spawn must be answered: {:?}", output.blocks);
         assert_eq!(output.blocks.len(), 1, "the answer stays one text block: {output:?}");
@@ -2936,7 +2773,6 @@ mod tests {
             "the echo is the whole row agents__list draws, slot included",
         );
         assert_eq!(parsed["session_id"], "reviewer-session", "the id stays where callers read it");
-        assert_eq!(parsed["mcp_families"], serde_json::json!(["tasks", "slack"]));
         assert!(
             parsed.get("session").is_none(),
             "the outcome is fields now, not a sentence: {parsed}",
@@ -2953,7 +2789,6 @@ mod tests {
         *host.threads.spawn_reply.lock() = Some(Ok(ThreadSpawnReply {
             session_id: "fresh-session".to_owned(),
             tag: "forge:thread:reviewer".to_owned(),
-            mcp_families: None,
             rate_limited_account: None,
             durability_warning: None,
             session_choice: SessionChoice::Fresh,
@@ -2970,9 +2805,7 @@ mod tests {
             Spawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
 
         let output = tool
-            .call(ToolInput {
-                value: serde_json::json!({ "label": "reviewer", "charter": "review the diff" }),
-            })
+            .call(serde_json::json!({ "label": "reviewer", "charter": "review the diff" }))
             .await;
         assert!(!output.is_error, "the spawn must be answered: {:?}", output.blocks);
         let parsed: serde_json::Value = serde_json::from_str(text_of(&output)).expect("JSON");
@@ -2992,7 +2825,6 @@ mod tests {
         *host.threads.spawn_reply.lock() = Some(Ok(ThreadSpawnReply {
             session_id: "s-1".to_owned(),
             tag: "forge:thread:reviewer".to_owned(),
-            mcp_families: None,
             rate_limited_account: None,
             durability_warning: None,
             session_choice: SessionChoice::Fresh,
@@ -3002,9 +2834,7 @@ mod tests {
             Spawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
 
         let output = tool
-            .call(ToolInput {
-                value: serde_json::json!({ "label": "reviewer", "charter": "review the diff" }),
-            })
+            .call(serde_json::json!({ "label": "reviewer", "charter": "review the diff" }))
             .await;
         assert!(!output.is_error, "the spawn must be answered: {:?}", output.blocks);
         let parsed: serde_json::Value = serde_json::from_str(text_of(&output)).expect("JSON");
@@ -3022,7 +2852,6 @@ mod tests {
         *host.threads.spawn_reply.lock() = Some(Ok(ThreadSpawnReply {
             session_id: "s-1".to_owned(),
             tag: "forge:thread:reviewer".to_owned(),
-            mcp_families: None,
             rate_limited_account: None,
             durability_warning: None,
             worktree: None,
@@ -3032,9 +2861,7 @@ mod tests {
             Spawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
 
         let output = tool
-            .call(ToolInput {
-                value: serde_json::json!({ "label": "reviewer", "charter": "review the diff" }),
-            })
+            .call(serde_json::json!({ "label": "reviewer", "charter": "review the diff" }))
             .await;
         assert!(!output.is_error, "the spawn must be answered: {:?}", output.blocks);
         let parsed: serde_json::Value = serde_json::from_str(text_of(&output)).expect("JSON");
@@ -3052,7 +2879,6 @@ mod tests {
         *host.threads.spawn_reply.lock() = Some(Ok(ThreadSpawnReply {
             session_id: "s-1".to_owned(),
             tag: "forge:thread:reviewer".to_owned(),
-            mcp_families: None,
             rate_limited_account: None,
             durability_warning: None,
             worktree: None,
@@ -3061,14 +2887,12 @@ mod tests {
         let tool =
             Spawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
         let output = tool
-            .call(ToolInput {
-                value: serde_json::json!({
-                    "label": "reviewer",
-                    "charter": "review the diff",
-                    "kick": "start with the diff",
-                    "interactive": true,
-                }),
-            })
+            .call(serde_json::json!({
+                "label": "reviewer",
+                "charter": "review the diff",
+                "kick": "start with the diff",
+                "interactive": true,
+            }))
             .await;
         assert!(!output.is_error, "the spawn must be answered: {:?}", output.blocks);
         let calls = host.threads.spawn_calls.lock();
@@ -3087,7 +2911,6 @@ mod tests {
         *host.threads.spawn_reply.lock() = Some(Ok(ThreadSpawnReply {
             session_id: "s-1".to_owned(),
             tag: "forge:thread:reviewer".to_owned(),
-            mcp_families: None,
             rate_limited_account: None,
             durability_warning: None,
             worktree: None,
@@ -3096,9 +2919,7 @@ mod tests {
         let tool =
             Spawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
         let output = tool
-            .call(ToolInput {
-                value: serde_json::json!({ "label": "reviewer", "charter": "review the diff" }),
-            })
+            .call(serde_json::json!({ "label": "reviewer", "charter": "review the diff" }))
             .await;
         assert!(!output.is_error, "the spawn must be answered: {:?}", output.blocks);
         let calls = host.threads.spawn_calls.lock();
@@ -3122,14 +2943,12 @@ mod tests {
         let host = host();
         let tool = SendMessage { dispatcher: Arc::clone(&host.dispatcher), slot: thread_caller() };
         let output = tool
-            .call(ToolInput {
-                value: serde_json::json!({
-                    "org": "other",
-                    "project": "proj",
-                    "label": "w1",
-                    "message": "hi",
-                }),
-            })
+            .call(serde_json::json!({
+                "org": "other",
+                "project": "proj",
+                "label": "w1",
+                "message": "hi",
+            }))
             .await;
         assert!(!output.is_error, "the send must land: {:?}", output.blocks);
         let sent = host.threads.deliver_to_project_calls.lock();
@@ -3147,7 +2966,7 @@ mod tests {
         let tool =
             Update { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
 
-        let empty = tool.call(ToolInput { value: serde_json::json!({ "label": "w1" }) }).await;
+        let empty = tool.call(serde_json::json!({ "label": "w1" })).await;
         assert!(empty.is_error, "an update naming no field is refused");
         assert!(
             text_of(&empty).contains("at least one"),
@@ -3156,11 +2975,8 @@ mod tests {
         );
         assert!(host.threads.update_calls.lock().is_empty(), "nothing reached the facade");
 
-        let supplied = tool
-            .call(ToolInput {
-                value: serde_json::json!({ "label": "w1", "charter": "new mission" }),
-            })
-            .await;
+        let supplied =
+            tool.call(serde_json::json!({ "label": "w1", "charter": "new mission" })).await;
         assert!(!supplied.is_error, "one supplied field is enough: {:?}", supplied.blocks);
         let parsed: serde_json::Value = serde_json::from_str(text_of(&supplied)).expect("JSON");
         assert_eq!(
@@ -3241,7 +3057,7 @@ mod tests {
             Some(DespawnOutcome::Blocked { reason: "3 uncommitted files".to_owned() });
         let tool =
             Despawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
-        let output = tool.call(ToolInput { value: serde_json::json!({ "label": "w1" }) }).await;
+        let output = tool.call(serde_json::json!({ "label": "w1" })).await;
         assert!(!output.is_error, "a blocked despawn is not a tool error: {:?}", output.blocks);
         let parsed: serde_json::Value = serde_json::from_str(text_of(&output)).expect("JSON");
         assert_eq!(parsed["status"], "blocked");
@@ -3261,9 +3077,7 @@ mod tests {
         });
         let tool =
             Despawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
-        let output = tool
-            .call(ToolInput { value: serde_json::json!({ "label": "w1", "force": true }) })
-            .await;
+        let output = tool.call(serde_json::json!({ "label": "w1", "force": true })).await;
         assert!(!output.is_error, "the despawn must be answered: {:?}", output.blocks);
         let parsed: serde_json::Value = serde_json::from_str(text_of(&output)).expect("JSON");
         assert_eq!(parsed["status"], "despawned", "a clean despawn reports it");
@@ -3287,12 +3101,10 @@ mod tests {
         let tool =
             Update { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
         let output = tool
-            .call(ToolInput {
-                value: serde_json::json!({
-                    "label": "w1",
-                    "resume_kick": "re-read the plan first",
-                }),
-            })
+            .call(serde_json::json!({
+                "label": "w1",
+                "resume_kick": "re-read the plan first",
+            }))
             .await;
         assert!(!output.is_error, "the update must succeed: {:?}", output.blocks);
         let calls = host.threads.update_calls.lock();
@@ -3323,9 +3135,7 @@ mod tests {
         }));
         let tool =
             Update { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
-        let output = tool
-            .call(ToolInput { value: serde_json::json!({ "label": "ghost", "charter": "c" }) })
-            .await;
+        let output = tool.call(serde_json::json!({ "label": "ghost", "charter": "c" })).await;
         assert!(output.is_error, "an absent thread is refused, not reported as revised");
         assert!(
             text_of(&output).contains("agents__spawn"),
@@ -3339,9 +3149,7 @@ mod tests {
         let host = host();
         let tool =
             Update { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
-        let output = tool
-            .call(ToolInput { value: serde_json::json!({ "label": "w1", "kick": "  \n " }) })
-            .await;
+        let output = tool.call(serde_json::json!({ "label": "w1", "kick": "  \n " })).await;
         assert!(output.is_error, "a whitespace-only field is refused");
         assert!(
             text_of(&output).contains("kick must be non-empty after trim"),
@@ -3359,9 +3167,7 @@ mod tests {
         let host = host();
         let tool =
             Update { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
-        let output = tool
-            .call(ToolInput { value: serde_json::json!({ "label": "   ", "charter": "c" }) })
-            .await;
+        let output = tool.call(serde_json::json!({ "label": "   ", "charter": "c" })).await;
         assert!(output.is_error, "a blank label is refused, not accepted as a revision");
         assert!(
             text_of(&output).contains("label must be non-empty after trim"),
@@ -3378,9 +3184,7 @@ mod tests {
             facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>,
             slot: thread_caller(),
         };
-        let output = tool
-            .call(ToolInput { value: serde_json::json!({ "label": "w1", "charter": "c" }) })
-            .await;
+        let output = tool.call(serde_json::json!({ "label": "w1", "charter": "c" })).await;
         assert!(output.is_error, "a thread caller is refused");
         assert!(host.threads.update_calls.lock().is_empty(), "refused before touching the store");
     }
@@ -3392,7 +3196,7 @@ mod tests {
             facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>,
             slot: thread_caller(),
         };
-        let output = tool.call(ToolInput { value: serde_json::json!({ "label": "w1" }) }).await;
+        let output = tool.call(serde_json::json!({ "label": "w1" })).await;
         assert!(output.is_error, "a thread caller is refused");
         assert!(
             text_of(&output).to_lowercase().contains("orchestrator-only"),
@@ -3407,7 +3211,7 @@ mod tests {
         let host = host();
         let tool =
             Despawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
-        let output = tool.call(ToolInput { value: serde_json::json!({ "label": "   " }) }).await;
+        let output = tool.call(serde_json::json!({ "label": "   " })).await;
         assert!(output.is_error, "a blank label is refused");
         assert!(
             text_of(&output).to_lowercase().contains("label"),
@@ -3424,7 +3228,7 @@ mod tests {
         let host = host();
         let tool =
             Despawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
-        let output = tool.call(ToolInput { value: serde_json::json!({ "label": "ghost" }) }).await;
+        let output = tool.call(serde_json::json!({ "label": "ghost" })).await;
         assert!(output.is_error, "a label with no live thread is refused, not reported as gone");
         assert!(
             text_of(&output).contains("ghost"),
@@ -3444,7 +3248,7 @@ mod tests {
         });
         let tool =
             Despawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
-        let output = tool.call(ToolInput { value: serde_json::json!({ "label": "w1" }) }).await;
+        let output = tool.call(serde_json::json!({ "label": "w1" })).await;
         assert!(!output.is_error, "a kept branch is not an error: {:?}", output.blocks);
         let parsed: serde_json::Value = serde_json::from_str(text_of(&output)).expect("JSON");
         assert_eq!(parsed["status"], "despawned", "a despawn with a kept branch still reports it");
@@ -3462,13 +3266,11 @@ mod tests {
         let host = host();
         let tool = SendMessage { dispatcher: Arc::clone(&host.dispatcher), slot: caller() };
         let output = tool
-            .call(ToolInput {
-                value: serde_json::json!({
-                    "org": "acme",
-                    "project": "absent",
-                    "message": "hi",
-                }),
-            })
+            .call(serde_json::json!({
+                "org": "acme",
+                "project": "absent",
+                "message": "hi",
+            }))
             .await;
         assert!(output.is_error, "an unknown project must refuse, not pick a plausible seat");
         assert!(host.peers.deliver_calls.lock().is_empty(), "nothing was delivered");
@@ -3478,11 +3280,10 @@ mod tests {
         Spawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() }
     }
 
-    fn preloaded_reply(families: Option<Vec<String>>) -> ThreadSpawnReply {
+    fn preloaded_reply() -> ThreadSpawnReply {
         ThreadSpawnReply {
             session_id: "s-1".to_owned(),
             tag: "forge:thread:reviewer".to_owned(),
-            mcp_families: families,
             rate_limited_account: None,
             durability_warning: None,
             worktree: None,
@@ -3496,22 +3297,20 @@ mod tests {
     #[tokio::test]
     async fn spawn_passes_the_stated_cwd_to_the_facade() {
         let host = host();
-        *host.threads.spawn_reply.lock() = Some(Ok(preloaded_reply(None)));
+        *host.threads.spawn_reply.lock() = Some(Ok(preloaded_reply()));
         let tool = spawn_tool(&host);
 
         let output = tool
-            .call(ToolInput {
-                value: serde_json::json!({
-                    "label": "reviewer",
-                    "charter": "c",
-                    "cwd": "~/Projects/nazar",
-                }),
-            })
+            .call(serde_json::json!({
+                "label": "reviewer",
+                "charter": "c",
+                "cwd": "~/Projects/nazar",
+            }))
             .await;
 
         assert!(!output.is_error, "{:?}", output.blocks);
         assert_eq!(
-            host.threads.spawn_calls.lock()[0].8.as_deref(),
+            host.threads.spawn_calls.lock()[0].7.as_deref(),
             Some("~/Projects/nazar"),
             "the stated cwd reaches the facade, which resolves it",
         );
@@ -3522,16 +3321,14 @@ mod tests {
     #[tokio::test]
     async fn spawn_without_a_cwd_sends_none() {
         let host = host();
-        *host.threads.spawn_reply.lock() = Some(Ok(preloaded_reply(None)));
+        *host.threads.spawn_reply.lock() = Some(Ok(preloaded_reply()));
         let tool = spawn_tool(&host);
 
-        let output = tool
-            .call(ToolInput { value: serde_json::json!({"label": "reviewer", "charter": "c"}) })
-            .await;
+        let output = tool.call(serde_json::json!({"label": "reviewer", "charter": "c"})).await;
 
         assert!(!output.is_error, "{:?}", output.blocks);
         assert_eq!(
-            host.threads.spawn_calls.lock()[0].8,
+            host.threads.spawn_calls.lock()[0].7,
             None,
             "no cwd means the project's own path",
         );
@@ -3547,7 +3344,7 @@ mod tests {
         use forge_agent::client::Engine;
 
         let host = host();
-        *host.threads.spawn_reply.lock() = Some(Ok(preloaded_reply(None)));
+        *host.threads.spawn_reply.lock() = Some(Ok(preloaded_reply()));
         let tool = spawn_tool(&host);
 
         for (stated, expected) in
@@ -3557,11 +3354,11 @@ mod tests {
             if let Some(stated) = stated {
                 value["engine"] = serde_json::json!(stated);
             }
-            let output = tool.call(ToolInput { value }).await;
+            let output = tool.call(value).await;
             assert!(!output.is_error, "{stated:?}: {:?}", output.blocks);
             let calls = host.threads.spawn_calls.lock();
             assert_eq!(
-                calls.last().expect("the call was recorded").9,
+                calls.last().expect("the call was recorded").8,
                 expected,
                 "{stated:?} must reach the facade as {expected:?}",
             );
@@ -3577,13 +3374,11 @@ mod tests {
         let tool = spawn_tool(&host);
 
         let output = tool
-            .call(ToolInput {
-                value: serde_json::json!({
-                    "label": "reviewer",
-                    "charter": "c",
-                    "engine": "claude",
-                }),
-            })
+            .call(serde_json::json!({
+                "label": "reviewer",
+                "charter": "c",
+                "engine": "claude",
+            }))
             .await;
 
         assert!(output.is_error, "an unknown engine must refuse");
@@ -3592,121 +3387,5 @@ mod tests {
             assert!(text.contains(needed), "the refusal names {needed}: {text}");
         }
         assert!(host.threads.spawn_calls.lock().is_empty(), "nothing is dispatched");
-    }
-
-    /// The spawn argument reaches the facade in canonical wire order,
-    /// and the reply echoes exactly what the thread got.
-    #[tokio::test]
-    async fn spawn_families_are_canonicalised_and_echoed() {
-        let host = host();
-        *host.threads.spawn_reply.lock() =
-            Some(Ok(preloaded_reply(Some(vec!["tasks".to_owned(), "slack".to_owned()]))));
-        let tool = spawn_tool(&host);
-
-        let output = tool
-            .call(ToolInput {
-                value: serde_json::json!({
-                    "label": "reviewer",
-                    "charter": "c",
-                    "mcp_families": ["slack", "tasks"],
-                }),
-            })
-            .await;
-
-        assert!(!output.is_error, "{:?}", output.blocks);
-        let parsed: serde_json::Value = serde_json::from_str(text_of(&output)).expect("JSON");
-        assert_eq!(
-            parsed["mcp_families"],
-            serde_json::json!(["tasks", "slack"]),
-            "the echo names the canonical order"
-        );
-        assert_eq!(
-            host.threads.spawn_calls.lock()[0].7,
-            Some(vec!["tasks".to_owned(), "slack".to_owned()]),
-            "the facade gets the canonical list"
-        );
-    }
-
-    /// No families named: the facade hears `None` and the reply carries
-    /// no key at all - absent means every family throughout.
-    #[tokio::test]
-    async fn spawn_without_families_sends_none_and_omits_the_key() {
-        let host = host();
-        *host.threads.spawn_reply.lock() = Some(Ok(preloaded_reply(None)));
-        let tool = spawn_tool(&host);
-
-        let output = tool
-            .call(ToolInput { value: serde_json::json!({"label": "reviewer", "charter": "c"}) })
-            .await;
-
-        assert!(!output.is_error, "{:?}", output.blocks);
-        let parsed: serde_json::Value = serde_json::from_str(text_of(&output)).expect("JSON");
-        assert!(parsed.get("mcp_families").is_none(), "no key when nothing is narrowed: {parsed}");
-        assert_eq!(host.threads.spawn_calls.lock()[0].7, None);
-    }
-
-    /// A name that is not selectable is refused before anything is
-    /// persisted, and the refusal names the selectable set; `agents` is
-    /// refused as always-on.
-    #[tokio::test]
-    async fn spawn_refuses_unselectable_families() {
-        for (bad, needle) in [("bogus", "selectable families are"), ("agents", "always on")] {
-            let host = host();
-            let tool = spawn_tool(&host);
-
-            let output = tool
-                .call(ToolInput {
-                    value: serde_json::json!({
-                        "label": "reviewer",
-                        "charter": "c",
-                        "mcp_families": [bad],
-                    }),
-                })
-                .await;
-
-            assert!(output.is_error, "{bad} must refuse");
-            assert!(text_of(&output).contains(needle), "{bad}: {}", text_of(&output));
-            assert!(host.threads.spawn_calls.lock().is_empty(), "{bad} persists nothing");
-        }
-    }
-
-    /// Update's family contract: a list replaces, an empty list resets,
-    /// an absent argument leaves the stored selection alone.
-    #[tokio::test]
-    async fn update_families_replace_reset_or_stay() {
-        let host = host();
-        let tool =
-            Update { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
-
-        let output = tool
-            .call(ToolInput { value: serde_json::json!({"label": "w1", "mcp_families": ["cron"]}) })
-            .await;
-        assert!(!output.is_error, "{:?}", output.blocks);
-        assert!(
-            text_of(&output).contains("mcp_families"),
-            "the update names what changed: {}",
-            text_of(&output)
-        );
-        assert_eq!(host.threads.update_calls.lock()[0].5, Some(vec!["cron".to_owned()]));
-
-        let output = tool
-            .call(ToolInput { value: serde_json::json!({"label": "w1", "mcp_families": []}) })
-            .await;
-        assert!(!output.is_error, "{:?}", output.blocks);
-        assert_eq!(
-            host.threads.update_calls.lock()[1].5,
-            Some(Vec::new()),
-            "empty list is the reset"
-        );
-
-        let output = tool
-            .call(ToolInput { value: serde_json::json!({"label": "w1", "charter": "c2"}) })
-            .await;
-        assert!(!output.is_error, "{:?}", output.blocks);
-        assert_eq!(
-            host.threads.update_calls.lock()[2].5,
-            None,
-            "absent keeps the stored selection"
-        );
     }
 }

@@ -27,7 +27,12 @@ describe('whether a call is the deferred tool search', () => {
     { why: 'Read is not a tool search', name: 'Read', expected: false },
     { why: 'advisor is not a tool search', name: 'advisor', expected: false },
     {
-      why: 'an MCP tool name is not a tool search',
+      why: 'a forge tool name is not a tool search',
+      name: 'vault__get',
+      expected: false,
+    },
+    {
+      why: 'a legacy forge tool name is not a tool search',
       name: 'mcp__forge__vault__get',
       expected: false,
     },
@@ -42,31 +47,49 @@ describe('short tool names and the buckets a long list counts them under', () =>
   const cases: { why: string; wire: string; short: string; bucket: string }[] = [
     {
       why: 'a forge family and its verb',
-      wire: 'mcp__forge__vault__get',
+      wire: 'vault__get',
       short: 'vault get',
       bucket: 'vault',
     },
     {
-      why: 'a forge family outside the card set',
+      why: 'the handoff groups under agents as its own verb',
+      wire: 'agents__handoff',
+      short: 'agents handoff',
+      bucket: 'agents',
+    },
+    {
+      why: 'a legacy forge family outside the card set',
       wire: 'mcp__forge__peers__list',
       short: 'peers list',
       bucket: 'peers',
     },
     {
       why: 'systemone keeps its own family',
-      wire: 'mcp__forge__systemone__ask_noul',
+      wire: 'systemone__ask_noul',
       short: 'systemone ask_noul',
       bucket: 'systemone',
     },
     {
       why: 'the underscore browser spelling',
-      wire: 'mcp__forge__browser_navigate',
+      wire: 'browser_navigate',
       short: 'browser navigate',
       bucket: 'browser',
     },
     {
-      why: 'the older double-underscore browser spelling',
+      why: 'the older double-underscore legacy browser spelling',
       wire: 'mcp__forge__browser__navigate',
+      short: 'browser navigate',
+      bucket: 'browser',
+    },
+    {
+      why: 'a legacy forge tool reads the same as its bare name',
+      wire: 'mcp__forge__vault__get',
+      short: 'vault get',
+      bucket: 'vault',
+    },
+    {
+      why: 'a legacy forge browser tool groups under browser',
+      wire: 'mcp__forge__browser_navigate',
       short: 'browser navigate',
       bucket: 'browser',
     },
@@ -83,13 +106,19 @@ describe('short tool names and the buckets a long list counts them under', () =>
       bucket: 'SendMessage',
     },
     {
-      why: 'a forge tool with no family segment reads under forge',
+      why: 'a bare name outside the forge families stays one word',
+      wire: 'other__thing',
+      short: 'other__thing',
+      bucket: 'other__thing',
+    },
+    {
+      why: 'a legacy forge tool with no family segment reads under forge',
       wire: 'mcp__forge__odd',
       short: 'forge odd',
       bucket: 'forge',
     },
     {
-      why: 'a forge tool with an empty segment before its verb falls back to the wire name',
+      why: 'a legacy forge tool with an empty segment before its verb falls back to the wire name',
       wire: 'mcp__forge____get',
       short: 'mcp__forge____get',
       bucket: 'mcp__forge____get',
@@ -102,12 +131,12 @@ describe('short tool names and the buckets a long list counts them under', () =>
     },
     {
       why: 'a forge family with an empty verb falls back to the wire name',
-      wire: 'mcp__forge__vault__',
-      short: 'mcp__forge__vault__',
-      bucket: 'mcp__forge__vault__',
+      wire: 'vault__',
+      short: 'vault__',
+      bucket: 'vault__',
     },
     {
-      why: 'a forge tool with no tool segment falls back to the wire name',
+      why: 'a legacy forge tool with no tool segment falls back to the wire name',
       wire: 'mcp__forge__',
       short: 'mcp__forge__',
       bucket: 'mcp__forge__',
@@ -124,22 +153,22 @@ describe('the row title a tool-search query gives', () => {
   const cases: { why: string; query: string; title: string }[] = [
     {
       why: 'one select tool is singular',
-      query: 'select:mcp__forge__vault__get',
+      query: 'select:vault__get',
       title: 'loaded 1 tool \u{b7} vault get',
     },
     {
       why: 'two vault tools group under one family in query order',
-      query: 'select:mcp__forge__vault__get,mcp__forge__vault__search',
+      query: 'select:vault__get,vault__search',
       title: 'loaded 2 tools \u{b7} vault get, search',
     },
     {
       why: 'an agents pair groups under its family',
-      query: 'select:mcp__forge__agents__send_message,mcp__forge__agents__whoami',
+      query: 'select:agents__send_message,agents__whoami',
       title: 'loaded 2 tools \u{b7} agents send_message, whoami',
     },
     {
       why: 'three tasks verbs stay in query order',
-      query: 'select:mcp__forge__tasks__list,mcp__forge__tasks__get,mcp__forge__tasks__update',
+      query: 'select:tasks__list,tasks__get,tasks__update',
       title: 'loaded 3 tools \u{b7} tasks list, get, update',
     },
     {
@@ -149,71 +178,69 @@ describe('the row title a tool-search query gives', () => {
     },
     {
       why: 'two groups join with a middle dot',
-      query: 'select:mcp__busymail__search,mcp__forge__vault__get',
+      query: 'select:mcp__busymail__search,vault__get',
       title: 'loaded 2 tools \u{b7} busymail search \u{b7} vault get',
     },
     {
       why: 'six tools across two families show both groups by name',
       query:
-        'select:mcp__forge__vault__search,mcp__forge__vault__get,mcp__forge__vault__fill,mcp__forge__browser_navigate,mcp__forge__browser__snapshot,mcp__forge__browser_hand_off',
+        'select:vault__search,vault__get,vault__fill,browser_navigate,browser_snapshot,browser_hand_off',
       title:
         'loaded 6 tools \u{b7} vault search, get, fill \u{b7} browser navigate, snapshot, hand_off',
     },
     {
       why: 'a family that reappears merges into its first group',
-      query: 'select:mcp__forge__tasks__list,mcp__forge__vault__get,mcp__forge__tasks__get',
+      query: 'select:tasks__list,vault__get,tasks__get',
       title: 'loaded 3 tools \u{b7} tasks list, get \u{b7} vault get',
     },
     {
       why: 'a bare group before a family stays in first-appearance order',
-      query: 'select:SendMessage,mcp__forge__vault__get,WebSearch',
+      query: 'select:SendMessage,vault__get,WebSearch',
       title: 'loaded 3 tools \u{b7} SendMessage, WebSearch \u{b7} vault get',
     },
     {
       why: 'six tools is still the name list',
-      query:
-        'select:mcp__forge__vault__get,mcp__forge__vault__search,mcp__forge__vault__fill,mcp__forge__tasks__list,mcp__forge__tasks__get,mcp__forge__tasks__update',
+      query: 'select:vault__get,vault__search,vault__fill,tasks__list,tasks__get,tasks__update',
       title: 'loaded 6 tools \u{b7} vault get, search, fill \u{b7} tasks list, get, update',
     },
     {
       why: 'seven tools crosses to bucket counts',
       query:
-        'select:mcp__forge__vault__get,mcp__forge__vault__search,mcp__forge__vault__fill,mcp__forge__tasks__list,mcp__forge__tasks__get,mcp__forge__tasks__update,mcp__forge__tasks__approve',
+        'select:vault__get,vault__search,vault__fill,tasks__list,tasks__get,tasks__update,tasks__approve',
       title: 'loaded 7 tools \u{b7} vault 3, tasks 4',
     },
     {
       why: 'the seven-tool mock row counts tasks, cron and agents in first-appearance order',
       query:
-        'select:mcp__forge__tasks__list,mcp__forge__tasks__get,mcp__forge__tasks__update,mcp__forge__cron__list,mcp__forge__agents__list,mcp__forge__agents__send_message,mcp__forge__agents__despawn',
+        'select:tasks__list,tasks__get,tasks__update,cron__list,agents__list,agents__send_message,agents__despawn',
       title: 'loaded 7 tools \u{b7} tasks 3, cron 1, agents 3',
     },
     {
       why: 'the eight-tool mock row counts tasks, agents and cron',
       query:
-        'select:mcp__forge__tasks__list,mcp__forge__tasks__get,mcp__forge__tasks__update,mcp__forge__tasks__approve,mcp__forge__agents__list,mcp__forge__agents__send_message,mcp__forge__agents__despawn,mcp__forge__cron__list',
+        'select:tasks__list,tasks__get,tasks__update,tasks__approve,agents__list,agents__send_message,agents__despawn,cron__list',
       title: 'loaded 8 tools \u{b7} tasks 4, agents 3, cron 1',
     },
     {
       why: 'the thirteen-tool mock row counts cron, tasks, agents and systemone',
       query:
-        'select:mcp__forge__cron__create,mcp__forge__cron__list,mcp__forge__tasks__list,mcp__forge__tasks__get,mcp__forge__tasks__update,mcp__forge__tasks__approve,mcp__forge__agents__list,mcp__forge__agents__send_message,mcp__forge__agents__despawn,mcp__forge__agents__whoami,mcp__forge__systemone__ask_noul,mcp__forge__systemone__ask_choice,mcp__forge__systemone__ask_score',
+        'select:cron__create,cron__list,tasks__list,tasks__get,tasks__update,tasks__approve,agents__list,agents__send_message,agents__despawn,agents__whoami,systemone__ask_noul,systemone__ask_choice,systemone__ask_score',
       title: 'loaded 13 tools \u{b7} cron 2, tasks 4, agents 4, systemone 3',
     },
     {
       why: 'the fourteen-tool mock row counts systemone, browser and vault',
       query:
-        'select:mcp__forge__systemone__ask_noul,mcp__forge__systemone__ask_choice,mcp__forge__systemone__ask_score,mcp__forge__browser_navigate,mcp__forge__browser__snapshot,mcp__forge__browser_hand_off,mcp__forge__browser_click,mcp__forge__browser_type,mcp__forge__browser_scroll,mcp__forge__browser_tabs,mcp__forge__browser_screenshot,mcp__forge__browser__wait,mcp__forge__vault__get,mcp__forge__vault__search',
+        'select:systemone__ask_noul,systemone__ask_choice,systemone__ask_score,browser_navigate,browser_snapshot,browser_hand_off,browser_click,browser_type,browser_scroll,browser_tabs,browser_screenshot,browser_wait,vault__get,vault__search',
       title: 'loaded 14 tools \u{b7} systemone 3, browser 9, vault 2',
     },
     {
       why: 'a long list counts bare and other-server buckets by their own names',
-      query:
-        'select:mcp__forge__vault__get,mcp__forge__vault__search,SendMessage,mcp__busymail__search,WebFetch,Read,Bash',
+      query: 'select:vault__get,vault__search,SendMessage,mcp__busymail__search,WebFetch,Read,Bash',
       title: 'loaded 7 tools \u{b7} vault 2, SendMessage 1, busymail 1, WebFetch 1, Read 1, Bash 1',
     },
     {
       why: 'a padded select query trims its edges',
-      query: '  select:mcp__forge__vault__get,mcp__forge__vault__search  ',
+      query: '  select:vault__get,vault__search  ',
       title: 'loaded 2 tools \u{b7} vault get, search',
     },
     {
@@ -287,32 +314,32 @@ describe('the tool names a tool-search result loaded', () => {
   const cases: { why: string; content: unknown; record: unknown; expected: string[] }[] = [
     {
       why: 'reads tool_reference blocks in content order',
-      content: refs('mcp__forge__vault__search', 'mcp__forge__vault__get'),
+      content: refs('vault__search', 'vault__get'),
       record: undefined,
-      expected: ['mcp__forge__vault__search', 'mcp__forge__vault__get'],
+      expected: ['vault__search', 'vault__get'],
     },
     {
       why: 'falls back to record.matches when content is a string',
       content: 'Deferred tools loaded.',
-      record: { matches: ['mcp__forge__vault__get', 'mcp__forge__vault__search'] },
-      expected: ['mcp__forge__vault__get', 'mcp__forge__vault__search'],
+      record: { matches: ['vault__get', 'vault__search'] },
+      expected: ['vault__get', 'vault__search'],
     },
     {
       why: 'falls back to record.matches when content carries no tool_reference block',
       content: [{ type: 'text', text: 'Deferred tools loaded.' }],
-      record: { matches: ['mcp__forge__tasks__list'] },
-      expected: ['mcp__forge__tasks__list'],
+      record: { matches: ['tasks__list'] },
+      expected: ['tasks__list'],
     },
     {
       why: 'content wins when both content and record name tools',
-      content: refs('mcp__forge__tasks__list'),
-      record: { matches: ['mcp__forge__vault__get', 'mcp__forge__vault__search'] },
-      expected: ['mcp__forge__tasks__list'],
+      content: refs('tasks__list'),
+      record: { matches: ['vault__get', 'vault__search'] },
+      expected: ['tasks__list'],
     },
     {
       why: 'a content tool_reference block with an empty name still beats the record',
       content: refs(''),
-      record: { matches: ['mcp__forge__vault__get'] },
+      record: { matches: ['vault__get'] },
       expected: [],
     },
     {
@@ -324,7 +351,7 @@ describe('the tool names a tool-search result loaded', () => {
     {
       why: 'a non-array matches record is ignored',
       content: 'No matching deferred tools found',
-      record: { matches: 'mcp__forge__vault__get' },
+      record: { matches: 'vault__get' },
       expected: [],
     },
     {
@@ -348,8 +375,8 @@ describe('the tool names a tool-search result loaded', () => {
     {
       why: 'keeps only the non-empty string entries in record.matches',
       content: [],
-      record: { matches: ['mcp__forge__vault__get', 42, '', 'mcp__forge__tasks__list'] },
-      expected: ['mcp__forge__vault__get', 'mcp__forge__tasks__list'],
+      record: { matches: ['vault__get', 42, '', 'tasks__list'] },
+      expected: ['vault__get', 'tasks__list'],
     },
   ];
 
@@ -368,17 +395,17 @@ describe('the open body payload a tool-search call carries', () => {
   }[] = [
     {
       why: 'a tool_reference list becomes short and wire pairs in result order',
-      query: 'select:mcp__forge__vault__get,mcp__forge__vault__search',
+      query: 'select:vault__get,vault__search',
       content: [
-        { type: 'tool_reference', tool_name: 'mcp__forge__vault__search' },
-        { type: 'tool_reference', tool_name: 'mcp__forge__vault__get' },
+        { type: 'tool_reference', tool_name: 'vault__search' },
+        { type: 'tool_reference', tool_name: 'vault__get' },
       ],
       record: undefined,
       expected: {
-        query: 'select:mcp__forge__vault__get,mcp__forge__vault__search',
+        query: 'select:vault__get,vault__search',
         loaded: [
-          { short: 'vault search', wire: 'mcp__forge__vault__search' },
-          { short: 'vault get', wire: 'mcp__forge__vault__get' },
+          { short: 'vault search', wire: 'vault__search' },
+          { short: 'vault get', wire: 'vault__get' },
         ],
         note: null,
       },
@@ -424,25 +451,25 @@ describe('the open body payload a tool-search call carries', () => {
       why: 'an unknown block is drawn as its JSON so nothing is dropped',
       query: 'tasks',
       content: [
-        { type: 'tool_reference', tool_name: 'mcp__forge__tasks__list' },
+        { type: 'tool_reference', tool_name: 'tasks__list' },
         { type: 'mystery', nested: { a: 1 } },
       ],
       record: undefined,
       expected: {
         query: 'tasks',
-        loaded: [{ short: 'tasks list', wire: 'mcp__forge__tasks__list' }],
+        loaded: [{ short: 'tasks list', wire: 'tasks__list' }],
         note: '{"type":"mystery","nested":{"a":1}}',
       },
     },
     {
       why: 'an object content is drawn as its JSON and claims no loaded tools',
       query: 'tasks',
-      content: { matches: ['mcp__forge__tasks__list'], total: 1 },
+      content: { matches: ['tasks__list'], total: 1 },
       record: undefined,
       expected: {
         query: 'tasks',
         loaded: [],
-        note: '{"matches":["mcp__forge__tasks__list"],"total":1}',
+        note: '{"matches":["tasks__list"],"total":1}',
       },
     },
     {
@@ -468,15 +495,15 @@ describe('the open body payload a tool-search call carries', () => {
     },
     {
       why: 'an image block is left to the image piece, not repeated in the note',
-      query: 'select:mcp__forge__vault__get',
+      query: 'select:vault__get',
       content: [
-        { type: 'tool_reference', tool_name: 'mcp__forge__vault__get' },
+        { type: 'tool_reference', tool_name: 'vault__get' },
         { type: 'image', source: { media_type: 'image/png', data: 'eA==' } },
       ],
       record: undefined,
       expected: {
-        query: 'select:mcp__forge__vault__get',
-        loaded: [{ short: 'vault get', wire: 'mcp__forge__vault__get' }],
+        query: 'select:vault__get',
+        loaded: [{ short: 'vault get', wire: 'vault__get' }],
         note: null,
       },
     },
@@ -522,12 +549,12 @@ describe('the open body payload a tool-search call carries', () => {
     },
     {
       why: 'the query is trimmed at its edges',
-      query: '  select:mcp__forge__vault__get  ',
-      content: [{ type: 'tool_reference', tool_name: 'mcp__forge__vault__get' }],
+      query: '  select:vault__get  ',
+      content: [{ type: 'tool_reference', tool_name: 'vault__get' }],
       record: undefined,
       expected: {
-        query: 'select:mcp__forge__vault__get',
-        loaded: [{ short: 'vault get', wire: 'mcp__forge__vault__get' }],
+        query: 'select:vault__get',
+        loaded: [{ short: 'vault get', wire: 'vault__get' }],
         note: null,
       },
     },

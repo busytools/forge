@@ -247,7 +247,7 @@ mod tests {
         workspace
             .install_browser_host(std::sync::Arc::new(crate::browser::testing::StubHost { calls }));
 
-        let server = crate::mcp::build_forge_server(
+        let catalogue = crate::mcp::build_forge_catalogue(
             crate::mcp::ForgeServerFacades {
                 workspace: MockWorkspaceFacade::new().into_arc(),
                 threads: MockThreadFacade::new().into_arc(),
@@ -258,37 +258,38 @@ mod tests {
                 review: MockReviewFacade::new().into_arc(),
                 cron: Arc::new(CronTools::new(MockCronFacade::new().into_arc(), seat())),
                 gotify: MockGotifyFacade::new().into_arc(),
-                slack: Some(Arc::new(SlackTools::new(MockSlackFacade::new().into_arc(), seat()))),
+                slack: Arc::new(SlackTools::new(MockSlackFacade::new().into_arc(), seat())),
                 settings: ProdSettingsFacade::from_arc(&workspace),
                 vault: None,
                 tasks: MockTasksFacade::new().into_arc(),
                 systemone: None,
                 voice: silent_voice(),
             },
-            &crate::mcp::McpFamily::all(),
             &seat(),
             crate::protocol::SessionKind::Thread,
         );
 
-        let answer = server
-            .dispatch(&forge_sdk::mcp::protocol::JsonRpcRequest {
-                jsonrpc: "2.0".to_owned(),
-                id: Some(json!(1)),
-                method: "tools/call".to_owned(),
-                params: Some(json!({ "name": "browser_close", "arguments": {} })),
-            })
-            .await
-            .expect("a tools/call is answered");
+        let reply =
+            forge_sdk::host_tools::HostToolProvider::call(&*catalogue, "browser_close", json!({}))
+                .await;
 
         let heard = heard.try_recv().expect(
             "the call reached the installed host rather than the tool answering without one",
         );
         assert_eq!(heard.0, "browser_close", "and names the tool that was called");
-        let encoded = format!("{answer:?}");
+        assert!(!reply.is_error, "the tool answered: {reply:?}");
+        let answer: String = reply
+            .content
+            .iter()
+            .map(|block| match block {
+                forge_sdk::host_tools::HostToolContentBlock::Text { text } => text.as_str(),
+                forge_sdk::host_tools::HostToolContentBlock::Image { .. } => "",
+            })
+            .collect();
         assert!(
-            encoded.contains("clicked"),
-            "the tool's answer is the host's parts, so the call reached it: {encoded}",
+            answer.contains("clicked"),
+            "the tool's answer is the host's parts, so the call reached it: {answer}",
         );
-        assert!(!encoded.contains("no browser-capable client"), "{encoded}");
+        assert!(!answer.contains("no browser-capable client"), "{answer}");
     }
 }

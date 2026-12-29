@@ -69,7 +69,6 @@ fn stranded_owner_fixture(
         false,
         crate::threads::ThreadTree { is_git_repo: true, cwd: None },
         None,
-        None,
     )
     .expect("seed the stranded thread's row");
     (ws, key, dir, project_dir)
@@ -1297,7 +1296,6 @@ fn deliver_thread_cron_with_an_unwakeable_owner_is_neither_parked_nor_delivered(
         false,
         crate::threads::ThreadTree { is_git_repo: true, cwd: None },
         None,
-        None,
     )
     .expect("seed the thread's row");
 
@@ -2162,10 +2160,14 @@ provider = "anthropic"
             SessionSlot::orchestrator("TestOrg", "forge"),
         );
 
-        let out = forge_mcp::ToolProvider::call(&tools, "cron__list", serde_json::json!({}))
-            .await
-            .expect("the cron family owns cron__list")
-            .expect("the tool answers");
+        let out = forge_tools::native::host::HostToolProvider::call(
+            &tools,
+            "cron__list",
+            serde_json::json!({}),
+        )
+        .await
+        .expect("the cron family owns cron__list")
+        .expect("the tool answers");
         let text = crate::mcp::test_support::text_of(&out);
         assert!(out.is_error, "the composed answer is an error: {text}");
         assert!(

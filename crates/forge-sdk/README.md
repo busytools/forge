@@ -19,7 +19,7 @@ dispatch its callbacks. Specifically:
 
 - Build argv from `Options` + spawn the subprocess.
 - Stream-json codec on stdin/stdout.
-- Control-request dispatch (permissions, hooks, in-process MCP).
+- Control-request dispatch (permissions, hooks, host-tool dispatch over `host_tool_call`).
 - Callback registries: `Hooks`/`HooksBuilder`, `CanUseToolCallback`.
 - The `Client` handle + `ClientEvents` mpsc receiver returned from
   `Client::spawn`.
@@ -43,8 +43,9 @@ Core types and functions exposed from the crate root:
   `forge_primitives::hooks::{inputs, outputs}`.
 - **Permissions** - `CanUseToolCallback` trait. Decision +
   context types live in `forge_primitives::permissions`.
-- **MCP hosting** - `mcp::{McpServer, McpServerBuilder, Tool,
-  ToolInput, ToolOutput}`.
+- **Host-native tools** - `host_tools::HostToolProvider` and
+  `Options::host_tools`, with the catalogue declared in the
+  initialize control request's `hostTools` field.
 - **Path resolution** - `app_support_dir()`, `projects_dir_for()`,
   `config_dir_hash()` and `config_dir_store_key()`.
 - **Errors** - `Error` enum (variants mirror Python's

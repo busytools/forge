@@ -1,15 +1,15 @@
-//! The native-tool seam: the tools forge's engine runs in-process, as
-//! opposed to the MCP families [`crate::settings`] and [`crate::documents`]
-//! answer through [`forge_mcp::ToolProvider`].
-//!
-//! A native tool family owns its description, input schema, validation,
-//! execution and result formatting, and reads everything session-shaped
-//! through a port that the connector implements: the host ports
-//! [`file::FileHost`], [`lsp::LspHost`], [`messaging::MessagingHost`],
-//! [`monitor::MonitorHost`], [`repair::RepairHost`],
-//! [`result_persist::ResultPersistHost`], [`skill::SkillHost`],
-//! [`task_stop::TaskStopHost`], [`web::WebHost`], [`worktree::WorktreeHost`]
-//! and the state port [`file::FileState`].
+//! The native-tool seam: the tools forge's engine runs in-process. A family
+//! of engine-registered native tools declares its catalogue through
+//! [`host::HostToolProvider`] - the seam [`crate::settings`],
+//! [`crate::documents`], [`crate::cron`], [`crate::slack`] and
+//! [`crate::vault`] answer through - and the families below own their
+//! descriptions, input schema, validation, execution and result formatting
+//! behind a host port the connector implements for the adopted families
+//! ([`file::FileHost`], [`file::FileState`], [`lsp::LspHost`],
+//! [`monitor::MonitorHost`], [`skill::SkillHost`], [`task_stop::TaskStopHost`],
+//! [`web::WebHost`], [`worktree::WorktreeHost`]); [`messaging::MessagingHost`],
+//! [`repair::RepairHost`] and [`result_persist::ResultPersistHost`] are the
+//! ports of modules the connector has not adopted yet.
 //! The bash module carries the Bash gate's command-analysis seam and the
 //! Bash tool body: its parser, AST classifier and removal guard are
 //! host-free and called directly, its path-gate answers arrive through
@@ -84,6 +84,7 @@ use serde_json::Value;
 
 pub mod bash;
 pub mod file;
+pub mod host;
 pub mod lsp;
 pub mod messaging;
 pub mod monitor;

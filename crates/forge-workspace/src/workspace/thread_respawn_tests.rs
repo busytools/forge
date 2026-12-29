@@ -35,16 +35,13 @@ fn seed_project_and_return(ws: &Workspace, name: &str, path: &str) -> LoadedProj
     ws.find_project_view_by_name(name).expect("seeded project")
 }
 
-/// The tool names the per-session `forge` MCP server registers for
-/// `kind`, composed exactly as the spawn path composes them. Read
-/// off the server's debug listing rather than substring-searched in
-/// it, so a description naming a tool cannot answer for the
-/// registration.
+/// The tool names the session catalogue declares for `kind`, composed
+/// exactly as the spawn path composes them.
 fn forge_tool_surface(
     workspace: &Arc<Workspace>,
     kind: crate::protocol::SessionKind,
 ) -> Vec<String> {
-    let server = crate::mcp::build_forge_server(
+    let catalogue = crate::mcp::build_forge_catalogue(
         crate::mcp::ForgeServerFacades {
             workspace: crate::mcp::peers::facade::ProdWorkspaceFacade::from_arc(workspace),
             threads: crate::mcp::threads::facade::ProdThreadFacade::from_arc(workspace),
@@ -54,7 +51,7 @@ fn forge_tool_surface(
             review: crate::mcp::review::facade::ProdReviewFacade::from_arc(workspace),
             cron: workspace.cron_tools(SessionSlot::from_str_for_test("caller")),
             gotify: crate::mcp::gotify::facade::ProdGotifyFacade::from_arc(workspace),
-            slack: Some(workspace.slack_tools(SessionSlot::from_str_for_test("caller"))),
+            slack: workspace.slack_tools(SessionSlot::from_str_for_test("caller")),
             settings: crate::mcp_host::settings::ProdSettingsFacade::from_arc(workspace),
             vault: None,
             tasks: crate::mcp::tasks::facade::ProdTasksFacade::from_arc(workspace),
@@ -66,18 +63,10 @@ fn forge_tool_surface(
                 .into_arc()
             }),
         },
-        &crate::mcp::McpFamily::all(),
         &SessionSlot::from_str_for_test("caller"),
         kind,
     );
-    let debug = format!("{server:?}");
-    let (_, tools) = debug.split_once("tools: [").expect("debug lists the tool names");
-    let (tools, _) = tools.split_once(']').expect("the tool list is closed");
-    tools
-        .split(", ")
-        .map(|name| name.trim_matches('"').to_owned())
-        .filter(|name| !name.is_empty())
-        .collect()
+    catalogue.tool_names()
 }
 
 /// The guard refuses a second claim while the first is outstanding.
@@ -581,7 +570,6 @@ fn a_respawn_keeps_a_threads_recorded_engine() {
             None,
             false,
             crate::threads::ThreadTree { is_git_repo: false, cwd: None },
-            None,
             Some(recorded),
         )
         .expect("the thread's row");
@@ -668,7 +656,6 @@ fn a_thread_spawn_carries_its_label_and_a_thread_tool_surface() {
     let role = crate::protocol::SpawnRole::Thread {
         label: "implementer".to_owned(),
         wrote_row: true,
-        mcp_families: None,
         engine: None,
     };
 
@@ -774,7 +761,6 @@ fn thread_row(label: &str, kick: Option<&str>) -> crate::store::sessions::Sessio
         interactive: Some(false),
         seat_state: None,
         is_git_repo: None,
-        mcp_families: None,
         cwd: None,
         engine: None,
     }
@@ -824,7 +810,6 @@ fn seed_worktree_fixture(
                 false,
                 crate::threads::ThreadTree { is_git_repo: is_git, cwd: None },
                 None,
-                None,
             )
             .expect("seed the row this wave re-spawns");
     }
@@ -846,7 +831,6 @@ fn seed_worktree_fixture(
             interactive: Some(false),
             seat_state: None,
             is_git_repo: Some(true),
-            mcp_families: None,
             cwd: None,
             engine: None,
         },
@@ -995,8 +979,7 @@ fn a_migrated_legacy_label_is_not_a_startable_thread() {
 /// The interactive flag rides the subprocess CLI args, so a
 /// re-spawn that dropped it would take `AskUserQuestion` away from
 /// a thread mid-conversation on the first forge restart - and give
-/// it to one that was never meant to have it. The family selection
-/// rides the same row for the same reason.
+/// it to one that was never meant to have it.
 #[test]
 fn dispatch_thread_respawns_carries_interactive_from_the_row() {
     let (workspace, _update_rx) = Workspace::testing_stub();
@@ -1005,7 +988,6 @@ fn dispatch_thread_respawns_carries_interactive_from_the_row() {
     let project_key = workspace.project_key_for_name("proj-x").expect("seeded project");
     let mut talkative = thread_row("talkative", None);
     talkative.interactive = Some(true);
-    talkative.mcp_families = Some(vec!["cron".to_owned()]);
     let dynamic = vec![talkative, thread_row("quiet", None)];
 
     workspace.dispatch_thread_respawns(
@@ -1016,8 +998,7 @@ fn dispatch_thread_respawns_carries_interactive_from_the_row() {
     );
 
     for cmd in workspace.drain_test_dispatch_buffer() {
-        let Command::SpawnThread { label, interactive, from_boot_respawn, mcp_families, .. } = cmd
-        else {
+        let Command::SpawnThread { label, interactive, from_boot_respawn, .. } = cmd else {
             panic!("expected SpawnThread");
         };
         assert!(
@@ -1028,15 +1009,9 @@ fn dispatch_thread_respawns_carries_interactive_from_the_row() {
         match label.as_str() {
             "talkative" => {
                 assert!(interactive, "an interactive row re-spawns interactive");
-                assert_eq!(
-                    mcp_families,
-                    Some(vec!["cron".to_owned()]),
-                    "the row's family selection rides the re-spawn",
-                );
             }
             "quiet" => {
                 assert!(!interactive, "a non-interactive row re-spawns non-interactive");
-                assert_eq!(mcp_families, None, "a row naming none re-spawns unnarrowed");
             }
             other => panic!("unexpected label {other}"),
         }
@@ -1303,7 +1278,6 @@ fn catalog_scan_respawns_persisted_thread() {
             false,
             crate::threads::ThreadTree { is_git_repo: false, cwd: None },
             None,
-            None,
         )
         .expect("seed the persisted thread this test re-spawns");
     workspace.enable_test_dispatch_intercept();
@@ -1349,7 +1323,6 @@ fn catalog_scan_skips_deleted_dynamic_thread() {
             false,
             crate::threads::ThreadTree { is_git_repo: false, cwd: None },
             None,
-            None,
         )
         .expect("write the row this test then deletes");
     workspace.delete_thread_row(&project_key, "scratch").expect("delete the row");
@@ -1381,9 +1354,9 @@ const TRANSCRIPT_NEWER_SECS: u64 = 1_700_000_001;
 
 /// Boot a real workspace over a one-project forge.toml and give the
 /// `steward` label both of the pointers a session can be found by: the
-/// row, which the boot wave reads and which answers the MCP resume
+/// row, which the boot wave reads and which answers the host-native resume
 /// while it is there, and a tagged transcript in the project root's
-/// directory, which the MCP resume falls back to once the row is gone.
+/// directory, which the host-native resume falls back to once the row is gone.
 /// The project is not a git repo, so the thread runs in the project
 /// root. Returns the workspace plus the project's key and path, and
 /// the id the row holds.
@@ -1419,7 +1392,6 @@ fn resumable_thread_fixture(
         // `demo` is not a git repo, so the thread runs in the project
         // root and has no worktree the wave must find.
         crate::threads::ThreadTree { is_git_repo: false, cwd: None },
-        None,
         None,
     )
     .expect("the row the re-spawn wave resumes onto");
@@ -1490,7 +1462,7 @@ async fn a_despawned_labels_transcript_revives_nothing_at_boot() {
     );
 }
 
-/// The MCP path is the only one orchestrators spawn through; its
+/// The host-tool path is the only one orchestrators spawn through; its
 /// `from_boot_respawn` must stay false or the cap silently stops
 /// governing exactly the spawns the cap exists for.
 #[tokio::test]
@@ -1515,7 +1487,6 @@ async fn mcp_spawn_carries_from_boot_respawn_false() {
                 false,
                 false,
                 None,
-                None,
                 // A stated engine, so the dispatch below proves the
                 // facade hands it on: this call is the only production
                 // link between the tool's argument and the launch.
@@ -1536,12 +1507,12 @@ async fn mcp_spawn_carries_from_boot_respawn_false() {
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "the MCP spawn never dispatched a SpawnThread"
+            "the host-native spawn never dispatched a SpawnThread"
         );
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     };
     spawner.await.expect("facade task joins");
-    assert!(!from_boot_respawn, "the MCP path is cap-governed, never boot-exempt");
+    assert!(!from_boot_respawn, "the host-tool path is cap-governed, never boot-exempt");
     assert_eq!(
         engine,
         Some(forge_agent::client::Engine::Forge),
@@ -1549,7 +1520,7 @@ async fn mcp_spawn_carries_from_boot_respawn_false() {
     );
 }
 
-/// The MCP resume-spawn resolves the label's prior session and
+/// The host-native resume-spawn resolves the label's prior session and
 /// threads it into `Command::SpawnThread.resume_existing` - the exact
 /// argument the boot re-spawn path fills. The row answers while it is
 /// there, so the id it holds is the one that arrives, not the one in
@@ -1572,7 +1543,6 @@ async fn mcp_spawn_with_resume_session_threads_the_resolved_session() {
                 None,
                 false,
                 true,
-                None,
                 None,
                 None,
             )
@@ -1619,7 +1589,6 @@ async fn mcp_spawn_resume_without_prior_session_starts_fresh() {
                 None,
                 false,
                 true,
-                None,
                 None,
                 None,
             )
@@ -1672,7 +1641,6 @@ async fn a_recorded_session_with_no_transcript_refuses_the_resume() {
             true,
             None,
             None,
-            None,
         ),
     )
     .await
@@ -1715,7 +1683,6 @@ async fn a_recorded_session_with_no_transcript_refuses_the_resume() {
                 true,
                 None,
                 None,
-                None,
             )
             .await
     });
@@ -1734,7 +1701,6 @@ async fn a_recorded_session_with_no_transcript_refuses_the_resume() {
         .send(Ok(ThreadSpawnReply {
             session_id: stored_id.to_owned(),
             tag: forge_primitives::thread_tag("steward"),
-            mcp_families: None,
             rate_limited_account: None,
             durability_warning: None,
             worktree: None,
@@ -1770,7 +1736,6 @@ async fn a_recorded_session_id_the_path_guard_rejects_refuses_without_a_path() {
             None,
             false,
             true,
-            None,
             None,
             None,
         ),
@@ -1823,7 +1788,6 @@ async fn the_heal_resume_skips_the_transcript_refusal() {
                 None,
                 false,
                 true,
-                None,
                 None,
                 None,
             )
@@ -1879,7 +1843,6 @@ async fn the_heal_resume_does_not_stat_the_transcript_directory() {
                 None,
                 false,
                 true,
-                None,
                 None,
                 None,
             )
@@ -2078,7 +2041,6 @@ async fn a_stored_rows_unreadable_transcript_directory_is_a_lookup_failure() {
             true,
             None,
             None,
-            None,
         ),
     )
     .await
@@ -2181,7 +2143,6 @@ async fn mcp_resume_lookup_failure_keeps_a_pre_existing_branch() {
             true,
             None,
             None,
-            None,
         ),
     )
     .await
@@ -2238,7 +2199,6 @@ async fn mcp_label_live_refusal_rolls_back_a_minted_worktree() {
             true,
             None,
             None,
-            None,
         )
         .await
         .expect_err("the label is already live");
@@ -2278,7 +2238,6 @@ async fn a_resume_on_a_live_label_refuses_already_live_before_the_transcript_che
             true,
             None,
             None,
-            None,
         )
         .await
         .expect_err("a live label refuses the resume");
@@ -2316,7 +2275,6 @@ async fn mcp_resume_spawn_surfaces_a_failed_worktree_recreation() {
             None,
             false,
             true,
-            None,
             None,
             None,
         )
@@ -2405,7 +2363,6 @@ async fn mcp_resume_spawn_recreates_a_despawned_worktree() {
                 true,
                 None,
                 None,
-                None,
             )
             .await
     });
@@ -2488,7 +2445,6 @@ async fn mcp_resume_clears_a_leftover_under_the_main_checkout_for_a_linked_proje
         false,
         crate::threads::ThreadTree { is_git_repo: true, cwd: None },
         None,
-        None,
     )
     .expect("record the thread's own row");
     ws.enable_test_dispatch_intercept();
@@ -2504,7 +2460,6 @@ async fn mcp_resume_clears_a_leftover_under_the_main_checkout_for_a_linked_proje
                 None,
                 false,
                 true,
-                None,
                 None,
                 None,
             )
@@ -2558,7 +2513,6 @@ async fn mcp_resume_refuses_a_worktree_another_project_holds() {
         false,
         crate::threads::ThreadTree { is_git_repo: true, cwd: None },
         None,
-        None,
     )
     .expect("record proj-b's row");
 
@@ -2599,7 +2553,6 @@ async fn mcp_resume_refuses_a_worktree_another_project_holds() {
             true,
             None,
             None,
-            None,
         )
         .await
         .expect_err("a live holder refuses the resume");
@@ -2627,7 +2580,6 @@ async fn mcp_resume_refuses_a_worktree_another_project_holds() {
         false,
         crate::threads::ThreadTree { is_git_repo: true, cwd: None },
         None,
-        None,
     )
     .expect("record proj-a's row");
     let facade = crate::mcp::threads::facade::ProdThreadFacade::from_arc(&ws);
@@ -2640,7 +2592,6 @@ async fn mcp_resume_refuses_a_worktree_another_project_holds() {
             None,
             false,
             true,
-            None,
             None,
             None,
         )
@@ -2678,7 +2629,6 @@ async fn mcp_resume_refuses_a_worktree_another_project_holds() {
             None,
             false,
             true,
-            None,
             None,
             None,
         )
@@ -2734,7 +2684,6 @@ async fn mcp_fresh_spawn_reports_a_transient_discard_claim_as_dispatch_failed() 
             None,
             false,
             false,
-            None,
             None,
             None,
         )
@@ -2807,7 +2756,6 @@ async fn mcp_resume_does_not_adopt_another_projects_session() {
                 true,
                 None,
                 None,
-                None,
             )
             .await
     });
@@ -2844,7 +2792,6 @@ async fn mcp_resume_does_not_adopt_another_projects_session() {
                 None,
                 false,
                 true,
-                None,
                 None,
                 None,
             )
@@ -2911,7 +2858,6 @@ async fn a_pre_field_transcript_is_adopted_once_and_stamped() {
                         true,
                         None,
                         None,
-                        None,
                     )
                     .await
             });
@@ -2960,7 +2906,6 @@ async fn a_pre_field_transcript_is_adopted_once_and_stamped() {
                 None,
                 false,
                 true,
-                None,
                 None,
                 None,
             )
@@ -3018,7 +2963,6 @@ async fn a_failed_stamp_discards_the_worktree_the_resume_minted() {
             None,
             false,
             true,
-            None,
             None,
             None,
         ),
@@ -3079,7 +3023,6 @@ async fn colliding_transcript_keys_refuse_a_pre_field_adoption_in_both_projects(
                     None,
                     false,
                     true,
-                    None,
                     None,
                     None,
                 ),
@@ -3151,7 +3094,6 @@ async fn colliding_worktree_keys_refuse_a_pre_field_adoption_in_both_git_project
                     None,
                     false,
                     true,
-                    None,
                     None,
                     None,
                 ),
@@ -3317,7 +3259,6 @@ async fn mcp_resume_does_not_ensure_a_worktree_the_row_does_not_use() {
         false,
         crate::threads::ThreadTree { is_git_repo: false, cwd: None },
         None,
-        None,
     )
     .expect("seed the row that disagrees with the disk");
     write_tagged_transcript(&cfg, project.path(), session_id, "steward");
@@ -3334,7 +3275,6 @@ async fn mcp_resume_does_not_ensure_a_worktree_the_row_does_not_use() {
                 None,
                 false,
                 true,
-                None,
                 None,
                 None,
             )
@@ -3390,11 +3330,10 @@ async fn a_despawned_label_spawns_again_onto_its_session() {
                 true,
                 None,
                 None,
-                None,
             )
             .await
     });
-    let Command::SpawnThread { resume_existing, mcp_families, return_to, .. } =
+    let Command::SpawnThread { resume_existing, return_to, .. } =
         take_dispatched_spawn_thread(&ws).await
     else {
         panic!("expected the resume to dispatch a SpawnThread");
@@ -3404,9 +3343,6 @@ async fn a_despawned_label_spawns_again_onto_its_session() {
         Some(session_id),
         "the label resumes the session its transcript still names",
     );
-    // The row is gone (that is what the despawn did), so the spawn
-    // legitimately carries no selection: every family.
-    assert_eq!(mcp_families, None, "no row means no narrowing");
     // Answer the way `handle_spawn_thread` does for a resume; what
     // the assertion below reads is the facade's own mapping of it,
     // which reports a fallback for a resume that found nothing.
@@ -3415,7 +3351,6 @@ async fn a_despawned_label_spawns_again_onto_its_session() {
         .send(Ok(ThreadSpawnReply {
             session_id: session_id.to_owned(),
             tag: forge_primitives::thread_tag("steward"),
-            mcp_families: None,
             rate_limited_account: None,
             durability_warning: None,
             worktree: None,
@@ -3475,7 +3410,6 @@ async fn a_despawned_non_git_label_spawns_again_onto_its_session() {
                 true,
                 None,
                 None,
-                None,
             )
             .await
     });
@@ -3523,7 +3457,6 @@ async fn a_resume_with_nothing_to_resume_reports_a_fresh_session() {
                 interactive: Some(false),
                 seat_state: None,
                 is_git_repo: Some(true),
-                mcp_families: None,
                 cwd: None,
                 engine: Some(forge_agent::client::Engine::Forge),
             },
@@ -3543,7 +3476,6 @@ async fn a_resume_with_nothing_to_resume_reports_a_fresh_session() {
                 None,
                 false,
                 true,
-                None,
                 None,
                 None,
             )
@@ -3569,7 +3501,6 @@ async fn a_resume_with_nothing_to_resume_reports_a_fresh_session() {
         .send(Ok(ThreadSpawnReply {
             session_id: "fresh-session-uuid".into(),
             tag: forge_primitives::thread_tag("ghost"),
-            mcp_families: None,
             rate_limited_account: None,
             durability_warning: None,
             worktree: None,
@@ -3608,7 +3539,6 @@ async fn a_spawn_without_the_flag_reports_a_plain_fresh_session() {
                 false,
                 None,
                 None,
-                None,
             )
             .await
     });
@@ -3623,7 +3553,6 @@ async fn a_spawn_without_the_flag_reports_a_plain_fresh_session() {
         .send(Ok(ThreadSpawnReply {
             session_id: "fresh-session-uuid".into(),
             tag: forge_primitives::thread_tag("ghost"),
-            mcp_families: None,
             rate_limited_account: None,
             durability_warning: None,
             worktree: None,
@@ -3746,7 +3675,6 @@ async fn a_resume_without_a_stated_cwd_adopts_the_rows_tree() {
                 true,
                 None,
                 None,
-                None,
             )
             .await
     });
@@ -3814,7 +3742,6 @@ async fn a_resume_stating_a_different_tree_is_refused() {
             None,
             false,
             true,
-            None,
             Some(other_root.to_string_lossy().into_owned()),
             None,
         ),
@@ -3854,7 +3781,6 @@ async fn a_resume_stating_a_different_tree_is_refused() {
                 None,
                 false,
                 true,
-                None,
                 Some(stated),
                 None,
             )

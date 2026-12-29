@@ -1,9 +1,11 @@
 # forge.toml reference
 
 `forge.toml` is the only file forge reads for configuration. It is
-hand-authored; one family writes it - the settings MCP tools
-(`settings__index` and `settings__get` read it, `settings__set` and
-`settings__unset` write it) - and every write goes through the same
+hand-authored; one family writes it - the settings
+[host tools](./architecture.md#the-host-native-tool-families) (forge's own
+tools, declared to the engine and answered by the host; `settings__index`
+and `settings__get` read it, `settings__set` and `settings__unset` write
+it) - and every write goes through the same
 catalogue, validation and validated-temp-file writer, with the edit held
 for the reader's approval before it applies. Nothing else in forge does. A change is picked up while
 forge runs: the server watches this one file, re-reads it whole, and
@@ -161,6 +163,24 @@ or the project level. Two values:
   [install page](./install.md) names the current certified build and says
   where the artifact comes from.
 - `"cli"` - the `claude` CLI on `PATH`.
+
+A session on the `cli` engine has none of forge's host-native tool
+families: the `claude` CLI does not speak the host-tools seam, so such a
+session's tools are the CLI's own built-ins plus any external MCP servers
+configured for it. That engine path is transitional: it is supported today
+and goes once the `claude-headless` port ships as part of forge (no separate
+engine binary to install), leaving every session on the built-in engine.
+
+`engine = "forge"` (the default) requires a `claude-headless` build that
+speaks forge's `hostTools` and `host_tool_call` seam. An older engine
+binary ignores the `hostTools` field in the initialize control request and
+the session runs without forge's host tools; forge logs a warning and
+posts a session notice naming the missing surface, and the engine binary
+must be updated to a build that speaks the seam. Update `claude-headless`
+before upgrading forge. Roll `claude-headless` and forge back together: a
+reverted forge against the newer engine has no working tool surface, so
+restore the previous engine binary or set `engine = "cli"` and expect no
+forge host tools.
 
 The key resolves at spawn: a thread's own `engine` argument (see the
 `agents__spawn` tool; an orchestrator states it to run the `claude` CLI on one
@@ -980,8 +1000,10 @@ none. Nothing forge prints calls one verified.
 ## `[tts]`
 
 Optional. Absent means the speaking role is off, which is also what an
-explicit `enabled = false` means. It is the other direction of the voice
-area `[dictate]` opens: a take becomes text, and a reply becomes speech.
+explicit `enabled = false` means; the `voice__say` tool stays declared in
+every built-in-engine session's tool catalogue in both cases and refuses
+at call time. It is the other direction of the voice area `[dictate]`
+opens: a take becomes text, and a reply becomes speech.
 
 | Key                     | Type    | Default            | Notes                                                                                                                                                                                                                                                |
 | ----------------------- | ------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -1049,13 +1071,14 @@ Both are mandatory once the section is present; neither has a default.
 
 ## `[systemone]`
 
-Optional. Absent or `enabled = false` means the decision tools
+Optional. Absent or `enabled = false` leaves the decision tools
 (`systemone__ask_noul`, `systemone__ask_choice`, `systemone__ask_score`)
-are not injected into any session.
+declared in every built-in-engine session's tool catalogue and refusing at
+call time.
 
 | Key          | Type    | Required | Notes                                                                                                    |
 | ------------ | ------- | -------- | -------------------------------------------------------------------------------------------------------- |
-| `enabled`    | boolean | no       | Defaults to `true`. `false` keeps the section (and the key) without injecting the tools.                 |
+| `enabled`    | boolean | no       | Defaults to `true`. `false` keeps the section (and the key) without enabling the tools.                 |
 | `base_url`   | string  | yes      | The endpoint's base. forge appends `/v1/systemone`, or `/systemone` when the base already ends in `/v1`. |
 | `api_key`    | string  | no       | Sent as a bearer token when set; omit it for keyless local hosts such as Ollama.                         |
 | `model`      | string  | yes      | The model every call asks, e.g. `jev-latest`.                                                            |
@@ -1081,15 +1104,14 @@ headroom.
 
 ## `[vault]`
 
-Optional. Absent means the vault family - the thirteen single tools
+Optional. Absent leaves the vault family - the thirteen single tools
 (`vault__search`, `vault__get`, `vault__create`, `vault__update`,
 `vault__trash`, `vault__restore`, `vault__fill`, `vault__attachment_get`,
 `vault__attachment_put` and the four `vault__folder_*` tools) plus
-`vault__batch` - is not injected into any session. The family is
-also gated per agent through `mcp_families`, like every other toggleable
-family. Adding the section does not put the family into sessions that are
-already running: a session's tool catalogue is fixed when it spawns, so a
-live session gains the tools only from a new spawn.
+`vault__batch` - declared in every built-in-engine session's tool catalogue
+and refusing at call time. A session captures its vault facade when it
+spawns, so adding the section lifts the refusal only for a new spawn; a
+session already running without it keeps the not-configured refusal.
 
 | Key            | Type    | Required | Notes                                                           |
 | -------------- | ------- | -------- | --------------------------------------------------------------- |
@@ -1439,14 +1461,14 @@ the user token it needs is covered in [Slack setup](./slack-setup.md).
 | `token`            | string  | none    | User token, `xoxp-...`.                                                                                                                                                                                                     |
 | `app_token`        | string  | none    | App-level token, `xapp-...`, that opens this workspace's Socket Mode connection. With it, events arrive as they happen; without it the workspace is polling-only. It acts for the Slack app rather than the user, so it can read nothing: every read still uses `token`. Changing it takes effect after a forge restart. |
 | `poll_seconds`     | integer | `5`     | Sweep interval for this workspace's conversations, in seconds. Values below 5 are raised to 5 - the floor is a conservative margin, not an exact boundary: each pass's slice is the share scaled to the interval, rounded down and clamped to at least one call, and that arithmetic is what holds the rate inside the tier - and 0 is refused at load. Followed-thread replies ride the replies share on their own cycle - about twenty minutes at the measured 725-thread set, about thirty when a busy batch leaves the walk its floor - so a faster clock does not shorten that cycle. |
-| `dm_poll_seconds`  | integer | `150`   | Sweep interval for the DM class, in seconds. It covers every DM in the workspace rather than a list and runs on its own slower clock; each pass reads only within its share of the call allowance and resumes where it stopped, so a large inbox cycles across passes rather than costing one history call per DM per pass. Values below 10 are raised to 10, and 0 is refused at load: "slack workspace '<label>' sets dm_poll_seconds = 0; the fastest DM sweep is 10 s". |
+| `dm_poll_seconds`  | integer | `150`   | Sweep interval for the DM class, in seconds. It covers every DM in the workspace rather than a list and runs on its own slower clock; each pass reads only within its share of the call allowance and resumes where it stopped, so a large inbox cycles across passes rather than costing one history call per DM per pass. Values below 10 are raised to 10, and 0 is refused at load: "slack workspace '&lt;label&gt;' sets dm_poll_seconds = 0; the fastest DM sweep is 10 s". |
 | `thread_idle_days` | integer | `14`    | Drop a followed thread with nothing new for this many days. A thread the user is in gets four times this window - a longer bound, not an exemption - and a thread that quiet is resolved in practice, whatever its parent's age. |
 | `stale_after_hours` | integer | `24`    | Mark a delivered block's header with its newest message's age once that message is at or past this age. Zero turns the mark off; nothing is dropped.                                                                        |
 
 `workspace` and `token` are mandatory once an entry is present. Four
 mistakes fail the load rather than booting a connector that cannot work:
 an empty `workspace`, an empty `token`, an `app_token` set to an empty
-string - "slack workspace '<label>' has an empty app_token; remove the
+string - "slack workspace '&lt;label&gt;' has an empty app_token; remove the
 key for a polling-only workspace" - and two entries sharing a `workspace`
 label. An unknown key inside an entry is rejected, so a near-miss fails
 loudly.
@@ -1897,8 +1919,8 @@ for all three, and a test fails when a key the loader accepts has no class.
 | `[models."<name>"]` `auto_compact_window`, `max_output_tokens`, `max_context_tokens`, `effort`, `max_thinking_tokens`, `disable_thinking` | Next session. Read on a new spawn, which stamps the new parameters; a running session's `/new` or `/resume` re-spawns on the same seat and keeps its spawn env, so close the session and start it again to pick up an edit. |
 | `[models."<name>"] provider` | Live. The gateway's forward leg reads the block on its next request. |
 | `[handoff]`, `[orgs.projects.handoff]` | Live. The next handoff reads it. |
-| `[systemone]` | Next session. A session's MCP facade captures the client when it spawns, so a session already running keeps the tools it had. |
-| `[vault]` | Live. A reload that changes the section rebuilds the process-wide session, which locks it; a reload that leaves the section alone keeps it unlocked. |
+| `[systemone]` | Next session. A session's systemone facade is built at spawn over the systemone client configured at that time, so a session already running keeps the facade and client it spawned with. |
+| `[vault]` | Live for the shared vault session: a reload that changes the section rebuilds it, which locks it; a reload that leaves the section alone keeps it unlocked. A session's vault facade is fixed at spawn, so adding the section lifts the not-configured refusal only for a new spawn; a session already running without it keeps that refusal. |
 | `[gateway] streak_count`, `streak_window_secs`, `no_reset_cooldown_secs` | Live. A reload that moved these replaces the rotation numbers; one that did not leaves the live cooldowns and streaks alone. |
 | `[gateway] port` | Restart-only. Stored and named in the log; forge does not move a live listener. |
 | `[server] tool_record_cap_kb`, `first_frame_cap_kb`, `more_page_cap_kb` | Live for pages, `more` and the pushed `settled_turns` turn-end delta (`more_page_cap_kb` bounds the delta's bytes and `tool_record_cap_kb` its tool records): a page read or a delta takes the new value at its next read or turn end, on a connection already open included. A live frame keeps the cap its connection read when it opened, so a reload reaches the next connection's stream rather than an open one's. |
@@ -1998,7 +2020,7 @@ The socket comes up on `[server] bind:port` during the same boot, unless
 ## Config versus state
 
 `forge.toml` is the config half. forge re-reads it on a change, and its
-writers - the settings MCP tools - go through one path: a temp file in the
+writers - the settings host tools - go through one path: a temp file in the
 same directory, validated by this loader,
 renamed over the path, with an agent's edit held for the reader's approval
 first. Nothing else in forge writes it, which keeps it safe to sync between

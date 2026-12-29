@@ -95,13 +95,15 @@ fn the_wizard_asset_is_whole() {
         ("`open_url` in the script is the fallback", "the no-browser fallback"),
         ("`settings__get`", "credentials: settings first"),
         (
-            "when it is a stored credential and your tool list carries the vault family",
+            "when it is a stored credential and your tool list carries the vault tools",
             "the \
-              vault is conditional on the family",
+              vault is conditional on the tool list",
         ),
+        ("a `cli`-engine session carries no forge host tools", "the real no-vault-tools case"),
         (
-            "If the family was withheld from this session, ask your orchestrator",
-            "the withheld family",
+            "ask an orchestrator that carries the vault tools to read or change the vault \
+             instead of guessing (a `cli`-engine orchestrator has none either)",
+            "the fallback when the session has no vault tools",
         ),
         ("If forge has no `[vault]` configured", "the unconfigured vault"),
         ("`ask_secret` in the terminal", "then hidden entry"),

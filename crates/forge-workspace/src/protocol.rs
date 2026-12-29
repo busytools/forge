@@ -92,11 +92,6 @@ impl std::fmt::Debug for PendingInteractionSlot {
 pub struct ThreadSpawnReply {
     pub session_id: String,
     pub tag: String,
-    /// The families the thread actually got, canonicalised into wire
-    /// order; `None` means every family. The spawn tool echoes the
-    /// resolved selection, which always carries `review`, so a narrowed
-    /// thread's reply names review beside the families its row listed.
-    pub mcp_families: Option<Vec<String>>,
     /// Set to the account name when the walk had to take an account
     /// that is saturated or bailed, because no other account in the pin
     /// declares the project's model. The spawn tool surfaces it as a
@@ -114,7 +109,7 @@ pub struct ThreadSpawnReply {
     /// the spawn handler, which is the only place that knows both.
     pub worktree: Option<String>,
     /// Which session the spawn landed on. The handler states what its own
-    /// arguments say; the MCP facade restates it with the resolution it
+    /// arguments say; the host-native tool facade restates it with the resolution it
     /// made, which is the only place a `resume_session` fallback is known.
     pub session_choice: SessionChoice,
 }
@@ -355,7 +350,7 @@ pub enum Command {
         id: uuid::Uuid,
         approved: bool,
     },
-    /// Answer a held vault call. The blocked MCP handler is awaiting this
+    /// Answer a held vault call. The blocked host-tool handler is awaiting this
     /// answer; a decline runs nothing, a send-back carries the reader's note
     /// to the agent, and an approval runs the call after unlocking the shared
     /// session when the card asked for the master password. App-level like
@@ -658,7 +653,7 @@ pub enum Command {
         id: String,
     },
     /// Cross-project delivery (#114 v1). Dispatched by the
-    /// `mcp__forge__agents__send_message` tool impl via
+    /// `agents__send_message` tool impl via
     /// `WorkspaceFacade::deliver_peer_prompt`. Routed to
     /// `spawn::handle_deliver_peer_prompt` which: (a) resolves
     /// `target_project` to a `SessionSlot`; (b) if target is running,
@@ -683,7 +678,7 @@ pub enum Command {
         respond: Option<oneshot::Sender<Result<(), String>>>,
     },
     /// Spawn a new thread session in `project_key`. Dispatched by
-    /// the `agents__spawn` MCP Tool impl after caller-tag validation,
+    /// the `agents__spawn` host-native tool impl after caller-tag validation,
     /// or by the orchestrator Connected hook when reviving
     /// across-restart threads.
     ///
@@ -724,11 +719,6 @@ pub enum Command {
         /// tool. Read from the persisted row on a re-spawn, so it
         /// survives a forge restart.
         interactive: bool,
-        /// The MCP families this spawn selects, exactly as
-        /// `agents__spawn` validated them; `None`/empty means every
-        /// family. Written to the row on a first spawn and read back
-        /// from it on a re-spawn, so the selection survives restarts.
-        mcp_families: Option<Vec<String>>,
         /// The tree this spawn runs the thread in, already resolved to
         /// its repo root by the facade: `None` means the project's own
         /// path. Written to the row, which is what every read-back
@@ -765,7 +755,7 @@ pub enum Command {
     /// Despawn the thread identified by `label` in `project_key`:
     /// terminate its agent, drop it from `live_threads`, AND clean up
     /// its git worktree. Dispatched by the
-    /// `agents__despawn` MCP tool (orchestrator-only). Unlike `CloseThread`
+    /// `agents__despawn` host-native tool (orchestrator-only). Unlike `CloseThread`
     /// (a view's X-button), this also removes the thread's git worktree:
     /// a clean worktree is removed; a dirty one (uncommitted/untracked
     /// or unpushed commits) blocks the despawn unless `force`. The
@@ -1380,17 +1370,12 @@ pub enum SpawnRole {
         /// being resumed, so the row is the thread, not this spawn's
         /// leftover.
         wrote_row: bool,
-        /// The stored MCP-family selection this spawn composes its tool
-        /// surface from; `None`/empty means every family. Carried here
-        /// because the server is built inside `get_agent_handle_at_key`,
-        /// which reads no store of its own.
-        mcp_families: Option<Vec<String>>,
         /// The engine this thread's launch runs on when its own record
         /// named one: the `agents__spawn` argument, or what its row
         /// recorded. `None` falls through to the project's resolved
-        /// setting, which is what an older thread does. Carried here for
-        /// the same reason as `mcp_families`: the launch is stamped inside
-        /// `get_agent_handle_at_key`, after the config's project is settled.
+        /// setting, which is what an older thread does. The launch is
+        /// stamped inside `get_agent_handle_at_key`, after the config's
+        /// project is settled.
         /// The value and not an `EngineSetting`: the scope is the spawn
         /// argument by construction, and a carried `EngineSetting` would
         /// widen this enum past the error variant's size lint.
@@ -1399,9 +1384,10 @@ pub enum SpawnRole {
     },
 }
 
-/// Identifies which kind of session the MCP server is being built
-/// for. Drives the tool-surface filter in `crate::mcp::build_forge_server`
-/// (crate-private, so linked by name rather than a rustdoc path).
+/// Identifies which kind of session the host-native tool catalogue is
+/// being built for. Drives the tool-surface split in
+/// `crate::mcp::build_forge_catalogue` (crate-private, so linked by name
+/// rather than a rustdoc path).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SessionKind {
     /// Project orchestrator: the session representing a project. Sees all
@@ -2145,8 +2131,8 @@ pub enum SessionUpdate {
     /// The review store moved for `(project, branch)`: a thread was written,
     /// deleted or re-stated, or a review was sealed.
     ///
-    /// **The only announcement a client's own review write has.** The MCP
-    /// reply/resolve path batches its tally into a
+    /// **The only announcement a client's own review write has.** The
+    /// host-native reply/resolve path batches its tally into a
     /// [`Self::ReviewActivityNotice`] at the caller's turn end, but the
     /// review page's writes go through the `Command` bus, answer their own
     /// client, and reach no one else - so a second client holding the same
@@ -3950,7 +3936,7 @@ mod threads_command_tests {
     fn a_spawn_thread_carries_an_optional_cwd() {
         let frame = |cwd: &str| {
             format!(
-                r#"{{"spawn_thread":{{"project_key":"proj","label":"w","charter":"c","spawned_by":{{"org":"o","project":"p","label":"orchestrator"}},"resume_existing":null,"kick":null,"resume_kick":null,"interactive":false,"mcp_families":null{cwd},"from_boot_respawn":false}}}}"#
+                r#"{{"spawn_thread":{{"project_key":"proj","label":"w","charter":"c","spawned_by":{{"org":"o","project":"p","label":"orchestrator"}},"resume_existing":null,"kick":null,"resume_kick":null,"interactive":false{cwd},"from_boot_respawn":false}}}}"#
             )
         };
         let bare: Command =
@@ -3970,6 +3956,28 @@ mod threads_command_tests {
             }
             other => panic!("parsed as {other:?}"),
         }
+
+        // A v66 client's spawn frame still carries the retired
+        // `mcp_families` key, null or a family list; the unknown field is
+        // ignored rather than refusing the frame.
+        for families in ["null", r#"["slack"]"#] {
+            let v66 = format!(
+                r#"{{"spawn_thread":{{"project_key":"proj","label":"w","charter":"c","spawned_by":{{"org":"o","project":"p","label":"orchestrator"}},"resume_existing":null,"kick":null,"resume_kick":null,"interactive":false,"mcp_families":{families},"from_boot_respawn":false}}}}"#
+            );
+            let decoded: Command =
+                serde_json::from_str(&v66).expect("a v66 frame carrying the retired key decodes");
+            assert!(
+                matches!(decoded, Command::SpawnThread { .. }),
+                "mcp_families={families} is ignored, not refused: {decoded:?}",
+            );
+        }
+
+        // The reply's retired key is ignored the same way.
+        let reply: ThreadSpawnReply = serde_json::from_str(
+            r#"{"session_id":"s","tag":"forge:thread:w","rate_limited_account":null,"durability_warning":null,"worktree":null,"session_choice":"fresh","mcp_families":["slack"]}"#,
+        )
+        .expect("a reply carrying the retired key decodes");
+        assert_eq!(reply.session_id, "s");
     }
 }
 

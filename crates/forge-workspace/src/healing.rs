@@ -528,7 +528,6 @@ async fn restart_thread(
             None,
             row.interactive.unwrap_or(false),
             true,
-            row.mcp_families,
             row.cwd,
             // The engine the thread's record holds, so a heal brings it
             // back on the binary it was spawned with.
@@ -640,7 +639,6 @@ mod tests {
             interactive: None,
             seat_state: state,
             is_git_repo: None,
-            mcp_families: None,
             cwd: None,
             engine: None,
         };

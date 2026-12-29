@@ -1,4 +1,4 @@
-//! Threads MCP shared types. `ThreadStatus` is re-exported from
+//! Threads host-native tool shared types. `ThreadStatus` is re-exported from
 //! `forge-primitives`; this module owns the workspace-internal
 //! `ThreadEntry`, which adds the spawn scratch (`needs_tag`,
 //! `is_git_repo_at_spawn`, `cwd`, `kick`) the wire shape omits.

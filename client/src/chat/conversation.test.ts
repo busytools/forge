@@ -447,7 +447,7 @@ const despawn = (id: string): unknown => ({
       {
         type: 'tool_use',
         id,
-        name: 'mcp__forge__agents__despawn',
+        name: 'agents__despawn',
         input: { label: 'residue-cut' },
       },
     ],

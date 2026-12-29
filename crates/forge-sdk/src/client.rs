@@ -34,8 +34,10 @@ use tokio::task::JoinHandle;
 use tracing::debug;
 
 use crate::Error;
-use crate::client::runtime::{PendingControls, SharedSessionId, excerpt, spawn_reader_task};
-use crate::mcp::orchestration::McpHosts;
+use crate::client::runtime::{
+    HandshakeInflightGuard, InflightDispatches, PendingControls, SharedSessionId,
+    cancel_control_dispatch, excerpt, spawn_control_dispatch, spawn_reader_task,
+};
 use crate::options::Options;
 use crate::transport::codec::{DecodedLine, decode_dispatch};
 use crate::transport::process::Subprocess;
@@ -140,8 +142,8 @@ struct ClientInner {
     /// Cached response from the `initialize` `control_request` -
     /// populated during spawn and never mutated afterwards.
     initialization_result: Option<serde_json::Value>,
-    /// Captured `system/init` payload (`model`, `tools`, `mcp_servers`,
-    /// `slash_commands`, …). The CLI emits this once after init and the
+    /// Captured `system/init` payload (`model`, `tools`, the MCP server
+    /// list, `slash_commands`, …). The CLI emits this once after init and the
     /// SDK strips it from the user-visible `Message` stream; cache it
     /// here so `forge-agent` can answer footer / slash queries without
     /// re-running the handshake.
@@ -190,9 +192,6 @@ impl Client {
     ///
     /// Any [`Error`] variant; see field docs.
     pub async fn spawn(options: Options) -> Result<(Self, ClientEvents), Error> {
-        if let Some(name) = options.conflicting_mcp_server_name() {
-            return Err(Error::McpServerNameConflict { name: name.to_owned() });
-        }
         let mut sub = Subprocess::spawn(&options)?;
         let writer = sub.clone_writer();
         // Capture the PID before the reader task consumes `sub`. It
@@ -203,22 +202,28 @@ impl Client {
         // task names the session in a stall's record, and `/new` swaps the
         // occupant of this same handle, so both sides read the current id.
         let session_id = sub.session_id();
-        let mcp_hosts =
-            McpHosts::new(options.mcp_servers.clone(), options.external_mcp_servers.clone());
         let hook_registry = options.hooks.mint_registry();
         let hook_payload = hook_registry.to_initialize_payload();
         let hook_callbacks = hook_registry.by_id;
 
         // Build the dispatch handle now so the init loop can route
-        // interleaved `control_request`s through it.
+        // interleaved `control_request`s through it. The in-flight map is
+        // created here too and shared with the reader task, so a
+        // `control_cancel_request` cancels a dispatch whichever side of the
+        // handshake spawned it.
         let dispatch = ControlDispatchHandle::new(
             writer.clone(),
             options.can_use_tool.clone(),
             options.auto_approve_tool.clone(),
-            mcp_hosts,
+            options.host_tools.clone(),
             hook_callbacks,
             session_id.clone(),
         );
+        let inflight: InflightDispatches = Arc::default();
+        // If the handshake fails, times out or the spawn future is dropped,
+        // abort every dispatch task it started; disarmed once the reader
+        // takes the map over.
+        let mut inflight_guard = HandshakeInflightGuard::new(Arc::clone(&inflight));
 
         // Build the initialize control_request body. the CLI keeps
         // the same field-inclusion rules:
@@ -230,10 +235,11 @@ impl Client {
             serde_json::to_value(&hook_payload).map_err(|e| Error::encode("hooks payload", e))?
         };
         let init_request_id = crate::request_id::next();
+        let init_body = initialize_body(&options, hooks_field)?;
         let init_envelope = serde_json::json!({
             "type": "control_request",
             "request_id": init_request_id,
-            "request": initialize_body(&options, hooks_field),
+            "request": init_body,
         });
         let mut init_line = serde_json::to_string(&init_envelope)
             .map_err(|e| Error::encode("initialize body", e))?;
@@ -303,24 +309,33 @@ impl Client {
                         return Err(Error::message_parse(format!("initialize failed: {err_msg}")));
                     }
                     "control_request" => {
-                        // Interleaved CLI → SDK request during init -
-                        // most commonly an MCP `mcp_message` bootstrap.
-                        // Dispatch synchronously through the dispatch
-                        // handle (the reader task isn't running yet, so
-                        // there's no concurrent reader to worry about).
+                        // Interleaved CLI -> SDK request during init - most
+                        // commonly a hook callback or host tool call. Run it
+                        // on a detached task (registered in the shared
+                        // in-flight map) so a slow callback cannot stall
+                        // reading the initialize response, and a cancel can
+                        // abort it.
                         let req: crate::control::ControlRequest = serde_json::from_value(value)
                             .map_err(|e| {
                                 Error::message_parse(format!(
                                     "line {line_number}: control_request decode: {e}"
                                 ))
                             })?;
-                        dispatch.dispatch(req).await?;
+                        spawn_control_dispatch(dispatch.clone(), &inflight, req);
                     }
                     "control_cancel_request" => {
-                        tracing::debug!(
-                            line_number,
-                            "control_cancel_request during init; nothing live to cancel"
-                        );
+                        if let Some(request_id) =
+                            value.get("request_id").and_then(serde_json::Value::as_str)
+                        {
+                            cancel_control_dispatch(&inflight, request_id);
+                        } else {
+                            tracing::debug!(
+                                target: crate::logging::targets::SDK_READER,
+                                event_name = "control_cancel_without_request_id",
+                                line_number,
+                                "control_cancel_request during init carries no request_id",
+                            );
+                        }
                     }
                     _ => match decode_dispatch(&line, line_number) {
                         DecodedLine::Message(msg) => {
@@ -405,10 +420,12 @@ impl Client {
             dispatch,
             pending_controls.clone(),
             Arc::clone(&abandoned_controls),
+            inflight,
             events_tx,
             pre_init_messages.into_iter().collect(),
             shutdown_rx,
         );
+        inflight_guard.disarm();
 
         let inner = Arc::new(ClientInner {
             writer,
@@ -470,11 +487,11 @@ impl Client {
     }
 
     /// Captured `system/init` payload - the CLI's first session-scoped
-    /// frame, carrying `model`, `tools`, `mcp_servers`, `slash_commands`,
-    /// `agents`, `skills`, etc. Stripped from the user-visible `Message`
-    /// stream during init; cached here for callers that need the
-    /// initial session context (e.g. forge-agent's status snapshot +
-    /// slash autocomplete).
+    /// frame, carrying `model`, `tools`, the MCP server list,
+    /// `slash_commands`, `agents`, `skills`, etc. Stripped from the
+    /// user-visible `Message` stream during init; cached here for callers
+    /// that need the initial session context (e.g. forge-agent's status
+    /// snapshot + slash autocomplete).
     pub fn initial_session_data(&self) -> Option<&serde_json::Value> {
         self.inner.cached_init_data.as_ref()
     }
@@ -677,15 +694,15 @@ impl Client {
 
 /// The initialize control_request body.
 ///
-/// In-process ("sdk") MCP servers are declared HERE, in `sdkMcpServers`
-/// (their names) and `sdkMcpServerConfigs` (an empty object per server) -
-/// the reference SDK's own contract, and the declaration an engine uses to
-/// dial an in-process server over the control channel at boot. They are
-/// kept out of `--mcp-config` on purpose: an engine handed the same
-/// server through both places registers two rows for it, and the
-/// duplicate rows shadow each other, so the boot dial can land on the
-/// pending one and the session runs with zero tools.
-fn initialize_body(options: &Options, hooks_field: serde_json::Value) -> serde_json::Value {
+/// The host's native tool catalogue is declared HERE, in `hostTools`
+/// ([`crate::host_tools::HostToolsDeclaration`]): the engine learns every
+/// host-native tool from this one field and answers each `host_tool_call`
+/// over the control channel. External MCP servers stay out of it and ride
+/// `--mcp-config`.
+fn initialize_body(
+    options: &Options,
+    hooks_field: serde_json::Value,
+) -> Result<serde_json::Value, Error> {
     let exclude_dynamic_sections = match &options.system_prompt {
         Some(crate::options::SystemPromptKind::Preset {
             exclude_dynamic_sections: Some(v),
@@ -699,18 +716,12 @@ fn initialize_body(options: &Options, hooks_field: serde_json::Value) -> serde_j
     if let Some(flag) = exclude_dynamic_sections {
         init_body.insert("excludeDynamicSections".into(), serde_json::Value::Bool(flag));
     }
-    if !options.mcp_servers.is_empty() {
-        let mut names: Vec<&str> = Vec::with_capacity(options.mcp_servers.len());
-        let mut configs = serde_json::Map::new();
-        for (name, _) in &options.mcp_servers {
-            if configs.insert(name.clone(), serde_json::json!({})).is_none() {
-                names.push(name.as_str());
-            }
-        }
-        init_body.insert("sdkMcpServers".into(), serde_json::json!(names));
-        init_body.insert("sdkMcpServerConfigs".into(), serde_json::Value::Object(configs));
+    if let Some(provider) = &options.host_tools {
+        let decl = serde_json::to_value(provider.declaration())
+            .map_err(|e| Error::encode("hostTools declaration", e))?;
+        init_body.insert("hostTools".into(), decl);
     }
-    serde_json::Value::Object(init_body)
+    Ok(serde_json::Value::Object(init_body))
 }
 
 #[cfg(test)]
@@ -813,13 +824,13 @@ mod tests {
         assert!(abandoned.lock().is_empty(), "an answered request is not abandoned");
     }
 
-    /// A session with no in-process servers carries neither field: the
-    /// declaration is per-spawn, not a constant.
+    /// A session with no host tool provider carries no `hostTools` field:
+    /// the declaration is per-spawn, not a constant.
     #[test]
-    fn initialize_body_omits_sdk_fields_without_in_process_servers() {
+    fn initialize_body_omits_host_tools_without_a_provider() {
         let options = OptionsBuilder::new().build();
-        let body = super::initialize_body(&options, serde_json::Value::Null);
-        assert!(body.get("sdkMcpServers").is_none());
-        assert!(body.get("sdkMcpServerConfigs").is_none());
+        let body = super::initialize_body(&options, serde_json::Value::Null)
+            .expect("the initialize body encodes without a provider");
+        assert!(body.get("hostTools").is_none());
     }
 }

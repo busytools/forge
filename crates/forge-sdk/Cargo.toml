@@ -20,15 +20,13 @@ forge-primitives = { workspace = true }
 # app_support_dir wrapped to answer this crate's error): a leaf beside this
 # one, so the browser reaches them without an sdk edge.
 forge-paths = { workspace = true }
-# The tool-provider seam an owning family implements; the host consumes it,
-# so the family never depends on this crate.
-forge-mcp = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 async-trait = { workspace = true }
+futures-util = { workspace = true }
 getrandom = { workspace = true }
 hex = { workspace = true }
 parking_lot = { workspace = true }

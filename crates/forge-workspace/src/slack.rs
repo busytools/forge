@@ -712,15 +712,15 @@ impl Workspace {
     }
 
     /// The Slack family's tool provider for one session: the facade over the
-    /// subsystem handle and this workspace as its host, both weak so the MCP
-    /// server the workspace owns cannot keep it alive.
+    /// subsystem handle and this workspace as its host, both weak so the host
+    /// tool catalogue the workspace owns cannot keep it alive.
     pub(crate) fn slack_tools(
         self: &Arc<Self>,
         slot: SessionSlot,
-    ) -> Arc<dyn forge_mcp::ToolProvider> {
+    ) -> Arc<dyn forge_tools::native::host::HostToolProvider> {
         // No bind here: boot's Slack start calls bind before the cron
-        // catch-up can spawn a session (whose MCP server composes this
-        // provider), and `testing_stub` binds at construction. An unbound
+        // catch-up can spawn a session (whose host tool catalogue composes
+        // this provider), and `testing_stub` binds at construction. An unbound
         // arm is the debug record of a host that reached this without
         // either, not a state a tool call can create.
         let host: Arc<dyn forge_tools::slack::facade::SlackFacadeHost> = self.clone();

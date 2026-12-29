@@ -1,5 +1,5 @@
-//! Gotify MCP - subscribe to + read from external notifications
-//! (`mcp__forge__gotify__*`).
+//! Gotify host-native tools - subscribe to + read from external notifications
+//! (`gotify__*`).
 //!
 //! A forge session subscribes the configured Gotify server; matching
 //! notifications deliver into the session as a user-turn, spawning it if
@@ -15,29 +15,30 @@
 
 use std::sync::Arc;
 
-use forge_sdk::mcp::server::McpServerBuilder;
-use forge_sdk::mcp::tool::{Tool, ToolInput, ToolOutput};
-
 use forge_primitives::GotifySubscription;
 use forge_tools::gotify::GotifyRecent;
+use forge_tools::native::host::{HostTool, HostToolOutput, removed_record};
+use futures::future::BoxFuture;
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::SessionSlot;
+use crate::mcp::HostToolSet;
 use crate::mcp::gotify::facade::{
     GotifyFacade, GotifyReadError, GotifySubscribeError, GotifyUnsubscribeError,
 };
 
 pub(crate) mod facade;
 
-/// Attach the five Gotify tools to an existing [`McpServerBuilder`].
+/// Attach the five Gotify tools to an existing [`HostToolSet`].
 /// Called for BOTH orchestrator and thread sessions (any-caller), so
-/// `build_forge_server` invokes this unconditionally. `apps` / `recent`
+/// `build_forge_catalogue` invokes this unconditionally. `apps` / `recent`
 /// are server-global reads and don't take the caller slot.
 pub(crate) fn add_tools(
-    builder: McpServerBuilder,
+    builder: HostToolSet,
     facade: Arc<dyn GotifyFacade>,
     slot: SessionSlot,
-) -> McpServerBuilder {
+) -> HostToolSet {
     let subscribe = Subscribe { facade: facade.clone(), slot: slot.clone() };
     let list = List { facade: facade.clone(), slot: slot.clone() };
     let apps = Apps { facade: facade.clone() };
@@ -46,8 +47,8 @@ pub(crate) fn add_tools(
     builder.tool(subscribe).tool(list).tool(unsubscribe).tool(apps).tool(recent)
 }
 
-fn tool_error(text: String) -> ToolOutput {
-    ToolOutput::error(text)
+fn tool_error(text: String) -> HostToolOutput {
+    HostToolOutput::error(text)
 }
 
 /// Readable JSON for one subscription (the tool-output shape the LLM
@@ -111,8 +112,7 @@ struct SubscribeArgs {
     min_priority: Option<u8>,
 }
 
-#[async_trait::async_trait]
-impl Tool for Subscribe {
+impl HostTool for Subscribe {
     fn name(&self) -> &'static str {
         "gotify__subscribe"
     }
@@ -129,7 +129,7 @@ impl Tool for Subscribe {
          [gotify] server is configured. Any session in the project may subscribe."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
+    fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {
@@ -151,27 +151,29 @@ impl Tool for Subscribe {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let args: SubscribeArgs = match serde_json::from_value(input.value) {
-            Ok(a) => a,
-            Err(err) => return tool_error(format!("invalid arguments: {err}")),
-        };
-        match self
-            .facade
-            .subscribe(&self.slot, args.applications.unwrap_or_default(), args.min_priority)
-            .await
-        {
-            Ok(outcome) => match serde_json::to_string_pretty(&serde_json::json!({
-                "id": outcome.id.to_string(),
-                "applications": outcome.applications,
-                "min_priority": outcome.min_priority,
-                "names_resolve": outcome.names_resolve,
-            })) {
-                Ok(json) => ToolOutput::text(json),
-                Err(err) => tool_error(format!("response serialization failed: {err}")),
-            },
-            Err(err) => tool_error(format_subscribe_error(&err)),
-        }
+    fn call(&self, input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            let args: SubscribeArgs = match serde_json::from_value(input) {
+                Ok(a) => a,
+                Err(err) => return tool_error(format!("invalid arguments: {err}")),
+            };
+            match self
+                .facade
+                .subscribe(&self.slot, args.applications.unwrap_or_default(), args.min_priority)
+                .await
+            {
+                Ok(outcome) => match serde_json::to_string_pretty(&serde_json::json!({
+                    "id": outcome.id.to_string(),
+                    "applications": outcome.applications,
+                    "min_priority": outcome.min_priority,
+                    "names_resolve": outcome.names_resolve,
+                })) {
+                    Ok(json) => HostToolOutput::text(json),
+                    Err(err) => tool_error(format!("response serialization failed: {err}")),
+                },
+                Err(err) => tool_error(format_subscribe_error(&err)),
+            }
+        })
     }
 }
 
@@ -180,8 +182,7 @@ struct List {
     slot: SessionSlot,
 }
 
-#[async_trait::async_trait]
-impl Tool for List {
+impl HostTool for List {
     fn name(&self) -> &'static str {
         "gotify__list"
     }
@@ -193,7 +194,7 @@ impl Tool for List {
          session in the project may call this."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
+    fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {},
@@ -201,13 +202,15 @@ impl Tool for List {
         })
     }
 
-    async fn call(&self, _input: ToolInput) -> ToolOutput {
-        let subs = self.facade.list(&self.slot);
-        let arr: Vec<serde_json::Value> = subs.iter().map(sub_to_json).collect();
-        match serde_json::to_string_pretty(&serde_json::Value::Array(arr)) {
-            Ok(json) => ToolOutput::text(json),
-            Err(err) => tool_error(format!("subscription-list serialization failed: {err}")),
-        }
+    fn call(&self, _input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            let subs = self.facade.list(&self.slot);
+            let arr: Vec<serde_json::Value> = subs.iter().map(sub_to_json).collect();
+            match serde_json::to_string_pretty(&serde_json::Value::Array(arr)) {
+                Ok(json) => HostToolOutput::text(json),
+                Err(err) => tool_error(format!("subscription-list serialization failed: {err}")),
+            }
+        })
     }
 }
 
@@ -221,8 +224,7 @@ struct UnsubscribeArgs {
     id: String,
 }
 
-#[async_trait::async_trait]
-impl Tool for Unsubscribe {
+impl HostTool for Unsubscribe {
     fn name(&self) -> &'static str {
         "gotify__unsubscribe"
     }
@@ -233,7 +235,7 @@ impl Tool for Unsubscribe {
          created. Returns the removed subscription. Any session in the project may call this."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
+    fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {
@@ -244,32 +246,34 @@ impl Tool for Unsubscribe {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let args: UnsubscribeArgs = match serde_json::from_value(input.value) {
-            Ok(a) => a,
-            Err(err) => return tool_error(format!("invalid arguments: {err}")),
-        };
-        let Ok(id) = Uuid::parse_str(&args.id) else {
-            return tool_error(format!("not a valid subscription id: {}", args.id));
-        };
-        match self.facade.unsubscribe(&self.slot, id) {
-            Ok(removed) => {
-                let envelope = forge_mcp::removed_record(&sub_to_json(&removed));
-                match serde_json::to_string_pretty(&envelope) {
-                    Ok(json) => ToolOutput::text(json),
-                    Err(err) => tool_error(format!("response serialization failed: {err}")),
+    fn call(&self, input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            let args: UnsubscribeArgs = match serde_json::from_value(input) {
+                Ok(a) => a,
+                Err(err) => return tool_error(format!("invalid arguments: {err}")),
+            };
+            let Ok(id) = Uuid::parse_str(&args.id) else {
+                return tool_error(format!("not a valid subscription id: {}", args.id));
+            };
+            match self.facade.unsubscribe(&self.slot, id) {
+                Ok(removed) => {
+                    let envelope = removed_record(&sub_to_json(&removed));
+                    match serde_json::to_string_pretty(&envelope) {
+                        Ok(json) => HostToolOutput::text(json),
+                        Err(err) => tool_error(format!("response serialization failed: {err}")),
+                    }
                 }
+                Err(GotifyUnsubscribeError::UnknownCallerProject) => {
+                    tool_error("couldn't resolve your project".to_owned())
+                }
+                Err(GotifyUnsubscribeError::NoSuchSubscription) => {
+                    tool_error(format!("no subscription with id {id} in this project"))
+                }
+                Err(GotifyUnsubscribeError::NotOwnedByCaller) => tool_error(format!(
+                    "subscription {id} exists in this project but was not subscribed by you"
+                )),
             }
-            Err(GotifyUnsubscribeError::UnknownCallerProject) => {
-                tool_error("couldn't resolve your project".to_owned())
-            }
-            Err(GotifyUnsubscribeError::NoSuchSubscription) => {
-                tool_error(format!("no subscription with id {id} in this project"))
-            }
-            Err(GotifyUnsubscribeError::NotOwnedByCaller) => tool_error(format!(
-                "subscription {id} exists in this project but was not subscribed by you"
-            )),
-        }
+        })
     }
 }
 
@@ -277,8 +281,7 @@ struct Apps {
     facade: Arc<dyn GotifyFacade>,
 }
 
-#[async_trait::async_trait]
-impl Tool for Apps {
+impl HostTool for Apps {
     fn name(&self) -> &'static str {
         "gotify__apps"
     }
@@ -289,7 +292,7 @@ impl Tool for Apps {
          arguments. Errors if no [gotify] server is configured."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
+    fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {},
@@ -297,14 +300,16 @@ impl Tool for Apps {
         })
     }
 
-    async fn call(&self, _input: ToolInput) -> ToolOutput {
-        match self.facade.apps().await {
-            Ok(names) => match serde_json::to_string_pretty(&names) {
-                Ok(json) => ToolOutput::text(json),
-                Err(err) => tool_error(format!("application-list serialization failed: {err}")),
-            },
-            Err(err) => tool_error(format_read_error(&err)),
-        }
+    fn call(&self, _input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            match self.facade.apps().await {
+                Ok(names) => match serde_json::to_string_pretty(&names) {
+                    Ok(json) => HostToolOutput::text(json),
+                    Err(err) => tool_error(format!("application-list serialization failed: {err}")),
+                },
+                Err(err) => tool_error(format_read_error(&err)),
+            }
+        })
     }
 }
 
@@ -322,8 +327,7 @@ struct RecentArgs {
     limit: Option<usize>,
 }
 
-#[async_trait::async_trait]
-impl Tool for Recent {
+impl HostTool for Recent {
     fn name(&self) -> &'static str {
         "gotify__recent"
     }
@@ -336,7 +340,7 @@ impl Tool for Recent {
          priority, date}. Errors if no [gotify] server is configured."
     }
 
-    fn input_schema(&self) -> serde_json::Value {
+    fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {
@@ -363,28 +367,30 @@ impl Tool for Recent {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let args: RecentArgs = match serde_json::from_value(input.value) {
-            Ok(a) => a,
-            Err(err) => return tool_error(format!("invalid arguments: {err}")),
-        };
-        let limit = args.limit.unwrap_or(DEFAULT_RECENT_LIMIT);
-        match self
-            .facade
-            .recent(args.applications.unwrap_or_default(), args.min_priority, limit)
-            .await
-        {
-            Ok(items) => {
-                let arr: Vec<serde_json::Value> = items.iter().map(recent_to_json).collect();
-                match serde_json::to_string_pretty(&serde_json::Value::Array(arr)) {
-                    Ok(json) => ToolOutput::text(json),
-                    Err(err) => {
-                        tool_error(format!("recent-notifications serialization failed: {err}"))
+    fn call(&self, input: Value) -> BoxFuture<'_, HostToolOutput> {
+        Box::pin(async move {
+            let args: RecentArgs = match serde_json::from_value(input) {
+                Ok(a) => a,
+                Err(err) => return tool_error(format!("invalid arguments: {err}")),
+            };
+            let limit = args.limit.unwrap_or(DEFAULT_RECENT_LIMIT);
+            match self
+                .facade
+                .recent(args.applications.unwrap_or_default(), args.min_priority, limit)
+                .await
+            {
+                Ok(items) => {
+                    let arr: Vec<serde_json::Value> = items.iter().map(recent_to_json).collect();
+                    match serde_json::to_string_pretty(&serde_json::Value::Array(arr)) {
+                        Ok(json) => HostToolOutput::text(json),
+                        Err(err) => {
+                            tool_error(format!("recent-notifications serialization failed: {err}"))
+                        }
                     }
                 }
+                Err(err) => tool_error(format_read_error(&err)),
             }
-            Err(err) => tool_error(format_read_error(&err)),
-        }
+        })
     }
 }
 
@@ -410,8 +416,8 @@ mod tests {
         }
     }
 
-    fn input(value: serde_json::Value) -> ToolInput {
-        ToolInput { value }
+    fn input(value: serde_json::Value) -> serde_json::Value {
+        value
     }
 
     /// The result is one structured row carrying the filter that was

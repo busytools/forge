@@ -33,9 +33,10 @@
 
 use std::sync::Arc;
 
-use forge_mcp::{ProviderFuture, ToolOutput, ToolOutputBlock, ToolProvider, ToolSpec};
 use forge_primitives::SessionSlot;
 use forge_primitives::browser::{BrowserPart, HandOffEnding};
+use forge_tools::native::host::{HostToolBlock, HostToolOutput, HostToolProvider, HostToolSpec};
+use futures::future::BoxFuture;
 use serde_json::Value;
 
 use crate::tools::facade::BrowserFacade;
@@ -44,7 +45,7 @@ pub mod facade;
 
 pub mod specs;
 
-/// The browser family's MCP tools, over one caller's facade.
+/// The browser family's host-native tools, over one caller's facade.
 pub struct BrowserTools {
     tools: Vec<BrowserTool>,
 }
@@ -66,8 +67,8 @@ impl BrowserTools {
     }
 }
 
-impl ToolProvider for BrowserTools {
-    fn tools(&self) -> Vec<ToolSpec> {
+impl HostToolProvider for BrowserTools {
+    fn tools(&self) -> Vec<HostToolSpec> {
         self.tools.iter().map(|tool| spec(tool)).collect()
     }
 
@@ -75,7 +76,7 @@ impl ToolProvider for BrowserTools {
         &'a self,
         name: &'a str,
         input: serde_json::Value,
-    ) -> ProviderFuture<'a, Option<Result<ToolOutput, String>>> {
+    ) -> BoxFuture<'a, Option<Result<HostToolOutput, String>>> {
         Box::pin(async move {
             // A name this family does not own is not its call to answer.
             let tool = self.tools.iter().find(|tool| tool.name() == name)?;
@@ -90,15 +91,16 @@ trait Tool {
     fn name(&self) -> &'static str;
     fn description(&self) -> &'static str;
     fn input_schema(&self) -> Value;
-    async fn call(&self, input: Value) -> ToolOutput;
+    async fn call(&self, input: Value) -> HostToolOutput;
 }
 
 /// One tool as the host advertises it.
-fn spec(tool: &dyn Tool) -> ToolSpec {
-    ToolSpec {
+fn spec(tool: &dyn Tool) -> HostToolSpec {
+    HostToolSpec {
         name: tool.name().to_owned(),
         description: tool.description().to_owned(),
-        schema: tool.input_schema(),
+        input_schema: tool.input_schema(),
+        deferred: true,
     }
 }
 
@@ -123,7 +125,7 @@ impl Tool for BrowserTool {
         self.spec.schema.clone()
     }
 
-    async fn call(&self, input: Value) -> ToolOutput {
+    async fn call(&self, input: Value) -> HostToolOutput {
         let started = std::time::Instant::now();
         let outcome = match (self.spec.name, self.slot.is_orchestrator()) {
             // **The end-host door is the orchestrator's**: it takes every session's
@@ -153,7 +155,7 @@ impl Tool for BrowserTool {
         );
         match outcome {
             Ok(parts) => parts_output(parts),
-            Err(why) => ToolOutput::error(why),
+            Err(why) => HostToolOutput::error(why),
         }
     }
 }
@@ -246,17 +248,17 @@ fn is_page_id(tab: &str) -> bool {
 
 /// What a host's answer becomes on the tool's way back: one content block per
 /// part, in order.
-fn parts_output(parts: Vec<BrowserPart>) -> ToolOutput {
+fn parts_output(parts: Vec<BrowserPart>) -> HostToolOutput {
     let blocks = parts
         .into_iter()
         .map(|part| match part {
-            BrowserPart::Text { text } => ToolOutputBlock::Text { text },
+            BrowserPart::Text { text } => HostToolBlock::Text(text),
             BrowserPart::Image { mime_type, bytes } => {
-                ToolOutputBlock::Image { mime_type, data: bytes }
+                HostToolBlock::Image { mime_type, data: bytes }
             }
         })
         .collect();
-    ToolOutput { blocks, is_error: false }
+    HostToolOutput { blocks, is_error: false }
 }
 
 #[cfg(test)]
@@ -412,7 +414,7 @@ mod tests {
         );
         assert_eq!(
             out.blocks,
-            vec![ToolOutputBlock::Text { text: "done".to_owned() }],
+            vec![HostToolBlock::Text("done".to_owned())],
             "and the host's parts are what the tool returns",
         );
     }
@@ -434,7 +436,7 @@ mod tests {
         assert!(out.is_error, "the refusal is the call's failure");
         assert_eq!(
             out.blocks,
-            vec![ToolOutputBlock::Text { text: crate::tools::facade::NO_BROWSER_HOST.to_owned() }],
+            vec![HostToolBlock::Text(crate::tools::facade::NO_BROWSER_HOST.to_owned())],
             "and it carries the reason a session can act on",
         );
     }
@@ -457,7 +459,7 @@ mod tests {
         assert!(out.is_error, "a thread cannot end a host other sessions are using");
         assert!(mock.calls.lock().is_empty(), "the fleet is never asked");
         let refusal = match out.blocks.as_slice() {
-            [ToolOutputBlock::Text { text }] => text.clone(),
+            [HostToolBlock::Text(text)] => text.clone(),
             other => panic!("the refusal is one text block: {other:?}"),
         };
         assert!(refusal.contains("orchestrator"), "the refusal names who can end it: {refusal}");
@@ -541,7 +543,7 @@ mod tests {
         );
     }
 
-    /// An image the host answered with crosses as an MCP image block, bytes
+    /// An image the host answered with crosses as a host image block, bytes
     /// and all: a screenshot is a result, not a path a client has to go and
     /// open.
     #[tokio::test]
@@ -562,8 +564,8 @@ mod tests {
         assert_eq!(
             out.blocks,
             vec![
-                ToolOutputBlock::Text { text: "captured".to_owned() },
-                ToolOutputBlock::Image { mime_type: "image/png".to_owned(), data: vec![1, 2] },
+                HostToolBlock::Text("captured".to_owned()),
+                HostToolBlock::Image { mime_type: "image/png".to_owned(), data: vec![1, 2] },
             ],
             "the parts cross in order, the image's bytes with them",
         );

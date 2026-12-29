@@ -121,7 +121,6 @@ async fn tag_rollback_leftover_row(connected_once: bool) -> Option<serde_json::V
             false,
             crate::threads::ThreadTree { is_git_repo: false, cwd: None },
             None,
-            None,
         )
         .expect("seed the row the rollback judges");
 
@@ -9415,6 +9414,81 @@ async fn connection_failed_releases_registrations_and_terminates() {
     );
 }
 
+/// **An engine that reports none or only some of the declared host tools
+/// raises an error notice naming the counts, a bounded sample of the
+/// missing tools and the remedy**, rather than leaving a tool-less
+/// session silent.
+#[tokio::test]
+async fn a_missing_host_tool_surface_raises_an_error_notice() {
+    let (_dir, workspace, _rx) = config_workspace();
+    let key = test_slot();
+    let (handle, _cmds) = Agent::testing_stub();
+    let handle = Arc::new(handle);
+    let (cmd_tx, command_rx) = mpsc::unbounded_channel();
+    let update_tx = UpdateFanout::default();
+    let mut update_rx = update_tx.subscribe(SubscriberRole::Answering);
+    pool_seat(&workspace, &key, &handle, "Acct", "pooled-session");
+    workspace.command_senders.lock().insert(key.clone(), cmd_tx);
+    workspace.register_domain_session(key.clone(), Some(Arc::clone(&handle)));
+    let mut task = SessionTask {
+        key: key.clone(),
+        handle: Arc::clone(&handle),
+        command_rx,
+        domain: Arc::new(Mutex::new(DomainSession::new(key.clone(), None))),
+        update_tx,
+        connected_once: false,
+        workspace: Arc::downgrade(&workspace),
+        compaction_count: 0,
+        successor: None,
+        teardown_done: None,
+    };
+    let missing: Vec<String> = (0..15).map(|i| format!("tasks__tool_{i}")).collect();
+
+    let continues = task.translate_event(AgentEvent::HostToolSurfaceMissing {
+        session_id: "sid".to_owned(),
+        expected: 102,
+        reported: 87,
+        missing,
+    });
+
+    assert!(continues, "the event is not terminal for the session loop");
+    let notices = notices_of(&mut update_rx);
+    assert_eq!(notices.len(), 1, "exactly one notice answers the report: {notices:?}");
+    let (severity, text) = &notices[0];
+    assert_eq!(*severity, NoticeSeverity::Error, "the missing surface is an error notice");
+    for token in [
+        "87",
+        "102",
+        "15",
+        "tasks__tool_0",
+        "hostTools",
+        "host_tool_call",
+        "claude-headless",
+        "update the",
+    ] {
+        assert!(text.contains(token), "the notice names {token:?}: {text}");
+    }
+    assert!(!text.contains("tasks__tool_10"), "the missing-name sample is bounded: {text}");
+
+    let continues = task.translate_event(AgentEvent::HostToolSurfaceMissing {
+        session_id: "sid".to_owned(),
+        expected: 102,
+        reported: 101,
+        missing: vec!["tasks__update".to_owned()],
+    });
+    assert!(continues, "a single missing tool is not terminal either");
+    let notices = notices_of(&mut update_rx);
+    assert_eq!(notices.len(), 1, "exactly one notice answers the single-tool report: {notices:?}");
+    let (severity, text) = &notices[0];
+    assert_eq!(*severity, NoticeSeverity::Error, "the single missing tool is an error notice");
+    assert!(text.contains("101 of the 102"), "the notice names the counts: {text}");
+    assert!(
+        text.contains("1 is missing: tasks__update."),
+        "the one-tool case reads singular: {text}",
+    );
+    assert!(!text.contains("1 are missing"), "the notice never says '1 are missing': {text}");
+}
+
 /// A spawn that never connected strands whatever was parked for it, and
 /// the expiry reaches it by slot rather than by key: one bucket holds
 /// it, and the release below drops the domain it was once buffered on.
@@ -10218,7 +10292,6 @@ provider = "anthropic"
                 interactive: None,
                 seat_state: None,
                 is_git_repo: None,
-                mcp_families: None,
                 cwd: None,
                 engine: None,
             },
@@ -13747,7 +13820,6 @@ async fn a_named_spawn_failure_kind_reaches_the_thread_handler() {
             None,
             false,
             crate::threads::ThreadTree { is_git_repo: true, cwd: None },
-            None,
             None,
         )
         .expect("seed the thread's row");

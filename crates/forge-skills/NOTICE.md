@@ -50,7 +50,7 @@ scripts were adapted for forge, with the licence each work carries.
   and backgrounded-task tools), forge-init (the `init` built-in).
 - Changes made for forge: renamed to forge-* directories and frontmatter; descriptions
   and bodies adapted with forge neighbour and trigger lines; scheduling and completion
-  tools rewritten to forge's `mcp__forge__cron__*` tools and backgrounded Bash
+  tools rewritten to forge's `cron__*` tools and backgrounded Bash
   notifications; the 7-day cron expiry claim removed; palette and surface values rewritten
   to forge's `[client] theme` tokens; punctuation normalized to ASCII.
 
