@@ -1208,7 +1208,7 @@ describe('a tool-search call on its row', () => {
       mark: 'permission_denied',
       reason: 'denied by policy',
     });
-    expect(leaf.body).toEqual([
+    expect(leaf.body, 'the refusal reason is drawn beside the loaded tools').toEqual([
       {
         kind: 'tools',
         query: twoAsk,
@@ -1217,10 +1217,6 @@ describe('a tool-search call on its row', () => {
       },
       { kind: 'text', text: 'denied by policy' },
     ]);
-    expect(
-      leaf.body.some((piece) => piece.kind === 'text' && piece.text === 'denied by policy'),
-      'the refusal reason is drawn beside the loaded tools',
-    ).toBe(true);
   });
 
   it('keeps a denied non-search mutation body free of the refusal reason when the result spoke', () => {
