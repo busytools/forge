@@ -853,14 +853,14 @@ export function leafOf(
   // body (#1836, rule 22). A clean answer that drew no line leaves one just as
   // surely as a failure does, and a call still out is the one state that has
   // an empty body and no words, because its body is not written yet.
-  // A refusal the result never spoke (including a result that only listed
-  // loaded tools or a diff) draws its reason beside the body: "no result"
-  // would name the wrong fact about a call the CLI answered, and a diff would
-  // leave the reason nowhere.
+  // A refusal the result never spoke draws its reason beside the body; a tool
+  // search whose clean result listed loaded tools still never spoke the
+  // refusal, so its reason draws under them; every other call keeps the
+  // result's own words when it had any.
   const refusal = denied === null ? null : denied.reason;
   const spoken = drawn.some((piece) => piece.kind === 'text' || piece.kind === 'error');
   const shown =
-    refusal !== null && !spoken
+    refusal !== null && (answered.length === 0 || (search && !spoken))
       ? [...drawn, { kind: 'text' as const, text: refusal }]
       : drawn.length === 0 && settled !== 'pending' && settled !== 'in_progress'
         ? [{ kind: 'text' as const, text: 'no result' }]

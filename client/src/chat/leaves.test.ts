@@ -1224,6 +1224,27 @@ describe('a tool-search call on its row', () => {
     ).toBe(true);
   });
 
+  it('keeps a denied non-search mutation body free of the refusal reason when the result spoke', () => {
+    const leaf = leafOf(
+      't-denied-edit',
+      'Edit',
+      { file_path: '/x/a.rs', old_string: 'one', new_string: 'two' },
+      answered('The file has been updated.'),
+      undefined,
+      undefined,
+      false,
+      null,
+      { mark: 'permission_denied', reason: 'denied by policy' },
+    );
+    expect(
+      leaf.body.map((part) => part.kind),
+      'the diff alone, as before this cut',
+    ).toEqual(['diff']);
+    expect(JSON.stringify(leaf.body), 'no refusal reason rides under it').not.toContain(
+      'denied by policy',
+    );
+  });
+
   const noneLoaded: { why: string; content: unknown; note: string | null }[] = [
     {
       why: 'a no-match string says so in the note',
