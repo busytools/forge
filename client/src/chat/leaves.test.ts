@@ -1185,10 +1185,9 @@ describe('a tool-search call on its row', () => {
     expect(leaf.status).toBe('failed');
     expect(leaf.title).toBe(neutralTwo);
     expect(leaf.denied, 'the refusal stays on the row').toEqual(denied);
-    expect(leaf.body, 'the refusal reason is the body').toContainEqual({
-      kind: 'text',
-      text: 'denied by policy',
-    });
+    expect(leaf.body, 'the refusal reason is the body').toEqual([
+      { kind: 'text', text: 'denied by policy' },
+    ]);
   });
 
   it('names a denied select call neutrally beside a clean result and still lists the loaded tools', () => {
