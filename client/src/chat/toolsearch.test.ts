@@ -414,6 +414,20 @@ describe('the row title a settled select call gives', () => {
       ],
       title: 'loaded 8 tools \u{b7} tasks 4, agents 3, cron 1',
     },
+    {
+      why: 'loaded past six collapses by the loaded list when fewer were asked',
+      asked: ['mcp__forge__vault__get'],
+      loaded: [
+        'mcp__forge__vault__get',
+        'mcp__forge__vault__search',
+        'mcp__forge__vault__fill',
+        'mcp__forge__tasks__list',
+        'mcp__forge__tasks__get',
+        'mcp__forge__tasks__update',
+        'mcp__forge__tasks__approve',
+      ],
+      title: 'loaded 7 tools \u{b7} vault 3, tasks 4',
+    },
   ];
 
   it.each(cases)('$why', ({ why, asked, loaded, title }) => {
