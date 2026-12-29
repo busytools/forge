@@ -699,19 +699,19 @@ pub trait BashHost: Send + Sync {
     fn take_allowed_domains(&self, tool_use_id: &str, command: &str) -> Option<Vec<String>>;
 
     /// Port `session_proxy(context)`'s `proxy.register_command(tool_use_id,
-    /// &hosts)`: registers the hosts for the call and reports whether a
-    /// session proxy exists (the port's `Some(proxy)`). The connector resolves
-    /// its session proxy here as `proxy::session` does: the session's one
-    /// `Arc<Proxy>`.
+    /// &hosts)`: registers the hosts for the call on the session's proxy and
+    /// reports whether a session proxy exists (the port's `Some(proxy)`). The
+    /// connector captures the `Arc<Proxy>` it used for this call at
+    /// registration and keeps that handle for [`Self::unregister_proxy`].
     fn register_proxy(&self, tool_use_id: &str, hosts: &[String]) -> bool;
 
-    /// Port `proxy.unregister_command(tool_use_id)` (`PV`): the connector
-    /// resolves its session proxy the same way [`Self::register_proxy`] does
-    /// (`proxy::session` returns the session's one `Arc<Proxy>`) and calls
-    /// `unregister_command(tool_use_id)` when present, matching
-    /// [`BashConvertedTask::proxy_registered`]. A missing session proxy means
-    /// the registration never happened (`register_proxy` answered false), so
-    /// there is nothing to unregister.
+    /// Port `proxy.unregister_command(tool_use_id)` (`PV`): unregisters the
+    /// proxy the connector captured when [`Self::register_proxy`] registered
+    /// this call, using that same captured handle for the same
+    /// `tool_use_id` (matching [`BashConvertedTask::proxy_registered`]).
+    /// Re-resolving the session proxy is not required and could deregister a
+    /// proxy whose state changed since registration. A call whose
+    /// registration answered false has nothing to unregister.
     fn unregister_proxy(&self, tool_use_id: &str);
 
     /// Port `sandbox::proxy::violation_block(tool_use_id)`: the
