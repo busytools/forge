@@ -1,0 +1,725 @@
+//! Ported unit tests for the transport layer: SSE framing and parsing, stream
+//! BOM handling, the modern listen classification, the era denylists and
+//! negotiation gates, the connect budget race and the response-frame reader.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+
+use crate::call::ConnectionActivity;
+use crate::config::{ConnectBudget, ConnectFailure, DISCOVER_VERSION, RemoteAuth};
+use crate::host::Host;
+use crate::tools::{ToolsChanged, ToolsChangedNotice};
+use crate::transport::remote::{
+    LegacySseReader, LegacySseState, RemoteKind, RemoteWire, SharedCell,
+};
+use crate::transport::schema::{classify_probe_body, classify_probe_message, classify_probe_sse};
+use crate::transport::stream::{
+    ListenMessage, MAX_MCP_EVENTS, SseFrameScanner, dispatch_response_frame, frame_boundary,
+    json_parse_sentence, listen_message, listen_park_delay_ms, listen_park_factor,
+    listen_reopen_park_enabled, listen_reopen_park_tuning, parse_frame, probe_timeout_sentence,
+    read_response_frames, read_sse_stream, sse_event_data, strip_stream_bom,
+};
+use crate::transport::{
+    NegotiatedEra, Transport, connect_transport_within, denylist_matches, http_negotiates,
+    listen_denylisted, negotiation_denylisted, negotiation_env, report_json_parser_unavailable_for,
+    stdio_negotiates, within_connect_budget,
+};
+
+use super::{TestHost, spawn_http_responder, spawn_sse_server, sse_frame};
+
+fn scan_sse_chunks(chunks: &[&[u8]]) -> Vec<String> {
+    let mut scanner = SseFrameScanner::new();
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut frames = Vec::new();
+    for chunk in chunks {
+        buffer.extend_from_slice(chunk);
+        while let Some((end, length)) = scanner.next_frame(&buffer) {
+            frames.push(String::from_utf8_lossy(&buffer[..end]).into_owned());
+            buffer.drain(..end + length);
+        }
+    }
+    frames
+}
+
+#[test]
+fn sse_frames_split_on_both_line_endings() {
+    assert_eq!(frame_boundary(b"data: a\n\n"), Some((7, 2)));
+    assert_eq!(frame_boundary(b"data: a\r\n\r\n"), Some((7, 4)));
+    assert_eq!(frame_boundary(b"x\r\n\r\ny\n\n"), Some((1, 4)));
+    assert_eq!(frame_boundary(b"no terminator"), None);
+    assert_eq!(frame_boundary(b"event: message\rdata: x\r\rx"), Some((22, 2)));
+    assert_eq!(frame_boundary(b"data: a\n\r\n"), Some((7, 3)));
+    assert_eq!(frame_boundary(b"data: a\r\r"), None);
+    assert_eq!(frame_boundary(b"data: a\r\rx"), Some((7, 2)));
+}
+
+#[test]
+fn sse_frame_scanner_carries_state_across_chunks() {
+    let frames = scan_sse_chunks(&[b"event: endpoint\nda", b"ta: /messages?session=1\n\n"]);
+    assert_eq!(frames.len(), 1, "the endpoint event is one frame: {frames:?}");
+    let event = parse_frame(&frames[0]).event.expect("endpoint event");
+    assert_eq!(event.event, "endpoint");
+    assert_eq!(event.data, "/messages?session=1");
+    let frames = scan_sse_chunks(&[b"data: a\n", b"\n"]);
+    assert_eq!(frames.len(), 1, "one frame: {frames:?}");
+    assert_eq!(parse_frame(&frames[0]).event.expect("frame").data, "a");
+    let frames = scan_sse_chunks(&[b"data: a", b"bc\n\n"]);
+    assert_eq!(frames.len(), 1, "one frame: {frames:?}");
+    assert_eq!(parse_frame(&frames[0]).event.expect("frame").data, "abc");
+}
+
+#[test]
+fn sse_frames_split_into_events() {
+    let event = parse_frame("event: endpoint\ndata: /messages?session=0").event.expect("event");
+    assert_eq!(event.event, "endpoint");
+    assert_eq!(event.data, "/messages?session=0");
+    let message = parse_frame("data: {\"id\":1}\ndata: {\"x\":2}").event.expect("message");
+    assert_eq!(message.event, "message");
+    assert_eq!(message.data, "{\"id\":1}\n{\"x\":2}");
+    assert!(parse_frame(": comment only").event.is_none());
+    let cr_only = parse_frame("event: message\rdata: x").event.expect("CR-only lines");
+    assert_eq!(cr_only.event, "message");
+    assert_eq!(cr_only.data, "x");
+}
+
+#[test]
+fn sse_event_field_strips_at_most_one_space() {
+    let empty = parse_frame("event:\ndata: x").event.expect("empty event");
+    assert_eq!(empty.event, "message");
+    assert_eq!(empty.data, "x");
+    let spaced = parse_frame("event:  message\ndata: x").event.expect("two-space event");
+    assert_eq!(spaced.event, " message");
+    let single = parse_frame("event: message\ndata: x").event.expect("one-space event");
+    assert_eq!(single.event, "message");
+}
+
+#[test]
+fn sse_retry_field_parses_only_digit_values() {
+    assert_eq!(parse_frame("retry: 50").retry, Some(50));
+    assert_eq!(parse_frame("retry:50").retry, Some(50));
+    assert_eq!(parse_frame("retry:  50").retry, None);
+    assert_eq!(parse_frame("retry: x").retry, None);
+    assert_eq!(parse_frame("retry: 50\nretry: 20").retry, Some(20));
+    let retry_only = parse_frame("retry: 50");
+    assert!(retry_only.event.is_none(), "a retry-only frame carries no event");
+    assert_eq!(retry_only.retry, Some(50));
+}
+
+#[test]
+fn sse_event_data_collects_multiline_events() {
+    assert_eq!(
+        sse_event_data("event: x\ndata: a\ndata: b\n\ndata:c\n\ndata: last"),
+        vec!["a\nb".to_owned(), "c".to_owned(), "last".to_owned()]
+    );
+    assert_eq!(
+        sse_event_data("data:  two spaces\ndata:\n\n: ignored\n"),
+        vec![" two spaces\n".to_owned()]
+    );
+    assert!(sse_event_data("event: no data\n\n").is_empty());
+}
+
+#[test]
+fn strip_stream_bom_strips_once_at_stream_start() {
+    let mut buffer = vec![0xEF, 0xBB, 0xBF, b'd', b'a'];
+    let mut at_start = true;
+    assert!(strip_stream_bom(&mut buffer, &mut at_start));
+    assert_eq!(buffer, b"da");
+    assert!(!at_start);
+    let mut second = vec![0xEF, 0xBB, 0xBF, b'x'];
+    assert!(!strip_stream_bom(&mut second, &mut at_start));
+    assert_eq!(second, vec![0xEF, 0xBB, 0xBF, b'x']);
+
+    let mut partial = vec![0xEF, 0xBB];
+    let mut at_start = true;
+    assert!(!strip_stream_bom(&mut partial, &mut at_start));
+    assert!(at_start, "a partial BOM keeps waiting for more bytes");
+    partial.push(0xBF);
+    partial.extend_from_slice(b"data");
+    assert!(strip_stream_bom(&mut partial, &mut at_start));
+    assert_eq!(partial, b"data");
+
+    let mut plain = b"data".to_vec();
+    let mut at_start = true;
+    assert!(!strip_stream_bom(&mut plain, &mut at_start));
+    assert!(!at_start);
+}
+
+#[test]
+fn json_parse_sentence_formats_the_host_parse_error() {
+    let test = TestHost::new().parse_error_text("Unexpected identifier \"not\"");
+    let host = test.host();
+    assert_eq!(
+        json_parse_sentence(&host, "srv", "not json"),
+        "JSON Parse error: Unexpected identifier \"not\""
+    );
+    assert_eq!(json_parse_sentence(&host, "srv", "{}"), "JSON Parse error");
+
+    let default = TestHost::new();
+    let host = default.host();
+    let sentence = json_parse_sentence(&host, "srv", "not json");
+    assert!(sentence.starts_with("JSON Parse error: not json: "), "{sentence}");
+    assert!(sentence.contains("expected ident"), "{sentence}");
+}
+
+#[test]
+fn json_parse_sentence_reports_the_syntax_error_of_a_malformed_nested_body() {
+    let test = TestHost::new();
+    let host = test.host();
+    let malformed = format!("{}x{}", "[".repeat(200), "]".repeat(200));
+    let sentence = json_parse_sentence(&host, "srv", &malformed);
+    assert!(sentence.starts_with("JSON Parse error: "), "{sentence}");
+    assert!(
+        !sentence.contains("recursion limit exceeded"),
+        "malformed deep JSON reports its syntax error, not serde's recursion limit: {sentence}"
+    );
+    assert!(sentence.contains("expected value at line 1 column 201"), "{sentence}");
+}
+
+#[test]
+fn parser_unavailable_reports_name_the_server_once_per_connection_activity() {
+    let unavailable = |server: &str| {
+        format!(
+            "MCP server {server}: JSON parser unavailable; dropped a JSON payload nested between {} and {} levels",
+            crate::support::INLINE_PARSE_MAX_DEPTH + 1,
+            crate::support::JSON_MAX_DEPTH
+        )
+    };
+    let test = TestHost::new();
+    let host = test.host();
+    let first = ConnectionActivity::default();
+    let second = ConnectionActivity::default();
+    report_json_parser_unavailable_for(&host, "alpha", Some(&first));
+    report_json_parser_unavailable_for(&host, "alpha", Some(&first));
+    assert_eq!(test.stderr_lines(), vec![unavailable("alpha")]);
+    report_json_parser_unavailable_for(&host, "beta", Some(&second));
+    assert_eq!(test.stderr_lines(), vec![unavailable("alpha"), unavailable("beta")]);
+    report_json_parser_unavailable_for(&host, "gamma", None);
+    report_json_parser_unavailable_for(&host, "gamma", None);
+    assert_eq!(
+        test.stderr_lines(),
+        vec![unavailable("alpha"), unavailable("beta"), unavailable("gamma"), unavailable("gamma"),]
+    );
+}
+
+#[test]
+fn json_parse_sentence_refuses_a_too_deep_body_without_serdes_sentence() {
+    let test = TestHost::new().parse_error_text("serde recursion limit exceeded");
+    let host = test.host();
+    let deep = format!(
+        "{}0{}",
+        "[".repeat(crate::support::JSON_MAX_DEPTH + 1),
+        "]".repeat(crate::support::JSON_MAX_DEPTH + 1)
+    );
+    assert_eq!(
+        json_parse_sentence(&host, "srv", &deep),
+        format!(
+            "JSON Parse error: response nested deeper than {} levels",
+            crate::support::JSON_MAX_DEPTH
+        )
+    );
+    assert_eq!(
+        test.stderr_lines(),
+        vec![format!(
+            "MCP server srv: dropped a JSON payload nested deeper than {} levels",
+            crate::support::JSON_MAX_DEPTH
+        )]
+    );
+}
+
+#[tokio::test]
+async fn sse_reader_carries_the_frame_scan_across_chunks() {
+    let chunks = [
+        Ok::<bytes::Bytes, String>(bytes::Bytes::from_static(b"event: endpoint\nda")),
+        Ok(bytes::Bytes::from_static(b"ta: /messages?session=1\n\n")),
+    ];
+    let stream = futures_util::stream::iter(chunks);
+    let (sender, mut receiver) = tokio::sync::mpsc::channel(MAX_MCP_EVENTS);
+    let mut last_event_id = None;
+    let mut server_retry_ms = None;
+    let ended =
+        read_sse_stream(stream, sender, &mut last_event_id, &mut server_retry_ms, None).await;
+    assert!(ended.is_ok(), "the stream ends cleanly: {ended:?}");
+    let event = receiver.recv().await.expect("one event");
+    assert_eq!(event.event, "endpoint");
+    assert_eq!(event.data, "/messages?session=1");
+    assert!(receiver.try_recv().is_err(), "the frame is not split on the chunk boundary");
+}
+
+#[tokio::test]
+async fn a_dropped_sse_stream_keeps_its_last_event_id() {
+    let chunks = [
+        Ok::<bytes::Bytes, String>(bytes::Bytes::from_static(
+            b"id: evt-7\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\n\n",
+        )),
+        Err("dropped connection".to_owned()),
+    ];
+    let stream = futures_util::stream::iter(chunks);
+    let (sender, _receiver) = tokio::sync::mpsc::channel(MAX_MCP_EVENTS);
+    let mut last_event_id = None;
+    let mut server_retry_ms = None;
+    let ended =
+        read_sse_stream(stream, sender, &mut last_event_id, &mut server_retry_ms, None).await;
+    assert!(ended.is_err(), "the dropped stream is a read error");
+    assert_eq!(last_event_id.as_deref(), Some("evt-7"));
+}
+
+#[tokio::test]
+async fn a_busy_legacy_sse_read_flushes_its_withheld_events() {
+    let message =
+        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progress\":1}}";
+    let chunks = [
+        Ok::<bytes::Bytes, String>(bytes::Bytes::from(format!(
+            "event: endpoint\ndata: /messages?sessionId=s1\n\nevent: message\ndata: {message}\n\n"
+        ))),
+        Ok(bytes::Bytes::from_static(b"event: endpoint\ndata: http://[::1\n\n")),
+    ];
+    let stream = futures_util::stream::iter(chunks);
+    let (sender, mut receiver) = tokio::sync::mpsc::channel(MAX_MCP_EVENTS);
+    let mut last_event_id = None;
+    let mut server_retry_ms = None;
+    let mut legacy = LegacySseReader {
+        stream_url: "http://127.0.0.1:1/sse".to_owned(),
+        endpoint: SharedCell::new(String::new()),
+        seen: false,
+        error: None,
+        legacy_state: SharedCell::new(LegacySseState::default()),
+    };
+    let ended = read_sse_stream(
+        stream,
+        sender,
+        &mut last_event_id,
+        &mut server_retry_ms,
+        Some(&mut legacy),
+    )
+    .await;
+    assert!(ended.is_ok(), "the invalid endpoint ends the read: {ended:?}");
+    assert_eq!(legacy.error.as_deref(), Some("Invalid URL"));
+    assert_eq!(legacy.endpoint.get(), "http://127.0.0.1:1/messages?sessionId=s1");
+    let event = receiver.try_recv().expect("the withheld message event is delivered");
+    assert_eq!(event.event, "message");
+    assert_eq!(event.data, message);
+    assert!(receiver.try_recv().is_err(), "the withheld endpoint events never reach the loop");
+}
+
+async fn post_sse_body_response(body: Vec<u8>) -> reqwest::Response {
+    let text = String::from_utf8(body).expect("utf8 body");
+    let (address, _task) = spawn_http_responder(move |_request| vec![text.clone()]).await;
+    reqwest::Client::new()
+        .get(format!("http://{address}/mcp"))
+        .header("accept", "text/event-stream")
+        .send()
+        .await
+        .expect("response")
+}
+
+async fn read_post_sse_body_response(body: Vec<u8>) -> Result<Value, String> {
+    let host = TestHost::new().host();
+    let response = post_sse_body_response(body).await;
+    read_response_frames(
+        &host,
+        "srv",
+        response,
+        0,
+        None,
+        Some(tokio::time::Instant::now() + std::time::Duration::from_secs(5)),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_post_sse_response_strips_a_stream_bom() {
+    let mut body = vec![0xEF, 0xBB, 0xBF];
+    body.extend_from_slice(b"data: {\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{}}\n\n");
+    let message = read_post_sse_body_response(body)
+        .await
+        .expect("the BOM-prefixed frame delivers the response");
+    assert_eq!(message["id"], json!(0));
+}
+
+#[tokio::test]
+async fn a_post_sse_response_splits_cr_only_lines() {
+    let body =
+        b"event: message\rdata: {\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{}}\r\r:end".to_vec();
+    let message =
+        read_post_sse_body_response(body).await.expect("the CR-only frame delivers the response");
+    assert_eq!(message["id"], json!(0));
+}
+
+#[tokio::test]
+async fn a_post_sse_response_ending_without_the_message_stays_pending() {
+    let host = TestHost::new().host();
+    let response = post_sse_body_response(b"data: {\"jsonrpc\":\"2.0\",\n\n".to_vec()).await;
+    let pending = tokio::time::timeout(
+        std::time::Duration::from_millis(50),
+        read_response_frames(&host, "srv", response, 0, None, None),
+    )
+    .await;
+    assert!(pending.is_err(), "the request stays pending when the stream ends: {pending:?}");
+}
+
+#[tokio::test]
+async fn a_post_sse_response_ending_without_the_message_settles_at_the_deadline() {
+    let host = TestHost::new().host();
+    let response = post_sse_body_response(b"data: {\"jsonrpc\":\"2.0\",\n\n".to_vec()).await;
+    let result = read_response_frames(
+        &host,
+        "srv",
+        response,
+        0,
+        None,
+        Some(tokio::time::Instant::now() + std::time::Duration::from_millis(30)),
+    )
+    .await;
+    assert_eq!(result, Err("MCP server timed out".to_owned()));
+}
+
+#[test]
+fn the_era_denylist_matches_a_hostname_or_a_dot_suffix() {
+    let entries = vec!["127.0.0.1".to_owned(), "example.com".to_owned()];
+    assert!(denylist_matches(&entries, Some("http://127.0.0.1:3000/mcp")));
+    assert!(denylist_matches(&entries, Some("https://mcp.example.com/x")));
+    assert!(denylist_matches(&entries, Some("https://EXAMPLE.com/x")));
+    assert!(denylist_matches(&entries, Some("https://example.com/x")));
+    assert!(!denylist_matches(&entries, Some("https://badexample.com/x")));
+    assert!(!denylist_matches(&entries, Some("https://example.org/x")));
+    assert!(!denylist_matches(&entries, None));
+    assert!(!denylist_matches(&[], Some("http://127.0.0.1/mcp")));
+    assert!(!denylist_matches(&entries, Some("not a url")));
+    assert!(denylist_matches(&["*".to_owned()], None));
+    assert!(denylist_matches(&["*".to_owned()], Some("http://x/mcp")));
+    assert!(!denylist_matches(&[String::new()], Some("http://x/mcp")));
+}
+
+#[test]
+fn negotiation_env_and_transport_gates_follow_the_host_settings() {
+    let test = TestHost::new();
+    let host = test.host();
+    assert_eq!(negotiation_env(&host), None);
+    assert!(http_negotiates(&host), "the HTTP gate defaults on");
+    assert!(!stdio_negotiates(&host), "the stdio gate defaults off");
+
+    test.env("MCP_PROTOCOL_NEGOTIATION", " legacy ");
+    assert_eq!(negotiation_env(&host), Some(false));
+    assert!(!http_negotiates(&host));
+    assert!(!stdio_negotiates(&host));
+    test.env("MCP_PROTOCOL_NEGOTIATION", "auto");
+    assert_eq!(negotiation_env(&host), Some(true));
+    assert!(http_negotiates(&host));
+    assert!(stdio_negotiates(&host));
+    test.env("MCP_PROTOCOL_NEGOTIATION", "bogus");
+    assert_eq!(negotiation_env(&host), None);
+    test.unset_env("MCP_PROTOCOL_NEGOTIATION");
+    test.feature("tengu_mcp_protocol_negotiation_http", false);
+    assert!(!http_negotiates(&host));
+    test.feature("tengu_mcp_protocol_negotiation_stdio", true);
+    assert!(stdio_negotiates(&host));
+
+    test.feature_array("tengu_mcp_negotiation_server_denylist", vec!["example.com"]);
+    assert!(negotiation_denylisted(&host, Some("https://api.example.com/mcp")));
+    assert!(!negotiation_denylisted(&host, Some("https://other.test/mcp")));
+    test.feature_array("tengu_mcp_listen_server_denylist", vec!["*"]);
+    assert!(listen_denylisted(&host, None));
+    assert!(listen_denylisted(&host, Some("http://anything/mcp")));
+}
+
+#[test]
+fn modern_listen_timeout_and_park_tuning_follow_the_reference() {
+    assert_eq!(
+        crate::config::modern_listen_timeout(crate::config::connect_budget_from(Some("30000"))),
+        std::time::Duration::from_secs(25)
+    );
+    let test = TestHost::new();
+    let host = test.host();
+    assert!(listen_reopen_park_enabled(&host));
+    assert_eq!(listen_reopen_park_tuning(&host, None), (5, 360.0));
+    assert_eq!(listen_reopen_park_tuning(&host, Some(&json!({}))), (5, 360.0));
+    assert_eq!(
+        listen_reopen_park_tuning(&host, Some(&json!({"windowMax": 2, "parkDelayMinutes": 1.5}))),
+        (2, 1.5)
+    );
+    assert_eq!(
+        listen_reopen_park_tuning(&host, Some(&json!({"windowMax": 1, "parkDelayMinutes": 1}))),
+        (1, 1.0)
+    );
+    assert_eq!(
+        listen_reopen_park_tuning(
+            &host,
+            Some(&json!({"windowMax": 100, "parkDelayMinutes": 1440}))
+        ),
+        (100, 1440.0)
+    );
+    assert_eq!(
+        listen_reopen_park_tuning(&host, Some(&json!({"windowMax": 2, "extra": 1}))),
+        (2, 360.0)
+    );
+    assert_eq!(listen_reopen_park_tuning(&host, Some(&json!({"windowMax": 5.0}))), (5, 360.0));
+    for value in [
+        json!({"windowMax": 0}),
+        json!({"windowMax": 101}),
+        json!({"windowMax": 2.5}),
+        json!({"windowMax": "2"}),
+        json!({"windowMax": null}),
+        json!({"windowMax": 2, "parkDelayMinutes": 0.9}),
+        json!({"parkDelayMinutes": 1440.1}),
+        json!({"parkDelayMinutes": "60"}),
+        json!(null),
+        json!([]),
+        json!("x"),
+        json!(5),
+    ] {
+        assert_eq!(listen_reopen_park_tuning(&host, Some(&value)), (5, 360.0), "{value}");
+    }
+    assert_eq!(listen_park_delay_ms(21_600_000, 0.8), 17_280_000);
+    assert_eq!(listen_park_delay_ms(21_600_000, 1.2), 25_920_000);
+    assert_eq!(listen_park_delay_ms(21_600_000, 1.0), 21_600_000);
+    for _ in 0..100 {
+        let factor = listen_park_factor(&host);
+        assert!((0.8..1.2).contains(&factor), "the jitter factor stays in [0.8, 1.2): {factor}");
+    }
+}
+
+fn test_remote_wire(host: Host, endpoint: &str, kind: RemoteKind) -> RemoteWire {
+    RemoteWire {
+        host,
+        http: reqwest::Client::builder().build().expect("client"),
+        endpoint: SharedCell::new(endpoint.to_owned()),
+        headers: BTreeMap::new(),
+        user_agent: "ua".to_owned(),
+        server: "probe".to_owned(),
+        protocol: None,
+        legacy_state: SharedCell::new(LegacySseState::default()),
+        kind,
+        session_id: Arc::new(Mutex::new(None)),
+        last_status: Arc::new(Mutex::new(None)),
+        activity: Arc::new(ConnectionActivity::default()),
+        streamable: kind == RemoteKind::Http,
+    }
+}
+
+#[tokio::test]
+async fn listen_message_classifies_ack_cancel_close_and_other() {
+    let test = TestHost::new();
+    let host = test.host();
+    let wire = test_remote_wire(host.clone(), "http://127.0.0.1:1/mcp", RemoteKind::Http);
+    let ack = json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/subscriptions/acknowledged",
+        "params": {"_meta": {"io.modelcontextprotocol/subscriptionId": "listen:0"}},
+    });
+    assert!(matches!(
+        listen_message(&host, &ack, "listen:0", &wire, None),
+        ListenMessage::Acknowledged
+    ));
+    assert!(matches!(listen_message(&host, &ack, "listen:7", &wire, None), ListenMessage::Other));
+    let cancelled = json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": {"requestId": "listen:0"},
+    });
+    assert!(matches!(
+        listen_message(&host, &cancelled, "listen:0", &wire, None),
+        ListenMessage::Cancelled
+    ));
+    assert!(matches!(
+        listen_message(&host, &cancelled, "listen:7", &wire, None),
+        ListenMessage::Other
+    ));
+    let graceful = json!({"jsonrpc": "2.0", "id": "listen:0", "result": {}});
+    assert!(matches!(
+        listen_message(&host, &graceful, "listen:0", &wire, None),
+        ListenMessage::Closed { graceful: true }
+    ));
+    let remote =
+        json!({"jsonrpc": "2.0", "id": "listen:0", "error": {"code": -32000, "message": "closed"}});
+    assert!(matches!(
+        listen_message(&host, &remote, "listen:0", &wire, None),
+        ListenMessage::Closed { graceful: false }
+    ));
+    let other = json!({"jsonrpc": "2.0", "id": 9, "result": {}});
+    assert!(matches!(listen_message(&host, &other, "listen:0", &wire, None), ListenMessage::Other));
+
+    let (notice_tx, mut notice_rx) = tokio::sync::mpsc::unbounded_channel::<ToolsChangedNotice>();
+    let tools_changed = ToolsChanged::new(notice_tx);
+    tools_changed.advertise(&json!({"tools": {"listChanged": true}}));
+    let changed =
+        json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed", "params": {}});
+    assert!(matches!(
+        listen_message(&host, &changed, "listen:0", &wire, Some(&tools_changed)),
+        ListenMessage::Other
+    ));
+    let notice = notice_rx.try_recv().expect("the tools change is forwarded");
+    assert_eq!(notice.server, "probe");
+}
+
+#[test]
+fn a_modern_listen_stream_drops_a_server_request() {
+    let test = TestHost::new();
+    let host = test.host();
+    let mut wire = test_remote_wire(host.clone(), "http://127.0.0.1:1/mcp", RemoteKind::Http);
+    wire.protocol = Some(DISCOVER_VERSION.to_owned());
+    let ping = json!({"jsonrpc": "2.0", "id": 900, "method": "ping"});
+    assert!(matches!(listen_message(&host, &ping, "listen:0", &wire, None), ListenMessage::Other));
+    let elicitation = json!({
+        "jsonrpc": "2.0",
+        "id": 901,
+        "method": "elicitation/create",
+        "params": {"message": "proceed?", "requestedSchema": {"type": "object"}},
+    });
+    assert!(matches!(
+        listen_message(&host, &elicitation, "listen:0", &wire, None),
+        ListenMessage::Other
+    ));
+    assert_eq!(wire.activity.pending_elicitations(), 0);
+}
+
+#[test]
+fn probe_classification_arms_report_the_negotiated_era() {
+    let discover = |versions: Value, id: Value| {
+        json!({"jsonrpc": "2.0", "id": id, "result": {
+            "supportedVersions": versions,
+            "capabilities": {"tools": {}},
+            "resultType": "complete",
+        }})
+    };
+    assert!(matches!(
+        classify_probe_message(&discover(json!(["2026-07-28"]), json!("server-discover-probe-1"))),
+        NegotiatedEra::Modern { version, .. } if version == DISCOVER_VERSION
+    ));
+    assert!(matches!(
+        classify_probe_message(&discover(json!(["2026-07-28"]), json!("other-id"))),
+        NegotiatedEra::Legacy
+    ));
+    let host = TestHost::new().host();
+    assert!(matches!(classify_probe_body(&host, "srv", "not json"), NegotiatedEra::Legacy));
+    assert!(matches!(classify_probe_sse(&host, "srv", ""), NegotiatedEra::Legacy));
+    assert_eq!(probe_timeout_sentence(5000.0), "Version negotiation probe timed out after 5000ms");
+}
+
+#[test]
+fn a_too_deep_probe_body_and_sse_frame_are_reported_and_fall_back_to_legacy() {
+    let deep = format!(
+        "{}0{}",
+        "[".repeat(crate::support::JSON_MAX_DEPTH + 1),
+        "]".repeat(crate::support::JSON_MAX_DEPTH + 1)
+    );
+    let expected = format!(
+        "MCP server srv: dropped a JSON payload nested deeper than {} levels",
+        crate::support::JSON_MAX_DEPTH
+    );
+
+    let body_test = TestHost::new();
+    let body_host = body_test.host();
+    assert!(matches!(classify_probe_body(&body_host, "srv", &deep), NegotiatedEra::Legacy));
+    assert_eq!(body_test.stderr_lines(), vec![expected.clone()]);
+
+    let sse_test = TestHost::new();
+    let sse_host = sse_test.host();
+    assert!(matches!(
+        classify_probe_sse(&sse_host, "srv", &format!("data: {deep}\n\n")),
+        NegotiatedEra::Legacy
+    ));
+    assert_eq!(sse_test.stderr_lines(), vec![expected]);
+}
+
+#[tokio::test]
+async fn spawn_sse_server_serves_the_scripted_frames() {
+    let body = sse_frame(Some("message"), r#"{"jsonrpc":"2.0","id":0,"result":{}}"#);
+    assert!(body.ends_with("\n\n"));
+    let (address, task) = spawn_sse_server(vec![body]).await;
+    let response = reqwest::Client::new()
+        .get(format!("http://{address}/mcp"))
+        .header("accept", "text/event-stream")
+        .send()
+        .await
+        .expect("response");
+    let host = TestHost::new().host();
+    let message = read_response_frames(
+        &host,
+        "srv",
+        response,
+        0,
+        None,
+        Some(tokio::time::Instant::now() + std::time::Duration::from_secs(5)),
+    )
+    .await
+    .expect("the scripted frame delivers the response");
+    assert_eq!(message["id"], json!(0));
+    task.abort();
+}
+
+#[tokio::test]
+async fn connect_transport_within_reports_a_stdio_spawn_failure() {
+    let host = TestHost::new().host();
+    let transport = Transport::Stdio {
+        command: "/nonexistent/probe-command".to_owned(),
+        args: Vec::new(),
+        env: BTreeMap::new(),
+    };
+    let failure = connect_transport_within(
+        &host,
+        &transport,
+        "ua",
+        "probe",
+        &RemoteAuth::default(),
+        ConnectBudget::DEFAULT,
+    )
+    .await
+    .err()
+    .expect("the spawn fails");
+    assert!(
+        matches!(&failure, ConnectFailure::SpawnFailed(sentence) if sentence.starts_with("ENOENT") && sentence.contains("posix_spawn 'stdio'")),
+        "{failure:?}"
+    );
+}
+
+#[tokio::test]
+async fn within_connect_budget_bounds_a_phase_and_returns_ready_values() {
+    let budget = ConnectBudget { duration: std::time::Duration::from_millis(10), millis: 10.0 };
+    let ready = within_connect_budget::<Value, _>(budget, async { Ok(json!({"ok": true})) }).await;
+    assert_eq!(ready.expect("the ready future passes"), json!({"ok": true}));
+    let timed_out = within_connect_budget::<Value, _>(budget, async {
+        std::future::pending::<Result<Value, crate::config::ConnectFailure>>().await
+    })
+    .await;
+    assert!(matches!(timed_out, Err(crate::config::ConnectFailure::TimedOut(_))), "{timed_out:?}");
+}
+
+#[test]
+fn an_sse_response_frame_deeper_than_the_default_recursion_limit_is_delivered() {
+    let host = TestHost::new().host();
+    let mut deep = json!(0);
+    for _ in 0..300 {
+        deep = Value::Array(vec![deep]);
+    }
+    let message = json!({"jsonrpc": "2.0", "id": 7, "result": {"deep": deep}});
+    let frame = format!("event: message\ndata: {}", crate::support::json_text(&message));
+    let response = dispatch_response_frame(&host, "srv", &frame, 7, None)
+        .expect("the deep response frame is delivered");
+    assert_eq!(crate::support::value_depth(&response["result"]["deep"]), 301);
+    crate::support::drop_deep(response);
+    crate::support::drop_deep(message);
+}
+
+#[test]
+fn a_too_deep_response_frame_is_refused_and_reported_once() {
+    let test = TestHost::new();
+    let host = test.host();
+    let deep = format!(
+        "{}0{}",
+        "[".repeat(crate::support::JSON_MAX_DEPTH + 1),
+        "]".repeat(crate::support::JSON_MAX_DEPTH + 1)
+    );
+    let frame = format!(
+        "event: message\ndata: {{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{{\"deep\":{deep}}}}}"
+    );
+    assert!(dispatch_response_frame(&host, "srv", &frame, 7, None).is_none());
+    assert_eq!(
+        test.stderr_lines(),
+        vec![format!(
+            "MCP server srv: dropped a JSON payload nested deeper than {} levels",
+            crate::support::JSON_MAX_DEPTH
+        )]
+    );
+}

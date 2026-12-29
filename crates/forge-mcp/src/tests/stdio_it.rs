@@ -1,0 +1,933 @@
+//! End-to-end integration tests over the stdio transport: a real python3 MCP
+//! fixture through `McpHost::connect` and `McpHost::launch`, the tool call
+//! cancel and timeout paths, and the tools-changed supervisor refetch.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::config::McpHost;
+use crate::host::AbortHandle;
+
+use super::TempDir;
+use super::TestHost;
+use super::it_support::{stdio_spec, wait_until, wait_within};
+use super::{python_program, write_python_server};
+
+/// A JSON-RPC stdio MCP server (python3) answering the handshake, the tool,
+/// prompt and resource lists, and `tools/call` with per-tool behaviour: `fail`
+/// returns an `isError` result, `slow` sleeps for `MCP_TEST_DELAY_MS`, and
+/// every other tool echoes its arguments as text plus `structuredContent`.
+pub const STDIO_SERVER_IT: &str = r#"import json
+import os
+import re
+import sys
+import time
+
+
+def send(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+
+tools = json.loads(os.environ.get("MCP_TEST_TOOLS", "[]"))
+prompts = json.loads(os.environ.get("MCP_TEST_PROMPTS", "[]"))
+resources = json.loads(os.environ.get("MCP_TEST_RESOURCES", "[]"))
+capabilities = json.loads(
+    os.environ.get(
+        "MCP_TEST_CAPABILITIES",
+        '{"tools": {}, "prompts": {}, "resources": {}}',
+    )
+)
+resource_text = os.environ.get("MCP_TEST_RESOURCE_TEXT", "")
+delay_ms = float(os.environ.get("MCP_TEST_DELAY_MS", "0"))
+deep_notification = os.environ.get("MCP_TEST_DEEP_NOTIFICATION")
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    if len(line) > 4000:
+        # A deep-arguments request would blow Python's recursion limit in
+        # json.loads, so match the method on the stable request prefix and the
+        # id anywhere in the line instead of parsing the whole frame.
+        prefix = line[:400]
+        method_match = re.search(r'"method"\s*:\s*"tools/call"', prefix)
+        id_match = re.search(r'"id"\s*:\s*(\d+)', line)
+        if method_match and id_match:
+            brackets = line.count("[")
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": int(id_match.group(1)),
+                    "result": {
+                        "content": [
+                            {"type": "text", "text": "deep-ok:{}".format(brackets)}
+                        ]
+                    },
+                }
+            )
+        continue
+    try:
+        message = json.loads(line)
+    except Exception:
+        continue
+    method = message.get("method")
+    request_id = message.get("id")
+    if method == "initialize":
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "protocolVersion": os.environ.get(
+                        "MCP_TEST_PROTOCOL_VERSION", "2024-11-05"
+                    ),
+                    "capabilities": capabilities,
+                    "serverInfo": {
+                        "name": os.environ.get("MCP_TEST_SERVER_NAME", "mock"),
+                        "version": "1.0.0",
+                    },
+                },
+            }
+        )
+        if deep_notification:
+            for _ in range(2):
+                sys.stdout.write(
+                    '{"jsonrpc":"2.0","method":"notifications/message","params":{"deep":'
+                    + "[" * 600
+                    + "0"
+                    + "]" * 600
+                    + "}}\n"
+                )
+            sys.stdout.flush()
+    elif method == "notifications/initialized":
+        continue
+    elif method == "tools/list":
+        send({"jsonrpc": "2.0", "id": request_id, "result": {"tools": tools}})
+    elif method == "tools/call":
+        params = message.get("params") or {}
+        name = params.get("name")
+        arguments = params.get("arguments")
+        if name == "ack":
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "result": {"content": [{"type": "text", "text": "ok"}]},
+                }
+            )
+        elif name == "fail":
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "result": {
+                        "content": [{"type": "text", "text": "boom"}],
+                        "isError": True,
+                    },
+                }
+            )
+        elif name == "slow":
+            if delay_ms > 0:
+                try:
+                    time.sleep(delay_ms / 1000.0)
+                except KeyboardInterrupt:
+                    sys.exit(0)
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "result": {
+                        "content": [{"type": "text", "text": "slow done"}],
+                        "structuredContent": arguments or {},
+                    },
+                }
+            )
+        else:
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "result": {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": json.dumps(arguments, sort_keys=True),
+                            }
+                        ],
+                        "structuredContent": arguments,
+                    },
+                }
+            )
+    elif method == "prompts/list":
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {"prompts": prompts},
+            }
+        )
+    elif method == "prompts/get":
+        params = message.get("params") or {}
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": {
+                                "type": "text",
+                                "text": json.dumps(
+                                    params.get("arguments") or {}, sort_keys=True
+                                ),
+                            },
+                        }
+                    ]
+                },
+            }
+        )
+    elif method == "resources/list":
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {"resources": resources},
+            }
+        )
+    elif method == "resources/read":
+        params = message.get("params") or {}
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "contents": [
+                        {
+                            "uri": params.get("uri", ""),
+                            "mimeType": "text/plain",
+                            "text": resource_text,
+                        }
+                    ]
+                },
+            }
+        )
+    elif request_id is not None:
+        send({"jsonrpc": "2.0", "id": request_id, "result": {}})
+"#;
+
+/// A stdio MCP server whose `tools/call` records a marker line and sleeps for
+/// `MCP_TEST_DELAY_MS` before answering, for the cancel and timeout tests.
+pub const STDIO_SLOW_SERVER: &str = r#"import json
+import os
+import sys
+import time
+
+
+def send(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+
+marker = os.environ.get("MCP_TEST_MARKER", "")
+delay_ms = float(os.environ.get("MCP_TEST_DELAY_MS", "2000"))
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        message = json.loads(line)
+    except Exception:
+        continue
+    method = message.get("method")
+    request_id = message.get("id")
+    if method == "initialize":
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "slowmock", "version": "1.0.0"},
+                },
+            }
+        )
+    elif method == "notifications/initialized":
+        continue
+    elif method == "tools/list":
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "tools": [
+                        {
+                            "name": "slow",
+                            "description": "Slow tool",
+                            "inputSchema": {"type": "object"},
+                        }
+                    ]
+                },
+            }
+        )
+    elif method == "tools/call":
+        if marker:
+            with open(marker, "a") as handle:
+                handle.write("called\n")
+        if delay_ms > 0:
+            try:
+                time.sleep(delay_ms / 1000.0)
+            except KeyboardInterrupt:
+                sys.exit(0)
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "content": [{"type": "text", "text": "slow done"}],
+                },
+            }
+        )
+    elif method == "notifications/cancelled":
+        continue
+    elif request_id is not None:
+        send({"jsonrpc": "2.0", "id": request_id, "result": {}})
+"#;
+
+/// A stdio MCP server advertising `capabilities.tools.listChanged` whose
+/// `tools/list` gains `beta` once the `trigger` tool has run; `trigger` also
+/// sends `notifications/tools/list_changed` after its response.
+pub const STDIO_TOOLS_CHANGED_SERVER: &str = r#"import json
+import sys
+
+
+def send(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+
+changed = False
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        message = json.loads(line)
+    except Exception:
+        continue
+    method = message.get("method")
+    request_id = message.get("id")
+    if method == "initialize":
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {"tools": {"listChanged": True}},
+                    "serverInfo": {"name": "changedmock", "version": "1.0.0"},
+                },
+            }
+        )
+    elif method == "notifications/initialized":
+        continue
+    elif method == "tools/list":
+        tools = [
+            {
+                "name": "trigger",
+                "description": "Trigger change",
+                "inputSchema": {"type": "object"},
+            }
+        ]
+        if changed:
+            tools.append(
+                {
+                    "name": "beta",
+                    "description": "Added later",
+                    "inputSchema": {"type": "object"},
+                }
+            )
+        send({"jsonrpc": "2.0", "id": request_id, "result": {"tools": tools}})
+    elif method == "tools/call":
+        params = message.get("params") or {}
+        name = params.get("name")
+        if name == "trigger":
+            changed = True
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "result": {
+                        "content": [{"type": "text", "text": "triggered"}]
+                    },
+                }
+            )
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "notifications/tools/list_changed",
+                }
+            )
+        else:
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "result": {
+                        "content": [{"type": "text", "text": "ok"}]
+                    },
+                }
+            )
+    elif request_id is not None:
+        send({"jsonrpc": "2.0", "id": request_id, "result": {}})
+"#;
+
+async fn connected_stdio_fixture(label: &str, test: &TestHost) -> (TempDir, McpHost) {
+    let temp = TempDir::new(label);
+    let script = write_python_server(temp.path(), STDIO_SERVER_IT);
+    let tools = json!([
+        {
+            "name": "echo",
+            "description": "Echo tool",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"text": {"type": "string"}},
+                "required": ["text"],
+            },
+            "annotations": {"title": "  Echo   Tool ", "readOnlyHint": true},
+        },
+        {"name": "fail", "description": "Fail tool", "inputSchema": {"type": "object"}},
+    ])
+    .to_string();
+    let prompts =
+        json!([{"name": "greet", "description": "Greet prompt", "arguments": [{"name": "who", "required": true}]}])
+            .to_string();
+    let resources = json!([
+        {
+            "name": "notes",
+            "uri": "file:///notes.txt",
+            "description": "Notes",
+            "mimeType": "text/plain",
+        }
+    ])
+    .to_string();
+    let capabilities = json!({"tools": {}, "prompts": {}, "resources": {}}).to_string();
+    let spec = stdio_spec(
+        "srv",
+        "project",
+        &script,
+        &[
+            ("MCP_TEST_TOOLS", tools.as_str()),
+            ("MCP_TEST_PROMPTS", prompts.as_str()),
+            ("MCP_TEST_RESOURCES", resources.as_str()),
+            ("MCP_TEST_CAPABILITIES", capabilities.as_str()),
+            ("MCP_TEST_RESOURCE_TEXT", "hello resource"),
+            ("MCP_TEST_SERVER_NAME", "mock"),
+        ],
+    );
+    let host = McpHost::connect(test.host(), vec![spec], "ua").await;
+    assert_eq!(host.status_of("srv"), Some("connected"));
+    (temp, host)
+}
+
+#[tokio::test]
+async fn stdio_connect_lists_tools_and_calls_tools() {
+    let test = TestHost::new();
+    let (_temp, host) = connected_stdio_fixture("stdio-tools-it", &test).await;
+
+    let live = host.status_rows_live();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0]["name"], json!("srv"));
+    assert_eq!(live[0]["status"], json!("connected"));
+    assert_eq!(live[0]["source"], json!("project"));
+    assert_eq!(live[0]["scope"], json!("project"));
+    assert_eq!(live[0]["serverInfo"]["name"], json!("mock"));
+    assert_eq!(live[0]["serverInfo"]["version"], json!("1.0.0"));
+    let row_tools: Vec<&str> = live[0]["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert_eq!(row_tools, vec!["echo", "fail"]);
+    assert_eq!(host.status_rows_all(true), live);
+
+    assert_eq!(host.tool_names(), vec!["mcp__srv__echo".to_owned(), "mcp__srv__fail".to_owned()]);
+    assert_eq!(host.init_tool_names(), host.tool_names());
+    assert_eq!(host.declared_tool_names(), host.tool_names());
+    assert!(host.has_tool("mcp__srv__echo"));
+    assert!(!host.has_tool("mcp__srv__missing"));
+
+    let display = host.tool_display("mcp__srv__echo").expect("the tool resolves");
+    assert_eq!(display.title.as_deref(), Some("Echo Tool"));
+    assert_eq!(display.server_display_name, Some(json!("mock")));
+    assert_eq!(display.icon_url, None);
+
+    let (eager, deferred) = host.tool_schemas_for_search();
+    assert!(eager.is_empty(), "a non-alwaysLoad server defers its tools");
+    assert_eq!(deferred.len(), 2);
+    assert_eq!(deferred[0]["name"], json!("mcp__srv__echo"));
+    assert_eq!(deferred[0]["description"], json!("Echo tool"));
+    assert_eq!(
+        deferred[0]["input_schema"],
+        json!({
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"],
+        })
+    );
+    assert_eq!(deferred[1]["name"], json!("mcp__srv__fail"));
+    let schemas = host.tool_schemas();
+    assert_eq!(schemas.len(), 2);
+    assert_eq!(schemas[0]["name"], json!("mcp__srv__echo"));
+    assert_eq!(schemas[1]["name"], json!("mcp__srv__fail"));
+
+    let echoed =
+        host.call("srv", "echo", &json!({"text": "hi"}), "toolu-1").await.expect("echo call");
+    assert_eq!(echoed["content"][0]["type"], json!("text"));
+    let echoed_args: Value =
+        serde_json::from_str(echoed["content"][0]["text"].as_str().expect("echo text block"))
+            .expect("echo args json");
+    assert_eq!(echoed_args, json!({"text": "hi"}));
+    assert_eq!(echoed["structuredContent"], json!({"text": "hi"}));
+
+    let failed = host
+        .call("srv", "fail", &json!({}), "toolu-2")
+        .await
+        .expect("an isError result is still a returned result");
+    assert_eq!(failed["isError"], json!(true));
+    assert_eq!(failed["content"][0]["text"], json!("boom"));
+    assert_eq!(crate::support::mcp_error_text(&failed), "boom");
+}
+
+#[tokio::test]
+async fn stdio_connect_lists_prompts_and_resources() {
+    let test = TestHost::new();
+    let (temp, host) = connected_stdio_fixture("stdio-prompts-it", &test).await;
+
+    let commands = host.prompt_commands();
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0]["name"], json!("mcp__srv__greet"));
+    assert_eq!(commands[0]["description"], json!("Greet prompt"));
+    assert_eq!(commands[0]["argNames"], json!(["who"]));
+    assert_eq!(host.prompt_command_names(), vec!["mcp__srv__greet".to_owned()]);
+    let resolved = host.prompt_command("mcp__srv__greet").expect("prompt command");
+    assert_eq!(resolved.server, "srv");
+    assert_eq!(resolved.prompt, "greet");
+    assert!(!resolved.is_skill);
+    let messages = host.get_prompt("srv", "greet", json!({"who": "Ved"})).await.expect("prompt");
+    assert_eq!(messages.len(), 1);
+    let prompt_args: Value =
+        serde_json::from_str(messages[0]["content"]["text"].as_str().expect("prompt text block"))
+            .expect("prompt args json");
+    assert_eq!(prompt_args, json!({"who": "Ved"}));
+
+    assert!(host.resources_available());
+    assert_eq!(
+        host.resource_tool_names(),
+        vec![
+            "ListMcpResourcesTool".to_owned(),
+            "ReadMcpResourceDirTool".to_owned(),
+            "ReadMcpResourceTool".to_owned(),
+        ]
+    );
+    let listed = host.list_resources_value(None).await.expect("list resources");
+    assert_eq!(
+        listed,
+        json!([{
+            "name": "notes",
+            "uri": "file:///notes.txt",
+            "description": "Notes",
+            "mimeType": "text/plain",
+            "server": "srv",
+        }])
+    );
+    assert_eq!(host.list_resources_value(Some("srv")).await.expect("named list"), listed);
+    let missing = host.list_resources_value(Some("missing")).await.expect_err("not found");
+    assert!(missing.contains("Server \"missing\" not found"), "{missing}");
+
+    let cwd = temp.path();
+    let read = host
+        .read_resource_value("srv", "file:///notes.txt", cwd, "sess-1")
+        .await
+        .expect("read resource");
+    assert_eq!(
+        read,
+        json!({
+            "contents": [{
+                "uri": "file:///notes.txt",
+                "mimeType": "text/plain",
+                "text": "hello resource",
+            }]
+        })
+    );
+    let directory = host.read_resource_dir_value("srv").expect("dir result");
+    assert_eq!(
+        directory,
+        json!({"resources": [], "error": crate::resources::RESOURCE_DIR_DISABLED})
+    );
+    let directory_missing = host.read_resource_dir_value("ghost").expect_err("not found");
+    assert_eq!(directory_missing, "Server \"ghost\" not found. Available servers: srv");
+}
+
+#[tokio::test]
+async fn launch_gates_ready_refresh_reconnect_and_set_servers() {
+    let temp = TempDir::new("stdio-launch-it");
+    let script = write_python_server(temp.path(), STDIO_SERVER_IT);
+    let tools = json!([{"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}}])
+        .to_string();
+    let ready = Arc::new(AtomicBool::new(false));
+    let ready_flag = Arc::clone(&ready);
+    let test = TestHost::new();
+    let spec = stdio_spec(
+        "fresh",
+        "user",
+        &script,
+        &[("MCP_TEST_TOOLS", tools.as_str()), ("MCP_TEST_CAPABILITIES", "{\"tools\": {}}")],
+    );
+    let host = McpHost::launch(test.host(), vec![spec], "ua", Vec::new(), move || {
+        ready_flag.store(true, Ordering::SeqCst);
+    });
+    assert_eq!(host.status_of("fresh"), Some("pending"));
+    assert!(!ready.load(Ordering::SeqCst));
+    host.begin_startup_connects();
+    let pending_wait = wait_within(
+        "wait_for_mcp_servers pending",
+        host.wait_for_mcp_servers(&json!({"servers": ["fresh"]})),
+    )
+    .await;
+    assert_eq!(pending_wait["ready"], json!(true));
+    assert_eq!(pending_wait["connected"], json!(["fresh"]));
+    wait_within("launch wait_ready", host.wait_ready()).await;
+    assert_eq!(host.status_of("fresh"), Some("connected"));
+    assert!(ready.load(Ordering::SeqCst));
+    assert_eq!(host.tool_names(), vec!["mcp__fresh__echo".to_owned()]);
+
+    let status = host.wait_for_mcp_servers(&json!({"servers": ["fresh", "ghost"]})).await;
+    assert_eq!(status["ready"], json!(false));
+    assert_eq!(status["connected"], json!(["fresh"]));
+    assert_eq!(status["unknown"], json!(["ghost"]));
+    let status = host.wait_for_mcp_servers(&json!({"servers": ["fresh"]})).await;
+    assert_eq!(status["ready"], json!(true));
+    assert_eq!(status["connected"], json!(["fresh"]));
+
+    let report = host.refresh_mcp_tools(&json!({})).await.expect("refresh tools");
+    assert_eq!(
+        report,
+        json!([{
+            "server": "fresh",
+            "status": "refreshed",
+            "toolCount": 1,
+            "added": [],
+            "removed": [],
+        }])
+    );
+    let missing =
+        host.refresh_mcp_tools(&json!({"server": "ghost"})).await.expect_err("missing server");
+    assert_eq!(missing, "Server \"ghost\" not found. Available servers: fresh");
+
+    host.reconnect("fresh", "ua").await.expect("reconnect");
+    assert_eq!(host.status_of("fresh"), Some("connected"));
+    let echoed = host
+        .call("fresh", "echo", &json!({"text": "again"}), "toolu-reconnect")
+        .await
+        .expect("call after reconnect");
+    assert_eq!(echoed["structuredContent"], json!({"text": "again"}));
+    assert_eq!(host.reconnect("ghost", "ua").await, Err("Server not found: ghost".to_owned()));
+
+    let dyn_script = write_python_server(temp.path(), STDIO_SERVER_IT);
+    let dyn_config = json!({
+        "type": "stdio",
+        "command": python_program(),
+        "args": ["-u", dyn_script.to_string_lossy().into_owned()],
+        "env": {
+            "MCP_TEST_TOOLS": tools,
+            "MCP_TEST_CAPABILITIES": "{\"tools\": {}}",
+        },
+    });
+    let mut configs = serde_json::Map::new();
+    configs.insert("dyn".to_owned(), dyn_config);
+    let (added, removed, errors) = host.set_servers(&configs, "ua").await;
+    assert_eq!(added, vec!["dyn".to_owned()]);
+    assert!(removed.is_empty());
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(host.status_of("dyn"), Some("connected"));
+    assert!(host.has_tool("mcp__dyn__echo"));
+
+    let (added, removed, errors) = host.set_servers(&configs, "ua").await;
+    assert!(added.is_empty());
+    assert!(removed.is_empty());
+    assert!(errors.is_empty());
+    assert_eq!(host.status_of("dyn"), Some("connected"));
+
+    let empty = serde_json::Map::new();
+    let (added, removed, errors) = host.set_servers(&empty, "ua").await;
+    assert!(added.is_empty());
+    assert_eq!(removed, vec!["dyn".to_owned()]);
+    assert!(errors.is_empty());
+    assert_eq!(host.status_of("dyn"), None);
+    assert_eq!(host.status_of("fresh"), Some("connected"));
+}
+
+#[tokio::test]
+async fn control_call_cancel_answers_the_cancelled_sentence() {
+    let temp = TempDir::new("stdio-cancel-it");
+    let script = write_python_server(temp.path(), STDIO_SLOW_SERVER);
+    let marker = temp.join("called.marker");
+    let marker_text = marker.to_string_lossy().into_owned();
+    let test = TestHost::new();
+    let spec = stdio_spec(
+        "slow",
+        "user",
+        &script,
+        &[("MCP_TEST_MARKER", marker_text.as_str()), ("MCP_TEST_DELAY_MS", "2000")],
+    );
+    let host = McpHost::connect(test.host(), vec![spec], "ua").await;
+    assert_eq!(host.status_of("slow"), Some("connected"));
+
+    let (setter, abort) = AbortHandle::pair();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let arguments = json!({});
+    let call = host.control_call("slow", "slow", &arguments, abort, deadline);
+    let cancel = async {
+        wait_until("the server to receive the tool call", || marker.exists()).await;
+        setter.cancel();
+    };
+    let (result, ()) =
+        Box::pin(wait_within("cancelled control call", async { tokio::join!(call, cancel) })).await;
+    let error = result.expect_err("the in-flight call is cancelled");
+    assert_eq!(error.message(), "mcp_call cancelled by client: slow");
+    assert_eq!(error.code(), None);
+    assert!(!error.is_url_elicitation());
+    let calls_before = std::fs::read_to_string(&marker).expect("marker file").lines().count();
+    assert_eq!(calls_before, 1);
+
+    let (pre_setter, pre_abort) = AbortHandle::pair();
+    pre_setter.cancel();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let error = host
+        .control_call("slow", "slow", &json!({}), pre_abort, deadline)
+        .await
+        .expect_err("a pre-cancelled call answers the cancelled sentence");
+    assert_eq!(error.message(), "mcp_call cancelled by client: slow");
+    let calls_after = std::fs::read_to_string(&marker).expect("marker file").lines().count();
+    assert_eq!(calls_after, calls_before, "a pre-cancelled call never reaches the server");
+}
+
+#[tokio::test]
+async fn tool_call_timeout_answers_the_timeout_sentence() {
+    let temp = TempDir::new("stdio-timeout-it");
+    let script = write_python_server(temp.path(), STDIO_SLOW_SERVER);
+    let test = TestHost::new();
+    let mut spec = stdio_spec("slow", "user", &script, &[("MCP_TEST_DELAY_MS", "10000")]);
+    spec.timeout = Some(1000.0);
+    let host = McpHost::connect(test.host(), vec![spec], "ua").await;
+    assert_eq!(host.status_of("slow"), Some("connected"));
+    let error = Box::pin(wait_within(
+        "timed-out tool call",
+        host.call("slow", "slow", &json!({}), "toolu-timeout"),
+    ))
+    .await
+    .expect_err("the delayed call times out");
+    assert_eq!(error, "MCP server \"slow\" tool \"slow\" timed out after 1s");
+}
+
+#[tokio::test]
+async fn launch_tools_changed_supervisor_refetches_the_tool_list() {
+    let temp = TempDir::new("stdio-changed-it");
+    let script = write_python_server(temp.path(), STDIO_TOOLS_CHANGED_SERVER);
+    let test = TestHost::new();
+    let spec = stdio_spec("srv", "user", &script, &[]);
+    let host = McpHost::launch(test.host(), vec![spec], "ua", Vec::new(), || {});
+    host.begin_startup_connects();
+    wait_within("launch wait_ready", host.wait_ready()).await;
+    assert_eq!(host.tool_names(), vec!["mcp__srv__trigger".to_owned()]);
+
+    let result =
+        host.call("srv", "trigger", &json!({}), "toolu-trigger").await.expect("trigger call");
+    assert_eq!(result["content"][0]["text"], json!("triggered"));
+    wait_until("the tools-changed refetch to add beta", || {
+        host.tool_names().iter().any(|name| name == "mcp__srv__beta")
+    })
+    .await;
+    assert_eq!(
+        host.tool_names(),
+        vec!["mcp__srv__beta".to_owned(), "mcp__srv__trigger".to_owned()]
+    );
+    let report = host.refresh_mcp_tools(&json!({"server": "srv"})).await.expect("refresh");
+    assert_eq!(
+        report,
+        json!([{
+            "server": "srv",
+            "status": "refreshed",
+            "toolCount": 2,
+            "added": [],
+            "removed": [],
+        }])
+    );
+}
+
+#[tokio::test]
+async fn a_call_whose_frame_nests_past_the_default_recursion_limit_round_trips() {
+    let temp = TempDir::new("stdio-deep-it");
+    let script = write_python_server(temp.path(), STDIO_SERVER_IT);
+    let tools = json!([{"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}}])
+        .to_string();
+    let capabilities = json!({"tools": {}}).to_string();
+    let test = TestHost::new();
+    let spec = stdio_spec(
+        "srv",
+        "project",
+        &script,
+        &[("MCP_TEST_TOOLS", tools.as_str()), ("MCP_TEST_CAPABILITIES", capabilities.as_str())],
+    );
+    let host = McpHost::connect(test.host(), vec![spec], "ua").await;
+    assert_eq!(host.status_of("srv"), Some("connected"));
+    let mut nested = json!(0);
+    for _ in 0..300 {
+        nested = Value::Array(vec![nested]);
+    }
+    let arguments = json!({"nested": nested});
+    let result =
+        host.call("srv", "echo", &arguments, "toolu-deep").await.expect("the deep call returns");
+    assert_eq!(crate::support::value_depth(&result["structuredContent"]["nested"]), 301);
+    crate::support::drop_deep(result);
+    crate::support::drop_deep(arguments);
+}
+
+fn deep_arguments(depth: usize) -> Value {
+    let mut nested = json!(0);
+    for _ in 0..depth {
+        nested = Value::Array(vec![nested]);
+    }
+    let mut map = serde_json::Map::new();
+    map.insert("nested".to_owned(), nested);
+    Value::Object(map)
+}
+
+#[tokio::test]
+async fn a_too_deep_stdio_line_is_reported_and_skipped() {
+    let temp = TempDir::new("stdio-too-deep-it");
+    let script = write_python_server(temp.path(), STDIO_SERVER_IT);
+    let tools = json!([{"name": "ack", "description": "Ack", "inputSchema": {"type": "object"}}])
+        .to_string();
+    let capabilities = json!({"tools": {}}).to_string();
+    let test = TestHost::new();
+    let spec = stdio_spec(
+        "srv",
+        "project",
+        &script,
+        &[
+            ("MCP_TEST_TOOLS", tools.as_str()),
+            ("MCP_TEST_CAPABILITIES", capabilities.as_str()),
+            ("MCP_TEST_DEEP_NOTIFICATION", "1"),
+        ],
+    );
+    let host = McpHost::connect(test.host(), vec![spec], "ua").await;
+    assert_eq!(host.status_of("srv"), Some("connected"));
+    wait_until("the too-deep line sentence", || !test.stderr_lines().is_empty()).await;
+    assert_eq!(
+        test.stderr_lines(),
+        vec![format!(
+            "MCP server srv: dropped a JSON payload nested deeper than {} levels",
+            crate::support::JSON_MAX_DEPTH
+        )]
+    );
+}
+
+#[test]
+fn deep_arguments_flow_through_the_call_paths_on_a_default_stack_thread() {
+    std::thread::spawn(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("the current-thread runtime builds");
+        runtime.block_on(async {
+            let temp = TempDir::new("stdio-deep-args-it");
+            let script = write_python_server(temp.path(), STDIO_SERVER_IT);
+            let tools = json!([
+                {"name": "ack", "description": "Ack", "inputSchema": {"type": "object"}}
+            ])
+            .to_string();
+            let capabilities = json!({"tools": {}}).to_string();
+            let test = TestHost::new();
+            let spec = stdio_spec(
+                "srv",
+                "project",
+                &script,
+                &[
+                    ("MCP_TEST_TOOLS", tools.as_str()),
+                    ("MCP_TEST_CAPABILITIES", capabilities.as_str()),
+                ],
+            );
+            let host = McpHost::connect(test.host(), vec![spec], "ua").await;
+            assert_eq!(host.status_of("srv"), Some("connected"));
+
+            let depth = 19_998;
+            let within = deep_arguments(depth);
+            assert_eq!(crate::support::value_depth(&within), 20_000);
+            let model = crate::control::call_arguments(&within, true, true);
+            assert_eq!(crate::support::value_depth(model.value()), 20_000);
+            drop(model);
+            let stripped = crate::control::strip_trailing_xml_tags(&within, true);
+            assert_eq!(crate::support::value_depth(stripped.value()), 20_000);
+            drop(stripped);
+            let expected = json!(format!("deep-ok:{depth}"));
+            let called = Box::pin(wait_within(
+                "the 20,000-deep call",
+                host.call("srv", "ack", &within, "toolu-deep-ok"),
+            ))
+            .await
+            .expect("the 20,000-deep call returns");
+            assert_eq!(
+                called["content"][0]["text"], expected,
+                "the server saw every nested array on the call path"
+            );
+            drop(called);
+            let (_, abort) = AbortHandle::pair();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            let control = Box::pin(wait_within(
+                "the 20,000-deep control call",
+                host.control_call("srv", "ack", &within, abort, deadline),
+            ))
+            .await
+            .expect("the control call accepts 20,000 deep");
+            assert_eq!(
+                control["content"][0]["text"], expected,
+                "the server saw every nested array on the control path"
+            );
+            drop(control);
+            crate::support::drop_deep(within);
+
+            let over = deep_arguments(39_998);
+            assert_eq!(crate::support::value_depth(&over), 40_000);
+            let refused = Box::pin(wait_within(
+                "the over-limit call",
+                host.call("srv", "ack", &over, "toolu-deep-over"),
+            ))
+            .await;
+            assert_eq!(refused, Err("Maximum call stack size exceeded.".to_owned()));
+            let (_, abort) = AbortHandle::pair();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            let control_refused = Box::pin(wait_within(
+                "the over-limit control call",
+                host.control_call("srv", "ack", &over, abort, deadline),
+            ))
+            .await;
+            assert_eq!(
+                control_refused.err().map(|error| error.message().to_owned()),
+                Some("Maximum call stack size exceeded.".to_owned())
+            );
+            crate::support::drop_deep(over);
+        });
+    })
+    .join()
+    .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+}
