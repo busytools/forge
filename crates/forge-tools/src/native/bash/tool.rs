@@ -3095,7 +3095,7 @@ mod tests {
         snapshot_cleanups: Mutex<Vec<PathBuf>>,
         interrupt_after: Option<Duration>,
         created_at: Instant,
-        ordered: Mutex<Vec<String>>,
+        ordered: Arc<Mutex<Vec<String>>>,
         rows: Mutex<HashMap<String, MockConvertedRow>>,
         stop_on_task_started: bool,
         task_counter: AtomicUsize,
@@ -3129,7 +3129,7 @@ mod tests {
                 snapshot_cleanups: Mutex::new(Vec::new()),
                 interrupt_after: None,
                 created_at: Instant::now(),
-                ordered: Mutex::new(Vec::new()),
+                ordered: Arc::new(Mutex::new(Vec::new())),
                 rows: Mutex::new(HashMap::new()),
                 stop_on_task_started: false,
                 task_counter: AtomicUsize::new(0),
@@ -3473,6 +3473,8 @@ mod tests {
                     ordered.push(format!("start:{}", task.id));
                 }
             }
+            let id = task.id.clone();
+            let ordered = Arc::clone(&self.ordered);
             let done = MonitorDone::new();
             let monitor_done = done.clone();
             std::thread::spawn(move || {
@@ -3480,6 +3482,13 @@ mod tests {
                 let _ = child.wait();
                 while !reader_done.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(10));
+                }
+                // A short delay inside the 200 ms wait proves the completed
+                // conversion waits for the monitor's completion before
+                // returning.
+                std::thread::sleep(Duration::from_millis(50));
+                if let Ok(mut ordered) = ordered.lock() {
+                    ordered.push(format!("monitor-done:{id}"));
                 }
                 monitor_done.mark_done();
             });
@@ -4086,7 +4095,7 @@ mod tests {
 
     /// A converted task's registry row exists before the first task frame is
     /// pushed, and a child that completed inside the settle window still
-    /// reports its completed result.
+    /// reports its completed result after the monitor marks done.
     #[test]
     fn a_converted_task_registers_its_row_before_its_frames() {
         let root = std::env::temp_dir().join(format!("hp-converted-row-{}", Uuid::new_v4()));
@@ -4114,7 +4123,10 @@ mod tests {
         assert!(position("event:background_tasks_changed") < position("event:task_started"));
         assert!(position("event:task_started") < position("completions"), "{log:?}");
         assert!(position("completions") < position("start:btest0"), "{log:?}");
-        assert_eq!(log.last().map(String::as_str), Some("start:btest0"));
+        let monitor_done = position("monitor-done:btest0")
+            .expect("the completed conversion returned after the monitor marked done");
+        assert!(position("start:btest0") < Some(monitor_done), "{log:?}");
+        assert_eq!(log.last().map(String::as_str), Some("monitor-done:btest0"));
         let _ = std::fs::remove_dir_all(host.tasks_dir(&root, &session_id));
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -4140,6 +4152,65 @@ mod tests {
             .is_some_and(|row| row.monitored && row.killed);
         assert!(monitored, "the monitor start read the row's killed flag");
         let _ = std::fs::remove_dir_all(host.tasks_dir(&root, &session_id));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A converted task whose output file cannot be created is killed and
+    /// reported as a foreground failure, with its proxy registration and cwd
+    /// report file released.
+    #[test]
+    fn a_converted_task_without_an_output_file_releases_the_call() {
+        let root = std::env::temp_dir().join(format!("hp-attach-fail-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let session_id = format!("attach-fail-{}", Uuid::new_v4());
+        let mut host = MockBashHost::new(&root, &session_id);
+        host.sandbox_wrapped = true;
+        host.allowed_domains = Some(vec!["example.com".to_owned()]);
+        host.register_proxy_ok = true;
+        // A regular file where the tasks directory belongs makes
+        // `create_dir_all` fail for the converted task's output file.
+        let tasks_dir = host.tasks_dir(&root, &session_id);
+        std::fs::create_dir_all(tasks_dir.parent().expect("tasks parent")).expect("tasks parent");
+        std::fs::write(&tasks_dir, "blocked").expect("blocking file");
+        let cwd_file = root.join("cwd-attached.txt");
+        std::fs::write(&cwd_file, "/tmp\n").expect("cwd file");
+        let child = Command::new("/bin/sh")
+            .args(["-c", "sleep 5"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .expect("child");
+        let input = json!({"command": "sleep 5"});
+        let outcome = move_to_background(
+            BackgroundMove {
+                running: Backgrounded {
+                    child,
+                    sink: Arc::new(Mutex::new(CaptureSink::new())),
+                    reader_done: Arc::new(AtomicBool::new(false)),
+                    started: Instant::now(),
+                },
+                session_id: &session_id,
+                cwd: &root,
+                tool_use_id: "toolu_attached",
+                is_main_agent: true,
+                input: &input,
+                command: "sleep 5",
+                timeout_ms: 1000.0,
+                prompt_shell: false,
+                registered: true,
+                cwd_file: cwd_file.clone(),
+            },
+            &host,
+        );
+        assert!(matches!(outcome, BashOutcome::Failed { .. }), "{outcome:?}");
+        assert_eq!(
+            host.unregistered.lock().expect("unregistered").as_slice(),
+            ["toolu_attached".to_owned()]
+        );
+        assert!(!cwd_file.exists(), "the cwd report file is removed");
+        let _ = std::fs::remove_file(&tasks_dir);
         let _ = std::fs::remove_dir_all(&root);
     }
 
