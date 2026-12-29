@@ -240,10 +240,14 @@ export function bodyPayload(query: string, content: unknown, record: unknown): T
       notes.push(JSON.stringify(raw));
     }
   } else if (content !== null && content !== undefined) {
-    if (typeof content === 'object' && Array.isArray((content as { matches?: unknown }).matches)) {
+    const matches =
+      typeof content === 'object' ? (content as { matches?: unknown }).matches : undefined;
+    if (Array.isArray(matches)) {
       const rest: Record<string, unknown> = { ...(content as Record<string, unknown>) };
       delete rest['matches'];
       if (Object.keys(rest).length > 0) notes.push(JSON.stringify(rest));
+      const malformed = matches.filter((name) => typeof name !== 'string' || name === '');
+      if (malformed.length > 0) notes.push(JSON.stringify({ matches: malformed }));
     } else {
       notes.push(JSON.stringify(content));
     }

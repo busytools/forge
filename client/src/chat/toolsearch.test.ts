@@ -655,6 +655,24 @@ describe('the open body payload a tool-search call carries', () => {
       expected: { query: 'tasks', loaded: [], note: '{"matches":"x","total":1}' },
     },
     {
+      why: 'malformed entries inside object-shaped content matches stay as a note',
+      query: 'tasks',
+      content: { matches: ['mcp__forge__tasks__list', 42, ''], total: 1 },
+      record: undefined,
+      expected: {
+        query: 'tasks',
+        loaded: [{ short: 'tasks list', wire: 'mcp__forge__tasks__list' }],
+        note: '{"total":1}\n{"matches":[42,""]}',
+      },
+    },
+    {
+      why: 'object-shaped content matches with only malformed entries keep the whole matches list as the note',
+      query: 'tasks',
+      content: { matches: [42] },
+      record: undefined,
+      expected: { query: 'tasks', loaded: [], note: '{"matches":[42]}' },
+    },
+    {
       why: 'non-object entries in content are kept as their text',
       query: 'tasks',
       content: [null, 'stray'],
