@@ -54,10 +54,13 @@ pub enum ControlRequestType {
 /// error (since we have no handler) and logs a `tracing::warn!` so
 /// callers notice drift.
 /// The `CanUseTool` arm mirrors the reference's flat `can_use_tool` request
-/// (every wire field as its own named field for exhaustive matching). A
-/// request is decoded once per ask, so the byte gap between arms is not
-/// paid in any loop; boxing a field would add an allocation per permission
-/// ask.
+/// (every wire field as its own named field for exhaustive matching). Its
+/// serialization order matches the reference CLI's measured emission for the
+/// fields the reference emits; `title` (placed after `display_name`) and
+/// `agent_id` (placed after `tool_use_id`) are unmeasured placement choices
+/// kept for decode compatibility. A request is decoded once per ask, so the
+/// byte gap between arms is not paid in any loop; boxing a field would add
+/// an allocation per permission ask.
 #[expect(
     clippy::large_enum_variant,
     reason = "the CanUseTool arm models the flat wire request, decoded once per ask"
@@ -68,39 +71,47 @@ pub enum ControlRequestKind {
     CanUseTool {
         /// Tool name the model wants to invoke.
         tool_name: String,
-        /// The JSON input the model generated.
-        input: Value,
-        /// Permission-suggestion hints from the binary (may be empty).
-        permission_suggestions: Vec<Value>,
-        /// Path blocked by workspace sandboxing, when applicable.
-        blocked_path: Option<String>,
-        /// Identifier of this tool-use (required; string).
-        tool_use_id: String,
-        /// Agent identifier when this is a sub-agent request.
-        agent_id: Option<String>,
-        /// Free-form reason the CLI surfaced for why human review is
-        /// needed (e.g. `"workspace not yet trusted"`).
-        decision_reason: Option<String>,
+        /// The MCP server serving an `mcp__*` tool, when applicable.
+        mcp_server: Option<McpServerAttribution>,
+        /// Display name for the tool call (often a humanised tool name). The
+        /// reference always emits it, so a caller building a reference-shaped
+        /// request must set `Some`; the field stays `Option<String>` to
+        /// tolerate malformed frames on decode.
+        display_name: Option<String>,
         /// Short title the CLI suggests for the prompt
         /// (e.g. `"Run tests"`).
         title: Option<String>,
-        /// Display name for the tool call (often a humanised tool name).
-        display_name: Option<String>,
+        /// The JSON input the model generated.
+        input: Value,
         /// Long-form description the CLI surfaces in the prompt body.
         description: Option<String>,
-        /// The MCP server serving an `mcp__*` tool, when applicable.
-        mcp_server: Option<McpServerAttribution>,
+        /// Permission-suggestion hints from the binary. `None` omits the
+        /// wire key; `Some(list)` emits it even when the list is empty.
+        permission_suggestions: Option<Vec<Value>>,
+        /// Path blocked by workspace sandboxing, when applicable.
+        blocked_path: Option<String>,
+        /// Free-form reason the CLI surfaced for why human review is
+        /// needed (e.g. `"workspace not yet trusted"`).
+        decision_reason: Option<String>,
         /// Structured discriminator for why the ask escalated
         /// (e.g. `"safetyCheck"`, `"rule"`, `"subcommandResults"`).
         decision_reason_type: Option<String>,
         /// Closed-set code a host can act on beside `decision_reason_type`
         /// (e.g. `"outside_reads_blocked"`).
         decision_reason_code: Option<String>,
-        /// True when one-tap Approve/Deny must not be offered.
-        requires_user_interaction: Option<bool>,
         /// Whether a safety check may be classifier-approved. Absent when
         /// no safety check is involved.
         classifier_approvable: Option<bool>,
+        /// The bare ask rule that forced the prompt, when applicable.
+        matched_ask_rule: Option<Value>,
+        /// Identifier of this tool-use (required; string).
+        tool_use_id: String,
+        /// Agent identifier when this is a sub-agent request.
+        agent_id: Option<String>,
+        /// True for an MCP tool whose `_meta` requires user interaction.
+        suppress_always_allow_rule: Option<bool>,
+        /// True when one-tap Approve/Deny must not be offered.
+        requires_user_interaction: Option<bool>,
     },
     /// A host-native tool invocation. The host answers with a
     /// `control_response` whose `response` body is a
@@ -142,77 +153,79 @@ impl Serialize for ControlRequestKind {
         match self {
             Self::CanUseTool {
                 tool_name,
+                mcp_server,
+                display_name,
+                title,
                 input,
+                description,
                 permission_suggestions,
                 blocked_path,
-                tool_use_id,
-                agent_id,
                 decision_reason,
-                title,
-                display_name,
-                description,
-                mcp_server,
                 decision_reason_type,
                 decision_reason_code,
-                requires_user_interaction,
                 classifier_approvable,
+                matched_ask_rule,
+                tool_use_id,
+                agent_id,
+                suppress_always_allow_rule,
+                requires_user_interaction,
             } => {
+                // The key order matches the reference CLI's measured
+                // `can_use_tool` emission for the fields the reference
+                // emits: subtype, tool_name, [mcp_server], display_name,
+                // input, [description], [permission_suggestions],
+                // [blocked_path], [decision_reason], [decision_reason_type],
+                // [decision_reason_code], [classifier_approvable],
+                // [matched_ask_rule], tool_use_id,
+                // [suppress_always_allow_rule], [requires_user_interaction].
+                // `title` (after display_name) and `agent_id` (after
+                // tool_use_id) are unmeasured placement choices kept for
+                // decode compatibility.
                 let mut field_count = 4;
-                if !permission_suggestions.is_empty() {
-                    field_count += 1;
-                }
-                if blocked_path.is_some() {
-                    field_count += 1;
-                }
-                if agent_id.is_some() {
-                    field_count += 1;
-                }
-                for opt in [decision_reason, title, display_name, description] {
-                    if opt.is_some() {
+                for present in [
+                    mcp_server.is_some(),
+                    display_name.is_some(),
+                    title.is_some(),
+                    description.is_some(),
+                    permission_suggestions.is_some(),
+                    blocked_path.is_some(),
+                    decision_reason.is_some(),
+                    decision_reason_type.is_some(),
+                    decision_reason_code.is_some(),
+                    classifier_approvable.is_some(),
+                    matched_ask_rule.as_ref().is_some_and(|v| !v.is_null()),
+                    agent_id.is_some(),
+                    suppress_always_allow_rule.is_some(),
+                    requires_user_interaction.is_some(),
+                ] {
+                    if present {
                         field_count += 1;
                     }
-                }
-                for opt in [decision_reason_type, decision_reason_code] {
-                    if opt.is_some() {
-                        field_count += 1;
-                    }
-                }
-                for opt in [requires_user_interaction, classifier_approvable] {
-                    if opt.is_some() {
-                        field_count += 1;
-                    }
-                }
-                if mcp_server.is_some() {
-                    field_count += 1;
                 }
                 let mut map = serializer.serialize_map(Some(field_count))?;
                 map.serialize_entry("subtype", "can_use_tool")?;
                 map.serialize_entry("tool_name", tool_name)?;
-                map.serialize_entry("input", input)?;
-                if !permission_suggestions.is_empty() {
-                    map.serialize_entry("permission_suggestions", permission_suggestions)?;
-                }
-                if let Some(bp) = blocked_path {
-                    map.serialize_entry("blocked_path", bp)?;
-                }
-                map.serialize_entry("tool_use_id", tool_use_id)?;
-                if let Some(aid) = agent_id {
-                    map.serialize_entry("agent_id", aid)?;
-                }
-                if let Some(dr) = decision_reason {
-                    map.serialize_entry("decision_reason", dr)?;
-                }
-                if let Some(t) = title {
-                    map.serialize_entry("title", t)?;
+                if let Some(server) = mcp_server {
+                    map.serialize_entry("mcp_server", server)?;
                 }
                 if let Some(dn) = display_name {
                     map.serialize_entry("display_name", dn)?;
                 }
+                if let Some(t) = title {
+                    map.serialize_entry("title", t)?;
+                }
+                map.serialize_entry("input", input)?;
                 if let Some(d) = description {
                     map.serialize_entry("description", d)?;
                 }
-                if let Some(server) = mcp_server {
-                    map.serialize_entry("mcp_server", server)?;
+                if let Some(suggestions) = permission_suggestions {
+                    map.serialize_entry("permission_suggestions", suggestions)?;
+                }
+                if let Some(bp) = blocked_path {
+                    map.serialize_entry("blocked_path", bp)?;
+                }
+                if let Some(dr) = decision_reason {
+                    map.serialize_entry("decision_reason", dr)?;
                 }
                 if let Some(kind) = decision_reason_type {
                     map.serialize_entry("decision_reason_type", kind)?;
@@ -220,11 +233,23 @@ impl Serialize for ControlRequestKind {
                 if let Some(code) = decision_reason_code {
                     map.serialize_entry("decision_reason_code", code)?;
                 }
-                if let Some(flag) = requires_user_interaction {
-                    map.serialize_entry("requires_user_interaction", flag)?;
-                }
                 if let Some(flag) = classifier_approvable {
                     map.serialize_entry("classifier_approvable", flag)?;
+                }
+                if let Some(rule) = matched_ask_rule
+                    && !rule.is_null()
+                {
+                    map.serialize_entry("matched_ask_rule", rule)?;
+                }
+                map.serialize_entry("tool_use_id", tool_use_id)?;
+                if let Some(aid) = agent_id {
+                    map.serialize_entry("agent_id", aid)?;
+                }
+                if let Some(flag) = suppress_always_allow_rule {
+                    map.serialize_entry("suppress_always_allow_rule", flag)?;
+                }
+                if let Some(flag) = requires_user_interaction {
+                    map.serialize_entry("requires_user_interaction", flag)?;
                 }
                 map.end()
             }
@@ -279,8 +304,8 @@ impl<'de> Deserialize<'de> for ControlRequestKind {
                 let input = raw.get("input").cloned().unwrap_or(Value::Null);
                 let permission_suggestions = raw
                     .get("permission_suggestions")
-                    .and_then(|v| v.as_array().cloned())
-                    .unwrap_or_default();
+                    .filter(|v| !v.is_null())
+                    .map(|v| v.as_array().cloned().unwrap_or_default());
                 let blocked_path =
                     raw.get("blocked_path").and_then(Value::as_str).map(str::to_string);
                 let tool_use_id = raw
@@ -311,22 +336,28 @@ impl<'de> Deserialize<'de> for ControlRequestKind {
                     raw.get("requires_user_interaction").and_then(Value::as_bool);
                 let classifier_approvable =
                     raw.get("classifier_approvable").and_then(Value::as_bool);
+                let matched_ask_rule =
+                    raw.get("matched_ask_rule").filter(|v| !v.is_null()).cloned();
+                let suppress_always_allow_rule =
+                    raw.get("suppress_always_allow_rule").and_then(Value::as_bool);
                 Ok(Self::CanUseTool {
                     tool_name,
+                    mcp_server,
+                    display_name,
+                    title,
                     input,
+                    description,
                     permission_suggestions,
                     blocked_path,
-                    tool_use_id,
-                    agent_id,
                     decision_reason,
-                    title,
-                    display_name,
-                    description,
-                    mcp_server,
                     decision_reason_type,
                     decision_reason_code,
-                    requires_user_interaction,
                     classifier_approvable,
+                    matched_ask_rule,
+                    tool_use_id,
+                    agent_id,
+                    suppress_always_allow_rule,
+                    requires_user_interaction,
                 })
             }
             "host_tool_call" => {
@@ -536,7 +567,9 @@ mod tests_control_types {
                 "decision_reason_type": "safetyCheck",
                 "decision_reason_code": "outside_reads_blocked",
                 "classifier_approvable": false,
+                "matched_ask_rule": {"tool": "Bash", "content": "git push:*"},
                 "tool_use_id": "toolu_02",
+                "suppress_always_allow_rule": true,
                 "requires_user_interaction": true
             }
         });
@@ -544,9 +577,12 @@ mod tests_control_types {
         match &req.request {
             ControlRequestKind::CanUseTool {
                 mcp_server,
+                permission_suggestions,
                 decision_reason_type,
                 decision_reason_code,
                 classifier_approvable,
+                matched_ask_rule,
+                suppress_always_allow_rule,
                 requires_user_interaction,
                 ..
             } => {
@@ -557,9 +593,15 @@ mod tests_control_types {
                         source: "dynamic".to_owned(),
                     })
                 );
+                assert_eq!(permission_suggestions, &Some(Vec::new()));
                 assert_eq!(decision_reason_type.as_deref(), Some("safetyCheck"));
                 assert_eq!(decision_reason_code.as_deref(), Some("outside_reads_blocked"));
                 assert_eq!(*classifier_approvable, Some(false));
+                assert_eq!(
+                    matched_ask_rule,
+                    &Some(json!({"tool": "Bash", "content": "git push:*"}))
+                );
+                assert_eq!(*suppress_always_allow_rule, Some(true));
                 assert_eq!(*requires_user_interaction, Some(true));
             }
             other => panic!("expected CanUseTool, got: {other:?}"),
@@ -568,10 +610,43 @@ mod tests_control_types {
         let request = &back["request"];
         assert_eq!(request["mcp_server"]["name"], "probe");
         assert_eq!(request["mcp_server"]["source"], "dynamic");
+        assert_eq!(request["permission_suggestions"], json!([]));
         assert_eq!(request["decision_reason_type"], "safetyCheck");
         assert_eq!(request["decision_reason_code"], "outside_reads_blocked");
         assert_eq!(request["classifier_approvable"], false);
+        assert_eq!(request["matched_ask_rule"], json!({"tool": "Bash", "content": "git push:*"}));
+        assert_eq!(request["suppress_always_allow_rule"], true);
         assert_eq!(request["requires_user_interaction"], true);
+    }
+
+    #[test]
+    fn can_use_tool_non_empty_permission_suggestions_survive_round_trip() {
+        let suggestion = json!({
+            "type": "addRules",
+            "rules": [{"toolName": "Bash", "ruleContent": "git status"}],
+            "behavior": "allow",
+            "destination": "session"
+        });
+        let raw = json!({
+            "type": "control_request",
+            "request_id": "req_suggestions",
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "Bash",
+                "input": {"command": "git status"},
+                "permission_suggestions": [suggestion.clone()],
+                "tool_use_id": "toolu_suggestions"
+            }
+        });
+        let req: ControlRequest = serde_json::from_value(raw).expect("parse");
+        match &req.request {
+            ControlRequestKind::CanUseTool { permission_suggestions, .. } => {
+                assert_eq!(permission_suggestions, &Some(vec![suggestion.clone()]));
+            }
+            other => panic!("expected CanUseTool, got: {other:?}"),
+        }
+        let back = serde_json::to_value(&req).expect("serialize");
+        assert_eq!(back["request"]["permission_suggestions"], json!([suggestion]));
     }
 
     #[test]
@@ -649,10 +724,211 @@ mod tests_control_types {
             "decision_reason_type",
             "decision_reason_code",
             "classifier_approvable",
+            "matched_ask_rule",
+            "suppress_always_allow_rule",
             "requires_user_interaction",
+            "permission_suggestions",
         ] {
             assert!(!request.contains_key(key), "absent {key} must stay omitted");
         }
+    }
+
+    #[test]
+    fn can_use_tool_serializes_fields_in_the_documented_order() {
+        let kind = ControlRequestKind::CanUseTool {
+            tool_name: "mcp__probe__echo".to_owned(),
+            mcp_server: Some(McpServerAttribution {
+                name: "probe".to_owned(),
+                source: "dynamic".to_owned(),
+            }),
+            display_name: Some("Echo".to_owned()),
+            title: Some("Run tests".to_owned()),
+            input: json!({"message": "hi"}),
+            description: Some("Echo a message".to_owned()),
+            permission_suggestions: Some(Vec::new()),
+            blocked_path: Some("/tmp/outside".to_owned()),
+            decision_reason: Some("workspace not yet trusted".to_owned()),
+            decision_reason_type: Some("safetyCheck".to_owned()),
+            decision_reason_code: Some("outside_reads_blocked".to_owned()),
+            classifier_approvable: Some(false),
+            matched_ask_rule: Some(json!({"tool": "Bash"})),
+            tool_use_id: "toolu_04".to_owned(),
+            agent_id: Some("agent-1".to_owned()),
+            suppress_always_allow_rule: Some(true),
+            requires_user_interaction: Some(true),
+        };
+        let wire = serde_json::to_string(&kind).expect("serialize");
+        let value: Value = serde_json::from_str(&wire).expect("valid json");
+        let keys: Vec<&str> =
+            value.as_object().expect("request object").keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "subtype",
+                "tool_name",
+                "mcp_server",
+                "display_name",
+                "title",
+                "input",
+                "description",
+                "permission_suggestions",
+                "blocked_path",
+                "decision_reason",
+                "decision_reason_type",
+                "decision_reason_code",
+                "classifier_approvable",
+                "matched_ask_rule",
+                "tool_use_id",
+                "agent_id",
+                "suppress_always_allow_rule",
+                "requires_user_interaction",
+            ],
+            "the serialized key order must match the documented can_use_tool emission order"
+        );
+        assert_eq!(value["matched_ask_rule"], json!({"tool": "Bash"}));
+        assert_eq!(value["suppress_always_allow_rule"], true);
+    }
+
+    #[test]
+    fn can_use_tool_false_suppress_always_allow_rule_round_trips() {
+        let kind = ControlRequestKind::CanUseTool {
+            tool_name: "Edit".to_owned(),
+            mcp_server: None,
+            display_name: None,
+            title: None,
+            input: json!({}),
+            description: None,
+            permission_suggestions: None,
+            blocked_path: None,
+            decision_reason: None,
+            decision_reason_type: None,
+            decision_reason_code: None,
+            classifier_approvable: None,
+            matched_ask_rule: None,
+            tool_use_id: "toolu_08".to_owned(),
+            agent_id: None,
+            suppress_always_allow_rule: Some(false),
+            requires_user_interaction: None,
+        };
+        let wire = serde_json::to_value(&kind).expect("serialize");
+        assert_eq!(
+            wire["suppress_always_allow_rule"],
+            json!(false),
+            "Some(false) must serialize as an explicit false"
+        );
+        match serde_json::from_value::<ControlRequestKind>(wire).expect("deserialize") {
+            ControlRequestKind::CanUseTool { suppress_always_allow_rule, .. } => {
+                assert_eq!(suppress_always_allow_rule, Some(false));
+            }
+            other => panic!("expected CanUseTool, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn can_use_tool_wire_null_optionals_decode_none_and_omit_on_reserialize() {
+        let raw = json!({
+            "type": "control_request",
+            "request_id": "req_null_optionals",
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "Bash",
+                "input": {},
+                "matched_ask_rule": null,
+                "permission_suggestions": null,
+                "tool_use_id": "toolu_09"
+            }
+        });
+        let req: ControlRequest = serde_json::from_value(raw).expect("parse");
+        match &req.request {
+            ControlRequestKind::CanUseTool { matched_ask_rule, permission_suggestions, .. } => {
+                assert_eq!(matched_ask_rule, &None);
+                assert_eq!(permission_suggestions, &None);
+            }
+            other => panic!("expected CanUseTool, got: {other:?}"),
+        }
+        let back = serde_json::to_value(&req).expect("serialize");
+        let request = back["request"].as_object().expect("request object");
+        assert!(!request.contains_key("matched_ask_rule"));
+        assert!(!request.contains_key("permission_suggestions"));
+    }
+
+    #[test]
+    fn can_use_tool_null_matched_ask_rule_omits_key_and_decodes_none() {
+        let kind = ControlRequestKind::CanUseTool {
+            tool_name: "Bash".to_owned(),
+            mcp_server: None,
+            display_name: None,
+            title: None,
+            input: json!({"command": "git status"}),
+            description: None,
+            permission_suggestions: None,
+            blocked_path: None,
+            decision_reason: None,
+            decision_reason_type: None,
+            decision_reason_code: None,
+            classifier_approvable: None,
+            matched_ask_rule: Some(Value::Null),
+            tool_use_id: "toolu_06".to_owned(),
+            agent_id: None,
+            suppress_always_allow_rule: None,
+            requires_user_interaction: None,
+        };
+        let wire = serde_json::to_value(&kind).expect("serialize");
+        assert!(
+            !wire.as_object().expect("request object").contains_key("matched_ask_rule"),
+            "Some(Value::Null) must omit the matched_ask_rule key"
+        );
+        match serde_json::from_value::<ControlRequestKind>(wire).expect("deserialize") {
+            ControlRequestKind::CanUseTool { matched_ask_rule, .. } => {
+                assert_eq!(matched_ask_rule, None, "an omitted matched_ask_rule decodes to None");
+            }
+            other => panic!("expected CanUseTool, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn can_use_tool_permission_suggestions_emits_only_when_some() {
+        let minimal = ControlRequestKind::CanUseTool {
+            tool_name: "Edit".to_owned(),
+            mcp_server: None,
+            display_name: None,
+            title: None,
+            input: json!({}),
+            description: None,
+            permission_suggestions: None,
+            blocked_path: None,
+            decision_reason: None,
+            decision_reason_type: None,
+            decision_reason_code: None,
+            classifier_approvable: None,
+            matched_ask_rule: None,
+            tool_use_id: "toolu_05".to_owned(),
+            agent_id: None,
+            suppress_always_allow_rule: None,
+            requires_user_interaction: None,
+        };
+        let without = serde_json::to_value(&minimal).expect("serialize");
+        let object = without.as_object().expect("request object");
+        assert!(
+            !object.contains_key("permission_suggestions"),
+            "None must omit the permission_suggestions key"
+        );
+        assert!(!object.contains_key("matched_ask_rule"), "None must omit matched_ask_rule");
+        assert!(
+            !object.contains_key("suppress_always_allow_rule"),
+            "None must omit suppress_always_allow_rule"
+        );
+
+        let mut with_empty = minimal.clone();
+        if let ControlRequestKind::CanUseTool { permission_suggestions, .. } = &mut with_empty {
+            *permission_suggestions = Some(Vec::new());
+        }
+        let value = serde_json::to_value(&with_empty).expect("serialize");
+        assert_eq!(
+            value["permission_suggestions"],
+            json!([]),
+            "Some(empty) must still emit the permission_suggestions key"
+        );
     }
 
     #[test]

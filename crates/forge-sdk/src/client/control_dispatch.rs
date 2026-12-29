@@ -262,6 +262,7 @@ impl ControlDispatchHandle {
                     let suggestions: Vec<forge_primitives::PermissionUpdate> =
                         permission_suggestions
                             .iter()
+                            .flatten()
                             .filter_map(|v| match serde_json::from_value(v.clone()) {
                                 Ok(s) => Some(s),
                                 Err(e) => {
@@ -796,5 +797,136 @@ mod tests {
             1,
             "a non-matching tool falls through to the callback"
         );
+    }
+
+    /// The `permission_suggestions` a `can_use_tool` request carries reach
+    /// the callback unpacked on `ToolPermissionContext.suggestions`.
+    #[tokio::test]
+    async fn can_use_tool_suggestions_reach_the_callback() {
+        let captured: Arc<parking_lot::Mutex<Option<forge_primitives::ToolPermissionContext>>> =
+            Arc::new(parking_lot::Mutex::new(None));
+        let captured_for_cb = Arc::clone(&captured);
+        let callback = move |ctx: forge_primitives::ToolPermissionContext| {
+            let captured = Arc::clone(&captured_for_cb);
+            async move {
+                *captured.lock() = Some(ctx);
+                forge_primitives::PermissionDecision::allow()
+            }
+        };
+        let (writer, mut lines) = SharedWriter::test_stub();
+        let handle = ControlDispatchHandle::new(
+            Arc::new(writer),
+            Some(Arc::new(callback)),
+            None,
+            None,
+            HashMap::new(),
+            Arc::new(parking_lot::RwLock::new(String::new())),
+        );
+        let req: ControlRequest = serde_json::from_value(serde_json::json!({
+            "type": "control_request",
+            "request_id": "req-suggestions-1",
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "Bash",
+                "input": {"command": "git status"},
+                "permission_suggestions": [{
+                    "type": "addRules",
+                    "rules": [{"toolName": "Bash", "ruleContent": "git status"}],
+                    "behavior": "allow",
+                    "destination": "session"
+                }],
+                "tool_use_id": "tu_suggestions_1"
+            }
+        }))
+        .expect("the can_use_tool request decodes");
+
+        handle.dispatch(req).await.expect("the request is answered");
+
+        let line = lines.recv().await.expect("a control_response was written");
+        let v: serde_json::Value = serde_json::from_str(&line).expect("valid json line");
+        assert_eq!(v["response"]["subtype"], "success");
+        assert_eq!(v["response"]["response"]["behavior"], "allow");
+
+        let ctx = captured.lock().take().expect("the callback received the context");
+        assert_eq!(ctx.tool_name, "Bash");
+        assert_eq!(ctx.tool_use_id, "tu_suggestions_1");
+        assert_eq!(ctx.suggestions.len(), 1, "the single suggestion reaches the callback");
+        assert_eq!(
+            ctx.suggestions[0],
+            forge_primitives::PermissionUpdate::AddRules {
+                rules: vec![forge_primitives::PermissionRuleValue {
+                    tool_name: "Bash".to_owned(),
+                    rule_content: Some("git status".to_owned()),
+                }],
+                behavior: forge_primitives::PermissionBehavior::Allow,
+                destination: forge_primitives::PermissionUpdateDestination::Session,
+            },
+            "the suggestion's fields survive decode"
+        );
+    }
+
+    /// A request with an absent `permission_suggestions` key, or an empty
+    /// list, reaches the callback with an empty suggestions list.
+    #[tokio::test]
+    async fn can_use_tool_without_suggestions_reaches_the_callback_empty() {
+        for (case, request) in [
+            (
+                "absent",
+                serde_json::json!({
+                    "type": "control_request",
+                    "request_id": "req-no-suggestions-absent",
+                    "request": {
+                        "subtype": "can_use_tool",
+                        "tool_name": "Bash",
+                        "input": {"command": "git status"},
+                        "tool_use_id": "tu_no_suggestions"
+                    }
+                }),
+            ),
+            (
+                "empty list",
+                serde_json::json!({
+                    "type": "control_request",
+                    "request_id": "req-no-suggestions-empty",
+                    "request": {
+                        "subtype": "can_use_tool",
+                        "tool_name": "Bash",
+                        "input": {"command": "git status"},
+                        "permission_suggestions": [],
+                        "tool_use_id": "tu_no_suggestions"
+                    }
+                }),
+            ),
+        ] {
+            let captured: Arc<parking_lot::Mutex<Option<forge_primitives::ToolPermissionContext>>> =
+                Arc::new(parking_lot::Mutex::new(None));
+            let captured_for_cb = Arc::clone(&captured);
+            let callback = move |ctx: forge_primitives::ToolPermissionContext| {
+                let captured = Arc::clone(&captured_for_cb);
+                async move {
+                    *captured.lock() = Some(ctx);
+                    forge_primitives::PermissionDecision::allow()
+                }
+            };
+            let (writer, mut lines) = SharedWriter::test_stub();
+            let handle = ControlDispatchHandle::new(
+                Arc::new(writer),
+                Some(Arc::new(callback)),
+                None,
+                None,
+                HashMap::new(),
+                Arc::new(parking_lot::RwLock::new(String::new())),
+            );
+            let req: ControlRequest =
+                serde_json::from_value(request).expect("the can_use_tool request decodes");
+
+            handle.dispatch(req).await.expect("the request is answered");
+
+            let line = lines.recv().await.expect("a control_response was written");
+            let v: serde_json::Value = serde_json::from_str(&line).expect("valid json line");
+            assert_eq!(v["response"]["subtype"], "success", "{case}");
+            let ctx = captured.lock().take().expect("the callback received the context");
+            assert!(ctx.suggestions.is_empty(), "{case}: suggestions must be empty");
+        }
     }
 }
