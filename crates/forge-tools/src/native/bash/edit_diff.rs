@@ -277,12 +277,20 @@ pub fn timeout_prefix_end(argv: &[String]) -> Option<usize> {
     Some(at)
 }
 
+/// JS regex `.` excludes `\n`, `\r`, U+2028 and U+2029.
+fn js_dot_excluded(character: char) -> bool {
+    matches!(character, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+}
+
 /// `dwr`: the index of `stdbuf`'s operand, when it has any option.
 pub fn stdbuf_prefix_end(argv: &[String]) -> Option<usize> {
     let mut at = 1;
     while at < argv.len() {
         let word = argv[at].as_str();
-        let fused = word.len() >= 3 && matches!(word.get(..2), Some("-i" | "-o" | "-e"));
+        let mut chars = word.chars();
+        let fused = chars.next() == Some('-')
+            && matches!(chars.next(), Some('i' | 'o' | 'e'))
+            && chars.next().is_some_and(|character| !js_dot_excluded(character));
         let long =
             ["--input=", "--output=", "--error="].iter().any(|prefix| word.starts_with(prefix));
         if matches!(word, "-i" | "-o" | "-e") && at + 1 < argv.len() {
@@ -318,12 +326,11 @@ fn env_prefix_end(argv: &[String]) -> Option<usize> {
 }
 
 /// `Ip`: the argv with leading wrappers removed, as the reference's path
-/// policy (`iwr`), its cd-compound deny pre-pass (`OOt`) and its
-/// declaration check (`Cmr`) read it. `time`, `nohup`, `timeout`, `nice`,
-/// `stdbuf`, `env` and `command` match by basename, `builtin` and `noglob`
-/// as typed; `Cmr` also peels `xargs` when its first argument is the
-/// command.
-pub fn strip_wrapper_argv(argv: &[String], strip_xargs: bool) -> &[String] {
+/// policy (`iwr`) and its cd-compound deny pre-pass (`OOt`) read it.
+/// `time`, `nohup`, `timeout`, `nice`, `stdbuf`, `env` and `command` match
+/// by basename, `builtin` and `noglob` as typed. `Cmr` keeps its own peel
+/// (`cmr_peel_wrappers`) with the reference's refusal sentences.
+pub fn strip_wrapper_argv(argv: &[String]) -> &[String] {
     let mut current = argv;
     loop {
         let Some(first) = current.first() else {
@@ -381,8 +388,6 @@ pub fn strip_wrapper_argv(argv: &[String], strip_xargs: bool) -> &[String] {
             (at < current.len()).then_some(at)
         } else if first.as_str() == "noglob" {
             (current.len() > 1).then_some(1)
-        } else if strip_xargs && base == "xargs" {
-            (current.len() >= 2 && !current[1].starts_with('-')).then_some(1)
         } else {
             None
         };
