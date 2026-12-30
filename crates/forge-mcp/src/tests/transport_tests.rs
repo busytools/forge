@@ -759,6 +759,64 @@ async fn dropping_a_connected_stdio_guard_closes_off_the_dropping_thread() {
 }
 
 #[tokio::test]
+async fn dropping_a_connected_stdio_guard_signals_the_process_group_synchronously() {
+    use std::time::Duration;
+
+    use super::it_support::wait_until;
+    let temp = super::TempDir::new("guard-group-close");
+    let marker = temp.join("ready");
+    let grandchild_file = temp.join("grandchild");
+    let mut command = tokio::process::Command::new("/bin/sh");
+    command
+        .arg("-c")
+        .arg(
+            "trap '' INT TERM; /bin/sleep 60 & echo $! > \"$MCP_GUARD_GRANDCHILD\"; printf ready > \"$MCP_GUARD_MARKER\"; while :; do sleep 1; done",
+        )
+        .env("MCP_GUARD_MARKER", &marker)
+        .env("MCP_GUARD_GRANDCHILD", &grandchild_file)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0);
+    let child = command.spawn().expect("spawn the trapped shell");
+    let raw_pid = child.id().expect("the child pid");
+    wait_until("the shell to spawn its grandchild", || {
+        marker.exists()
+            && std::fs::read_to_string(&grandchild_file)
+                .ok()
+                .is_some_and(|text| !text.trim().is_empty())
+    })
+    .await;
+    let grandchild_pid = std::fs::read_to_string(&grandchild_file)
+        .expect("grandchild pid file")
+        .trim()
+        .parse::<u32>()
+        .expect("grandchild pid");
+    let grandchild =
+        rustix::process::Pid::from_raw(i32::try_from(grandchild_pid).expect("the pid fits in i32"))
+            .expect("a valid pid");
+    let leader =
+        rustix::process::Pid::from_raw(i32::try_from(raw_pid).expect("the pid fits in i32"))
+            .expect("a valid pid");
+    let mut guard = crate::transport::stdio::GroupGuard::new(raw_pid, child);
+    guard.mark_connected("srv");
+    drop(guard);
+    let deadline = std::time::Instant::now() + Duration::from_millis(300);
+    while rustix::process::test_kill_process(grandchild).is_ok() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the grandchild survived past the synchronous process-group signal"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    crate::transport::stdio::join_close_workers(Duration::from_secs(2));
+    assert!(
+        rustix::process::test_kill_process(leader).is_err(),
+        "the tracked close worker reaped the signalled leader"
+    );
+}
+
+#[tokio::test]
 async fn a_connect_probe_waits_without_blocking_the_runtime() {
     use std::sync::atomic::{AtomicBool, Ordering};
 

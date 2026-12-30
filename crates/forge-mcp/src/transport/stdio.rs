@@ -136,92 +136,121 @@ impl Drop for GroupGuard {
         if !self.armed {
             return;
         }
-        if self.server.take().is_some() {
-            // The reference's close waits on signal ladders with blocking
-            // sleeps, and this drop can run on an async worker or under the
-            // host's server write lock, so hand the sequence to its own
-            // thread.
-            if let Some(child) = self.child.take() {
-                spawn_close_thread(StdioCloseJob { pid: self.pid, child });
-            }
-            return;
-        }
+        // Signal the process group and start the kill synchronously: a close
+        // worker is not guaranteed to run before the process exits, and the
+        // child leads its own process group so a terminal signal to this
+        // process never reaches it. The group signal reaches its
+        // grandchildren too.
         // The child id is None once a leader has been polled to completion:
         // its pid is free for reuse, so its group must not be signalled.
-        if self.child.as_ref().is_some_and(|child| child.id().is_some()) {
+        let leader_live = self.child.as_ref().is_some_and(|child| child.id().is_some());
+        if leader_live {
             signal_group(self.pid);
         }
+        let connected = self.server.take().is_some();
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
         // A plain kill_on_drop only reaches the direct child; this reaches a
-        // still-running leader too. Tokio's orphan queue reaps it.
-        if let Some(child) = self.child.as_mut() {
-            let _ = child.start_kill();
+        // still-running leader too.
+        let _ = child.start_kill();
+        if connected {
+            // Only the bounded wait ladder runs on the tracked worker; the
+            // process group and child were signalled above. A failed thread
+            // spawn drops the job instead of running the ladder inline in
+            // Drop, which can run under a lock; the child is already killed
+            // and tokio's orphan queue reaps it.
+            spawn_close_worker(StdioCloseJob { child });
+        }
+        // A non-connected guard needs no wait worker: dropping the child
+        // leaves it to tokio's orphan reaper.
+    }
+}
+
+/// The close workers spawned by dropped connected stdio guards: a bounded
+/// registry so host teardown can join their wait ladders with a bounded wait.
+const MAX_TRACKED_CLOSE_WORKERS: usize = 64;
+
+fn close_workers() -> &'static std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> {
+    static WORKERS: OnceLock<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>> = OnceLock::new();
+    WORKERS.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+fn track_close_worker(worker: std::thread::JoinHandle<()>) {
+    let mut workers = close_workers().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    workers.retain(|worker| !worker.is_finished());
+    if workers.len() >= MAX_TRACKED_CLOSE_WORKERS {
+        // The oldest worker was already signalled before its thread started
+        // and finishes its bounded wait on its own; detaching it keeps the
+        // drop path non-blocking and the registry bounded.
+        workers.remove(0);
+    }
+    workers.push(worker);
+}
+
+/// Joins the tracked close workers, waiting at most `wait` for them to
+/// finish. A worker still running at the deadline is left to finish its
+/// bounded wait on its own.
+pub(crate) fn join_close_workers(wait: Duration) {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        let finished: Vec<std::thread::JoinHandle<()>> = {
+            let mut workers =
+                close_workers().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut finished = Vec::new();
+            let mut running = Vec::new();
+            for worker in workers.drain(..) {
+                if worker.is_finished() {
+                    finished.push(worker);
+                } else {
+                    running.push(worker);
+                }
+            }
+            *workers = running;
+            finished
+        };
+        for worker in finished {
+            let _ = worker.join();
+        }
+        let empty = close_workers().lock().map(|workers| workers.is_empty()).unwrap_or(true);
+        if empty || std::time::Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Runs the bounded wait ladder on a tracked worker thread so the drop that
+/// starts it never blocks the caller.
+fn spawn_close_worker(job: StdioCloseJob) {
+    match std::thread::Builder::new().name("mcp-stdio-close".to_owned()).spawn(move || job.run()) {
+        Ok(worker) => track_close_worker(worker),
+        Err(_) => {
+            // Never run the wait ladder inline in Drop: the child was
+            // signalled synchronously and dropping the job leaves it to
+            // tokio's orphan reaper.
         }
     }
 }
 
-/// Runs the reference's stdio close sequence on its own thread so the drop
-/// that starts it never blocks the caller.
-fn spawn_close_thread(job: StdioCloseJob) {
-    let shared = std::sync::Arc::new(std::sync::Mutex::new(Some(job)));
-    let worker = std::sync::Arc::clone(&shared);
-    let spawned = std::thread::Builder::new().name("mcp-stdio-close".to_owned()).spawn(move || {
-        let job = worker.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-        if let Some(job) = job {
-            job.run();
-        }
-    });
-    if spawned.is_err() {
-        // A thread could not start: run the sequence here rather than leak
-        // the child.
-        let job = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-        if let Some(job) = job {
-            job.run();
-        }
-    }
-}
-
-/// The reference's stdio close (measured 2026-11-26): SIGINT and a 100 ms
-/// wait, then SIGTERM with a 400 ms wait, then SIGKILL; ~50 ms later unless
-/// the process had to be SIGKILLed.
+/// The wait ladder of the reference's stdio close (measured 2026-11-26):
+/// the drop path has already signalled the process group and started the
+/// kill, so this only waits up to the 100/400/100 ms windows for the child
+/// to exit and reaps it, leaving any survivor to tokio's orphan reaper.
 struct StdioCloseJob {
-    pid: u32,
     child: tokio::process::Child,
 }
 
 impl StdioCloseJob {
     fn run(mut self) {
-        const SIGINT_WAIT: Duration = Duration::from_millis(100);
-        const SIGTERM_WAIT: Duration = Duration::from_millis(400);
-        const SIGKILL_WAIT: Duration = Duration::from_millis(100);
-        let mut clean = self.signal_and_wait(rustix::process::Signal::INT, SIGINT_WAIT);
-        if !clean {
-            clean = self.signal_and_wait(rustix::process::Signal::TERM, SIGTERM_WAIT);
-            if !clean {
-                if self.pid != 0
-                    && let Some(pid) = raw_pid(self.pid)
-                {
-                    let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
-                    let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-                }
-                let _ = self.child.start_kill();
-                let _ = self.wait_exit(SIGKILL_WAIT);
+        const WAITS: [Duration; 3] =
+            [Duration::from_millis(100), Duration::from_millis(400), Duration::from_millis(100)];
+        for window in WAITS {
+            if self.wait_exit(window) {
+                return;
             }
+            let _ = self.child.start_kill();
         }
-        if clean {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    }
-
-    /// Sends `signal`, then polls the child for `window`; true when it exited.
-    /// `try_wait` reaps the leader, so the caller retires the pid afterwards.
-    fn signal_and_wait(&mut self, signal: rustix::process::Signal, window: Duration) -> bool {
-        if self.pid == 0 {
-            return true;
-        }
-        if let Some(pid) = raw_pid(self.pid) {
-            let _ = rustix::process::kill_process(pid, signal);
-        }
-        self.wait_exit(window)
     }
 
     fn wait_exit(&mut self, window: Duration) -> bool {

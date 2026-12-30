@@ -28,6 +28,7 @@ use crate::tools::{
     run_tools_changed_supervisor, tools_capability_advertised, wire_name,
 };
 use crate::transport::schema::apply_tool_schema_gates;
+use crate::transport::stdio::join_close_workers;
 use crate::transport::{
     ConnectionStatus, LaunchConnector, McpServer, ReadyCallback, ServerSpec, Transport,
     connect_failure, connect_transport, connect_transport_within_queued, server_commands,
@@ -3326,6 +3327,25 @@ impl McpHost {
     }
 }
 
+/// How long host teardown waits for tracked stdio close workers to finish
+/// their bounded wait ladder before leaving them to complete on their own.
+const CLOSE_WORKER_TEARDOWN_WAIT: Duration = Duration::from_millis(750);
+
+impl Drop for McpHost {
+    /// Drops the server rows and their live clients first so every connected
+    /// stdio child is signalled synchronously and its close worker spawned,
+    /// then joins the tracked close workers with a bounded wait so a process
+    /// exit cannot leave a child or its process group behind.
+    fn drop(&mut self) {
+        let servers = match self.servers.write() {
+            Ok(mut servers) => std::mem::take(&mut *servers),
+            Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+        };
+        drop(servers);
+        join_close_workers(CLOSE_WORKER_TEARDOWN_WAIT);
+    }
+}
+
 /// Clears one dial's `connecting` mark on every return path.
 pub(crate) struct ConnectingGuard<'a> {
     pub(crate) host: &'a McpHost,
@@ -4091,13 +4111,11 @@ impl McpHost {
         for spec in specs {
             servers.push(connect_spec(&host, spec, user_agent, None, None).await);
         }
-        let host = Self {
-            servers: std::sync::RwLock::new(servers),
-            server_timeouts: std::sync::RwLock::new(server_timeouts),
-            required_servers: std::sync::RwLock::new(required_servers),
-            user_agent: std::sync::RwLock::new(user_agent.to_owned()),
-            ..Self::new(host)
-        };
+        let mut host = Self::new(host);
+        host.servers = std::sync::RwLock::new(servers);
+        host.server_timeouts = std::sync::RwLock::new(server_timeouts);
+        host.required_servers = std::sync::RwLock::new(required_servers);
+        host.user_agent = std::sync::RwLock::new(user_agent.to_owned());
         host.mark_connected();
         host
     }
@@ -4163,17 +4181,16 @@ impl McpHost {
         let required_servers =
             specs.iter().filter(|spec| spec.always_load).map(|spec| spec.name.clone()).collect();
         let blocking_connects = env_tri_bool(&host, "MCP_CONNECTION_NONBLOCKING") == Some(false);
-        let host = std::sync::Arc::new(Self {
-            servers: std::sync::RwLock::new(specs.iter().map(Self::pending_entry).collect()),
-            reconnect: Some(reconnect.clone()),
-            tools_changed: Some(tools_changed.clone()),
-            explicit_config_wait,
-            server_timeouts: std::sync::RwLock::new(server_timeouts),
-            blocking_connects,
-            required_servers: std::sync::RwLock::new(required_servers),
-            user_agent: std::sync::RwLock::new(user_agent.to_owned()),
-            ..Self::new(host)
-        });
+        let mut launched = Self::new(host);
+        launched.servers = std::sync::RwLock::new(specs.iter().map(Self::pending_entry).collect());
+        launched.reconnect = Some(reconnect.clone());
+        launched.tools_changed = Some(tools_changed.clone());
+        launched.explicit_config_wait = explicit_config_wait;
+        launched.server_timeouts = std::sync::RwLock::new(server_timeouts);
+        launched.blocking_connects = blocking_connects;
+        launched.required_servers = std::sync::RwLock::new(required_servers);
+        launched.user_agent = std::sync::RwLock::new(user_agent.to_owned());
+        let host = std::sync::Arc::new(launched);
         // The reconnect supervisor: a transport that closed itself on its third
         // consecutive terminal error posts its name here, the host drops the
         // closed client and re-dials the server, and the whole recreation runs

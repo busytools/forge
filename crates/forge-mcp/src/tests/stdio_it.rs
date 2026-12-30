@@ -454,6 +454,51 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": request_id, "result": {}})
 "#;
 
+/// A minimal stdio MCP server that writes its pid to `MCP_TEST_PID_FILE` and
+/// answers the handshake and `tools/list`, for host-teardown cleanup checks.
+pub const STDIO_PID_SERVER: &str = r#"import json
+import os
+import sys
+
+
+def send(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+
+with open(os.environ["MCP_TEST_PID_FILE"], "w") as handle:
+    handle.write(str(os.getpid()))
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        message = json.loads(line)
+    except Exception:
+        continue
+    method = message.get("method")
+    request_id = message.get("id")
+    if method == "initialize":
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "pidmock", "version": "1.0.0"},
+                },
+            }
+        )
+    elif method == "notifications/initialized":
+        continue
+    elif method == "tools/list":
+        send({"jsonrpc": "2.0", "id": request_id, "result": {"tools": []}})
+    elif request_id is not None:
+        send({"jsonrpc": "2.0", "id": request_id, "result": {}})
+"#;
+
 pub const STDIO_SLOW_SERVER: &str = r#"import json
 import os
 import sys
@@ -1233,6 +1278,32 @@ async fn a_held_client_lock_bounds_a_control_call_by_the_tool_timeout() {
     let error = result.expect_err("the held lock expires the call timeout");
     assert_eq!(error.message(), "MCP server \"srv\" tool \"echo\" timed out after 1s");
     assert!(started.elapsed() < Duration::from_secs(2), "the call settles at its timeout");
+}
+
+#[tokio::test]
+async fn dropping_a_host_joins_its_stdio_close_worker() {
+    let temp = TempDir::new("host-teardown-close-it");
+    let script = write_python_server(temp.path(), STDIO_PID_SERVER);
+    let pid_file = temp.join("pid");
+    let pid_text = pid_file.to_string_lossy().into_owned();
+    let test = TestHost::new();
+    let spec = stdio_spec("srv", "user", &script, &[("MCP_TEST_PID_FILE", pid_text.as_str())]);
+    let host = McpHost::connect(test.host(), vec![spec], "ua").await;
+    assert_eq!(host.status_of("srv"), Some("connected"));
+    wait_until("the stdio server pid file", || pid_file.exists()).await;
+    let pid = std::fs::read_to_string(&pid_file)
+        .expect("pid file")
+        .trim()
+        .parse::<u32>()
+        .expect("server pid");
+    let pid = rustix::process::Pid::from_raw(i32::try_from(pid).expect("pid fits in i32"))
+        .expect("valid pid");
+    assert!(rustix::process::test_kill_process(pid).is_ok(), "the server runs before teardown");
+    drop(host);
+    assert!(
+        rustix::process::test_kill_process(pid).is_err(),
+        "host teardown joined the close worker and reaped the server"
+    );
 }
 
 #[tokio::test]
