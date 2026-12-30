@@ -8,7 +8,7 @@ use std::path::Path;
 use serde_json::{Map, Value, json};
 
 use crate::client::{Client, InputRequiredError, request_full_with_input_required};
-use crate::config::McpHost;
+use crate::config::{McpHost, connect_budget};
 use crate::host::Host;
 use crate::list::fetch_resource_rows;
 use crate::support::{base64_decode, byte_size, clone_deep, persisted_extension, persisted_suffix};
@@ -157,11 +157,19 @@ impl McpHost {
                     // The reference's cache-miss refetch is its listing loop:
                     // paginated, capped at twenty pages and retried on the
                     // 250/500/1000 ms ladder; a success is memoised, a failure
-                    // leaves the entry dropped.
-                    let rows = {
+                    // leaves the entry dropped. One connect budget bounds both
+                    // the client lock wait and the listing, so a server that
+                    // accepts resources/list and never answers releases the
+                    // lock at the timeout instead of blocking every other
+                    // request to it.
+                    let deadline =
+                        tokio::time::Instant::now() + connect_budget(&self.host).duration;
+                    let rows = tokio::time::timeout_at(deadline, async {
                         let mut guard = client.lock().await;
-                        fetch_resource_rows(&mut *guard, None).await
-                    };
+                        fetch_resource_rows(&mut *guard, Some(deadline)).await
+                    })
+                    .await
+                    .unwrap_or(None);
                     if let Some(rows) = &rows
                         && let Some(entry) =
                             self.write_servers().iter_mut().find(|entry| entry.name == name)

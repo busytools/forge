@@ -377,6 +377,83 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": request_id, "result": {}})
 "#;
 
+/// A stdio MCP server advertising resources whose connect-time
+/// `resources/list` fails with a terminal JSON-RPC error, leaving no memo,
+/// and whose later `resources/list` requests are ignored without an answer;
+/// `tools/call` still echoes.
+pub const STDIO_RESOURCE_LIST_HANG_SERVER: &str = r#"import json
+import sys
+
+
+def send(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+
+listed_once = False
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        message = json.loads(line)
+    except Exception:
+        continue
+    method = message.get("method")
+    request_id = message.get("id")
+    if method == "initialize":
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {"tools": {}, "resources": {}},
+                    "serverInfo": {"name": "resourcehang", "version": "1.0.0"},
+                },
+            }
+        )
+    elif method == "notifications/initialized":
+        continue
+    elif method == "tools/list":
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "tools": [
+                        {
+                            "name": "echo",
+                            "description": "Echo",
+                            "inputSchema": {"type": "object"},
+                        }
+                    ]
+                },
+            }
+        )
+    elif method == "resources/list":
+        if not listed_once:
+            listed_once = True
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "error": {"code": -32601, "message": "Method not found"},
+                }
+            )
+    elif method == "tools/call":
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {"content": [{"type": "text", "text": "echoed"}]},
+            }
+        )
+    elif request_id is not None:
+        send({"jsonrpc": "2.0", "id": request_id, "result": {}})
+"#;
+
 pub const STDIO_SLOW_SERVER: &str = r#"import json
 import os
 import sys
@@ -1036,6 +1113,39 @@ async fn a_control_request_round_times_out_and_releases_the_client_lock() {
     );
     assert!(started.elapsed() < Duration::from_secs(2), "the round settles promptly");
     assert!(client.try_lock().is_ok(), "the client lock is released after the round times out");
+}
+
+#[tokio::test]
+async fn list_resources_cache_miss_is_bounded_when_resources_list_is_ignored() {
+    let temp = TempDir::new("resource-list-timeout-it");
+    let script = write_python_server(temp.path(), STDIO_RESOURCE_LIST_HANG_SERVER);
+    let test = TestHost::new();
+    let spec = stdio_spec("srv", "user", &script, &[]);
+    let host = McpHost::connect(test.host(), vec![spec], "ua").await;
+    assert_eq!(host.status_of("srv"), Some("connected"));
+    let client = host
+        .read_servers()
+        .iter()
+        .find(|server| server.name == "srv")
+        .and_then(|server| server.client.clone())
+        .expect("the connected client");
+    test.env("MCP_TIMEOUT", "300");
+    let started = std::time::Instant::now();
+    let listed = tokio::time::timeout(Duration::from_secs(3), host.list_resources_value(None))
+        .await
+        .expect("the silent resources/list is bounded")
+        .expect("list result");
+    assert_eq!(listed, json!([]));
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "the cache-miss listing settles at the connect budget"
+    );
+    assert!(client.try_lock().is_ok(), "the client lock is released after the list times out");
+    let echoed = host
+        .call("srv", "echo", &json!({}), "toolu-after-list-timeout")
+        .await
+        .expect("later requests run after the timed-out listing released the lock");
+    assert_eq!(echoed["content"][0]["text"], json!("echoed"));
 }
 
 #[tokio::test]
