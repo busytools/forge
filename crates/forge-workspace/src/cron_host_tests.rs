@@ -1848,8 +1848,9 @@ async fn the_scheduler_task_does_not_hold_the_workspace_alive() {
 }
 
 /// The cron tools' caller-scoped view over a real workspace: the
-/// production facade resolves the caller through `forge.toml` and the
-/// thread registry, which is what these tests exercise.
+/// production facade resolves the caller from `forge.toml` and the
+/// caller's slot, with no live-registry entry required, which is what
+/// these tests exercise.
 mod prod_facade_tests {
     use super::*;
     use std::time::SystemTime;
@@ -1905,6 +1906,46 @@ mod prod_facade_tests {
 
     fn daily(prompt: &str) -> (CronKind, String) {
         (CronKind::Recurring("0 9 * * *".to_owned()), prompt.to_owned())
+    }
+
+    /// A resumed thread has no live-registry entry until the boot wave
+    /// starts it, but its slot already names the thread. Its crons are
+    /// keyed on that label, so list, create and delete resolve the caller
+    /// from the slot rather than the in-memory registry.
+    #[test]
+    fn a_resumed_thread_sees_the_crons_it_registered() {
+        let (ws, facade, _orchestrator, _reviewer) = fixture();
+        // The fixture's live entry is for "reviewer"; this thread has none,
+        // which is the post-restart registry state.
+        let thread = SessionSlot::thread("TestOrg", "myproj", "system-monitor");
+        let own = schedule("thread-cron", "myproj", "own", Some("system-monitor"));
+        let orchestrator_cron = schedule("orchestrator-cron", "myproj", "proj", None);
+        ws.seed_test_cron(orchestrator_cron.clone());
+        ws.seed_test_cron(own.clone());
+
+        let listed = facade.list_crons(&thread).expect("list");
+        assert_eq!(
+            listed.iter().map(|c| c.id.clone()).collect::<Vec<_>>(),
+            vec![own.id.clone()],
+            "a thread with no live entry still sees its own crons, not the orchestrator's",
+        );
+
+        let (kind, prompt) = daily("monitor");
+        let created = facade
+            .create_cron(&thread, kind, prompt, None, true)
+            .expect("create from a resumed thread");
+        assert_eq!(
+            created.team_role.as_deref(),
+            Some("system-monitor"),
+            "a cron created by a resumed thread is stamped with the thread's label",
+        );
+
+        facade.delete_cron(&thread, &own.id).expect("a resumed thread deletes its own cron");
+        assert_eq!(
+            facade.delete_cron(&thread, &orchestrator_cron.id),
+            Err(CronDeleteError::NotOwnedByCaller),
+            "and an orchestrator cron is still refused as not owned by the caller",
+        );
     }
 
     #[test]

@@ -559,11 +559,13 @@ pub fn wrap_task_notification_human_turn(block: &str) -> String {
 }
 
 /// The bare `<task-notification>` block a monitor's event batch queues; the
-/// transcript records it and the request wraps it. The event text is XML
-/// escaped, as the reference renders it.
+/// transcript records it and the request wraps it. Both the summary's
+/// description and the event text are XML escaped, as the reference renders
+/// them.
 pub fn notification_block(task_id: &str, description: &str, lines: &[String]) -> String {
     format!(
-        "<task-notification>\n<task-id>{task_id}</task-id>\n<summary>Monitor event: \"{description}\"</summary>\n<event>{}</event>\n</task-notification>",
+        "<task-notification>\n<task-id>{task_id}</task-id>\n<summary>Monitor event: \"{}\"</summary>\n<event>{}</event>\n</task-notification>",
+        escape_xml(description),
         escape_xml(&lines.join("\n"))
     )
 }

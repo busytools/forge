@@ -487,6 +487,10 @@ fn the_monitor_texts_follow_the_measured_contracts() {
         "<task-notification>\n<task-id>b1</task-id>\n<summary>Monitor event: \"d\"</summary>\n<event>a &amp; b &lt; c &gt; d</event>\n</task-notification>"
     );
     assert_eq!(
+        notification_block("b1", "probe <d> & e", &["a & b < c > d".to_owned()]),
+        "<task-notification>\n<task-id>b1</task-id>\n<summary>Monitor event: \"probe &lt;d&gt; &amp; e\"</summary>\n<event>a &amp; b &lt; c &gt; d</event>\n</task-notification>"
+    );
+    assert_eq!(
         wrap_task_notification_human_turn(
             "<task-notification>\n<task-id>b1</task-id>\n</task-notification>"
         ),
