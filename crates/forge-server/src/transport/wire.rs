@@ -1837,11 +1837,12 @@ fn log_record_cap(seat: &SessionSlot, id: Option<&str>, cap: usize, report: &Rec
 ///
 /// **Only what a client is served is bounded; the transcript and the visible
 /// `tool_result` block are untouched.** The structured record is drawn only
-/// for mutations and questions - everything else is parsed and kept for
-/// nothing - and one seat's mailbox records made a single page 70 MB, so the
-/// page caps the record by `[server] tool_record_cap_kb` and leaves a marker
-/// the client draws where it would have read the record. `usize::MAX` (the
-/// `0` key) serves records whole.
+/// for mutations, questions and a Bash call's edit diff - everything else is
+/// parsed and kept for nothing - and one seat's mailbox records made a single
+/// page 70 MB, so the page caps the record by `[server] tool_record_cap_kb`
+/// and leaves a marker the client draws where it would have read the record;
+/// a Bash row draws that marker too. `usize::MAX` (the `0` key) serves
+/// records whole.
 pub(crate) fn cap_tool_records(turns: &mut [TurnWire], cap: usize, seat: &SessionSlot) {
     for turn in turns {
         for (_, id, report) in cap_turn(turn, cap) {
