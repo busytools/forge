@@ -192,9 +192,68 @@ impl Analysed {
     }
 }
 
-/// The text the matcher scores: the tool's session description.
-fn scoring_text<'a>(_name: &str, fallback: &'a str) -> &'a str {
-    fallback
+/// The reference's non-lean WebFetch prompt, captured byte-identically from
+/// the tool definition (`schemas-task25.json` in the claude-headless port at
+/// 60432932~1).
+const WEB_FETCH_PROMPT: &str = include_str!("deferred/web-fetch-prompt.txt");
+
+/// The reference's non-lean WebSearch prompt; its baked month is November
+/// 2026 and is retimed to the session's advertised month at scoring time.
+const WEB_SEARCH_PROMPT: &str = include_str!("deferred/web-search-prompt.txt");
+
+/// The text the matcher scores. The reference reads each tool's description
+/// through its describe cache (`Akn.describe`), which calls
+/// `tool.prompt({default permission context, tools, agents: []})`; under
+/// that default context WebFetch and WebSearch branch away from the lean
+/// session description and return their long non-lean prompts, so those two
+/// built-ins score on the long text. WebSearch's long prompt computes its
+/// `The current month is <Month> <Year>` token from the clock at prompt
+/// time, while the advertised description (`fallback`) carries the month the
+/// host retimed at request time, so the template's month is rewritten to the
+/// fallback's on the same anchor rule forge-tools' `retimed_month` uses.
+/// Every other tool scores on its session description.
+fn scoring_text(name: &str, fallback: &str) -> String {
+    match name {
+        "WebFetch" => WEB_FETCH_PROMPT.to_owned(),
+        "WebSearch" => {
+            advertised_month(fallback).map_or_else(|| WEB_SEARCH_PROMPT.to_owned(), retime_month)
+        }
+        _ => fallback.to_owned(),
+    }
+}
+
+/// The `<Month> <Year>` a `The current month is ` clause carries: the baked
+/// month ends at the first em-dash-space or full-stop-space delimiter, and a
+/// trailing space stays out of the token.
+fn advertised_month(text: &str) -> Option<&str> {
+    const ANCHOR: &str = "The current month is ";
+    let start = text.find(ANCHOR)? + ANCHOR.len();
+    let rest = &text[start..];
+    let end = rest.find("\u{2014} ").or_else(|| rest.find(". "))?;
+    let baked = &rest[..end];
+    Some(baked.strip_suffix(' ').unwrap_or(baked))
+}
+
+/// Replace the baked `<Month> <Year>` in [`WEB_SEARCH_PROMPT`] with `month`,
+/// keeping the clause's trailing-space shape.
+fn retime_month(month: &str) -> String {
+    const ANCHOR: &str = "The current month is ";
+    let Some(start) = WEB_SEARCH_PROMPT.find(ANCHOR).map(|index| index + ANCHOR.len()) else {
+        return WEB_SEARCH_PROMPT.to_owned();
+    };
+    let rest = &WEB_SEARCH_PROMPT[start..];
+    let Some(end) = rest.find("\u{2014} ").or_else(|| rest.find(". ")) else {
+        return WEB_SEARCH_PROMPT.to_owned();
+    };
+    let baked = &rest[..end];
+    let (baked, space) = match baked.strip_suffix(' ') {
+        Some(trimmed) => (trimmed, " "),
+        None => (baked, ""),
+    };
+    if baked == month {
+        return WEB_SEARCH_PROMPT.to_owned();
+    }
+    format!("{}{month}{space}{}", &WEB_SEARCH_PROMPT[..start], &rest[end..])
 }
 
 /// The reference's `dS`: an MCP name splits into server and tool parts; a
@@ -609,13 +668,67 @@ mod tests {
     }
 
     #[test]
-    fn the_web_tools_score_on_their_base_prompts() {
-        // The generic tool profile keeps the base web descriptions; terms
-        // only those descriptions carry still match their tool.
-        assert_eq!(decide("fetch url", &entries(), 5.0), vec!["WebFetch"]);
-        assert_eq!(decide("url", &entries(), 5.0), vec!["WebFetch"]);
+    fn the_web_tools_score_on_their_non_lean_prompts() {
+        // Measured against the reference (the keyword-scoring probe): the
+        // describe cache scores both web built-ins on their long non-lean
+        // prompts, so prompt-only terms match and lean-only terms do not.
+        assert_eq!(decide("confluence", &entries(), 5.0), vec!["WebFetch"]);
+        assert_eq!(decide("hyperlinks", &entries(), 5.0), vec!["WebSearch"]);
+        assert_eq!(decide("important", &entries(), 5.0), vec!["WebFetch", "WebSearch"]);
+        assert_eq!(decide("url", &entries(), 5.0), vec!["WebFetch", "WebSearch"]);
+        assert_eq!(decide("fetch url", &entries(), 5.0), vec!["WebFetch", "WebSearch"]);
+        assert_eq!(decide("+hyperlinks", &entries(), 5.0), vec!["WebSearch"]);
+        // A term only the lean advertised description carries no longer
+        // matches.
+        assert_eq!(decide("titles", &entries(), 5.0), Vec::<String>::new());
+        // Controls unchanged.
+        assert_eq!(decide("markdown", &entries(), 5.0), vec!["WebFetch", "WebSearch"]);
+        assert_eq!(decide("redirect", &entries(), 5.0), vec!["WebFetch"]);
         assert_eq!(decide("converts", &entries(), 5.0), vec!["WebFetch"]);
-        assert_eq!(decide("titles", &entries(), 5.0), vec!["WebSearch"]);
+        assert_eq!(decide("+converts", &entries(), 5.0), vec!["WebFetch"]);
+        assert_eq!(decide("url", &entries(), 1.0), vec!["WebFetch"]);
+        // The fixture's deferred schemas carry no EnterPlanMode or
+        // ExitPlanMode entries; its `e` matches include EnterWorktree,
+        // ExitWorktree, NotebookEdit and SendMessage (names carry `e`; the
+        // EnterWorktree description also carries a standalone `e` and
+        // `e.g`). WebFetch scores higher through the long prompt's standalone
+        // `e.g`, while WebSearch's name parts match `e` but it falls below the
+        // five-result limit here.
+        assert_eq!(decide("e.g", &entries(), 5.0), vec!["EnterWorktree", "WebFetch"]);
+        let e = decide("e", &entries(), 5.0);
+        assert!(e.iter().any(|name| name == "WebFetch"));
+        assert!(!e.iter().any(|name| name == "WebSearch"));
+        assert_eq!(decide("e", &entries(), 2.0), vec!["EnterWorktree", "WebFetch"]);
+    }
+
+    #[test]
+    fn web_search_retimes_the_long_prompts_month_from_the_advertised_description() {
+        let advertised = "Search the web. Returns result blocks with titles and URLs. US-only.\n\n- The current month is March 2027 \u{2014} use this when searching for recent information.\n- `allowed_domains` / `blocked_domains` filter results.\n- After answering from results, end with a \"Sources:\" list of the URLs you used as markdown links.";
+        assert_eq!(
+            scoring_text("WebSearch", advertised),
+            WEB_SEARCH_PROMPT.replace("November 2026", "March 2027"),
+        );
+        assert_eq!(
+            scoring_text("WebSearch", "Search the web with no month clause."),
+            WEB_SEARCH_PROMPT,
+        );
+        let march = [Entry {
+            name: "WebSearch",
+            description: advertised,
+            search_hint: search_hint("WebSearch"),
+            deferred: true,
+        }];
+        assert_eq!(decide("march", &march, 5.0), vec!["WebSearch"]);
+        assert_eq!(decide("november", &march, 5.0), Vec::<String>::new());
+        let unanchored = [Entry {
+            name: "WebSearch",
+            description: "Search the web with no month clause.",
+            search_hint: search_hint("WebSearch"),
+            deferred: true,
+        }];
+        // With no anchor in the advertised description the template keeps
+        // its own baked month.
+        assert_eq!(decide("november", &unanchored, 5.0), vec!["WebSearch"]);
     }
 
     #[test]
@@ -687,21 +800,10 @@ mod tests {
             search_hint: "",
             deferred: true,
         }];
-        for query in ["zorg", "widget"] {
+        for query in ["zorg", "widget", "confluence", "hyperlinks"] {
             assert_eq!(decide(query, &mcp, 5.0), Vec::<String>::new(), "query {query}");
         }
         assert_eq!(decide("probe echo", &mcp, 5.0), vec!["mcp__probe__echo"]);
-        let webfetch = [Entry {
-            name: "WebFetch",
-            description: "probe webfetch",
-            search_hint: "",
-            deferred: true,
-        }];
-        assert_eq!(
-            decide("url", &webfetch, 5.0),
-            Vec::<String>::new(),
-            "an MCP WebFetch does not borrow the built-in table hint"
-        );
     }
 
     /// An empty `ToolSearch` answer carries the reference's pending and
