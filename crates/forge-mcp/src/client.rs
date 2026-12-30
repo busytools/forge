@@ -12,6 +12,7 @@ use crate::call::{
     CallActivity, ConnectionActivity, StagedStop, StagedStopSignal, WatchGuard,
     abort_cancel_reason, cancelled_message, send_cancelled_notification, staged_stop_error,
 };
+use crate::config::MCP_TIMEOUT_SENTENCE;
 use crate::control::STAGED_TIMEOUT_CANCEL_REASON;
 use crate::elicitation::{ElicitationOpenGuard, elicitation_reply, roots_list};
 use crate::host::{AbortHandle, Host};
@@ -172,11 +173,12 @@ pub(crate) fn stdio_cancel_handle(
 }
 
 /// The remote connection's cancellation handle, posting on the wire snapshot
-/// captured when the call's request id was allocated.
+/// captured when the call's request id was allocated, bounded by the caller's
+/// cancellation deadline.
 pub(crate) fn remote_cancel_handle(wire: RemoteWire) -> CancelHandle {
-    CancelHandle::new(move |request_id, reason, _deadline| async move {
+    CancelHandle::new(move |request_id, reason, deadline| async move {
         let params = wire.envelope_params(cancelled_params(request_id, reason));
-        wire.post(cancelled_notification(&params), None)
+        wire.post(cancelled_notification(&params), Some(deadline))
             .await
             .map(|_| ())
             .map_err(RequestFailure::message)
@@ -553,15 +555,17 @@ pub(crate) fn params_with_replay(
 /// result is fulfilled and the request re-sent with its continuation until a
 /// complete response message arrives. `round_timeout` bounds each request
 /// round alone, as the reference's per-request timeout does; handler
-/// waits and the 250 ms state pause are outside it. A JSON-RPC error message
-/// and a non-modern connection pass through unchanged.
+/// waits and the 250 ms state pause are outside it. Every caller supplies a
+/// finite timeout, so the per-server client lock is held for at most one
+/// bounded round; an expired round drops the lock guard with its future. A
+/// JSON-RPC error message and a non-modern connection pass through unchanged.
 pub(crate) async fn request_full_with_input_required(
     host: &Host,
     client: &std::sync::Arc<tokio::sync::Mutex<Client>>,
     server: &str,
     method: &str,
     params: Option<Value>,
-    round_timeout: Option<std::time::Duration>,
+    round_timeout: std::time::Duration,
 ) -> Result<Value, InputRequiredError> {
     let activity = {
         let guard = client.lock().await;
@@ -574,10 +578,7 @@ pub(crate) async fn request_full_with_input_required(
         let response = {
             let mut guard = client.lock().await;
             let request = guard.request_full(method, round_params);
-            match round_timeout {
-                Some(limit) => request_round_within(limit, request).await?,
-                None => request.await.map_err(InputRequiredError::Request)?,
-            }
+            request_round_within(round_timeout, request).await?
         };
         if !client.lock().await.modern_protocol() {
             return Ok(response);
@@ -674,14 +675,19 @@ pub(crate) type RefreshRow =
 /// final failure keeps the reference's error sentence, so a schema failure
 /// reads `Invalid result for tools/list: <path>: Invalid input` and the
 /// modern cap reads `tools/list: exceeded listMaxPages (64); server pagination
-/// did not terminate`.
-pub(crate) async fn list_all_tools(client: &mut Client) -> Result<Vec<Value>, String> {
+/// did not terminate`. `deadline` bounds every page and the retry waits
+/// together, so a server that accepts `tools/list` and never answers ends the
+/// walk with the timeout sentence instead of blocking its caller forever.
+pub(crate) async fn list_all_tools(
+    client: &mut Client,
+    deadline: Option<tokio::time::Instant>,
+) -> Result<Vec<Value>, String> {
     let mut attempt = 0;
     loop {
         let walked = if client.modern_protocol() {
-            list_modern_tools_checked(client, None).await
+            list_modern_tools_checked(client, deadline).await
         } else {
-            list_walk_checked(client, "tools/list", None).await
+            list_walk_checked(client, "tools/list", deadline).await
         };
         match walked {
             Ok(tools) => return Ok(tools),
@@ -689,7 +695,16 @@ pub(crate) async fn list_all_tools(client: &mut Client) -> Result<Vec<Value>, St
                 let Some(delay) = TOOL_LIST_RETRY_DELAYS_MS.get(attempt) else {
                     return Err(failure.sentence());
                 };
-                tokio::time::sleep(Duration::from_millis(*delay)).await;
+                let wait = Duration::from_millis(*delay);
+                if let Some(deadline) = deadline {
+                    let wake = (tokio::time::Instant::now() + wait).min(deadline);
+                    tokio::time::sleep_until(wake).await;
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(MCP_TIMEOUT_SENTENCE.to_owned());
+                    }
+                } else {
+                    tokio::time::sleep(wait).await;
+                }
                 attempt += 1;
             }
             Err(failure) => return Err(failure.sentence()),

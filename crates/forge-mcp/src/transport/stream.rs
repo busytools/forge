@@ -728,11 +728,15 @@ pub(crate) fn spawn_response_stream_elicitation(
     id: Value,
     abort: Option<CallSettleAbort>,
 ) {
+    if wire.activity.is_closed() {
+        return;
+    }
     let (abort, call_abort) = match abort {
         Some(settle) => (Some(settle.receiver), Some(settle.entry)),
         None => (None, None),
     };
-    drop(tokio::spawn(async move {
+    let activity = std::sync::Arc::clone(&wire.activity);
+    let handle = tokio::spawn(async move {
         let stream = ResponseStreamElicitation { abort, call_abort };
         let reply = answer_elicitation_request(
             &wire.host,
@@ -744,7 +748,8 @@ pub(crate) fn spawn_response_stream_elicitation(
         )
         .await;
         post_server_reply(&wire, reply).await;
-    }));
+    });
+    activity.track_task(handle);
 }
 
 /// One SSE frame read from a POST response body: parses the message and
@@ -990,6 +995,9 @@ pub(crate) fn spawn_response_tail_reader<S, C>(
     S: Stream<Item = Result<C, reqwest::Error>> + Unpin + Send + 'static,
     C: AsRef<[u8]> + Send + 'static,
 {
+    if activity.is_closed() {
+        return;
+    }
     let handle = tokio::spawn(async move {
         loop {
             while let Some((end, length)) = scanner.next_frame(&buffer) {
@@ -1017,7 +1025,7 @@ pub(crate) fn spawn_response_tail_reader<S, C>(
             }
         }
     });
-    activity.track_tail_reader(handle);
+    activity.track_task(handle);
 }
 
 /// The change-notification refetch filter flag this crate can act on: a reopen
@@ -1414,16 +1422,21 @@ pub(crate) enum ListenAttemptFailure {
 /// probe's `defaultTimeoutMs`); this crate's 60 s bound on the detached POST is
 /// its own so a hung cancel cannot pin a pooled connection.
 pub(crate) fn spawn_listen_cancelled(wire: &RemoteWire, version: &str, listen_id: &str) {
+    if wire.activity.is_closed() {
+        return;
+    }
     let body = json!({
         "jsonrpc": "2.0",
         "method": "notifications/cancelled",
         "params": enveloped_params(version, json!({"requestId": listen_id})),
     });
     let wire = wire.clone();
-    drop(tokio::spawn(async move {
+    let activity = std::sync::Arc::clone(&wire.activity);
+    let handle = tokio::spawn(async move {
         let deadline = Some(tokio::time::Instant::now() + Duration::from_secs(60));
         let _ = wire.post(body, deadline).await;
-    }));
+    });
+    activity.track_task(handle);
 }
 
 /// Opens one `subscriptions/listen` attempt under `timeout` and waits for its

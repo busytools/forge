@@ -518,17 +518,14 @@ async fn read_client_frame(
     }
 }
 
-async fn serve_ws_connection(
-    mut socket: TcpStream,
-    received: &Arc<Mutex<Vec<Value>>>,
-    close_after_first_message: bool,
-    extra_after_initialize: &[String],
-) {
+/// Completes the WebSocket upgrade on `socket`, returning the bytes read past
+/// the request head.
+async fn accept_ws_connection(socket: &mut TcpStream) -> Option<Vec<u8>> {
     let mut buffer = Vec::new();
     let mut chunk = [0_u8; 4096];
     let head_end = loop {
         match socket.read(&mut chunk).await {
-            Ok(0) | Err(_) => return,
+            Ok(0) | Err(_) => return None,
             Ok(read) => {
                 buffer.extend_from_slice(&chunk[..read]);
                 if let Some(position) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
@@ -541,18 +538,26 @@ async fn serve_ws_connection(
     let key = head.lines().find_map(|line| {
         let (name, value) = line.split_once(':')?;
         name.trim().eq_ignore_ascii_case("sec-websocket-key").then(|| value.trim().to_owned())
-    });
-    let Some(key) = key else {
-        return;
-    };
+    })?;
     let response = format!(
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\nSec-WebSocket-Protocol: mcp\r\n\r\n",
         ws_accept(&key)
     );
     if socket.write_all(response.as_bytes()).await.is_err() {
-        return;
+        return None;
     }
-    let mut frames = buffer.split_off(head_end);
+    Some(buffer.split_off(head_end))
+}
+
+async fn serve_ws_connection(
+    mut socket: TcpStream,
+    received: &Arc<Mutex<Vec<Value>>>,
+    close_after_first_message: bool,
+    extra_after_initialize: &[String],
+) {
+    let Some(mut frames) = accept_ws_connection(&mut socket).await else {
+        return;
+    };
     let mut first_message = true;
     loop {
         let Some((opcode, _fin, payload, consumed)) =
@@ -610,6 +615,53 @@ async fn serve_ws_connection(
             _ => {}
         }
     }
+}
+
+async fn serve_ws_silent(mut socket: TcpStream) {
+    let Some(mut frames) = accept_ws_connection(&mut socket).await else {
+        return;
+    };
+    loop {
+        let Some((opcode, _fin, _payload, consumed)) =
+            read_client_frame(&mut socket, &mut frames).await
+        else {
+            return;
+        };
+        frames.drain(..consumed);
+        if opcode == 0x8 {
+            return;
+        }
+    }
+}
+
+/// A ws server that serves the first connection normally and accepts later
+/// connections without answering any frame, as a server that wakes a rebuild
+/// and then stays silent does.
+async fn spawn_ws_server_silent_on_reconnect()
+-> (std::net::SocketAddr, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ws server");
+    let address = listener.local_addr().expect("ws server address");
+    let received: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let accept_received = Arc::clone(&received);
+    let server = tokio::spawn(async move {
+        let mut connections = 0_usize;
+        loop {
+            let Ok((socket, _)) = listener.accept().await else {
+                return;
+            };
+            let index = connections;
+            connections += 1;
+            let received = Arc::clone(&accept_received);
+            tokio::spawn(async move {
+                if index == 0 {
+                    serve_ws_connection(socket, &received, false, &[]).await;
+                } else {
+                    serve_ws_silent(socket).await;
+                }
+            });
+        }
+    });
+    (address, received, server)
 }
 
 async fn spawn_ws_server()
@@ -891,5 +943,58 @@ async fn websocket_connect_abandons_when_both_handshake_attempts_close() {
     let failure = result.err().expect("a second closed handshake abandons the connect");
     assert!(matches!(failure, ConnectFailure::Abandoned), "{failure:?}");
     assert_eq!(connections.load(Ordering::SeqCst), 2);
+    server.abort();
+}
+
+#[tokio::test]
+async fn ws_request_is_bounded_when_the_server_never_answers() {
+    let (address, _received, server) = spawn_ws_server().await;
+    let test = TestHost::new();
+    let url = format!("ws://{address}/mcp");
+    let mut client = wait_within(
+        "ws connect",
+        WsClient::connect(test.host(), &url, &BTreeMap::new(), "ua", "wsrv", None),
+    )
+    .await
+    .expect("ws dial");
+    wait_within("ws handshake", client.handshake()).await.expect("ws handshake");
+    test.env("MCP_TIMEOUT", "200");
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        client.request("never/answers", json!({})),
+    )
+    .await
+    .expect("the silent ws request is bounded");
+    assert_eq!(result, Err(crate::config::MCP_TIMEOUT_SENTENCE.to_owned()));
+    server.abort();
+}
+
+#[tokio::test]
+async fn websocket_rebuild_is_bounded_when_the_reconnected_server_never_answers() {
+    let (address, _received, server) = spawn_ws_server_silent_on_reconnect().await;
+    let test = TestHost::new();
+    let url = format!("ws://{address}/mcp");
+    let mut client = wait_within(
+        "ws connect",
+        WsClient::connect(test.host(), &url, &BTreeMap::new(), "ua", "wsrv", None),
+    )
+    .await
+    .expect("ws dial");
+    wait_within("ws handshake", client.handshake()).await.expect("ws handshake");
+    test.env("MCP_TIMEOUT", "200");
+    let closing = wait_within(
+        "ws close_now call",
+        client.call_tool("close_now", &json!({}), None, None, None),
+    )
+    .await
+    .expect("close_now result");
+    assert_eq!(closing["content"][0]["text"], json!("closing"));
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        client.request("tools/list", json!({})),
+    )
+    .await
+    .expect("the silent rebuild is bounded");
+    assert_eq!(result, Err(crate::transport::WS_CONNECTION_CLOSED.to_owned()));
     server.abort();
 }

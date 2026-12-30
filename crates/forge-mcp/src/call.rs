@@ -3,7 +3,7 @@
 //! and `run_mcp_tool_call`.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -136,7 +136,9 @@ pub(crate) struct CallSettleAbort {
 /// when the last one closed (the reference's `transportErrorState`), the
 /// in-flight calls a `notifications/progress` resolves by progress token, the
 /// tool-call watchdog set a response-stream elicitation's abort rides, and the
-/// response-stream tail readers the client drop aborts.
+/// connection-owned tasks (response-stream tail readers, detached server-request
+/// handlers, response-stream elicitations and best-effort notification sends)
+/// the client drop aborts.
 #[derive(Default)]
 pub(crate) struct ConnectionActivity {
     pending_elicitations: AtomicUsize,
@@ -144,7 +146,11 @@ pub(crate) struct ConnectionActivity {
     watches: Mutex<HashMap<String, Arc<CallActivity>>>,
     active_calls: AtomicUsize,
     call_aborts: Mutex<Vec<Arc<CallAbortEntry>>>,
-    tail_readers: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    /// Set by [`Self::close`]: a task tracked afterwards is aborted at once
+    /// instead of parked, so a task spawned during teardown cannot outlive the
+    /// connection.
+    closed: AtomicBool,
     /// Whether this connection's reader already reported a too-deep JSON
     /// payload: one connection's readers report at most one such line through
     /// the host stderr sink, while per-call paths without this claim report
@@ -170,24 +176,39 @@ impl ConnectionActivity {
         !self.parser_unavailable_reported.swap(true, Ordering::SeqCst)
     }
 
-    /// Records a response-stream tail reader task; finished handles are
-    /// pruned first so the list stays bounded to the live readers.
-    pub(crate) fn track_tail_reader(&self, handle: tokio::task::JoinHandle<()>) {
-        if let Ok(mut tail_readers) = self.tail_readers.lock() {
-            tail_readers.retain(|handle| !handle.is_finished());
-            tail_readers.push(handle);
+    /// Records a task owned by this connection; finished handles are pruned
+    /// first so the list stays bounded to the live tasks. A task tracked after
+    /// the connection closed is aborted at once.
+    pub(crate) fn track_task(&self, handle: tokio::task::JoinHandle<()>) {
+        let mut tasks = match self.tasks.lock() {
+            Ok(tasks) => tasks,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        tasks.retain(|handle| !handle.is_finished());
+        if self.closed.load(Ordering::SeqCst) {
+            handle.abort();
+            return;
         }
+        tasks.push(handle);
     }
 
-    /// Aborts every tracked response-stream tail reader. The handles stay in
-    /// the list (finished ones are pruned by the next track) so the drop test
-    /// can observe them finish.
-    pub(crate) fn abort_tail_readers(&self) {
-        if let Ok(mut tail_readers) = self.tail_readers.lock() {
-            tail_readers.retain(|handle| !handle.is_finished());
-            for handle in tail_readers.iter() {
-                handle.abort();
-            }
+    /// Whether [`Self::close`] has run for this connection.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
+    /// Marks the connection closed and aborts every tracked task. The closed
+    /// flag is stored before the tasks lock, so a task tracked concurrently
+    /// observes it under the same lock and aborts itself instead of escaping.
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        let mut tasks = match self.tasks.lock() {
+            Ok(tasks) => tasks,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        tasks.retain(|handle| !handle.is_finished());
+        for handle in tasks.iter() {
+            handle.abort();
         }
     }
 

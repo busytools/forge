@@ -792,3 +792,127 @@ async fn a_connect_probe_waits_without_blocking_the_runtime() {
     PROBE_OVERRIDE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
     assert_eq!(result.as_deref(), Some("ran concurrently"));
 }
+
+#[tokio::test]
+async fn a_response_tail_reader_spawned_after_close_is_aborted() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Context, Poll};
+
+    use futures_util::Stream;
+
+    use crate::transport::stream::{ResponseStreamDispatch, spawn_response_tail_reader};
+
+    struct PendingStream(Arc<AtomicBool>);
+    impl Drop for PendingStream {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    impl Stream for PendingStream {
+        type Item = Result<Vec<u8>, reqwest::Error>;
+
+        fn poll_next(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Option<Self::Item>> {
+            Poll::Pending
+        }
+    }
+
+    let test = TestHost::new();
+    let host = test.host();
+    let wire = test_remote_wire(host.clone(), "http://127.0.0.1:1/mcp", RemoteKind::Http);
+    let activity = Arc::clone(&wire.activity);
+    activity.close();
+    let dropped = Arc::new(AtomicBool::new(false));
+    spawn_response_tail_reader(
+        host,
+        PendingStream(Arc::clone(&dropped)),
+        Vec::new(),
+        SseFrameScanner::new(),
+        true,
+        ResponseStreamDispatch { wire, tools_changed: None, notice_owner: None },
+        1,
+        &activity,
+    );
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !dropped.load(Ordering::SeqCst) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "the late tail reader is aborted and its stream dropped"
+    );
+}
+
+#[tokio::test]
+async fn closing_a_connection_aborts_a_pending_server_request_handler() {
+    use crate::elicitation::{
+        ElicitationContext, install_elicitation_context, spawn_answer_server_request_later,
+    };
+    use crate::host::{LiveSession, LiveSessionCell};
+
+    use super::RecordingControlChannel;
+
+    let test = TestHost::new().recording_control(RecordingControlChannel::new().with_ask_pending());
+    let seam_host = test.host();
+    let live_session: LiveSessionCell =
+        Arc::new(Mutex::new(LiveSession::new("sess-it", "/tmp/transcript-it.jsonl")));
+    install_elicitation_context(ElicitationContext {
+        host: seam_host.clone(),
+        live_session,
+        live_cwd: Arc::new(Mutex::new(std::path::PathBuf::from("/work"))),
+        prompt_id: Arc::new(Mutex::new(String::new())),
+    });
+    let wire = test_remote_wire(seam_host.clone(), "http://127.0.0.1:1/mcp", RemoteKind::Http);
+    spawn_answer_server_request_later(
+        &seam_host,
+        wire.clone(),
+        "elicitation/create".to_owned(),
+        json!({"message": "Proceed?", "requestedSchema": {"type": "object"}}),
+        json!(7),
+    );
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    while wire.activity.pending_elicitations() == 0 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert_eq!(wire.activity.pending_elicitations(), 1, "the handler opened the elicitation");
+
+    wire.activity.close();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    while wire.activity.pending_elicitations() != 0 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        wire.activity.pending_elicitations(),
+        0,
+        "closing the connection aborts the detached handler"
+    );
+}
+
+#[tokio::test]
+async fn a_server_reply_post_is_bounded_by_the_connection_timeout() {
+    use crate::elicitation::post_server_reply;
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind silent reply server");
+    let address = listener.local_addr().expect("silent server address");
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((socket, _)) = listener.accept().await else {
+                return;
+            };
+            tokio::spawn(async move {
+                let _socket = socket;
+                std::future::pending::<()>().await;
+            });
+        }
+    });
+    let test = TestHost::new().env("MCP_TIMEOUT", "100");
+    let wire = test_remote_wire(test.host(), &format!("http://{address}/mcp"), RemoteKind::Http);
+    let reply = json!({"jsonrpc": "2.0", "id": 7, "result": {}});
+    tokio::time::timeout(std::time::Duration::from_secs(2), post_server_reply(&wire, reply))
+        .await
+        .expect("the reply POST settles inside the connection timeout");
+    server.abort();
+}

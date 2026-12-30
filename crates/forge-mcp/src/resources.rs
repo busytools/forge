@@ -15,7 +15,7 @@ use crate::support::{base64_decode, byte_size, clone_deep, persisted_extension, 
 use crate::tools::{matching_servers, server_declares_directory_read};
 use crate::transport::McpServer;
 use crate::transport::stdio::{
-    legacy_read_resource_result_schema, modern_read_resource_result_schema,
+    PROMPT_REQUEST_TIMEOUT, legacy_read_resource_result_schema, modern_read_resource_result_schema,
     modern_result_envelope_failure, result_schema_failure,
 };
 
@@ -238,7 +238,7 @@ impl McpHost {
             &registered,
             "resources/read",
             Some(json!({"uri": uri})),
-            None,
+            PROMPT_REQUEST_TIMEOUT,
         )
         .await
         .map_err(InputRequiredError::into_message)?;

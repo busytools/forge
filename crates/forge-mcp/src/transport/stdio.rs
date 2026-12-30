@@ -300,6 +300,15 @@ pub(crate) struct StdioClient {
     host: Host,
 }
 
+impl Drop for StdioClient {
+    /// A dropped client ends its connection: abort detached server-request
+    /// handlers and any other task tracked on the shared activity before the
+    /// reader and child fields are released.
+    fn drop(&mut self) {
+        self.activity.close();
+    }
+}
+
 /// One line the stdio reader forwards to the request path.
 pub(crate) enum Incoming {
     /// A response message, carrying the id that settles a request.
@@ -2091,7 +2100,8 @@ pub(crate) fn prompt_connection_sentence(server: &str, status: Option<&str>) -> 
 }
 
 /// The reference SDK's default per-request timeout (`Pr = 60000` ms in the
-/// reference bundle), bounding each `prompts/get` request round.
+/// reference bundle), bounding each control request round (`prompts/get`,
+/// `resources/read`).
 pub(crate) const PROMPT_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// One request round bounded by the reference SDK's per-request timeout: a

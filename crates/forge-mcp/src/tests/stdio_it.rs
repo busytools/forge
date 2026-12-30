@@ -273,6 +273,110 @@ for line in sys.stdin:
 
 /// A stdio MCP server whose `tools/call` records a marker line and sleeps for
 /// `MCP_TEST_DELAY_MS` before answering, for the cancel and timeout tests.
+/// A stdio MCP server that answers the handshake and the connect-time
+/// `tools/list`, then ignores later `tools/list` requests while still
+/// serving other requests, so a timed-out refresh can prove the client lock
+/// was released.
+pub const STDIO_HANG_REFRESH_SERVER: &str = r#"import json
+import sys
+
+
+def send(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+
+tools = [
+    {"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}},
+]
+tools_listed = False
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        message = json.loads(line)
+    except Exception:
+        continue
+    method = message.get("method")
+    request_id = message.get("id")
+    if method == "initialize":
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "hangmock", "version": "1.0.0"},
+                },
+            }
+        )
+    elif method == "notifications/initialized":
+        continue
+    elif method == "tools/list":
+        if tools_listed:
+            continue
+        tools_listed = True
+        send({"jsonrpc": "2.0", "id": request_id, "result": {"tools": tools}})
+    elif method == "tools/call":
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {"content": [{"type": "text", "text": "echoed"}]},
+            }
+        )
+    elif request_id is not None:
+        send({"jsonrpc": "2.0", "id": request_id, "result": {}})
+"#;
+
+/// A stdio MCP server advertising resources that answers the handshake and
+/// every request except `resources/read`, which it drops without answering.
+pub const STDIO_HANG_RESOURCE_SERVER: &str = r#"import json
+import sys
+
+
+def send(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        message = json.loads(line)
+    except Exception:
+        continue
+    method = message.get("method")
+    request_id = message.get("id")
+    if method == "initialize":
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {"tools": {}, "resources": {}},
+                    "serverInfo": {"name": "slowresource", "version": "1.0.0"},
+                },
+            }
+        )
+    elif method == "notifications/initialized":
+        continue
+    elif method == "resources/read":
+        continue
+    elif method == "tools/list":
+        send({"jsonrpc": "2.0", "id": request_id, "result": {"tools": []}})
+    elif method == "resources/list":
+        send({"jsonrpc": "2.0", "id": request_id, "result": {"resources": []}})
+    elif request_id is not None:
+        send({"jsonrpc": "2.0", "id": request_id, "result": {}})
+"#;
+
 pub const STDIO_SLOW_SERVER: &str = r#"import json
 import os
 import sys
@@ -861,6 +965,77 @@ async fn launch_tools_changed_supervisor_refetches_the_tool_list() {
             "removed": [],
         }])
     );
+}
+
+#[tokio::test]
+async fn refresh_mcp_tools_bounds_a_silent_tools_list_and_releases_the_client() {
+    let temp = TempDir::new("refresh-timeout-it");
+    let script = write_python_server(temp.path(), STDIO_HANG_REFRESH_SERVER);
+    let test = TestHost::new();
+    let spec = stdio_spec("srv", "user", &script, &[]);
+    let host = McpHost::connect(test.host(), vec![spec], "ua").await;
+    assert_eq!(host.status_of("srv"), Some("connected"));
+    assert_eq!(host.tool_names(), vec!["mcp__srv__echo".to_owned()]);
+    test.env("MCP_TIMEOUT", "300");
+    let report = tokio::time::timeout(
+        Duration::from_secs(3),
+        host.refresh_mcp_tools(&json!({"server": "srv"})),
+    )
+    .await
+    .expect("the silent tools/list refresh is bounded")
+    .expect("refresh result");
+    assert_eq!(
+        report,
+        json!([{
+            "server": "srv",
+            "status": "error",
+            "error": "MCP server timed out",
+        }])
+    );
+    assert_eq!(
+        host.tool_names(),
+        vec!["mcp__srv__echo".to_owned()],
+        "the previous tool set is kept"
+    );
+    let echoed = host
+        .call("srv", "echo", &json!({}), "toolu-after-refresh-timeout")
+        .await
+        .expect("another request runs after the timed-out refresh released the client lock");
+    assert_eq!(echoed["content"][0]["text"], json!("echoed"));
+}
+
+#[tokio::test]
+async fn a_control_request_round_times_out_and_releases_the_client_lock() {
+    use crate::client::{InputRequiredError, request_full_with_input_required};
+
+    let temp = TempDir::new("resource-round-timeout-it");
+    let script = write_python_server(temp.path(), STDIO_HANG_RESOURCE_SERVER);
+    let test = TestHost::new();
+    let spec = stdio_spec("srv", "user", &script, &[]);
+    let host = McpHost::connect(test.host(), vec![spec], "ua").await;
+    assert_eq!(host.status_of("srv"), Some("connected"));
+    let client = host
+        .read_servers()
+        .iter()
+        .find(|server| server.name == "srv")
+        .and_then(|server| server.client.clone())
+        .expect("the connected client");
+    let started = std::time::Instant::now();
+    let result = request_full_with_input_required(
+        host.host(),
+        &client,
+        "srv",
+        "resources/read",
+        Some(json!({"uri": "file:///silent"})),
+        Duration::from_millis(150),
+    )
+    .await;
+    assert!(
+        matches!(&result, Err(InputRequiredError::Timeout)),
+        "the request round times out: {result:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(2), "the round settles promptly");
+    assert!(client.try_lock().is_ok(), "the client lock is released after the round times out");
 }
 
 #[tokio::test]

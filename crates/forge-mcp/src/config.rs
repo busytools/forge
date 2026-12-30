@@ -3848,7 +3848,11 @@ impl McpHost {
     /// `server`, `status`, `toolCount`, `added`, `removed`; names carry the
     /// `mcp__server__tool` form; a server not connected reports
     /// `not_connected` and is never dialled). A named server the registry
-    /// does not know is the reference's thrown not-found sentence.
+    /// does not know is the reference's thrown not-found sentence. Each
+    /// server's refetch gets one connect-budget deadline (`MCP_TIMEOUT`), and
+    /// the per-server client guard is acquired and dropped inside that bound,
+    /// so a server that accepts `tools/list` and never answers reports
+    /// `status: "error"` with the timeout sentence and releases the client.
     pub async fn refresh_mcp_tools(&self, input: &Value) -> Result<Value, String> {
         // The reference's `h ? l1e(g, h) : g`: a truthy server name filters
         // through the exact-or-wire lookup, and an empty string is falsy
@@ -3894,8 +3898,16 @@ impl McpHost {
             let listed = if !tools_capability_advertised(&capabilities) {
                 Ok(Vec::new())
             } else if let Some(shared) = client {
-                let mut client = shared.lock().await;
-                list_all_tools(&mut client).await
+                let deadline = tokio::time::Instant::now() + connect_budget(&self.host).duration;
+                match tokio::time::timeout_at(deadline, async {
+                    let mut client = shared.lock().await;
+                    list_all_tools(&mut client, Some(deadline)).await
+                })
+                .await
+                {
+                    Ok(result) => result,
+                    Err(_) => Err(MCP_TIMEOUT_SENTENCE.to_owned()),
+                }
             } else {
                 Ok(Vec::new())
             };
@@ -4332,7 +4344,11 @@ impl McpHost {
     /// current client to be that connection and drops the notice when a later
     /// connection owns the row.
     pub(crate) async fn refresh_tools_after_connect(&self, notice: ToolsChangedNotice) -> bool {
+        let deadline = tokio::time::Instant::now() + connect_budget(&self.host).duration;
         loop {
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
             let row = {
                 let servers = self.read_servers();
                 servers
@@ -4350,9 +4366,15 @@ impl McpHost {
                 return false;
             };
             if let Some(client) = client {
-                let client = client.lock().await;
-                if client.tools_changed_gate_matches(&notice.gate) {
-                    break;
+                let matched = tokio::time::timeout_at(deadline, async {
+                    let client = client.lock().await;
+                    client.tools_changed_gate_matches(&notice.gate)
+                })
+                .await;
+                match matched {
+                    Ok(true) => break,
+                    Ok(false) => {}
+                    Err(_) => return false,
                 }
             }
             // The row settled without this connection as its client: an

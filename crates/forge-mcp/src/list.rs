@@ -89,9 +89,16 @@ pub(crate) fn classify_transport_error(error: &str) -> ListFailureKind {
 }
 
 /// A WebSocket list page error: a closed connection is terminal for the walk
-/// (the reference's `cn`), every other failure retries.
+/// (the reference's `cn`), a request timeout is terminal as on every other
+/// transport, and every other failure retries.
 pub(crate) fn ws_list_failure(error: &str) -> ListFailureKind {
-    if error == WS_CONNECTION_CLOSED { ListFailureKind::Closed } else { ListFailureKind::Transport }
+    if error == WS_CONNECTION_CLOSED {
+        ListFailureKind::Closed
+    } else if error == MCP_TIMEOUT_SENTENCE {
+        ListFailureKind::Timeout
+    } else {
+        ListFailureKind::Transport
+    }
 }
 
 /// A remote request that failed before delivering a JSON-RPC message, keeping
@@ -138,10 +145,12 @@ impl ResourceListSource for WsClient {
     async fn resource_list_page(
         &mut self,
         cursor: Option<&str>,
-        _deadline: Option<tokio::time::Instant>,
+        deadline: Option<tokio::time::Instant>,
     ) -> Result<Value, ListFailureKind> {
         let params = cursor.map_or_else(|| json!({}), |cursor| json!({"cursor": cursor}));
-        self.request("resources/list", params).await.map_err(|error| ws_list_failure(&error))
+        self.request_within("resources/list", params, deadline)
+            .await
+            .map_err(|error| ws_list_failure(&error))
     }
 }
 
@@ -250,10 +259,10 @@ impl ListSource for WsClient {
         &mut self,
         method: &str,
         cursor: Option<&str>,
-        _deadline: Option<tokio::time::Instant>,
+        deadline: Option<tokio::time::Instant>,
     ) -> Result<Value, ListPageFailure> {
         let params = cursor.map_or_else(|| json!({}), |cursor| json!({"cursor": cursor}));
-        self.request(method, params).await.map_err(|error| ListPageFailure {
+        self.request_within(method, params, deadline).await.map_err(|error| ListPageFailure {
             kind: ws_list_failure(&error),
             message: Some(error),
         })

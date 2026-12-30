@@ -352,7 +352,7 @@ impl McpHost {
             server,
             "prompts/get",
             params,
-            Some(PROMPT_REQUEST_TIMEOUT),
+            PROMPT_REQUEST_TIMEOUT,
         )
         .await
         .map_err(|error| match error {
@@ -2061,7 +2061,7 @@ impl McpHost {
             server,
             "resources/read",
             Some(json!({"uri": uri})),
-            Some(budget),
+            budget,
         )
         .await
         {

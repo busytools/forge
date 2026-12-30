@@ -11,8 +11,8 @@ use tokio::sync::mpsc;
 use crate::call::{CallActivity, ConnectionActivity};
 use crate::client::{Client, InputRequiredReplay, call_params_with_replay, ws_cancel_handle};
 use crate::config::{
-    CLIENT_INFO, ConnectBudget, ConnectFailure, HeadersHelper, McpHost, PROTOCOL_VERSION,
-    REMOTE_CONNECT_RETRY_BACKOFFS_MS, RemoteAuth, connect_budget, connect_spec,
+    CLIENT_INFO, ConnectBudget, ConnectFailure, HeadersHelper, MCP_TIMEOUT_SENTENCE, McpHost,
+    PROTOCOL_VERSION, REMOTE_CONNECT_RETRY_BACKOFFS_MS, RemoteAuth, connect_budget, connect_spec,
     connect_spec_with_hold, js_number_string, pool_each, prompt_commands,
     retryable_remote_connect_failure,
 };
@@ -1034,6 +1034,14 @@ pub(crate) struct WsClient {
 /// 2026-12-13).
 pub(crate) const WS_CONNECTION_CLOSED: &str = "Connection closed";
 
+impl Drop for WsClient {
+    /// A dropped client marks its connection closed so no task spawned during
+    /// teardown can outlive it; the reader field aborts the socket reader.
+    fn drop(&mut self) {
+        self.activity.close();
+    }
+}
+
 /// The dial sentence for a WebSocket url that could not be opened: the origin
 /// drops the path, as the measured sentence does.
 pub(crate) fn ws_dial_failure(url: &str) -> String {
@@ -1296,12 +1304,23 @@ impl WsClient {
     /// The reference's ws transport rebuild: a fresh dial and handshake
     /// (initialize, notifications/initialized, the capability lists),
     /// restoring the connection behind an in-flight request that already
-    /// answered the close sentence (measured 2026-12-13, close-call).
+    /// answered the close sentence (measured 2026-12-13, close-call). The
+    /// whole dial and handshake are bounded by the connection budget
+    /// (`MCP_TIMEOUT`), so a server that accepts a new socket and never
+    /// answers the rebuild handshake cannot wedge the websocket client.
+    pub(crate) async fn rebuild(&mut self) -> Result<(), String> {
+        let deadline = tokio::time::Instant::now() + connect_budget(&self.host).duration;
+        match tokio::time::timeout_at(deadline, self.rebuild_within(deadline)).await {
+            Ok(result) => result,
+            Err(_) => Err(MCP_TIMEOUT_SENTENCE.to_owned()),
+        }
+    }
+
     #[allow(
         clippy::used_underscore_binding,
         reason = "the reader guard field is only assigned so the old socket reader is aborted on rebuild; it is never read"
     )]
-    pub(crate) async fn rebuild(&mut self) -> Result<(), String> {
+    async fn rebuild_within(&mut self, deadline: tokio::time::Instant) -> Result<(), String> {
         let generation = dial_ws(
             &self.host,
             &self.url,
@@ -1322,7 +1341,7 @@ impl WsClient {
         self.rebuild_ready = false;
         // The handshake calls back into `request`, which rebuilds on a close;
         // the box ends that cycle in the future's type.
-        Box::pin(self.handshake()).await.map(|_| ())
+        Box::pin(self.handshake_within(Some(deadline))).await.map(|_| ())
     }
 
     /// One masked text frame, as a client must send. The frame is written
@@ -1340,6 +1359,21 @@ impl WsClient {
     }
 
     pub(crate) async fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.request_within(method, params, None).await
+    }
+
+    /// One request bounded by `deadline` (default: one connection budget,
+    /// `MCP_TIMEOUT`), covering the frame write and the response wait so a
+    /// server that accepts the frame and never answers settles with the
+    /// timeout sentence instead of wedging the caller.
+    pub(crate) async fn request_within(
+        &mut self,
+        method: &str,
+        params: Value,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<Value, String> {
+        let deadline = deadline
+            .unwrap_or_else(|| tokio::time::Instant::now() + connect_budget(&self.host).duration);
         let id = self.next_id;
         self.next_id += 1;
         let mut body = json!({"jsonrpc": "2.0", "id": id, "method": method});
@@ -1347,28 +1381,34 @@ impl WsClient {
             body["params"] = params;
         }
         let body = DeepJson::new(body);
-        if let Err(error) = self.send(body.value()).await {
-            // A dead socket whose reader has closed the router fails the write
-            // too; the flag keys on the router, not on the error sentence, so
-            // every close shape fails the connect's end check.
-            if self.router.is_closed() {
-                self.closed = true;
+        match until(Some(deadline), self.send(body.value())).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                // A dead socket whose reader has closed the router fails the
+                // write too; the flag keys on the router, not on the error
+                // sentence, so every close shape fails the connect's end check.
+                if self.router.is_closed() {
+                    self.closed = true;
+                }
+                // A write on a socket the server destroyed is the reference's
+                // transport close: rebuild behind the call, which answers the
+                // close sentence (measured 2026-12-13, write-dead).
+                if self.rebuild_ready {
+                    let _ = self.rebuild().await;
+                    return Err(WS_CONNECTION_CLOSED.to_owned());
+                }
+                return Err(error);
             }
-            // A write on a socket the server destroyed is the reference's
-            // transport close: rebuild behind the call, which answers the
-            // close sentence (measured 2026-12-13, write-dead).
-            if self.rebuild_ready {
-                let _ = self.rebuild().await;
-                return Err(WS_CONNECTION_CLOSED.to_owned());
-            }
-            return Err(error);
+            Err(timeout) => return Err(timeout),
         }
-        match self.router.wait(&id.to_string(), None).await {
+        match self.router.wait(&id.to_string(), Some(deadline)).await {
             Ok(message) => Ok(message),
             Err(error) => {
-                // This wait has no deadline, so any router error here is the
-                // router closed: the flag does not key on the close sentence.
-                self.closed = true;
+                // A deadline timeout leaves the socket alive; only the router's
+                // own close flags the connection.
+                if self.router.is_closed() {
+                    self.closed = true;
+                }
                 // The reference's transport rebuilds itself on a close while
                 // the in-flight request answers the close sentence (measured
                 // 2026-12-13, close-call).
@@ -1457,18 +1497,27 @@ impl WsClient {
     }
 
     pub(crate) async fn list_all(&mut self, method: &str) -> Vec<Value> {
-        list_all_walk(self, method, None).await
+        let deadline = Some(tokio::time::Instant::now() + connect_budget(&self.host).duration);
+        list_all_walk(self, method, deadline).await
     }
 
     pub(crate) async fn handshake(&mut self) -> Result<Handshake, String> {
+        self.handshake_within(None).await
+    }
+
+    async fn handshake_within(
+        &mut self,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<Handshake, String> {
         let init = self
-            .request(
+            .request_within(
                 "initialize",
                 json!({
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {"roots": {"listChanged": true}, "elicitation": {}},
                     "clientInfo": serde_json::from_str::<Value>(CLIENT_INFO).unwrap_or(Value::Null),
                 }),
+                deadline,
             )
             .await?;
         let Some(result) = init.get("result") else {
@@ -1489,20 +1538,32 @@ impl WsClient {
         }
         let protocol_version =
             result.get("protocolVersion").and_then(Value::as_str).map(str::to_owned);
-        self.notify("notifications/initialized").await?;
+        let message = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+        match deadline {
+            Some(deadline) => {
+                until(Some(deadline), self.send(&message)).await??;
+            }
+            None => self.notify("notifications/initialized").await?,
+        }
         let capabilities = result.get("capabilities").cloned().unwrap_or(Value::Null);
         let tools = if tools_capability_advertised(&capabilities) {
-            self.list_all("tools/list").await
+            match deadline {
+                Some(deadline) => list_all_walk(self, "tools/list", Some(deadline)).await,
+                None => self.list_all("tools/list").await,
+            }
         } else {
             Vec::new()
         };
         let resource_rows = if capability_advertised(&capabilities, "resources") {
-            fetch_resource_rows(self, None).await
+            fetch_resource_rows(self, deadline).await
         } else {
             None
         };
         let prompts = if capability_advertised(&capabilities, "prompts") {
-            self.list_all("prompts/list").await
+            match deadline {
+                Some(deadline) => list_all_walk(self, "prompts/list", Some(deadline)).await,
+                None => self.list_all("prompts/list").await,
+            }
         } else {
             Vec::new()
         };
@@ -1537,9 +1598,16 @@ impl WsClient {
             activity.set_cancel_handle(ws_cancel_handle(std::sync::Arc::clone(&self.writer)));
         }
         let params = call_params_with_replay(tool, arguments, tool_use_id, progress_token, replay);
+        let deadline = activity
+            .as_ref()
+            .and_then(|activity| activity.deadline())
+            .or_else(|| Some(tokio::time::Instant::now() + connect_budget(&self.host).duration));
         let _watch =
             activity.map(|activity| self.activity.watch(&progress_token.to_string(), activity));
-        let response = self.request("tools/call", params).await.map_err(ToolCallError::message)?;
+        let response = self
+            .request_within("tools/call", params, deadline)
+            .await
+            .map_err(ToolCallError::message)?;
         called_tool_result(&response)
     }
 }

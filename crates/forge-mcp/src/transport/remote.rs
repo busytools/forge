@@ -3665,7 +3665,9 @@ impl Drop for RemoteClient {
     /// A dropped client takes its stream reader with it: dropping a tokio
     /// `JoinHandle` only detaches the task, and the reader would stay parked
     /// on the response stream (holding its socket) until its next send. The
-    /// response-stream tail readers are aborted for the same reason.
+    /// connection's tracked tasks - tail readers, detached server-request
+    /// handlers and response-stream elicitations - are aborted for the same
+    /// reason.
     fn drop(&mut self) {
         self.stream.abort();
         if let Some(dispatch) = self.dispatch.take() {
@@ -3674,7 +3676,7 @@ impl Drop for RemoteClient {
         if let Some(listen) = self.listen.take() {
             listen.abort();
         }
-        self.activity.abort_tail_readers();
+        self.activity.close();
     }
 }
 

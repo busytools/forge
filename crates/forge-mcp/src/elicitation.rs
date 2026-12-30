@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use tokio::process::ChildStdin;
 
 use crate::call::{ConnectionActivity, StagedStopSignal};
+use crate::config::connect_budget;
 use crate::host::{
     ElicitationHook, ElicitationResultHook, HookCancel, HookEvent, Host, LiveSession,
     LiveSessionCell, elicitation_input, elicitation_result_input,
@@ -996,9 +997,12 @@ pub(crate) async fn answer_server_request(
 /// `_onrequest` sends without awaiting and routes a failure to its own
 /// `onerror` logger; this crate carries no such logger, and an HTTP
 /// failure status is still recorded on the connection's `last_status` cell by
-/// `RemoteWire::post`.
+/// `RemoteWire::post`. The POST is bounded by the connection budget
+/// (`MCP_TIMEOUT`) so a server that accepts the reply POST and never answers
+/// cannot park the handler task forever.
 pub(crate) async fn post_server_reply(wire: &RemoteWire, reply: Value) {
-    let _ = wire.post(reply, None).await;
+    let deadline = tokio::time::Instant::now() + connect_budget(&wire.host).duration;
+    let _ = wire.post(reply, Some(deadline)).await;
 }
 
 /// Answers one server request off the request path and posts the reply back
@@ -1007,10 +1011,9 @@ pub(crate) async fn post_server_reply(wire: &RemoteWire, reply: Value) {
 /// `_onrequest` schedules the handler with `Promise.resolve().then` and never
 /// awaits it). A modern-era connection drops the request silently - no
 /// handler runs and no reply is posted (the reference's `_shouldDropInbound`).
-/// The reply POST carries no request deadline: the reference sends
-/// through the transport without inheriting the list or connect request's
-/// timer. The spawn sits in a synchronous helper so the task's `Send` check
-/// does not recurse through the caller's async state machine.
+/// The handler task is tracked on the connection's activity so a client drop
+/// aborts it. The spawn sits in a synchronous helper so the task's `Send`
+/// check does not recurse through the caller's async state machine.
 pub(crate) fn spawn_answer_server_request_later(
     host: &Host,
     wire: RemoteWire,
@@ -1019,21 +1022,26 @@ pub(crate) fn spawn_answer_server_request_later(
     id: Value,
 ) {
     // The modern-era `_shouldDropInbound` drops a server request: no handler
-    // runs and no reply POST is sent.
-    if wire.modern() {
+    // runs and no reply POST is sent. A connection already closing spawns
+    // nothing either.
+    if wire.modern() || wire.activity.is_closed() {
         return;
     }
     let host = host.clone();
-    drop(tokio::spawn(async move {
+    let activity = std::sync::Arc::clone(&wire.activity);
+    let handle = tokio::spawn(async move {
         let reply =
             answer_server_request(&host, &wire.server, &method, &params, &id, &wire.activity).await;
         post_server_reply(&wire, reply).await;
-    }));
+    });
+    activity.track_task(handle);
 }
 
 /// Spawns one server-request handler for a stdio connection: the reader keeps
 /// reading while the handler runs, and the reply writes through the shared
-/// stdin mutex so it never interleaves with a request line.
+/// stdin mutex so it never interleaves with a request line. The task is
+/// tracked on the connection's activity so a client drop aborts it, and the
+/// reply write is bounded by the connection budget.
 pub(crate) fn spawn_answer_server_request_stdio(
     host: &Host,
     server: String,
@@ -1043,12 +1051,18 @@ pub(crate) fn spawn_answer_server_request_stdio(
     params: Value,
     id: Value,
 ) {
+    if activity.is_closed() {
+        return;
+    }
     let host = host.clone();
-    drop(tokio::spawn(async move {
+    let tracker = std::sync::Arc::clone(&activity);
+    let handle = tokio::spawn(async move {
         let reply = answer_server_request(&host, &server, &method, &params, &id, &activity).await;
         let reply = crate::support::json_text(&reply);
-        let _ = write_stdin_line(&stdin, &reply).await;
-    }));
+        let deadline = tokio::time::Instant::now() + connect_budget(&host).duration;
+        let _ = tokio::time::timeout_at(deadline, write_stdin_line(&stdin, &reply)).await;
+    });
+    tracker.track_task(handle);
 }
 
 /// The additional working directories `roots/list` reports: settings
