@@ -1197,30 +1197,75 @@ fn collect_staged_output(
     Ok((bytes.len(), content_sha256(&bytes)))
 }
 
+/// One cleanup job for the dedicated staging cleanup thread.
+struct CleanupJob {
+    path: PathBuf,
+    done: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+/// The dedicated staging cleanup thread. Removal runs off the async runtime
+/// on a thread that does not depend on a runtime's blocking pool, which may
+/// be shut down or unable to spawn a worker when cleanup is requested.
+fn cleanup_owner() -> Option<&'static std::sync::mpsc::Sender<CleanupJob>> {
+    static OWNER: std::sync::OnceLock<Option<std::sync::mpsc::Sender<CleanupJob>>> =
+        std::sync::OnceLock::new();
+    OWNER
+        .get_or_init(|| {
+            let (sender, receiver) = std::sync::mpsc::channel::<CleanupJob>();
+            std::thread::Builder::new()
+                .name("mcp-staging-cleanup".to_owned())
+                .spawn(move || {
+                    for job in receiver {
+                        let _ = std::fs::remove_dir_all(&job.path);
+                        if let Some(done) = job.done {
+                            let _ = done.send(());
+                        }
+                    }
+                })
+                .ok()
+                .map(|_| sender)
+        })
+        .as_ref()
+}
+
 /// A staged `mcp_call`'s temp directory: removed when the guard drops, on
 /// every exit path including a dropped future (the reference's `finally`).
-/// Normal completion awaits the blocking removal; a dropped future offloads
-/// it to the blocking pool when a runtime is still available.
+/// Removal always goes through the dedicated cleanup thread, with a direct
+/// synchronous fallback when that thread is unavailable.
 pub(crate) struct StagedDir {
     path: PathBuf,
     armed: bool,
 }
 
 impl StagedDir {
-    fn new(path: PathBuf) -> Self {
+    pub(crate) fn new(path: PathBuf) -> Self {
         Self { path, armed: true }
     }
 
-    async fn cleanup(&mut self) {
+    pub(crate) async fn cleanup(&mut self) {
         if !self.armed {
             return;
         }
         self.armed = false;
-        let path = self.path.clone();
-        let _ = tokio::task::spawn_blocking(move || {
+        let path = std::mem::take(&mut self.path);
+        let Some(owner) = cleanup_owner() else {
             let _ = std::fs::remove_dir_all(&path);
-        })
-        .await;
+            return;
+        };
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let fallback = path.clone();
+        match owner.send(CleanupJob { path, done: Some(done_tx) }) {
+            Ok(()) => {
+                // The owner sends after removing and drops the sender if it
+                // cannot finish, so this await always settles.
+                if done_rx.await.is_err() {
+                    let _ = std::fs::remove_dir_all(&fallback);
+                }
+            }
+            Err(job) => {
+                let _ = std::fs::remove_dir_all(&job.0.path);
+            }
+        }
     }
 }
 
@@ -1231,10 +1276,10 @@ impl Drop for StagedDir {
         }
         self.armed = false;
         let path = std::mem::take(&mut self.path);
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            drop(handle.spawn_blocking(move || {
-                let _ = std::fs::remove_dir_all(&path);
-            }));
+        if let Some(owner) = cleanup_owner() {
+            if let Err(job) = owner.send(CleanupJob { path, done: None }) {
+                let _ = std::fs::remove_dir_all(&job.0.path);
+            }
         } else {
             let _ = std::fs::remove_dir_all(&path);
         }

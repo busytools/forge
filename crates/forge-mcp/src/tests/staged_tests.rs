@@ -7,8 +7,8 @@ use serde_json::{Map, Value, json};
 use crate::call::StagedStop;
 use crate::control::staged::{
     STAGED_CANCELLED_DETAIL, STAGED_JOIN_MAX_DEPTH, STAGED_NAME_PATTERN,
-    STAGED_TIMEOUT_CANCEL_REASON, STAGED_WORKING_DIR, collect_staged_tokens, content_sha256,
-    parse_staged_request, staged_failure, staged_failure_outcome, staged_files,
+    STAGED_TIMEOUT_CANCEL_REASON, STAGED_WORKING_DIR, StagedDir, collect_staged_tokens,
+    content_sha256, parse_staged_request, staged_failure, staged_failure_outcome, staged_files,
     staged_invalid_name, staged_invalid_type, staged_io_code, staged_js_array_string,
     staged_js_length, staged_js_length_origin, staged_js_to_number, staged_lane_path,
     staged_lane_reserved, staged_name_valid, staged_posix_normalize, staged_required_string,
@@ -638,4 +638,49 @@ fn stale_staging_sweep_removes_only_old_staging_directories() {
         "symlinked staging entry must remain"
     );
     assert!(target.exists(), "the symlink target must remain");
+}
+
+fn wait_removed(path: &std::path::Path) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while path.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(!path.exists(), "staging dir {} was not removed", path.display());
+}
+
+#[test]
+fn staged_dir_drop_after_runtime_shutdown_still_removes_the_directory() {
+    let temp = super::TempDir::new("staged-drop-shutdown");
+    let path = temp.join("hp-mcp-staging-drop");
+    std::fs::create_dir_all(path.join("in")).expect("staging dir");
+    std::fs::write(path.join("in").join("0.txt"), "staged").expect("staged file");
+    let runtime =
+        tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let handle = runtime.handle().clone();
+    runtime.shutdown_background();
+    {
+        let _entered = handle.enter();
+        drop(StagedDir::new(path.clone()));
+    }
+    wait_removed(&path);
+}
+
+#[tokio::test]
+async fn staged_dir_cleanup_after_runtime_shutdown_still_removes_the_directory() {
+    use std::time::Duration;
+
+    let temp = super::TempDir::new("staged-cleanup-shutdown");
+    let path = temp.join("hp-mcp-staging-cleanup");
+    std::fs::create_dir_all(path.join("out")).expect("staging dir");
+    std::fs::write(path.join("out").join("0.txt"), "staged").expect("staged file");
+    let dead = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let dead_handle = dead.handle().clone();
+    dead.shutdown_background();
+    let mut staged = StagedDir::new(path.clone());
+    let cleanup = tokio::time::timeout(Duration::from_secs(2), staged.cleanup());
+    let entered = dead_handle.enter();
+    let outcome = cleanup.await;
+    drop(entered);
+    assert!(outcome.is_ok(), "cleanup must not hang on a shut-down runtime");
+    assert!(!path.exists(), "cleanup removes the staging dir");
 }
