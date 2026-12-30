@@ -14,7 +14,58 @@ use crate::host::AbortHandle;
 use super::TempDir;
 use super::TestHost;
 use super::it_support::{stdio_spec, wait_until, wait_within};
-use super::{python_program, write_python_server};
+use super::{python_program, python_server_command, write_python_server};
+
+/// A stdio server whose initialize reply waits until its peer's marker
+/// exists, so two servers only complete their handshakes when dialled
+/// concurrently.
+pub const BARRIER_STDIO_SERVER: &str = r#"import json
+import os
+import sys
+import time
+
+marker = os.environ["MCP_TEST_BARRIER_MARKER"]
+peer = os.environ["MCP_TEST_BARRIER_PEER"]
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    message = json.loads(line)
+    method = message.get("method")
+    request_id = message.get("id")
+    if method == "initialize":
+        with open(marker, "w") as handle:
+            handle.write("ready")
+        deadline = time.time() + 6
+        while not os.path.exists(peer) and time.time() < deadline:
+            time.sleep(0.01)
+        sys.stdout.write(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "result": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "barrier", "version": "1.0.0"},
+                    },
+                }
+            )
+            + "\n"
+        )
+        sys.stdout.flush()
+    elif request_id is not None and method == "tools/list":
+        sys.stdout.write(
+            json.dumps({"jsonrpc": "2.0", "id": request_id, "result": {"tools": []}}) + "\n"
+        )
+        sys.stdout.flush()
+    elif request_id is not None:
+        sys.stdout.write(
+            json.dumps({"jsonrpc": "2.0", "id": request_id, "result": {}}) + "\n"
+        )
+        sys.stdout.flush()
+"#;
 
 /// A JSON-RPC stdio MCP server (python3) answering the handshake, the tool,
 /// prompt and resource lists, and `tools/call` with per-tool behaviour: `fail`
@@ -674,6 +725,44 @@ async fn launch_gates_ready_refresh_reconnect_and_set_servers() {
     assert!(errors.is_empty());
     assert_eq!(host.status_of("dyn"), None);
     assert_eq!(host.status_of("fresh"), Some("connected"));
+}
+
+#[tokio::test]
+async fn set_servers_dials_dynamic_servers_concurrently() {
+    let temp = TempDir::new("set-servers-concurrent");
+    let script = write_python_server(temp.path(), BARRIER_STDIO_SERVER);
+    let (command, args) = python_server_command(&script);
+    let marker_alpha = temp.join("alpha.ready");
+    let marker_beta = temp.join("beta.ready");
+    let config = |marker: &std::path::Path, peer: &std::path::Path| {
+        json!({
+            "type": "stdio",
+            "command": command.clone(),
+            "args": args.clone(),
+            "env": {
+                "MCP_TEST_BARRIER_MARKER": marker.to_string_lossy(),
+                "MCP_TEST_BARRIER_PEER": peer.to_string_lossy(),
+            },
+        })
+    };
+    let mut configs = serde_json::Map::new();
+    configs.insert("alpha".to_owned(), config(&marker_alpha, &marker_beta));
+    configs.insert("beta".to_owned(), config(&marker_beta, &marker_alpha));
+    let test = TestHost::new();
+    let host = McpHost::new(test.host());
+    let started = std::time::Instant::now();
+    let (added, removed, errors) =
+        Box::pin(wait_within("concurrent set_servers", host.set_servers(&configs, "ua"))).await;
+    let elapsed = started.elapsed();
+    assert_eq!(added, vec!["alpha".to_owned(), "beta".to_owned()]);
+    assert!(removed.is_empty());
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(host.status_of("alpha"), Some("connected"));
+    assert_eq!(host.status_of("beta"), Some("connected"));
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "the barrier servers must dial concurrently, took {elapsed:?}"
+    );
 }
 
 #[tokio::test]

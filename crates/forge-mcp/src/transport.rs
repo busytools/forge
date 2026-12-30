@@ -99,21 +99,32 @@ pub(crate) fn timeout_sentence(name: &str, budget: ConnectBudget) -> String {
 /// answers (or is a stdio server with nothing to dial). Only a successful
 /// connect counts as success: a host that does not resolve and a timeout each
 /// report their own cause.
-pub fn connect_failure(host: &Host, name: &str, url: &str) -> Option<String> {
-    connect_failure_within(name, url, connect_budget(host))
+pub async fn connect_failure(host: &Host, name: &str, url: &str) -> Option<String> {
+    connect_failure_within(name, url, connect_budget(host)).await
 }
+
+/// A test hook standing in for the blocking probe on the worker thread: it is
+/// keyed by server name so a test's hook never steps on another server's probe.
+#[cfg(test)]
+pub(crate) type ProbeHook =
+    std::sync::Arc<dyn Fn(&str, &str, ConnectBudget) -> Option<String> + Send + Sync>;
+
+/// The probe replacement a test installed for one server name.
+#[cfg(test)]
+pub(crate) static PROBE_OVERRIDE: std::sync::Mutex<Option<(String, ProbeHook)>> =
+    std::sync::Mutex::new(None);
 
 /// One connect probe waiting on the shared worker.
 pub(crate) struct ProbeJob {
     name: String,
     url: String,
     budget: ConnectBudget,
-    reply: std::sync::mpsc::Sender<Option<String>>,
+    reply: tokio::sync::oneshot::Sender<Option<String>>,
 }
 
 /// The one thread every connect probe runs on. A resolver that never returns
 /// wedges the worker, not the process: each caller still bounds itself with
-/// its own `recv_timeout`, so probes cannot multiply threads.
+/// its own timeout, so probes cannot multiply threads.
 pub(crate) fn probe_worker() -> &'static std::sync::mpsc::Sender<ProbeJob> {
     static WORKER: std::sync::OnceLock<std::sync::mpsc::Sender<ProbeJob>> =
         std::sync::OnceLock::new();
@@ -121,28 +132,44 @@ pub(crate) fn probe_worker() -> &'static std::sync::mpsc::Sender<ProbeJob> {
         let (sender, receiver) = std::sync::mpsc::channel::<ProbeJob>();
         let _ = std::thread::Builder::new().name("mcp-probe".to_owned()).spawn(move || {
             for job in receiver {
-                let _ = job.reply.send(probe(&job.name, &job.url, job.budget));
+                let _ = job.reply.send(run_probe(&job.name, &job.url, job.budget));
             }
         });
         sender
     })
 }
 
-pub(crate) fn connect_failure_within(
+fn run_probe(name: &str, url: &str, budget: ConnectBudget) -> Option<String> {
+    #[cfg(test)]
+    {
+        let hook = PROBE_OVERRIDE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|(server, _)| server == name)
+            .map(|(_, hook)| std::sync::Arc::clone(hook));
+        if let Some(hook) = hook {
+            return hook(name, url, budget);
+        }
+    }
+    probe(name, url, budget)
+}
+
+pub(crate) async fn connect_failure_within(
     name: &str,
     url: &str,
     budget: ConnectBudget,
 ) -> Option<String> {
     // The whole probe - name resolution included - runs behind one deadline;
     // a stalled resolver must not outlive the reference's budget.
-    let (sender, receiver) = std::sync::mpsc::channel();
+    let (sender, receiver) = tokio::sync::oneshot::channel();
     let job = ProbeJob { name: name.to_owned(), url: url.to_owned(), budget, reply: sender };
     if probe_worker().send(job).is_err() {
         return Some(timeout_sentence(name, budget));
     }
-    match receiver.recv_timeout(budget.duration) {
-        Ok(result) => result,
-        Err(_) => Some(timeout_sentence(name, budget)),
+    match tokio::time::timeout(budget.duration, receiver).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) | Err(_) => Some(timeout_sentence(name, budget)),
     }
 }
 

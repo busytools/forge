@@ -723,3 +723,72 @@ fn a_too_deep_response_frame_is_refused_and_reported_once() {
         )]
     );
 }
+
+#[tokio::test]
+async fn dropping_a_connected_stdio_guard_closes_off_the_dropping_thread() {
+    use super::it_support::wait_until;
+    let temp = super::TempDir::new("guard-close");
+    let marker = temp.join("ready");
+    let mut command = tokio::process::Command::new("/bin/sh");
+    command
+        .arg("-c")
+        .arg("trap '' INT TERM; printf ready > \"$MCP_GUARD_MARKER\"; while :; do sleep 1; done")
+        .env("MCP_GUARD_MARKER", &marker)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0);
+    let child = command.spawn().expect("spawn the trapped shell");
+    let raw_pid = child.id().expect("the child pid");
+    let pid = rustix::process::Pid::from_raw(i32::try_from(raw_pid).expect("the pid fits in i32"))
+        .expect("a valid pid");
+    wait_until("the shell to install its signal traps", || marker.exists()).await;
+    let mut guard = crate::transport::stdio::GroupGuard::new(raw_pid, child);
+    guard.mark_connected("srv");
+    let started = std::time::Instant::now();
+    drop(guard);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_millis(200),
+        "the close protocol must not run on the dropping thread, took {elapsed:?}"
+    );
+    wait_until("the closed guard's process to exit", || {
+        rustix::process::test_kill_process(pid).is_err()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_connect_probe_waits_without_blocking_the_runtime() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use crate::transport::{PROBE_OVERRIDE, ProbeHook, connect_failure_within};
+
+    let server = "slow-probe-test";
+    let flag = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&flag);
+    let hook: ProbeHook = Arc::new(move |_, _, _| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while !seen.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        Some(
+            if seen.load(Ordering::SeqCst) { "ran concurrently" } else { "blocked the runtime" }
+                .to_owned(),
+        )
+    });
+    *PROBE_OVERRIDE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+        Some((server.to_owned(), hook));
+    let watcher = tokio::spawn({
+        let flag = Arc::clone(&flag);
+        async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            flag.store(true, Ordering::SeqCst);
+        }
+    });
+    let budget = ConnectBudget { duration: std::time::Duration::from_secs(5), millis: 5000.0 };
+    let result = connect_failure_within(server, "http://127.0.0.1:1/", budget).await;
+    let _ = watcher.await;
+    PROBE_OVERRIDE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    assert_eq!(result.as_deref(), Some("ran concurrently"));
+}

@@ -1371,10 +1371,10 @@ pub(crate) async fn run_headers_helper(
     // The guard owns the child, so a dropped future (the whole-connect
     // budget firing mid-helper) signals the group instead of leaking it.
     let mut group = GroupGuard::new(pid, child);
-    let Some(mut stdout) = group.child.stdout.take() else {
+    let Some(mut stdout) = group.child.as_mut().and_then(|child| child.stdout.take()) else {
         return Err(fail(false));
     };
-    let Some(stderr) = group.child.stderr.take() else {
+    let Some(stderr) = group.child.as_mut().and_then(|child| child.stderr.take()) else {
         return Err(fail(false));
     };
     // stderr has a task of its own that drains it to a sink: a verbose helper
@@ -1411,7 +1411,7 @@ pub(crate) async fn run_headers_helper(
         if parsed.is_none() {
             signal_group(pid);
         }
-        let status = group.child.wait().await;
+        let status = group.wait_child().await;
         group.mark_reaped();
         (answer_read, parsed, Some(status))
     })

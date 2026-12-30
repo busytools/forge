@@ -3192,6 +3192,10 @@ pub struct McpHost {
     /// control-plane reads on it while the pending rows answer.
     pub(crate) connected: std::sync::atomic::AtomicBool,
     pub(crate) ready: tokio::sync::Notify,
+    /// Test-only hook run inside the readiness wait after the connected flag
+    /// is read and before the waiter awaits, to exercise the notify race.
+    #[cfg(test)]
+    pub(crate) ready_wait_hook: std::sync::Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     /// The first turn's prewait deadline, fixed at its first read so the init
     /// event and the turn's request share one bounded wait.
     pub(crate) prewait_deadline: std::sync::OnceLock<tokio::time::Instant>,
@@ -3265,6 +3269,8 @@ impl McpHost {
             publish_holds: std::sync::Mutex::new(HashMap::new()),
             connected: std::sync::atomic::AtomicBool::new(false),
             ready: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            ready_wait_hook: std::sync::Mutex::new(None),
             prewait_deadline: std::sync::OnceLock::new(),
             explicit_config_wait: false,
             server_timeouts: std::sync::RwLock::new(HashMap::new()),
@@ -3498,13 +3504,14 @@ pub(crate) async fn connect_spec_with_hold(
                 // sentence, as the control-plane path does; a raw status row
                 // (reload_plugins) reports that sentence.
                 ConnectFailure::Message(error) => match &transport {
-                    Transport::Http { url, .. } => {
-                        Some(connect_failure(host, &name, url).unwrap_or_else(|| error.clone()))
-                    }
+                    Transport::Http { url, .. } => Some(
+                        connect_failure(host, &name, url).await.unwrap_or_else(|| error.clone()),
+                    ),
                     // The legacy SSE client wraps the dial probe's reason in
                     // its `SSE error: ` prefix (measured 2026-12-27, F769).
                     Transport::Sse { url, .. } => Some(
                         connect_failure(host, &name, url)
+                            .await
                             .map_or_else(|| error.clone(), |reason| format!("SSE error: {reason}")),
                     ),
                     _ => Some(error.clone()),
@@ -3625,6 +3632,40 @@ pub(crate) fn configured_connect_outcome(status: &str, error: Option<&str>) -> R
     }
 }
 
+/// Waits until `connected` reports true, or `deadline` (when set) passes.
+/// Registers the `notified` future (`enable`) before the flag check, so a
+/// `mark_connected` that stores the flag and calls `notify_waiters` between
+/// the check and the await cannot be lost: a bare `notified.await` registers
+/// only on its first poll, after the flag was already read false.
+async fn wait_for_connected<F, H>(
+    ready: &tokio::sync::Notify,
+    connected: F,
+    deadline: Option<tokio::time::Instant>,
+    before_wait: H,
+) where
+    F: Fn() -> bool,
+    H: Fn(),
+{
+    loop {
+        let notified = ready.notified();
+        tokio::pin!(notified);
+        let _ = notified.as_mut().enable();
+        if connected() {
+            return;
+        }
+        before_wait();
+        match deadline {
+            Some(deadline) => {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() || tokio::time::timeout(remaining, notified).await.is_err() {
+                    return;
+                }
+            }
+            None => notified.await,
+        }
+    }
+}
+
 impl McpHost {
     pub(crate) fn read_servers(&self) -> std::sync::RwLockReadGuard<'_, Vec<McpServer>> {
         self.servers.read().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3689,19 +3730,23 @@ impl McpHost {
     }
 
     /// `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` when it reads as a non-negative
-    /// number: the first turn waits at most that long for launching servers,
+    /// number, clamped to the platform's millisecond ceiling
+    /// (`2147483647` ms) so the first turn's deadline arithmetic stays in
+    /// range: the first turn waits at most that long for launching servers,
     /// then runs with their rows pending (measured 2026-11-28).
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
-        reason = "the value is checked finite and non-negative before the millisecond cast"
+        reason = "the value is checked finite and non-negative and clamped to the millisecond ceiling before the cast"
     )]
     pub fn startup_wait_budget(host: &Host) -> Option<std::time::Duration> {
         host.settings()
             .env_value("CLAUDE_CODE_MCP_STARTUP_WAIT_MS")
             .and_then(|value| value.trim().parse::<f64>().ok())
             .filter(|milliseconds| milliseconds.is_finite() && *milliseconds >= 0.0)
-            .map(|milliseconds| std::time::Duration::from_millis(milliseconds as u64))
+            .map(|milliseconds| {
+                std::time::Duration::from_millis(milliseconds.min(MAX_TOOL_TIMEOUT_MS) as u64)
+            })
     }
 
     /// `WaitForMcpServers`: waits at most the reference's fixed 5000 ms
@@ -4191,17 +4236,22 @@ impl McpHost {
     /// Drops one server's live client, whose `Drop` runs its close protocol.
     /// Answers whether a client was there to drop.
     pub(crate) fn detach_client(&self, name: &str) -> bool {
-        let mut servers = self.write_servers();
-        let Some(server) = servers.iter_mut().find(|entry| entry.name == name) else {
-            return false;
+        let client = {
+            let mut servers = self.write_servers();
+            let Some(server) = servers.iter_mut().find(|entry| entry.name == name) else {
+                return false;
+            };
+            let Some(client) = server.client.take() else {
+                return false;
+            };
+            // The row is between connections while the supervisor awaits its
+            // reconnect: it must not stay `connected` with no client to answer
+            // requests.
+            server.status = "pending";
+            client
         };
-        let Some(client) = server.client.take() else {
-            return false;
-        };
-        // The row is between connections while the supervisor awaits its
-        // reconnect: it must not stay `connected` with no client to answer
-        // requests.
-        server.status = "pending";
+        // Release the client outside the write lock so its close waits cannot
+        // block server readers.
         drop(client);
         true
     }
@@ -4347,19 +4397,24 @@ impl McpHost {
 
     /// Replaces one server's row (by name) with its connect's outcome.
     pub(crate) fn set_server(&self, server: McpServer) {
-        let mut servers = self.write_servers();
-        match servers.iter_mut().find(|entry| entry.name == server.name) {
-            Some(entry) => {
+        let replaced = {
+            let mut servers = self.write_servers();
+            if let Some(entry) = servers.iter_mut().find(|entry| entry.name == server.name) {
                 // A late row must not downgrade a connected one: a concurrent
                 // dial can land its failure after another connect published
                 // the live client.
                 if entry.client.is_some() && server.client.is_none() {
                     return;
                 }
-                *entry = server;
+                Some(std::mem::replace(entry, server))
+            } else {
+                servers.push(server);
+                None
             }
-            None => servers.push(server),
-        }
+        };
+        // Release the replaced row outside the write lock so its client's
+        // close waits cannot block server readers.
+        drop(replaced);
     }
 
     /// Holds a launched project stdio child's outcome from the status
@@ -4435,17 +4490,31 @@ impl McpHost {
         }
     }
 
+    /// Test-only hook for the readiness wait's notify race.
+    #[cfg(test)]
+    fn run_ready_wait_hook(&self) {
+        if let Ok(hook) = self.ready_wait_hook.lock()
+            && let Some(hook) = hook.as_ref()
+        {
+            hook();
+        }
+    }
+
     /// Waits until every launch-time connect has settled; a host built by
     /// `connect` is ready already.
     pub async fn wait_ready(&self) {
         self.begin_connects();
-        loop {
-            let notified = self.ready.notified();
-            if self.connected.load(std::sync::atomic::Ordering::SeqCst) {
-                return;
-            }
-            notified.await;
-        }
+        #[cfg(test)]
+        let before_wait = || self.run_ready_wait_hook();
+        #[cfg(not(test))]
+        let before_wait = || {};
+        wait_for_connected(
+            &self.ready,
+            || self.connected.load(std::sync::atomic::Ordering::SeqCst),
+            None,
+            before_wait,
+        )
+        .await;
     }
 
     /// The first turn's MCP prewait: the reference's `dc` under the always-on
@@ -4519,16 +4588,17 @@ impl McpHost {
         {
             return;
         }
-        loop {
-            let notified = self.ready.notified();
-            if self.connected.load(std::sync::atomic::Ordering::SeqCst) {
-                return;
-            }
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero() || tokio::time::timeout(remaining, notified).await.is_err() {
-                return;
-            }
-        }
+        #[cfg(test)]
+        let before_wait = || self.run_ready_wait_hook();
+        #[cfg(not(test))]
+        let before_wait = || {};
+        wait_for_connected(
+            &self.ready,
+            || self.connected.load(std::sync::atomic::Ordering::SeqCst),
+            Some(deadline),
+            before_wait,
+        )
+        .await;
     }
 
     /// Disables a server (`enabled: false`) or connects it (`true`) on the
@@ -4545,21 +4615,27 @@ impl McpHost {
             return self.reconnect(name, user_agent).await;
         }
         let dynamic_set = self.is_dynamic_set(name);
-        let mut servers = self.write_servers();
-        let Some(server) = servers.iter_mut().find(|entry| entry.name == name) else {
-            return Err(format!("Server not found: {name}"));
+        let client = {
+            let mut servers = self.write_servers();
+            let Some(server) = servers.iter_mut().find(|entry| entry.name == name) else {
+                return Err(format!("Server not found: {name}"));
+            };
+            let client = server.client.take();
+            server.status = "disabled";
+            server.error = None;
+            server.error_code = None;
+            if !dynamic_set {
+                server.discard_tools();
+                server.instructions = None;
+                server.discard_server_info();
+                server.replace_capabilities(json!({}));
+                server.protocol_version = None;
+            }
+            client
         };
-        server.client = None;
-        server.status = "disabled";
-        server.error = None;
-        server.error_code = None;
-        if !dynamic_set {
-            server.discard_tools();
-            server.instructions = None;
-            server.discard_server_info();
-            server.replace_capabilities(json!({}));
-            server.protocol_version = None;
-        }
+        // Release the client outside the write lock so its close waits cannot
+        // block server readers.
+        drop(client);
         Ok(())
     }
 
@@ -4753,17 +4829,23 @@ impl McpHost {
         error: Option<String>,
         error_code: Option<String>,
     ) {
-        let mut servers = self.write_servers();
-        let Some(server) = servers.iter_mut().find(|entry| entry.name == name) else {
-            return;
+        let client = {
+            let mut servers = self.write_servers();
+            let Some(server) = servers.iter_mut().find(|entry| entry.name == name) else {
+                return;
+            };
+            let client = server.client.take();
+            server.status = status;
+            server.error = error;
+            server.error_code = error_code;
+            server.discard_tools();
+            server.discard_commands();
+            server.discard_resource_rows();
+            client
         };
-        server.client = None;
-        server.status = status;
-        server.error = error;
-        server.error_code = error_code;
-        server.discard_tools();
-        server.discard_commands();
-        server.discard_resource_rows();
+        // Release the client outside the write lock so its close waits cannot
+        // block server readers.
+        drop(client);
     }
 
     /// The resolved transport type a sentence quotes (`stdio` for an entry
@@ -4967,54 +5049,26 @@ impl McpHost {
             self.tools_changed_sender(),
         )
         .await;
-        let mut servers = self.write_servers();
-        let Some(server) = servers.iter_mut().find(|entry| entry.name == name) else {
-            return Err(format!("Server not found: {name}"));
-        };
         let auth_required = matches!(&result, Err(ConnectFailure::AuthRequired { .. }));
         let error_code = match &result {
             Ok(_) => None,
             Err(failure) => connect_failure_error_code(&self.host, &transport, failure, &auth),
         };
-        match result {
+        let (landing, failure) = match result {
             Ok((client, handshake)) => {
-                server.client = Some(std::sync::Arc::new(tokio::sync::Mutex::new(client)));
-                server.replace_tools(handshake.tools);
-                server.instructions = handshake.instructions;
-                server.replace_server_info(handshake.server_info);
-                server.replace_capabilities(handshake.capabilities);
-                server.protocol_version = handshake.protocol_version;
-                server.error = None;
-                server.error_code = None;
-                server.status = "connected";
-                Ok(())
+                (ReconnectLanding::Connected(Box::new((client, handshake))), None)
             }
-            Err(ConnectFailure::Abandoned) => {
-                // A helper guard expiry abandons the connect: pending, no
-                // error, and no sentence to report.
-                server.client = None;
-                server.discard_tools();
-                server.instructions = None;
-                server.discard_server_info();
-                server.replace_capabilities(json!({}));
-                server.protocol_version = None;
-                server.error = None;
-                server.error_code = None;
-                server.status = "pending";
-                Ok(())
-            }
+            Err(ConnectFailure::Abandoned) => (ReconnectLanding::Abandoned, None),
             Err(ConnectFailure::TimedOut(budget)) => {
                 let sentence = sanitized_status_error(&transport, &timeout_sentence(name, budget));
-                server.client = None;
-                server.discard_tools();
-                server.instructions = None;
-                server.discard_server_info();
-                server.replace_capabilities(json!({}));
-                server.protocol_version = None;
-                server.error = Some(sentence.clone());
-                server.error_code = error_code;
-                server.status = "failed";
-                Err(sentence)
+                (
+                    ReconnectLanding::Failed {
+                        status: "failed",
+                        error: Some(sentence.clone()),
+                        error_code,
+                    },
+                    Some(sentence),
+                )
             }
             Err(
                 ConnectFailure::Message(sentence)
@@ -5026,11 +5080,12 @@ impl McpHost {
                 // the first-connect probe uses.
                 let sentence = match &transport {
                     Transport::Http { url, .. } => {
-                        connect_failure(&self.host, name, url).unwrap_or(sentence)
+                        connect_failure(&self.host, name, url).await.unwrap_or(sentence)
                     }
                     // The legacy SSE client wraps the dial probe's reason in
                     // its `SSE error: ` prefix (measured 2026-12-27, F769).
                     Transport::Sse { url, .. } => connect_failure(&self.host, name, url)
+                        .await
                         .map(|reason| format!("SSE error: {reason}"))
                         .unwrap_or(sentence),
                     _ => sentence,
@@ -5043,19 +5098,73 @@ impl McpHost {
                 // The reference sanitizes the sentence before the failed
                 // state and the toggle reply carry it (`Aln`).
                 let sentence = sanitized_status_error(&transport, &sentence);
-                server.client = None;
-                server.discard_tools();
-                server.instructions = None;
-                server.discard_server_info();
-                server.replace_capabilities(json!({}));
-                server.protocol_version = None;
-                // A remote 401 or 403 leaves the row `needs-auth` with no
-                // error sentence; the toggle reply still carries the sentence.
-                server.error = if auth_required { None } else { Some(sentence.clone()) };
-                server.error_code = error_code;
-                server.status = if auth_required { "needs-auth" } else { "failed" };
-                Err(sentence)
+                (
+                    ReconnectLanding::Failed {
+                        status: if auth_required { "needs-auth" } else { "failed" },
+                        // A remote 401 or 403 leaves the row `needs-auth` with
+                        // no error sentence; the toggle reply still carries the
+                        // sentence.
+                        error: if auth_required { None } else { Some(sentence.clone()) },
+                        error_code,
+                    },
+                    Some(sentence),
+                )
             }
+        };
+        let replaced = {
+            let mut servers = self.write_servers();
+            let Some(server) = servers.iter_mut().find(|entry| entry.name == name) else {
+                return Err(format!("Server not found: {name}"));
+            };
+            match landing {
+                ReconnectLanding::Connected(connected) => {
+                    let (client, handshake) = *connected;
+                    let replaced =
+                        server.client.replace(std::sync::Arc::new(tokio::sync::Mutex::new(client)));
+                    server.replace_tools(handshake.tools);
+                    server.instructions = handshake.instructions;
+                    server.replace_server_info(handshake.server_info);
+                    server.replace_capabilities(handshake.capabilities);
+                    server.protocol_version = handshake.protocol_version;
+                    server.error = None;
+                    server.error_code = None;
+                    server.status = "connected";
+                    replaced
+                }
+                ReconnectLanding::Abandoned => {
+                    // A helper guard expiry abandons the connect: pending, no
+                    // error, and no sentence to report.
+                    let replaced = server.client.take();
+                    server.discard_tools();
+                    server.instructions = None;
+                    server.discard_server_info();
+                    server.replace_capabilities(json!({}));
+                    server.protocol_version = None;
+                    server.error = None;
+                    server.error_code = None;
+                    server.status = "pending";
+                    replaced
+                }
+                ReconnectLanding::Failed { status, error, error_code } => {
+                    let replaced = server.client.take();
+                    server.discard_tools();
+                    server.instructions = None;
+                    server.discard_server_info();
+                    server.replace_capabilities(json!({}));
+                    server.protocol_version = None;
+                    server.error = error;
+                    server.error_code = error_code;
+                    server.status = status;
+                    replaced
+                }
+            }
+        };
+        // Release the previous client outside the write lock so its close
+        // waits cannot block server readers.
+        drop(replaced);
+        match failure {
+            Some(sentence) => Err(sentence),
+            None => Ok(()),
         }
     }
 
@@ -5148,6 +5257,9 @@ impl McpHost {
         }
         let mut added = Vec::new();
         let mut errors = BTreeMap::new();
+        let mut rows: Vec<Option<McpServer>> = Vec::new();
+        let mut row_configs: Vec<Option<&Value>> = Vec::new();
+        let mut dials: Vec<(usize, String, Transport)> = Vec::new();
         for (name, config) in configs {
             if unchanged.contains(name) {
                 continue;
@@ -5157,47 +5269,19 @@ impl McpHost {
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(name.clone());
-            // The reference's dynamic state stores the provenance-stripped
-            // config the payload carried, so a later resend compares against
-            // that rather than the raw provenance keys.
-            let stored_config = || DeepJson::new(strip_reference_provenance(config));
-            // The row's config has no dialable transport; a placeholder keeps
-            // the failed row's shape and `reconnect` answers the stored reason
-            // before ever touching it.
-            let placeholder = || Transport::Stdio {
-                command: String::new(),
-                args: Vec::new(),
-                env: BTreeMap::new(),
-            };
-            let transport = match dynamic_transport(config) {
-                Some(Ok(transport)) => transport,
+            let slot = rows.len();
+            match dynamic_transport(config) {
+                Some(Ok(transport)) => {
+                    rows.push(None);
+                    row_configs.push(Some(config));
+                    dials.push((slot, name.clone(), transport));
+                }
                 Some(Err(reason)) => {
                     // A configured server whose config cannot be used is a
                     // row-level error, not a silent drop.
                     errors.insert(name.clone(), reason.clone());
-                    self.write_servers().push(McpServer {
-                        name: name.clone(),
-                        source: "dynamic",
-                        status: "failed",
-                        tools: Vec::new(),
-                        commands: Vec::new(),
-                        resource_rows: None,
-                        instructions: None,
-                        resources: false,
-                        transport: placeholder(),
-                        client: None,
-                        error_code: sentence_error_code(&self.host, &reason),
-                        error: Some(reason),
-                        server_info: None,
-                        dynamic_config: Some(stored_config()),
-                        equality_config: None,
-                        display_name: None,
-                        icon_url: None,
-                        config_type: raw_config_type(config),
-                        capabilities: json!({}),
-                        protocol_version: None,
-                    });
-                    continue;
+                    rows.push(Some(dynamic_invalid_row(&self.host, name, config, reason)));
+                    row_configs.push(None);
                 }
                 None => {
                     // The measured sentences for a bare-url entry with no
@@ -5211,188 +5295,62 @@ impl McpHost {
                         SPREAD_SENTENCE.to_owned()
                     };
                     errors.insert(name.clone(), sentence.clone());
-                    self.write_servers().push(McpServer {
-                        name: name.clone(),
-                        source: "dynamic",
-                        status: "failed",
-                        tools: Vec::new(),
-                        commands: Vec::new(),
-                        resource_rows: None,
-                        instructions: None,
-                        resources: false,
-                        transport: placeholder(),
-                        client: None,
-                        error_code: sentence_error_code(&self.host, &sentence),
-                        error: Some(sentence),
-                        server_info: None,
-                        dynamic_config: Some(stored_config()),
-                        equality_config: None,
-                        display_name: None,
-                        icon_url: None,
-                        config_type: raw_config_type(config),
-                        capabilities: json!({}),
-                        protocol_version: None,
-                    });
-                    continue;
-                }
-            };
-            let auth = RemoteAuth::for_server();
-            // Keep the connecting mark until the new row is pushed, so a
-            // tools-changed notice waits for this connection.
-            let _connecting = self.mark_connecting(name);
-            let result = connect_transport(
-                &self.host,
-                &transport,
-                user_agent,
-                name,
-                &auth,
-                self.reconnect_sender(),
-                self.tools_changed_sender(),
-            )
-            .await;
-            let error_code = match &result {
-                Ok(_) => None,
-                Err(failure) => connect_failure_error_code(&self.host, &transport, failure, &auth),
-            };
-            let mut servers = self.write_servers();
-            match result {
-                Ok((client, handshake)) => servers.push(McpServer {
-                    name: name.clone(),
-                    source: "dynamic",
-                    status: "connected",
-                    commands: server_commands(
-                        name,
-                        Some(config),
-                        &handshake.prompts,
-                        &handshake.skills,
-                    ),
-                    resource_rows: handshake.resource_rows,
-                    tools: handshake.tools,
-                    instructions: handshake.instructions,
-                    resources: handshake.resources,
-                    transport,
-                    client: Some(std::sync::Arc::new(tokio::sync::Mutex::new(client))),
-                    error: None,
-                    error_code: None,
-                    server_info: handshake.server_info,
-                    dynamic_config: Some(stored_config()),
-                    equality_config: None,
-                    display_name: None,
-                    icon_url: None,
-                    config_type: raw_config_type(config),
-                    capabilities: handshake.capabilities,
-                    protocol_version: handshake.protocol_version,
-                }),
-                Err(ConnectFailure::Abandoned) => servers.push(McpServer {
-                    name: name.clone(),
-                    source: "dynamic",
-                    status: "pending",
-                    tools: Vec::new(),
-                    commands: Vec::new(),
-                    resource_rows: None,
-                    instructions: None,
-                    resources: false,
-                    transport,
-                    client: None,
-                    error: None,
-                    error_code: None,
-                    server_info: None,
-                    dynamic_config: Some(stored_config()),
-                    equality_config: None,
-                    display_name: None,
-                    icon_url: None,
-                    config_type: raw_config_type(config),
-                    capabilities: json!({}),
-                    protocol_version: None,
-                }),
-                Err(ConnectFailure::TimedOut(budget)) => {
-                    let sentence =
-                        sanitized_status_error(&transport, &timeout_sentence(name, budget));
-                    errors.insert(name.clone(), sentence.clone());
-                    servers.push(McpServer {
-                        name: name.clone(),
-                        source: "dynamic",
-                        status: "failed",
-                        tools: Vec::new(),
-                        commands: Vec::new(),
-                        resource_rows: None,
-                        instructions: None,
-                        resources: false,
-                        transport,
-                        client: None,
-                        error: Some(sentence),
-                        error_code,
-                        server_info: None,
-                        dynamic_config: Some(stored_config()),
-                        equality_config: None,
-                        display_name: None,
-                        icon_url: None,
-                        config_type: raw_config_type(config),
-                        capabilities: json!({}),
-                        protocol_version: None,
-                    });
-                }
-                Err(ConnectFailure::AuthRequired { .. }) => {
-                    // A remote 401 or 403 leaves the row `needs-auth` with no
-                    // error sentence and no entry in `errors`.
-                    servers.push(McpServer {
-                        name: name.clone(),
-                        source: "dynamic",
-                        status: "needs-auth",
-                        tools: Vec::new(),
-                        commands: Vec::new(),
-                        resource_rows: None,
-                        instructions: None,
-                        resources: false,
-                        transport,
-                        client: None,
-                        error: None,
-                        error_code: None,
-                        server_info: None,
-                        dynamic_config: Some(stored_config()),
-                        equality_config: None,
-                        display_name: None,
-                        icon_url: None,
-                        config_type: raw_config_type(config),
-                        capabilities: json!({}),
-                        protocol_version: None,
-                    });
-                }
-                Err(ConnectFailure::Message(sentence) | ConnectFailure::SpawnFailed(sentence)) => {
-                    // The reference's `sme` sanitizes the error it reports
-                    // beside the failed row.
-                    let sentence =
-                        apply_endpoint_not_found(&transport, error_code.as_deref(), Some(sentence))
-                            .unwrap_or_default();
-                    let error_code =
-                        error_code.or_else(|| sentence_error_code(&self.host, sentence.as_str()));
-                    let sentence = sanitized_status_error(&transport, &sentence);
-                    errors.insert(name.clone(), sentence.clone());
-                    servers.push(McpServer {
-                        name: name.clone(),
-                        source: "dynamic",
-                        status: "failed",
-                        tools: Vec::new(),
-                        commands: Vec::new(),
-                        resource_rows: None,
-                        instructions: None,
-                        resources: false,
-                        transport,
-                        client: None,
-                        error: Some(sentence),
-                        error_code,
-                        server_info: None,
-                        dynamic_config: Some(stored_config()),
-                        equality_config: None,
-                        display_name: None,
-                        icon_url: None,
-                        config_type: raw_config_type(config),
-                        capabilities: json!({}),
-                        protocol_version: None,
-                    });
+                    rows.push(Some(dynamic_invalid_row(&self.host, name, config, sentence)));
+                    row_configs.push(None);
                 }
             }
         }
+        let results: std::sync::Mutex<Vec<Option<DynamicDialOutcome>>> =
+            std::sync::Mutex::new((0..rows.len()).map(|_| None).collect());
+        // Keep the connecting marks until the new rows are pushed, so a
+        // tools-changed notice waits for these connections.
+        let connecting: Vec<ConnectingGuard<'_>> =
+            dials.iter().map(|(_, name, _)| self.mark_connecting(name)).collect();
+        let (local, remote): (Vec<_>, Vec<_>) =
+            dials.into_iter().partition(|(_, _, transport)| local_mcp_transport(transport));
+        let local_limit = local_connection_batch_size(&self.host);
+        let remote_limit = remote_connection_batch_size(&self.host);
+        {
+            let host = self;
+            let results = &results;
+            let row_configs = &row_configs;
+            let run = move |(slot, name, transport): (usize, String, Transport)| {
+                let host = host;
+                let results = results;
+                let row_configs = row_configs;
+                async move {
+                    let Some(config) = row_configs.get(slot).and_then(|entry| *entry) else {
+                        return;
+                    };
+                    let outcome =
+                        dial_dynamic_server(host, name, config, transport, user_agent).await;
+                    results.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[slot] =
+                        Some(outcome);
+                }
+            };
+            tokio::join!(
+                pool_each(local, local_limit, &run),
+                pool_each(remote, remote_limit, &run),
+            );
+        }
+        let mut pending = results.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut servers = self.write_servers();
+        for (slot, row) in rows.iter_mut().enumerate() {
+            if row.is_some() {
+                continue;
+            }
+            if let Some(outcome) = pending.get_mut(slot).and_then(Option::take) {
+                if let Some(error) = outcome.error {
+                    errors.insert(outcome.row.name.clone(), error);
+                }
+                *row = Some(outcome.row);
+            }
+        }
+        for row in rows.into_iter().flatten() {
+            servers.push(row);
+        }
+        drop(servers);
+        drop(connecting);
         (added, removed, errors)
     }
 
@@ -5434,8 +5392,13 @@ impl McpHost {
             }
         }
         let mut registered = Vec::new();
+        let mut seen: HashSet<String> = {
+            let servers = self.read_servers();
+            servers.iter().map(|server| server.name.clone()).collect()
+        };
+        let mut candidates: Vec<ServerSpec> = Vec::new();
         for spec in specs.into_iter().filter(|spec| spec.source == "project") {
-            if self.read_servers().iter().any(|server| server.name == spec.name) {
+            if !seen.insert(spec.name.clone()) {
                 continue;
             }
             registered.push(spec.name.clone());
@@ -5449,121 +5412,44 @@ impl McpHost {
             {
                 required.insert(spec.name.clone());
             }
-            let auth = RemoteAuth::for_server();
-            // Keep the connecting mark until the new row is pushed, so a
-            // tools-changed notice from this dial waits for its row.
-            let _connecting = self.mark_connecting(&spec.name);
-            let result = connect_transport(
-                &self.host,
-                &spec.transport,
-                user_agent,
-                &spec.name,
-                &auth,
-                self.reconnect_sender(),
-                self.tools_changed_sender(),
-            )
-            .await;
-            let error_code = match &result {
-                Ok(_) => None,
-                Err(failure) => {
-                    connect_failure_error_code(&self.host, &spec.transport, failure, &auth)
+            candidates.push(spec);
+        }
+        // Keep the connecting marks until the new rows are pushed, so a
+        // tools-changed notice from these dials waits for its row.
+        let connecting: Vec<ConnectingGuard<'_>> =
+            candidates.iter().map(|spec| self.mark_connecting(&spec.name)).collect();
+        let rows: std::sync::Mutex<Vec<Option<McpServer>>> =
+            std::sync::Mutex::new((0..candidates.len()).map(|_| None).collect());
+        let (local, remote): (Vec<_>, Vec<_>) = candidates
+            .into_iter()
+            .enumerate()
+            .partition(|(_, spec)| local_mcp_transport(&spec.transport));
+        let local_limit = local_connection_batch_size(&self.host);
+        let remote_limit = remote_connection_batch_size(&self.host);
+        {
+            let host = self;
+            let rows = &rows;
+            let run = move |(slot, spec): (usize, ServerSpec)| {
+                let host = host;
+                let rows = rows;
+                async move {
+                    let row = dial_relocated_server(host, spec, user_agent).await;
+                    rows.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[slot] =
+                        Some(row);
                 }
             };
-            let mut servers = self.write_servers();
-            match result {
-                Ok((client, handshake)) => servers.push(McpServer {
-                    commands: server_commands(
-                        &spec.name,
-                        spec.config.as_deref(),
-                        &handshake.prompts,
-                        &handshake.skills,
-                    ),
-                    resource_rows: handshake.resource_rows,
-                    name: spec.name,
-                    source: "dynamic",
-                    status: "connected",
-                    tools: handshake.tools,
-                    instructions: handshake.instructions,
-                    resources: handshake.resources,
-                    transport: spec.transport,
-                    client: Some(std::sync::Arc::new(tokio::sync::Mutex::new(client))),
-                    error: None,
-                    error_code: None,
-                    server_info: handshake.server_info,
-                    dynamic_config: spec.config,
-                    equality_config: spec.raw_config,
-                    display_name: spec.display_name.map(DeepJson::into_value),
-                    icon_url: spec.icon_url.map(DeepJson::into_value),
-                    config_type: spec.config_type,
-                    capabilities: handshake.capabilities,
-                    protocol_version: handshake.protocol_version,
-                }),
-                Err(ConnectFailure::Abandoned) => servers.push(McpServer {
-                    name: spec.name,
-                    source: "dynamic",
-                    status: "pending",
-                    tools: Vec::new(),
-                    commands: Vec::new(),
-                    resource_rows: None,
-                    instructions: None,
-                    resources: false,
-                    transport: spec.transport,
-                    client: None,
-                    error: None,
-                    error_code: None,
-                    server_info: None,
-                    dynamic_config: spec.config,
-                    equality_config: spec.raw_config,
-                    display_name: spec.display_name.map(DeepJson::into_value),
-                    icon_url: spec.icon_url.map(DeepJson::into_value),
-                    config_type: spec.config_type,
-                    capabilities: json!({}),
-                    protocol_version: None,
-                }),
-                Err(failure) => {
-                    let (status, error) = match failure {
-                        ConnectFailure::TimedOut(budget) => {
-                            ("failed", Some(timeout_sentence(&spec.name, budget)))
-                        }
-                        ConnectFailure::AuthRequired { .. } => ("needs-auth", None),
-                        ConnectFailure::Message(sentence)
-                        | ConnectFailure::SpawnFailed(sentence) => ("failed", Some(sentence)),
-                        // Matched by the arm above; kept total without a
-                        // panic.
-                        ConnectFailure::Abandoned => ("pending", None),
-                    };
-                    let error =
-                        apply_endpoint_not_found(&spec.transport, error_code.as_deref(), error);
-                    let error_code = error_code.or_else(|| {
-                        error
-                            .as_deref()
-                            .and_then(|sentence| sentence_error_code(&self.host, sentence))
-                    });
-                    servers.push(McpServer {
-                        name: spec.name,
-                        source: "dynamic",
-                        status,
-                        tools: Vec::new(),
-                        commands: Vec::new(),
-                        resource_rows: None,
-                        instructions: None,
-                        resources: false,
-                        transport: spec.transport,
-                        client: None,
-                        error,
-                        error_code,
-                        server_info: None,
-                        dynamic_config: spec.config,
-                        equality_config: spec.raw_config,
-                        display_name: spec.display_name.map(DeepJson::into_value),
-                        icon_url: spec.icon_url.map(DeepJson::into_value),
-                        config_type: spec.config_type,
-                        capabilities: json!({}),
-                        protocol_version: None,
-                    });
-                }
-            }
+            tokio::join!(
+                pool_each(local, local_limit, &run),
+                pool_each(remote, remote_limit, &run),
+            );
         }
+        let mut pending = rows.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut servers = self.write_servers();
+        for row in pending.iter_mut().filter_map(Option::take) {
+            servers.push(row);
+        }
+        drop(servers);
+        drop(connecting);
         registered
     }
 
@@ -5670,6 +5556,339 @@ impl McpHost {
                 }
             })
             .collect()
+    }
+}
+
+/// One reconnect dial's outcome, applied to the row under the server write
+/// lock after the dial settles.
+enum ReconnectLanding {
+    Connected(Box<(crate::client::Client, crate::transport::Handshake)>),
+    Abandoned,
+    Failed { status: &'static str, error: Option<String>, error_code: Option<String> },
+}
+
+/// The row and optional error sentence a dynamic `mcp_set_servers` dial
+/// produces.
+struct DynamicDialOutcome {
+    row: McpServer,
+    error: Option<String>,
+}
+
+/// The row's config has no dialable transport; a placeholder keeps the failed
+/// row's shape and `reconnect` answers the stored reason before ever touching
+/// it.
+fn dynamic_placeholder_transport() -> Transport {
+    Transport::Stdio { command: String::new(), args: Vec::new(), env: BTreeMap::new() }
+}
+
+/// The failed row shape a dynamic `mcp_set_servers` entry lands when its
+/// config cannot be dialled.
+fn dynamic_invalid_row(host: &Host, name: &str, config: &Value, sentence: String) -> McpServer {
+    McpServer {
+        name: name.to_owned(),
+        source: "dynamic",
+        status: "failed",
+        tools: Vec::new(),
+        commands: Vec::new(),
+        resource_rows: None,
+        instructions: None,
+        resources: false,
+        transport: dynamic_placeholder_transport(),
+        client: None,
+        error_code: sentence_error_code(host, &sentence),
+        error: Some(sentence),
+        server_info: None,
+        dynamic_config: Some(DeepJson::new(strip_reference_provenance(config))),
+        equality_config: None,
+        display_name: None,
+        icon_url: None,
+        config_type: raw_config_type(config),
+        capabilities: json!({}),
+        protocol_version: None,
+    }
+}
+
+/// Dials one `mcp_set_servers` entry and lands its row shape.
+async fn dial_dynamic_server(
+    host: &McpHost,
+    name: String,
+    config: &Value,
+    transport: Transport,
+    user_agent: &str,
+) -> DynamicDialOutcome {
+    let auth = RemoteAuth::for_server();
+    let result = connect_transport(
+        &host.host,
+        &transport,
+        user_agent,
+        &name,
+        &auth,
+        host.reconnect_sender(),
+        host.tools_changed_sender(),
+    )
+    .await;
+    let error_code = match &result {
+        Ok(_) => None,
+        Err(failure) => connect_failure_error_code(&host.host, &transport, failure, &auth),
+    };
+    // The reference's dynamic state stores the provenance-stripped config the
+    // payload carried, so a later resend compares against that rather than
+    // the raw provenance keys.
+    let stored_config = || DeepJson::new(strip_reference_provenance(config));
+    let config_type = raw_config_type(config);
+    match result {
+        Ok((client, handshake)) => DynamicDialOutcome {
+            row: McpServer {
+                name: name.clone(),
+                source: "dynamic",
+                status: "connected",
+                commands: server_commands(
+                    &name,
+                    Some(config),
+                    &handshake.prompts,
+                    &handshake.skills,
+                ),
+                resource_rows: handshake.resource_rows,
+                tools: handshake.tools,
+                instructions: handshake.instructions,
+                resources: handshake.resources,
+                transport,
+                client: Some(std::sync::Arc::new(tokio::sync::Mutex::new(client))),
+                error: None,
+                error_code: None,
+                server_info: handshake.server_info,
+                dynamic_config: Some(stored_config()),
+                equality_config: None,
+                display_name: None,
+                icon_url: None,
+                config_type,
+                capabilities: handshake.capabilities,
+                protocol_version: handshake.protocol_version,
+            },
+            error: None,
+        },
+        Err(ConnectFailure::Abandoned) => DynamicDialOutcome {
+            row: McpServer {
+                name,
+                source: "dynamic",
+                status: "pending",
+                tools: Vec::new(),
+                commands: Vec::new(),
+                resource_rows: None,
+                instructions: None,
+                resources: false,
+                transport,
+                client: None,
+                error: None,
+                error_code: None,
+                server_info: None,
+                dynamic_config: Some(stored_config()),
+                equality_config: None,
+                display_name: None,
+                icon_url: None,
+                config_type,
+                capabilities: json!({}),
+                protocol_version: None,
+            },
+            error: None,
+        },
+        Err(ConnectFailure::TimedOut(budget)) => {
+            let sentence = sanitized_status_error(&transport, &timeout_sentence(&name, budget));
+            DynamicDialOutcome {
+                row: McpServer {
+                    name,
+                    source: "dynamic",
+                    status: "failed",
+                    tools: Vec::new(),
+                    commands: Vec::new(),
+                    resource_rows: None,
+                    instructions: None,
+                    resources: false,
+                    transport,
+                    client: None,
+                    error: Some(sentence.clone()),
+                    error_code,
+                    server_info: None,
+                    dynamic_config: Some(stored_config()),
+                    equality_config: None,
+                    display_name: None,
+                    icon_url: None,
+                    config_type,
+                    capabilities: json!({}),
+                    protocol_version: None,
+                },
+                error: Some(sentence),
+            }
+        }
+        Err(ConnectFailure::AuthRequired { .. }) => DynamicDialOutcome {
+            row: McpServer {
+                name,
+                source: "dynamic",
+                status: "needs-auth",
+                tools: Vec::new(),
+                commands: Vec::new(),
+                resource_rows: None,
+                instructions: None,
+                resources: false,
+                transport,
+                client: None,
+                error: None,
+                error_code: None,
+                server_info: None,
+                dynamic_config: Some(stored_config()),
+                equality_config: None,
+                display_name: None,
+                icon_url: None,
+                config_type,
+                capabilities: json!({}),
+                protocol_version: None,
+            },
+            error: None,
+        },
+        Err(ConnectFailure::Message(sentence) | ConnectFailure::SpawnFailed(sentence)) => {
+            // The reference's `sme` sanitizes the error it reports beside the
+            // failed row.
+            let sentence =
+                apply_endpoint_not_found(&transport, error_code.as_deref(), Some(sentence))
+                    .unwrap_or_default();
+            let error_code =
+                error_code.or_else(|| sentence_error_code(&host.host, sentence.as_str()));
+            let sentence = sanitized_status_error(&transport, &sentence);
+            DynamicDialOutcome {
+                row: McpServer {
+                    name,
+                    source: "dynamic",
+                    status: "failed",
+                    tools: Vec::new(),
+                    commands: Vec::new(),
+                    resource_rows: None,
+                    instructions: None,
+                    resources: false,
+                    transport,
+                    client: None,
+                    error: Some(sentence.clone()),
+                    error_code,
+                    server_info: None,
+                    dynamic_config: Some(stored_config()),
+                    equality_config: None,
+                    display_name: None,
+                    icon_url: None,
+                    config_type,
+                    capabilities: json!({}),
+                    protocol_version: None,
+                },
+                error: Some(sentence),
+            }
+        }
+    }
+}
+
+/// Dials one relocated project server and lands its row shape.
+async fn dial_relocated_server(host: &McpHost, spec: ServerSpec, user_agent: &str) -> McpServer {
+    let auth = RemoteAuth::for_server();
+    let result = connect_transport(
+        &host.host,
+        &spec.transport,
+        user_agent,
+        &spec.name,
+        &auth,
+        host.reconnect_sender(),
+        host.tools_changed_sender(),
+    )
+    .await;
+    let error_code = match &result {
+        Ok(_) => None,
+        Err(failure) => connect_failure_error_code(&host.host, &spec.transport, failure, &auth),
+    };
+    match result {
+        Ok((client, handshake)) => McpServer {
+            commands: server_commands(
+                &spec.name,
+                spec.config.as_deref(),
+                &handshake.prompts,
+                &handshake.skills,
+            ),
+            resource_rows: handshake.resource_rows,
+            name: spec.name,
+            source: "dynamic",
+            status: "connected",
+            tools: handshake.tools,
+            instructions: handshake.instructions,
+            resources: handshake.resources,
+            transport: spec.transport,
+            client: Some(std::sync::Arc::new(tokio::sync::Mutex::new(client))),
+            error: None,
+            error_code: None,
+            server_info: handshake.server_info,
+            dynamic_config: spec.config,
+            equality_config: spec.raw_config,
+            display_name: spec.display_name.map(DeepJson::into_value),
+            icon_url: spec.icon_url.map(DeepJson::into_value),
+            config_type: spec.config_type,
+            capabilities: handshake.capabilities,
+            protocol_version: handshake.protocol_version,
+        },
+        Err(ConnectFailure::Abandoned) => McpServer {
+            name: spec.name,
+            source: "dynamic",
+            status: "pending",
+            tools: Vec::new(),
+            commands: Vec::new(),
+            resource_rows: None,
+            instructions: None,
+            resources: false,
+            transport: spec.transport,
+            client: None,
+            error: None,
+            error_code: None,
+            server_info: None,
+            dynamic_config: spec.config,
+            equality_config: spec.raw_config,
+            display_name: spec.display_name.map(DeepJson::into_value),
+            icon_url: spec.icon_url.map(DeepJson::into_value),
+            config_type: spec.config_type,
+            capabilities: json!({}),
+            protocol_version: None,
+        },
+        Err(failure) => {
+            let (status, error) = match failure {
+                ConnectFailure::TimedOut(budget) => {
+                    ("failed", Some(timeout_sentence(&spec.name, budget)))
+                }
+                ConnectFailure::AuthRequired { .. } => ("needs-auth", None),
+                ConnectFailure::Message(sentence) | ConnectFailure::SpawnFailed(sentence) => {
+                    ("failed", Some(sentence))
+                }
+                // Matched by the arm above; kept total without a panic.
+                ConnectFailure::Abandoned => ("pending", None),
+            };
+            let error = apply_endpoint_not_found(&spec.transport, error_code.as_deref(), error);
+            let error_code = error_code.or_else(|| {
+                error.as_deref().and_then(|sentence| sentence_error_code(&host.host, sentence))
+            });
+            McpServer {
+                name: spec.name,
+                source: "dynamic",
+                status,
+                tools: Vec::new(),
+                commands: Vec::new(),
+                resource_rows: None,
+                instructions: None,
+                resources: false,
+                transport: spec.transport,
+                client: None,
+                error,
+                error_code,
+                server_info: None,
+                dynamic_config: spec.config,
+                equality_config: spec.raw_config,
+                display_name: spec.display_name.map(DeepJson::into_value),
+                icon_url: spec.icon_url.map(DeepJson::into_value),
+                config_type: spec.config_type,
+                capabilities: json!({}),
+                protocol_version: None,
+            }
+        }
     }
 }
 

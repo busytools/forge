@@ -56,8 +56,10 @@ pub(crate) async fn kill_helper_group(group: &mut GroupGuard) {
     if group.pid != 0 {
         signal_group(group.pid);
     }
-    let _ = group.child.kill().await;
-    let _ = group.child.wait().await;
+    if let Some(child) = group.child.as_mut() {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+    }
     group.mark_reaped();
 }
 
@@ -86,7 +88,7 @@ pub(crate) fn signal_group(pid: u32) {
 /// helper exit's group, which the reference leaves alone.
 pub(crate) struct GroupGuard {
     pid: u32,
-    pub(crate) child: tokio::process::Child,
+    pub(crate) child: Option<tokio::process::Child>,
     armed: bool,
     /// The MCP server this guard fronts, when its close follows the
     /// reference's SIGINT-then-wait protocol; the helper guard has none.
@@ -95,7 +97,7 @@ pub(crate) struct GroupGuard {
 
 impl GroupGuard {
     pub(crate) fn new(pid: u32, child: tokio::process::Child) -> Self {
-        Self { pid, child, armed: true, server: None }
+        Self { pid, child: Some(child), armed: true, server: None }
     }
 
     /// Marks a stdio client's guard connected: its drop then runs the
@@ -118,6 +120,15 @@ impl GroupGuard {
     pub(crate) fn mark_reaped(&mut self) {
         self.pid = 0;
     }
+
+    /// Waits for the guard's child. A guard whose child was already handed to
+    /// the close thread reports an error instead of panicking.
+    pub(crate) async fn wait_child(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        match self.child.as_mut() {
+            Some(child) => child.wait().await,
+            None => Err(std::io::Error::other("stdio child is not held")),
+        }
+    }
 }
 
 impl Drop for GroupGuard {
@@ -126,25 +137,59 @@ impl Drop for GroupGuard {
             return;
         }
         if self.server.take().is_some() {
-            self.close_stdio_server();
+            // The reference's close waits on signal ladders with blocking
+            // sleeps, and this drop can run on an async worker or under the
+            // host's server write lock, so hand the sequence to its own
+            // thread.
+            if let Some(child) = self.child.take() {
+                spawn_close_thread(StdioCloseJob { pid: self.pid, child });
+            }
             return;
         }
         // `id()` is None once a leader has been polled to completion: its pid
         // is free for reuse, so its group must not be signalled.
-        if self.child.id().is_some() {
+        if self.child.as_ref().is_some_and(|child| child.id().is_some()) {
             signal_group(self.pid);
         }
         // A plain kill_on_drop only reaches the direct child; this reaches a
         // still-running leader too. Tokio's orphan queue reaps it.
-        let _ = self.child.start_kill();
+        if let Some(child) = self.child.as_mut() {
+            let _ = child.start_kill();
+        }
     }
 }
 
-impl GroupGuard {
-    /// The reference's stdio close (measured 2026-11-26): SIGINT and a 100 ms
-    /// wait, then SIGTERM with a 400 ms wait, then SIGKILL; ~50 ms later
-    /// unless the process had to be SIGKILLed.
-    pub(crate) fn close_stdio_server(&mut self) {
+/// Runs the reference's stdio close sequence on its own thread so the drop
+/// that starts it never blocks the caller.
+fn spawn_close_thread(job: StdioCloseJob) {
+    let shared = std::sync::Arc::new(std::sync::Mutex::new(Some(job)));
+    let worker = std::sync::Arc::clone(&shared);
+    let spawned = std::thread::Builder::new().name("mcp-stdio-close".to_owned()).spawn(move || {
+        let job = worker.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        if let Some(job) = job {
+            job.run();
+        }
+    });
+    if spawned.is_err() {
+        // A thread could not start: run the sequence here rather than leak
+        // the child.
+        let job = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        if let Some(job) = job {
+            job.run();
+        }
+    }
+}
+
+/// The reference's stdio close (measured 2026-11-26): SIGINT and a 100 ms
+/// wait, then SIGTERM with a 400 ms wait, then SIGKILL; ~50 ms later unless
+/// the process had to be SIGKILLed.
+struct StdioCloseJob {
+    pid: u32,
+    child: tokio::process::Child,
+}
+
+impl StdioCloseJob {
+    fn run(mut self) {
         const SIGINT_WAIT: Duration = Duration::from_millis(100);
         const SIGTERM_WAIT: Duration = Duration::from_millis(400);
         const SIGKILL_WAIT: Duration = Duration::from_millis(100);
@@ -165,7 +210,6 @@ impl GroupGuard {
         if clean {
             std::thread::sleep(Duration::from_millis(50));
         }
-        self.mark_reaped();
     }
 
     /// Sends `signal`, then polls the child for `window`; true when it exited.
@@ -522,9 +566,10 @@ impl StdioClient {
             .map_err(|error| spawn_error(&error))?;
         let pid = child.id().unwrap_or_default();
         let mut group = GroupGuard::new(pid, child);
-        let stdin = group.child.stdin.take().ok_or("no stdin")?;
-        let stdout = group.child.stdout.take().ok_or("no stdout")?;
-        if let Some(stderr) = group.child.stderr.take() {
+        let stdin = group.child.as_mut().and_then(|child| child.stdin.take()).ok_or("no stdin")?;
+        let stdout =
+            group.child.as_mut().and_then(|child| child.stdout.take()).ok_or("no stdout")?;
+        if let Some(stderr) = group.child.as_mut().and_then(|child| child.stderr.take()) {
             // Drain stderr so a chatty server cannot block on a full pipe.
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stderr);

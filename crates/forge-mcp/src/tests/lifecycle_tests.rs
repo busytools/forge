@@ -13,8 +13,8 @@ use crate::config::{McpHost, ProjectMcpFilters};
 use crate::transport::{McpServer, Transport};
 
 use super::it_support::{stdio_spec, wait_within};
-use super::stdio_it::STDIO_SERVER_IT;
-use super::{TempDir, TestHost, test_server, write_python_server};
+use super::stdio_it::{BARRIER_STDIO_SERVER, STDIO_SERVER_IT};
+use super::{TempDir, TestHost, python_server_command, test_server, write_python_server};
 
 fn filters() -> ProjectMcpFilters {
     ProjectMcpFilters { user_source_enabled: false, source_enabled: true, disabled: Vec::new() }
@@ -363,6 +363,104 @@ fn startup_wait_budget_parses_the_env() {
     assert_eq!(McpHost::startup_wait_budget(&negative.host()), None);
     let text = TestHost::new().env("CLAUDE_CODE_MCP_STARTUP_WAIT_MS", "abc");
     assert_eq!(McpHost::startup_wait_budget(&text.host()), None);
+    let huge = TestHost::new().env("CLAUDE_CODE_MCP_STARTUP_WAIT_MS", "1e300");
+    assert_eq!(
+        McpHost::startup_wait_budget(&huge.host()),
+        Some(Duration::from_millis(u64::try_from(i32::MAX).expect("i32::MAX fits in u64")))
+    );
+    let infinite = TestHost::new().env("CLAUDE_CODE_MCP_STARTUP_WAIT_MS", "inf");
+    assert_eq!(McpHost::startup_wait_budget(&infinite.host()), None);
+}
+
+#[tokio::test]
+async fn wait_ready_keeps_a_notify_that_lands_after_the_connected_check() {
+    let test = TestHost::new();
+    let host = Arc::new(McpHost::new(test.host()));
+    let weak = Arc::downgrade(&host);
+    *host.ready_wait_hook.lock().expect("hook lock") = Some(Box::new(move || {
+        if let Some(host) = weak.upgrade() {
+            host.connected.store(true, Ordering::SeqCst);
+            host.ready.notify_waiters();
+        }
+    }));
+    tokio::time::timeout(Duration::from_secs(2), host.wait_ready())
+        .await
+        .expect("a mark_connected after the check must still wake the waiter");
+}
+
+#[tokio::test]
+async fn wait_first_turn_ready_keeps_a_notify_that_lands_after_the_connected_check() {
+    let test = TestHost::new().env("CLAUDE_CODE_MCP_STARTUP_WAIT_MS", "5000");
+    let host = Arc::new(McpHost::new(test.host()));
+    let weak = Arc::downgrade(&host);
+    *host.ready_wait_hook.lock().expect("hook lock") = Some(Box::new(move || {
+        if let Some(host) = weak.upgrade() {
+            host.connected.store(true, Ordering::SeqCst);
+            host.ready.notify_waiters();
+        }
+    }));
+    tokio::time::timeout(Duration::from_secs(2), host.wait_first_turn_ready())
+        .await
+        .expect("a mark_connected after the check must still wake the waiter");
+}
+
+#[tokio::test]
+async fn wait_first_turn_ready_does_not_overflow_on_an_extreme_startup_wait() {
+    let test = TestHost::new().env("CLAUDE_CODE_MCP_STARTUP_WAIT_MS", "1e300");
+    let host = McpHost::new(test.host());
+    host.connected.store(true, Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(1), host.wait_first_turn_ready())
+        .await
+        .expect("an extreme startup wait must not overflow the deadline");
+    let deadline = *host.prewait_deadline.get().expect("the prewait deadline is fixed");
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    let clamped = Duration::from_millis(u64::try_from(i32::MAX).expect("i32::MAX fits in u64"));
+    assert!(remaining <= clamped, "the deadline must use the clamped budget, {remaining:?} left");
+}
+
+#[tokio::test]
+async fn relocate_project_servers_dials_project_servers_concurrently() {
+    let temp = TempDir::new("relocate-concurrent");
+    let script = write_python_server(temp.path(), BARRIER_STDIO_SERVER);
+    let (command, args) = python_server_command(&script);
+    let marker_alpha = temp.join("alpha.ready");
+    let marker_beta = temp.join("beta.ready");
+    let config = |marker: &std::path::Path, peer: &std::path::Path| {
+        json!({
+            "type": "stdio",
+            "command": command.clone(),
+            "args": args.clone(),
+            "env": {
+                "MCP_TEST_BARRIER_MARKER": marker.to_string_lossy(),
+                "MCP_TEST_BARRIER_PEER": peer.to_string_lossy(),
+            },
+        })
+    };
+    temp.write(
+        ".mcp.json",
+        json!({"mcpServers": {
+            "alpha": config(&marker_alpha, &marker_beta),
+            "beta": config(&marker_beta, &marker_alpha),
+        }})
+        .to_string(),
+    );
+    let test = TestHost::new();
+    let host = McpHost::new(test.host());
+    let cwd = temp.path().to_path_buf();
+    let started = std::time::Instant::now();
+    let registered = Box::pin(wait_within(
+        "concurrent relocate",
+        host.relocate_project_servers(&cwd, None, &filters(), &[], "ua"),
+    ))
+    .await;
+    let elapsed = started.elapsed();
+    assert_eq!(registered, vec!["alpha".to_owned(), "beta".to_owned()]);
+    assert_eq!(host.status_of("alpha"), Some("connected"));
+    assert_eq!(host.status_of("beta"), Some("connected"));
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "the barrier servers must dial concurrently, took {elapsed:?}"
+    );
 }
 
 fn launch_server(
