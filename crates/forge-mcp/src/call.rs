@@ -185,6 +185,10 @@ impl ConnectionActivity {
     /// first so the list stays bounded to the live tasks, and past
     /// [`MAX_CONNECTION_TASKS`] the oldest live task is aborted at once. A
     /// task tracked after the connection closed is aborted at once.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "taking the join handle consumes it so the task stays detached unless the connection aborts it"
+    )]
     pub(crate) fn track_task<T>(&self, handle: tokio::task::JoinHandle<T>) {
         self.track_abort_handle(handle.abort_handle());
     }

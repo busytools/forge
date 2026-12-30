@@ -782,9 +782,7 @@ async fn dropping_a_connected_stdio_guard_signals_the_process_group_synchronousl
     let raw_pid = child.id().expect("the child pid");
     wait_until("the shell to spawn its grandchild", || {
         marker.exists()
-            && std::fs::read_to_string(&grandchild_file)
-                .ok()
-                .is_some_and(|text| !text.trim().is_empty())
+            && std::fs::read_to_string(&grandchild_file).is_ok_and(|text| !text.trim().is_empty())
     })
     .await;
     let grandchild_pid = std::fs::read_to_string(&grandchild_file)

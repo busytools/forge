@@ -723,7 +723,7 @@ async fn serve_ws_stall_after_handshake(mut socket: TcpStream) {
     }
     // Hold the socket open without reading so the client's next large frame
     // fills the kernel buffers and its write blocks.
-    let _ = tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
 }
 
 /// A ws server that serves the first and third connections normally, while

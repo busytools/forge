@@ -212,7 +212,10 @@ pub(crate) fn join_close_workers(wait: Duration) {
         for worker in finished {
             let _ = worker.join();
         }
-        let empty = close_workers().lock().map(|workers| workers.is_empty()).unwrap_or(true);
+        let empty = match close_workers().lock() {
+            Ok(workers) => workers.is_empty(),
+            Err(_) => true,
+        };
         if empty || std::time::Instant::now() >= deadline {
             return;
         }
@@ -223,13 +226,13 @@ pub(crate) fn join_close_workers(wait: Duration) {
 /// Runs the bounded wait ladder on a tracked worker thread so the drop that
 /// starts it never blocks the caller.
 fn spawn_close_worker(job: StdioCloseJob) {
-    match std::thread::Builder::new().name("mcp-stdio-close".to_owned()).spawn(move || job.run()) {
-        Ok(worker) => track_close_worker(worker),
-        Err(_) => {
-            // Never run the wait ladder inline in Drop: the child was
-            // signalled synchronously and dropping the job leaves it to
-            // tokio's orphan reaper.
-        }
+    // On a failed thread spawn never run the wait ladder inline in Drop: the
+    // child was signalled synchronously and dropping `job` leaves it to
+    // tokio's orphan reaper.
+    if let Ok(worker) =
+        std::thread::Builder::new().name("mcp-stdio-close".to_owned()).spawn(move || job.run())
+    {
+        track_close_worker(worker);
     }
 }
 

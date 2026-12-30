@@ -888,15 +888,13 @@ impl McpHost {
                     let activity = {
                         let timeout_ms = tool_call_timeout_ms(&host, server_timeout);
                         let deadline = tokio::time::Instant::now() + millis_duration(timeout_ms);
-                        let guard = match tokio::time::timeout_at(deadline, client.lock()).await {
-                            Ok(guard) => guard,
-                            Err(_) => {
-                                return Err(ToolCallError::message(tool_timeout_sentence(
-                                    &server_name,
-                                    &called_tool,
-                                    timeout_ms,
-                                )));
-                            }
+                        let Ok(guard) = tokio::time::timeout_at(deadline, client.lock()).await
+                        else {
+                            return Err(ToolCallError::message(tool_timeout_sentence(
+                                &server_name,
+                                &called_tool,
+                                timeout_ms,
+                            )));
                         };
                         let activity = CallActivity::new(guard.connection_activity());
                         if let Some(owner) = owner {

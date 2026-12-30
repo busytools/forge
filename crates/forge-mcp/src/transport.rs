@@ -1481,13 +1481,13 @@ impl WsClient {
             return Err(WS_CONNECTION_CLOSED.to_owned());
         };
         let guard = match deadline {
-            Some(deadline) => match tokio::time::timeout_at(deadline, writer.lock_owned()).await {
-                Ok(guard) => guard,
-                Err(_) => {
+            Some(deadline) => {
+                let Ok(guard) = tokio::time::timeout_at(deadline, writer.lock_owned()).await else {
                     self.abandon_generation();
                     return Err(MCP_TIMEOUT_SENTENCE.to_owned());
-                }
-            },
+                };
+                guard
+            }
             None => writer.lock_owned().await,
         };
         let task = tokio::spawn(async move {
