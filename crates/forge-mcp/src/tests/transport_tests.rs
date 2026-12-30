@@ -909,11 +909,41 @@ while True:
     .await;
 }
 
+/// Serializes the tests that install a process-wide `PROBE_OVERRIDE` hook so
+/// concurrent tests cannot overwrite each other's hook.
+static PROBE_OVERRIDE_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Installs a `PROBE_OVERRIDE` hook for one server name and restores the
+/// previous slot when dropped, so a panicking test leaves the slot clean.
+struct ProbeOverrideGuard {
+    _serial: tokio::sync::MutexGuard<'static, ()>,
+    previous: Option<(String, crate::transport::ProbeHook)>,
+}
+
+impl ProbeOverrideGuard {
+    async fn install(server: &str, hook: crate::transport::ProbeHook) -> Self {
+        let serial = PROBE_OVERRIDE_SERIAL.lock().await;
+        let previous = crate::transport::PROBE_OVERRIDE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .replace((server.to_owned(), hook));
+        Self { _serial: serial, previous }
+    }
+}
+
+impl Drop for ProbeOverrideGuard {
+    fn drop(&mut self) {
+        *crate::transport::PROBE_OVERRIDE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = self.previous.take();
+    }
+}
+
 #[tokio::test]
 async fn a_connect_probe_waits_without_blocking_the_runtime() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use crate::transport::{PROBE_OVERRIDE, ProbeHook, connect_failure_within};
+    use crate::transport::{ProbeHook, connect_failure_within};
 
     let server = "slow-probe-test";
     let flag = Arc::new(AtomicBool::new(false));
@@ -928,8 +958,7 @@ async fn a_connect_probe_waits_without_blocking_the_runtime() {
                 .to_owned(),
         )
     });
-    *PROBE_OVERRIDE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-        Some((server.to_owned(), hook));
+    let _override = ProbeOverrideGuard::install(server, hook).await;
     let watcher = tokio::spawn({
         let flag = Arc::clone(&flag);
         async move {
@@ -940,7 +969,6 @@ async fn a_connect_probe_waits_without_blocking_the_runtime() {
     let budget = ConnectBudget { duration: std::time::Duration::from_secs(5), millis: 5000.0 };
     let result = connect_failure_within(server, "http://127.0.0.1:1/", budget).await;
     let _ = watcher.await;
-    PROBE_OVERRIDE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
     assert_eq!(result.as_deref(), Some("ran concurrently"));
 }
 
@@ -949,27 +977,44 @@ async fn a_wedged_probe_worker_bounds_its_pending_queue() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use crate::transport::{PROBE_OVERRIDE, ProbeHook, connect_failure_within};
+    use crate::transport::{ProbeHook, connect_failure_within};
 
     const CAPACITY: usize = 16;
     let server = "bounded-probe-test";
     let calls = Arc::new(AtomicUsize::new(0));
     let release = Arc::new(AtomicBool::new(false));
+    let started = Arc::new(AtomicBool::new(false));
     let calls_hook = Arc::clone(&calls);
     let release_hook = Arc::clone(&release);
+    let started_hook = Arc::clone(&started);
     let hook: ProbeHook = Arc::new(move |_, _, _| {
         calls_hook.fetch_add(1, Ordering::SeqCst);
+        started_hook.store(true, Ordering::SeqCst);
         while !release_hook.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(2));
         }
         None
     });
-    *PROBE_OVERRIDE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-        Some((server.to_owned(), hook));
+    let _override = ProbeOverrideGuard::install(server, hook).await;
     let budget = ConnectBudget { duration: Duration::from_secs(5), millis: 5000.0 };
-    let total = CAPACITY + 6;
     let (results_tx, mut results_rx) = tokio::sync::mpsc::unbounded_channel::<Option<String>>();
-    for _ in 0..total {
+    // Seed the worker with one probe and wait until it is inside the hook, so
+    // the first job is dequeued and every queue slot is free before the
+    // remaining probes race for capacity.
+    let first_results = results_tx.clone();
+    tokio::spawn(async move {
+        let outcome = connect_failure_within(server, "http://127.0.0.1:1/", budget).await;
+        let _ = first_results.send(outcome);
+    });
+    let started_wait = tokio::time::timeout(Duration::from_secs(5), async {
+        while !started.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await;
+    assert!(started_wait.is_ok(), "the probe worker reached the hook");
+    let remaining = CAPACITY + 6;
+    for _ in 0..remaining {
         let results = results_tx.clone();
         tokio::spawn(async move {
             let outcome = connect_failure_within(server, "http://127.0.0.1:1/", budget).await;
@@ -991,11 +1036,10 @@ async fn a_wedged_probe_worker_bounds_its_pending_queue() {
     while let Some(result) = results_rx.recv().await {
         results.push(result);
     }
-    assert_eq!(results.len(), total);
+    assert_eq!(results.len(), 1 + remaining);
     let accepted = results.iter().filter(|result| result.is_none()).count();
     assert_eq!(accepted, CAPACITY + 1, "the worker plus the bounded queue accepted the probes");
     assert_eq!(calls.load(Ordering::SeqCst), accepted, "dropped probes never reach the worker");
-    PROBE_OVERRIDE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
 }
 
 #[tokio::test]
