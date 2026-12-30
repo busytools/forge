@@ -177,10 +177,7 @@ async fn dial_refuses_header_names_or_values_that_could_inject_lines() {
     for (name, value) in cases {
         let (result, captured) = dial_capturing_request("/mcp", &[(name, value)]).await;
         assert_eq!(result.err(), Some(DialError::Connect));
-        assert!(
-            captured.as_deref().is_none_or(|request| !request.contains("Evil:")),
-            "no injected header reaches the wire: {captured:?}"
-        );
+        assert!(captured.is_none(), "a refused header sends no request: {captured:?}");
     }
 }
 
