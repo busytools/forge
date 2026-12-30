@@ -2202,7 +2202,7 @@ fn edit_test_dangerous(args: &[String]) -> bool {
     const COMPARISONS: &[&str] = &["-eq", "-ne", "-lt", "-le", "-gt", "-ge"];
     if args
         .iter()
-        .any(|word| matches!(word.as_str(), "-v" | "-R" | "-t" | "-a" | "-o") || word.contains('['))
+        .any(|word| matches!(word.as_str(), "-v" | "-R" | "-a" | "-o") || word.contains('['))
     {
         return true;
     }
@@ -5025,6 +5025,49 @@ mod tests {
                 "{command:?} must take a snapshot"
             );
         }
+        let _ = std::fs::remove_dir_all(&cwd);
+    }
+
+    /// `ad989d40`: `test`'s dangerous callback flags `-t` only when the next
+    /// argument is not numeric. The `-v`/`-R`/`-a`/`-o` and `[` checks are
+    /// unconditional; the numeric comparison flags (`-eq`, `-ne`, `-lt`, `-le`,
+    /// `-gt`, `-ge`) are conditional on a non-numeric neighbour.
+    #[test]
+    fn edit_test_dangerous_flags_t_only_with_a_non_numeric_neighbour() {
+        let args =
+            |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect::<Vec<String>>();
+        for words in [
+            &["-t", "1"][..],
+            &["-t", "0"][..],
+            &["-t", "-1"][..],
+            &["-t"][..],
+            &["1", "-eq", "1"][..],
+            &["foo"][..],
+        ] {
+            assert!(!edit_test_dangerous(&args(words)), "{words:?} must be allowed");
+        }
+        for words in [
+            &["-t", "abc"][..],
+            &["-t", "foo"][..],
+            &["-v"][..],
+            &["-R"][..],
+            &["-a"][..],
+            &["-o"][..],
+            &["foo[bar]"][..],
+        ] {
+            assert!(edit_test_dangerous(&args(words)), "{words:?} must be dangerous");
+        }
+        assert!(edit_ywr("test -t 1"), "test -t 1 must be allowed through the test table");
+        assert!(!edit_ywr("test -t abc"), "test -t abc must be refused by the test table");
+        let cwd = unique_test_dir("gate-test-t");
+        assert!(
+            !edit_diff_gate_allows("test -t 1", &cwd, false, true),
+            "test -t 1 must skip the snapshot"
+        );
+        assert!(
+            edit_diff_gate_allows("test -t abc", &cwd, false, true),
+            "test -t abc must take the snapshot"
+        );
         let _ = std::fs::remove_dir_all(&cwd);
     }
 
