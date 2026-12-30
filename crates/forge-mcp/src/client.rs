@@ -12,7 +12,7 @@ use crate::call::{
     CallActivity, ConnectionActivity, StagedStop, StagedStopSignal, WatchGuard,
     abort_cancel_reason, cancelled_message, send_cancelled_notification, staged_stop_error,
 };
-use crate::config::MCP_TIMEOUT_SENTENCE;
+use crate::config::{MCP_TIMEOUT_SENTENCE, connect_budget};
 use crate::control::STAGED_TIMEOUT_CANCEL_REASON;
 use crate::elicitation::{ElicitationOpenGuard, elicitation_reply, roots_list};
 use crate::host::{AbortHandle, Host};
@@ -621,6 +621,7 @@ pub(crate) async fn request_full_with_input_required(
 /// HeaderMismatch refreshes `tools/list`, and validates the final complete
 /// result's structuredContent.
 pub(crate) async fn run_modern_tool_call<F, Fut>(
+    host: &Host,
     client: &std::sync::Arc<tokio::sync::Mutex<Client>>,
     tool: &str,
     mut drive: F,
@@ -637,9 +638,18 @@ where
     if modern.is_some()
         && result.as_ref().err().and_then(|error| error.code) == Some(HEADER_MISMATCH_ERROR_CODE)
     {
-        let refreshed = {
+        // The refresh runs under one connect-budget deadline covering both
+        // the client lock wait and the `tools/list` refetch, so a server that
+        // ignores the refetch cannot hold the per-server client lock.
+        let deadline = tokio::time::Instant::now() + connect_budget(host).duration;
+        let refreshed = match tokio::time::timeout_at(deadline, async {
             let mut guard = client.lock().await;
-            guard.modern_tool_output_refresh(tool).await.map_err(ToolCallError::message)?
+            guard.modern_tool_output_refresh(tool, Some(deadline)).await
+        })
+        .await
+        {
+            Ok(result) => result.map_err(ToolCallError::message)?,
+            Err(_) => return Err(ToolCallError::message(MCP_TIMEOUT_SENTENCE.to_owned())),
         };
         if refreshed.is_some() {
             modern = refreshed;
@@ -805,16 +815,17 @@ impl Client {
     async fn modern_tool_output_refresh(
         &mut self,
         tool: &str,
+        deadline: Option<tokio::time::Instant>,
     ) -> Result<Option<Option<CompiledOutputSchema>>, String> {
         match self {
             Client::Stdio(client) if client.modern() => {
                 client.tools_listing.clear();
-                let _ = list_modern_tools_checked(client, None).await;
+                let _ = list_modern_tools_checked(client, deadline).await;
                 client.modern_output_validator(tool).map(Some)
             }
             Client::Remote(client) if client.modern() => {
                 client.tools_listing.clear();
-                let _ = list_modern_tools_checked(client, None).await;
+                let _ = list_modern_tools_checked(client, deadline).await;
                 client.modern_output_validator(tool).map(Some)
             }
             _ => Ok(None),
@@ -887,7 +898,7 @@ impl Client {
         // caller's composed state machine stays within the engine's `Send`
         // recursion limit.
         Box::pin(async move {
-            run_modern_tool_call(&client, &tool, || {
+            run_modern_tool_call(&host, &client, &tool, || {
                 let host = host.clone();
                 let client = std::sync::Arc::clone(&client);
                 let server = server.clone();
@@ -981,7 +992,7 @@ impl Client {
         let tool = tool.to_owned();
         let arguments = DeepJson::new(clone_deep(arguments));
         Box::pin(async move {
-            run_modern_tool_call(&client, &tool, || {
+            run_modern_tool_call(&host, &client, &tool, || {
                 let host = host.clone();
                 let client = std::sync::Arc::clone(&client);
                 let server = server.clone();
@@ -1064,7 +1075,7 @@ impl Client {
                 return Err(staged_stop_error(kind, &server));
             }
             let round_abort = stop.as_ref().and_then(|stop| stop.abort.clone());
-            let mut call = Box::pin(run_modern_tool_call(&client, &tool, || {
+            let mut call = Box::pin(run_modern_tool_call(&host, &client, &tool, || {
                 let host = host.clone();
                 let client = std::sync::Arc::clone(&client);
                 let server = server.clone();
