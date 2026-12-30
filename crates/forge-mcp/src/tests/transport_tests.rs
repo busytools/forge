@@ -759,28 +759,97 @@ async fn dropping_a_connected_stdio_guard_closes_off_the_dropping_thread() {
 }
 
 #[tokio::test]
-async fn dropping_a_connected_stdio_guard_signals_the_process_group_synchronously() {
-    use std::time::Duration;
-
+async fn dropping_a_connected_stdio_guard_sends_sigint_to_the_leader_first() {
     use super::it_support::wait_until;
-    let temp = super::TempDir::new("guard-group-close");
+    let temp = super::TempDir::new("guard-sigint-close");
     let marker = temp.join("ready");
-    let grandchild_file = temp.join("grandchild");
+    let signals = temp.join("signals");
     let mut command = tokio::process::Command::new("/bin/sh");
     command
         .arg("-c")
         .arg(
-            "trap '' INT TERM; /bin/sleep 60 & echo $! > \"$MCP_GUARD_GRANDCHILD\"; printf ready > \"$MCP_GUARD_MARKER\"; while :; do sleep 1; done",
+            "trap 'printf INT > \"$MCP_GUARD_SIGNALS\"; exit 0' INT; \
+             trap 'printf TERM > \"$MCP_GUARD_SIGNALS\"; exit 0' TERM; \
+             printf ready > \"$MCP_GUARD_MARKER\"; while :; do :; done",
         )
         .env("MCP_GUARD_MARKER", &marker)
-        .env("MCP_GUARD_GRANDCHILD", &grandchild_file)
+        .env("MCP_GUARD_SIGNALS", &signals)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .process_group(0);
     let child = command.spawn().expect("spawn the trapped shell");
     let raw_pid = child.id().expect("the child pid");
-    wait_until("the shell to spawn its grandchild", || {
+    let pid = rustix::process::Pid::from_raw(i32::try_from(raw_pid).expect("the pid fits in i32"))
+        .expect("a valid pid");
+    wait_until("the shell to install its signal traps", || marker.exists()).await;
+    let mut guard = crate::transport::stdio::GroupGuard::new(raw_pid, child);
+    guard.mark_connected("srv");
+    let started = std::time::Instant::now();
+    drop(guard);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_millis(200),
+        "the close ladder must not run on the dropping thread, took {elapsed:?}"
+    );
+    crate::transport::stdio::join_close_workers(std::time::Duration::from_secs(2));
+    assert_eq!(
+        std::fs::read_to_string(&signals).expect("the signal record"),
+        "INT",
+        "the connected guard's first rung is SIGINT to the leader"
+    );
+    assert!(
+        rustix::process::test_kill_process(pid).is_err(),
+        "the child exited cleanly on SIGINT and was reaped"
+    );
+}
+
+#[tokio::test]
+async fn dropping_a_connected_stdio_guard_runs_the_signal_ladder() {
+    use super::it_support::wait_until;
+    const LADDER_SERVER: &str = r#"import os
+import signal
+import subprocess
+import time
+
+signals = os.environ["MCP_GUARD_SIGNALS"]
+
+
+def record(name):
+    with open(signals, "a") as handle:
+        handle.write(f"{name} {time.monotonic()}\n")
+        handle.flush()
+
+
+signal.signal(signal.SIGINT, lambda signum, frame: record("INT"))
+signal.signal(signal.SIGTERM, lambda signum, frame: record("TERM"))
+grandchild = subprocess.Popen(["/bin/sleep", "60"])
+with open(os.environ["MCP_GUARD_GRANDCHILD"], "w") as handle:
+    handle.write(str(grandchild.pid))
+with open(os.environ["MCP_GUARD_MARKER"], "w") as handle:
+    handle.write("ready")
+while True:
+    time.sleep(1)
+"#;
+    let temp = super::TempDir::new("guard-ladder-close");
+    let marker = temp.join("ready");
+    let signals = temp.join("signals");
+    let grandchild_file = temp.join("grandchild");
+    let script = super::write_python_server(temp.path(), LADDER_SERVER);
+    let mut command = tokio::process::Command::new(super::python_program());
+    command
+        .arg("-u")
+        .arg(&script)
+        .env("MCP_GUARD_MARKER", &marker)
+        .env("MCP_GUARD_SIGNALS", &signals)
+        .env("MCP_GUARD_GRANDCHILD", &grandchild_file)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0);
+    let child = command.spawn().expect("spawn the recording server");
+    let raw_pid = child.id().expect("the child pid");
+    wait_until("the server to install its handlers and spawn its grandchild", || {
         marker.exists()
             && std::fs::read_to_string(&grandchild_file).is_ok_and(|text| !text.trim().is_empty())
     })
@@ -798,20 +867,46 @@ async fn dropping_a_connected_stdio_guard_signals_the_process_group_synchronousl
             .expect("a valid pid");
     let mut guard = crate::transport::stdio::GroupGuard::new(raw_pid, child);
     guard.mark_connected("srv");
+    let started = std::time::Instant::now();
     drop(guard);
-    let deadline = std::time::Instant::now() + Duration::from_millis(300);
-    while rustix::process::test_kill_process(grandchild).is_ok() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the grandchild survived past the synchronous process-group signal"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    crate::transport::stdio::join_close_workers(Duration::from_secs(2));
+    let elapsed = started.elapsed();
     assert!(
-        rustix::process::test_kill_process(leader).is_err(),
-        "the tracked close worker reaped the signalled leader"
+        elapsed < std::time::Duration::from_millis(200),
+        "the close ladder must not run on the dropping thread, took {elapsed:?}"
     );
+    let mut gone_at = None;
+    while started.elapsed() < std::time::Duration::from_secs(3) {
+        if rustix::process::test_kill_process(leader).is_err() {
+            gone_at = Some(started.elapsed());
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let gone_at = gone_at.expect("the ignored signals end at SIGKILL");
+    assert!(
+        gone_at >= std::time::Duration::from_millis(450),
+        "SIGKILL must wait out the 100 ms SIGINT and 400 ms SIGTERM windows, died at {gone_at:?}"
+    );
+    crate::transport::stdio::join_close_workers(std::time::Duration::from_secs(2));
+    let records = std::fs::read_to_string(&signals).expect("the signal records");
+    let mut lines = records.lines();
+    let int_line = lines.next().expect("the SIGINT record");
+    let term_line = lines.next().expect("the SIGTERM record");
+    assert!(int_line.starts_with("INT "), "{records}");
+    assert!(term_line.starts_with("TERM "), "{records}");
+    assert!(lines.next().is_none(), "only INT and TERM arrive before SIGKILL: {records}");
+    let int_at: f64 =
+        int_line.strip_prefix("INT ").expect("the INT prefix").parse().expect("INT timestamp");
+    let term_at: f64 =
+        term_line.strip_prefix("TERM ").expect("the TERM prefix").parse().expect("TERM timestamp");
+    assert!(
+        term_at - int_at >= 0.08,
+        "SIGTERM follows the 100 ms SIGINT window, INT {int_at}, TERM {term_at}"
+    );
+    wait_until("the process-group SIGKILL to take the grandchild", || {
+        rustix::process::test_kill_process(grandchild).is_err()
+    })
+    .await;
 }
 
 #[tokio::test]

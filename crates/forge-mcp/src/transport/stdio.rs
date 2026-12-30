@@ -81,11 +81,24 @@ pub(crate) fn signal_group(pid: u32) {
     }
 }
 
+/// Sends `signal` to the process leader named by `pid`. A zero or out-of-range
+/// pid names no process.
+fn kill_process(pid: u32, signal: rustix::process::Signal) {
+    if pid != 0
+        && let Some(leader) = raw_pid(pid)
+    {
+        let _ = rustix::process::kill_process(leader, signal);
+    }
+}
+
 /// Owns a spawned child that leads its own process group. While armed, Drop
-/// signals the whole group and the child: a future dropped mid-flight (the
-/// whole-connect budget) cannot leak the shell or its subtree, and a dropped
-/// stdio client takes its grandchildren with it. `disarm` keeps a clean
-/// helper exit's group, which the reference leaves alone.
+/// closes the child: a connected MCP server runs the reference's SIGINT-then-
+/// wait close ladder (its first rung signalled synchronously, the remaining
+/// windows on a tracked worker thread), and any other child gets the silent
+/// process-group kill: a future dropped mid-flight (the whole-connect budget)
+/// cannot leak the shell or its subtree, and a dropped never-connected stdio
+/// client takes its grandchildren with it. `disarm` keeps a clean helper
+/// exit's group, which the reference leaves alone.
 pub(crate) struct GroupGuard {
     pid: u32,
     pub(crate) child: Option<tokio::process::Child>,
@@ -136,34 +149,35 @@ impl Drop for GroupGuard {
         if !self.armed {
             return;
         }
-        // Signal the process group and start the kill synchronously: a close
-        // worker is not guaranteed to run before the process exits, and the
-        // child leads its own process group so a terminal signal to this
-        // process never reaches it. The group signal reaches its
-        // grandchildren too.
         // The child id is None once a leader has been polled to completion:
-        // its pid is free for reuse, so its group must not be signalled.
+        // its pid is free for reuse, so nothing may be signalled.
         let leader_live = self.child.as_ref().is_some_and(|child| child.id().is_some());
+        if self.server.take().is_some() {
+            // A connected stdio server closes through the reference's signal
+            // ladder, whose first rung is SIGINT to the leader only. Send it
+            // here so it is delivered even if the process would exit as soon
+            // as the drop returns, then hand the remaining windows to the
+            // tracked close worker so the drop never blocks.
+            if leader_live {
+                kill_process(self.pid, rustix::process::Signal::INT);
+            }
+            let pid = if leader_live { self.pid } else { 0 };
+            if let Some(child) = self.child.take() {
+                spawn_close_worker(StdioCloseJob { pid, child });
+            }
+            return;
+        }
+        // A never-connected guard closes silently: signal the process group
+        // and start the kill synchronously, so a timed-out connect leaves
+        // nothing behind. The group signal reaches the child's descendants.
         if leader_live {
             signal_group(self.pid);
         }
-        let connected = self.server.take().is_some();
-        let Some(mut child) = self.child.take() else {
-            return;
-        };
-        // A plain kill_on_drop only reaches the direct child; this reaches a
-        // still-running leader too.
-        let _ = child.start_kill();
-        if connected {
-            // Only the bounded wait ladder runs on the tracked worker; the
-            // process group and child were signalled above. A failed thread
-            // spawn drops the job instead of running the ladder inline in
-            // Drop, which can run under a lock; the child is already killed
-            // and tokio's orphan queue reaps it.
-            spawn_close_worker(StdioCloseJob { child });
+        if let Some(child) = self.child.as_mut() {
+            // A plain kill_on_drop only reaches the direct child; this reaches
+            // a still-running leader too. Tokio's orphan queue reaps it.
+            let _ = child.start_kill();
         }
-        // A non-connected guard needs no wait worker: dropping the child
-        // leaves it to tokio's orphan reaper.
     }
 }
 
@@ -223,37 +237,79 @@ pub(crate) fn join_close_workers(wait: Duration) {
     }
 }
 
-/// Runs the bounded wait ladder on a tracked worker thread so the drop that
-/// starts it never blocks the caller.
+/// Runs the reference's stdio close ladder on a tracked worker thread so the
+/// drop that starts it never blocks the caller. The connected guard has
+/// already sent SIGINT to the leader; a failed thread spawn must not run the
+/// ladder inline in Drop, so the child and its process group are SIGKILLed
+/// non-blockingly and tokio's orphan queue reaps the child.
 fn spawn_close_worker(job: StdioCloseJob) {
-    // On a failed thread spawn never run the wait ladder inline in Drop: the
-    // child was signalled synchronously and dropping `job` leaves it to
-    // tokio's orphan reaper.
-    if let Ok(worker) =
-        std::thread::Builder::new().name("mcp-stdio-close".to_owned()).spawn(move || job.run())
-    {
+    let shared = std::sync::Arc::new(std::sync::Mutex::new(Some(job)));
+    let worker = std::sync::Arc::clone(&shared);
+    let spawned = std::thread::Builder::new().name("mcp-stdio-close".to_owned()).spawn(move || {
+        let job = worker.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        if let Some(job) = job {
+            job.run();
+        }
+    });
+    if let Ok(worker) = spawned {
         track_close_worker(worker);
+    } else {
+        let job = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        if let Some(mut job) = job {
+            job.force_kill();
+        }
     }
 }
 
-/// The wait ladder of the reference's stdio close (measured 2026-11-26):
-/// the drop path has already signalled the process group and started the
-/// kill, so this only waits up to the 100/400/100 ms windows for the child
-/// to exit and reaps it, leaving any survivor to tokio's orphan reaper.
+/// The reference's stdio close (measured 2026-11-26): SIGINT and a 100 ms
+/// wait, then SIGTERM with a 400 ms wait, then SIGKILL; ~50 ms later unless
+/// the process had to be SIGKILLed. The connected guard's Drop has already
+/// sent the SIGINT rung synchronously, so this waits out that window and
+/// sends the remaining signals. The pid stays beside the child so the group
+/// SIGKILL can still address the group once the child id is gone.
 struct StdioCloseJob {
+    pid: u32,
     child: tokio::process::Child,
 }
 
 impl StdioCloseJob {
     fn run(mut self) {
-        const WAITS: [Duration; 3] =
-            [Duration::from_millis(100), Duration::from_millis(400), Duration::from_millis(100)];
-        for window in WAITS {
-            if self.wait_exit(window) {
-                return;
+        const SIGINT_WAIT: Duration = Duration::from_millis(100);
+        const SIGTERM_WAIT: Duration = Duration::from_millis(400);
+        const SIGKILL_WAIT: Duration = Duration::from_millis(100);
+        let mut clean = self.wait_exit(SIGINT_WAIT);
+        if !clean {
+            clean = self.signal_and_wait(rustix::process::Signal::TERM, SIGTERM_WAIT);
+            if !clean {
+                self.force_kill();
+                let _ = self.wait_exit(SIGKILL_WAIT);
             }
-            let _ = self.child.start_kill();
         }
+        if clean {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Sends `signal` to the leader, then polls the child for `window`; true
+    /// when it exited.
+    fn signal_and_wait(&mut self, signal: rustix::process::Signal, window: Duration) -> bool {
+        if self.pid == 0 {
+            return true;
+        }
+        kill_process(self.pid, signal);
+        self.wait_exit(window)
+    }
+
+    /// The final rung: SIGKILL the leader and its process group, then start
+    /// the child's own kill. Also the non-blocking fallback when the worker
+    /// thread could not start, so a child that already got SIGINT leaves no
+    /// orphan behind.
+    fn force_kill(&mut self) {
+        kill_process(self.pid, rustix::process::Signal::KILL);
+        if let Some(leader) = raw_pid(self.pid) {
+            let _ = rustix::process::kill_process_group(leader, rustix::process::Signal::KILL);
+        }
+        let _ = self.child.start_kill();
     }
 
     fn wait_exit(&mut self, window: Duration) -> bool {
