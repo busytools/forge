@@ -666,6 +666,36 @@ async fn serve_ws_silent(mut socket: TcpStream) {
     }
 }
 
+/// A ws server that serves the first and third connections normally, while
+/// accepting the second without answering any frame, so a rebuild handshake
+/// times out once and a later rebuild can still succeed.
+async fn spawn_ws_server_silent_once_on_reconnect()
+-> (std::net::SocketAddr, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ws server");
+    let address = listener.local_addr().expect("ws server address");
+    let received: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let accept_received = Arc::clone(&received);
+    let server = tokio::spawn(async move {
+        let mut connections = 0_usize;
+        loop {
+            let Ok((socket, _)) = listener.accept().await else {
+                return;
+            };
+            let index = connections;
+            connections += 1;
+            let received = Arc::clone(&accept_received);
+            tokio::spawn(async move {
+                if index == 1 {
+                    serve_ws_silent(socket).await;
+                } else {
+                    serve_ws_connection(socket, &received, false, &[]).await;
+                }
+            });
+        }
+    });
+    (address, received, server)
+}
+
 /// A ws server that serves the first connection normally and accepts later
 /// connections without answering any frame, as a server that wakes a rebuild
 /// and then stays silent does.
@@ -1028,6 +1058,87 @@ async fn websocket_rebuild_is_bounded_when_the_reconnected_server_never_answers(
     .await
     .expect("the silent rebuild is bounded");
     assert_eq!(result, Err(crate::transport::WS_CONNECTION_CLOSED.to_owned()));
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_timed_out_ws_rebuild_is_recovered_by_the_next_request() {
+    let (address, _received, server) = spawn_ws_server_silent_once_on_reconnect().await;
+    let test = TestHost::new();
+    let url = format!("ws://{address}/mcp");
+    let mut client = wait_within(
+        "ws connect",
+        WsClient::connect(test.host(), &url, &BTreeMap::new(), "ua", "wsrv", None),
+    )
+    .await
+    .expect("ws dial");
+    wait_within("ws handshake", client.handshake()).await.expect("ws handshake");
+    test.env("MCP_TIMEOUT", "200");
+    let closing = wait_within(
+        "ws close_now call",
+        client.call_tool("close_now", &json!({}), None, None, None),
+    )
+    .await
+    .expect("close_now result");
+    assert_eq!(closing["content"][0]["text"], json!("closing"));
+    let first = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        client.request("tools/list", json!({})),
+    )
+    .await
+    .expect("the silent rebuild is bounded");
+    assert_eq!(first, Err(crate::transport::WS_CONNECTION_CLOSED.to_owned()));
+    let second = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        client.request("tools/list", json!({})),
+    )
+    .await
+    .expect("the retried rebuild is bounded");
+    assert_eq!(second, Err(crate::transport::WS_CONNECTION_CLOSED.to_owned()));
+    let third = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        client.request("tools/list", json!({})),
+    )
+    .await
+    .expect("the recovered connection answers");
+    let third = third.expect("the rebuilt connection serves tools/list");
+    assert_eq!(third["result"]["tools"].as_array().map(Vec::len), Some(2));
+    server.abort();
+}
+
+#[tokio::test]
+async fn ws_request_rebuild_is_bounded_by_the_caller_deadline() {
+    let (address, _received, server) = spawn_ws_server_silent_on_reconnect().await;
+    let test = TestHost::new().env("MCP_TIMEOUT", "5000");
+    let url = format!("ws://{address}/mcp");
+    let mut client = wait_within(
+        "ws connect",
+        WsClient::connect(test.host(), &url, &BTreeMap::new(), "ua", "wsrv", None),
+    )
+    .await
+    .expect("ws dial");
+    wait_within("ws handshake", client.handshake()).await.expect("ws handshake");
+    let closing = wait_within(
+        "ws close_now call",
+        client.call_tool("close_now", &json!({}), None, None, None),
+    )
+    .await
+    .expect("close_now result");
+    assert_eq!(closing["content"][0]["text"], json!("closing"));
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(150);
+    let started = std::time::Instant::now();
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        client.request_within("tools/list", json!({}), Some(deadline)),
+    )
+    .await
+    .expect("the rebuild respects the caller deadline");
+    assert_eq!(result, Err(crate::transport::WS_CONNECTION_CLOSED.to_owned()));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(1),
+        "the rebuild ended at the caller deadline, took {:?}",
+        started.elapsed()
+    );
     server.abort();
 }
 

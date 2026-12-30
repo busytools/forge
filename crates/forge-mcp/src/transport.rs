@@ -1074,6 +1074,10 @@ pub(crate) struct WsClient {
     /// the handshake end check reads; a close the idle reader sees alone must
     /// not fail a completed connect.
     closed: bool,
+    /// Whether dropping this client closes its connection's shared activity.
+    /// A rebuild candidate shares the live client's activity, so dropping it
+    /// after a failed handshake must leave the live connection's tasks alone.
+    closes_activity: bool,
 }
 
 /// The reference's ws transport close sentence, which an in-flight
@@ -1085,7 +1089,9 @@ impl Drop for WsClient {
     /// A dropped client marks its connection closed so no task spawned during
     /// teardown can outlive it; the reader field aborts the socket reader.
     fn drop(&mut self) {
-        self.activity.close();
+        if self.closes_activity {
+            self.activity.close();
+        }
     }
 }
 
@@ -1348,6 +1354,7 @@ impl WsClient {
             activity,
             rebuild_ready: false,
             closed: false,
+            closes_activity: true,
         })
     }
 
@@ -1355,11 +1362,11 @@ impl WsClient {
     /// (initialize, notifications/initialized, the capability lists),
     /// restoring the connection behind an in-flight request that already
     /// answered the close sentence (measured 2026-12-13, close-call). The
-    /// whole dial and handshake are bounded by the connection budget
-    /// (`MCP_TIMEOUT`), so a server that accepts a new socket and never
-    /// answers the rebuild handshake cannot wedge the websocket client.
-    pub(crate) async fn rebuild(&mut self) -> Result<(), String> {
-        let deadline = tokio::time::Instant::now() + connect_budget(&self.host).duration;
+    /// whole dial and handshake are bounded by `deadline` - the caller's
+    /// request deadline or the connection budget (`MCP_TIMEOUT`) - so a
+    /// server that accepts a new socket and never answers the rebuild
+    /// handshake cannot wedge the websocket client.
+    async fn rebuild_by(&mut self, deadline: tokio::time::Instant) -> Result<(), String> {
         match tokio::time::timeout_at(deadline, self.rebuild_within(deadline)).await {
             Ok(result) => result,
             Err(_) => Err(MCP_TIMEOUT_SENTENCE.to_owned()),
@@ -1368,7 +1375,7 @@ impl WsClient {
 
     #[allow(
         clippy::used_underscore_binding,
-        reason = "the reader guard field is only assigned so the old socket reader is aborted on rebuild; it is never read"
+        reason = "the reader guard field is only swapped so the old socket reader is aborted on rebuild; it is never read"
     )]
     async fn rebuild_within(&mut self, deadline: tokio::time::Instant) -> Result<(), String> {
         let generation = dial_ws(
@@ -1381,17 +1388,40 @@ impl WsClient {
             self.tools_changed.clone(),
         )
         .await?;
-        // Assigning the new generation drops the old reader guard, aborting
-        // the old reader and closing its socket.
-        self.writer = generation.writer;
-        self.router = generation.router;
-        self._reader = generation.reader;
-        self.closed = false;
-        self.next_id = 0;
-        self.rebuild_ready = false;
+        // Handshake the fresh generation before installing it: a failed or
+        // timed-out handshake drops this candidate (aborting its reader and
+        // closing its socket) and leaves the current generation and its
+        // rebuild flag untouched, so a later request can rebuild again.
+        let mut candidate = WsClient {
+            host: self.host.clone(),
+            writer: generation.writer,
+            router: generation.router,
+            _reader: generation.reader,
+            next_id: 0,
+            url: self.url.clone(),
+            headers: self.headers.clone(),
+            user_agent: self.user_agent.clone(),
+            server: self.server.clone(),
+            tools_changed: self.tools_changed.clone(),
+            activity: std::sync::Arc::clone(&self.activity),
+            rebuild_ready: false,
+            closed: false,
+            closes_activity: false,
+        };
         // The handshake calls back into `request`, which rebuilds on a close;
         // the box ends that cycle in the future's type.
-        Box::pin(self.handshake_within(Some(deadline))).await.map(|_| ())
+        Box::pin(candidate.handshake_within(Some(deadline))).await?;
+        // Install the handshaken generation; the swapped-out reader guard
+        // aborts the old reader and closes the old socket when the candidate
+        // drops below.
+        std::mem::swap(&mut self.writer, &mut candidate.writer);
+        std::mem::swap(&mut self.router, &mut candidate.router);
+        std::mem::swap(&mut self._reader, &mut candidate._reader);
+        std::mem::swap(&mut self.next_id, &mut candidate.next_id);
+        std::mem::swap(&mut self.closed, &mut candidate.closed);
+        std::mem::swap(&mut self.rebuild_ready, &mut candidate.rebuild_ready);
+        drop(candidate);
+        Ok(())
     }
 
     /// One masked text frame, as a client must send. The frame is written
@@ -1444,7 +1474,7 @@ impl WsClient {
                 // transport close: rebuild behind the call, which answers the
                 // close sentence (measured 2026-12-13, write-dead).
                 if self.rebuild_ready {
-                    let _ = self.rebuild().await;
+                    let _ = self.rebuild_by(deadline).await;
                     return Err(WS_CONNECTION_CLOSED.to_owned());
                 }
                 return Err(error);
@@ -1463,7 +1493,7 @@ impl WsClient {
                 // the in-flight request answers the close sentence (measured
                 // 2026-12-13, close-call).
                 if error == WS_CONNECTION_CLOSED && self.rebuild_ready {
-                    let _ = self.rebuild().await;
+                    let _ = self.rebuild_by(deadline).await;
                 }
                 Err(error)
             }
@@ -1501,7 +1531,7 @@ impl WsClient {
                     self.closed = true;
                 }
                 if self.rebuild_ready {
-                    let _ = self.rebuild().await;
+                    let _ = self.rebuild_by(deadline).await;
                 }
                 return vec![None; uris.len()];
             }
@@ -1533,7 +1563,7 @@ impl WsClient {
                         self.closed = true;
                     }
                     if error == WS_CONNECTION_CLOSED && self.rebuild_ready {
-                        let _ = self.rebuild().await;
+                        let _ = self.rebuild_by(deadline).await;
                     }
                     break;
                 }
