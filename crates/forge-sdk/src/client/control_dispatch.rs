@@ -979,7 +979,10 @@ mod tests {
         panic_message: &str,
     ) {
         handle.dispatch(req).await.expect("the caught panic is answered, not an unwind");
-        let line = lines.recv().await.expect("an error control_response was written");
+        let line = tokio::time::timeout(std::time::Duration::from_secs(5), lines.recv())
+            .await
+            .expect("error control_response written within 5s")
+            .expect("an error control_response was written");
         let v: serde_json::Value = serde_json::from_str(&line).expect("valid json line");
         assert_eq!(v["type"], "control_response");
         assert_eq!(v["response"]["subtype"], "error");
