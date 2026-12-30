@@ -16,6 +16,8 @@ use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Map, Value, json};
 
@@ -1085,6 +1087,8 @@ fn collect_staged_output(
     relative: &str,
     canonical_lane_root: &Result<PathBuf, String>,
     lane_root: &Path,
+    abort: &AbortHandle,
+    scope: &StagingScope,
 ) -> Result<(usize, String), StagedFailure> {
     let resolved = match std::fs::canonicalize(staged) {
         Ok(resolved) => resolved,
@@ -1177,6 +1181,11 @@ fn collect_staged_output(
             )));
         }
     }
+    #[cfg(test)]
+    run_staged_collect_hook(name);
+    if abort.is_aborted() || scope.is_cancelled() {
+        return Err(StagedFailure::tool_error(STAGED_CANCELLED_DETAIL.to_owned()));
+    }
     let write_result = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -1197,9 +1206,92 @@ fn collect_staged_output(
     Ok((bytes.len(), content_sha256(&bytes)))
 }
 
+/// A test hook called by output collection just before the lane commit,
+/// keyed by output file name, so a test can cancel or drop the call while
+/// the blocking collection task is in flight.
+#[cfg(test)]
+pub(crate) type StagedCollectHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+
+#[cfg(test)]
+pub(crate) static STAGED_COLLECT_HOOK: std::sync::Mutex<Option<(String, StagedCollectHook)>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(test)]
+fn run_staged_collect_hook(name: &str) {
+    let hook = STAGED_COLLECT_HOOK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .filter(|(key, _)| key == name)
+        .map(|(_, hook)| Arc::clone(hook));
+    if let Some(hook) = hook {
+        hook(name);
+    }
+}
+
+/// Shared state between a staged call's guard and its offloaded filesystem
+/// tasks: records cancellation and counts in-flight tasks so cleanup waits
+/// for them to finish before removing the staging root.
+pub(crate) struct StagingScope {
+    cancelled: AtomicBool,
+    active: std::sync::Mutex<usize>,
+    idle: std::sync::Condvar,
+}
+
+impl StagingScope {
+    fn new() -> Self {
+        Self {
+            cancelled: AtomicBool::new(false),
+            active: std::sync::Mutex::new(0),
+            idle: std::sync::Condvar::new(),
+        }
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn begin_task(self: &Arc<Self>) -> StagingLease {
+        {
+            let mut active = self.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            *active += 1;
+        }
+        StagingLease { scope: Arc::clone(self) }
+    }
+
+    fn wait_until_idle(&self) {
+        let mut active = self.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *active > 0 {
+            active = self.idle.wait(active).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+}
+
+/// One offloaded staged filesystem task's hold on the staging scope: cleanup
+/// waits until every lease is released before removing the root.
+pub(crate) struct StagingLease {
+    scope: Arc<StagingScope>,
+}
+
+impl Drop for StagingLease {
+    fn drop(&mut self) {
+        let mut active =
+            self.scope.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *active = active.saturating_sub(1);
+        if *active == 0 {
+            self.scope.idle.notify_all();
+        }
+    }
+}
+
 /// One cleanup job for the dedicated staging cleanup thread.
 struct CleanupJob {
     path: PathBuf,
+    scope: Arc<StagingScope>,
     done: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
@@ -1216,6 +1308,7 @@ fn cleanup_owner() -> Option<&'static std::sync::mpsc::Sender<CleanupJob>> {
                 .name("mcp-staging-cleanup".to_owned())
                 .spawn(move || {
                     for job in receiver {
+                        job.scope.wait_until_idle();
                         let _ = std::fs::remove_dir_all(&job.path);
                         if let Some(done) = job.done {
                             let _ = done.send(());
@@ -1230,16 +1323,30 @@ fn cleanup_owner() -> Option<&'static std::sync::mpsc::Sender<CleanupJob>> {
 
 /// A staged `mcp_call`'s temp directory: removed when the guard drops, on
 /// every exit path including a dropped future (the reference's `finally`).
-/// Removal always goes through the dedicated cleanup thread, with a direct
-/// synchronous fallback when that thread is unavailable.
+/// Removal always goes through the dedicated cleanup thread after any
+/// in-flight filesystem task releases its lease, with a direct synchronous
+/// fallback when that thread is unavailable.
 pub(crate) struct StagedDir {
     path: PathBuf,
+    scope: Arc<StagingScope>,
     armed: bool,
 }
 
 impl StagedDir {
     pub(crate) fn new(path: PathBuf) -> Self {
-        Self { path, armed: true }
+        Self { path, scope: Arc::new(StagingScope::new()), armed: true }
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn scope(&self) -> Arc<StagingScope> {
+        Arc::clone(&self.scope)
+    }
+
+    pub(crate) fn begin_task(&self) -> StagingLease {
+        self.scope.begin_task()
     }
 
     pub(crate) async fn cleanup(&mut self) {
@@ -1247,22 +1354,28 @@ impl StagedDir {
             return;
         }
         self.armed = false;
+        self.scope.cancel();
         let path = std::mem::take(&mut self.path);
+        let scope = Arc::clone(&self.scope);
         let Some(owner) = cleanup_owner() else {
+            scope.wait_until_idle();
             let _ = std::fs::remove_dir_all(&path);
             return;
         };
         let (done_tx, done_rx) = tokio::sync::oneshot::channel();
         let fallback = path.clone();
-        match owner.send(CleanupJob { path, done: Some(done_tx) }) {
+        let fallback_scope = Arc::clone(&scope);
+        match owner.send(CleanupJob { path, scope, done: Some(done_tx) }) {
             Ok(()) => {
                 // The owner sends after removing and drops the sender if it
                 // cannot finish, so this await always settles.
                 if done_rx.await.is_err() {
+                    fallback_scope.wait_until_idle();
                     let _ = std::fs::remove_dir_all(&fallback);
                 }
             }
             Err(job) => {
+                job.0.scope.wait_until_idle();
                 let _ = std::fs::remove_dir_all(&job.0.path);
             }
         }
@@ -1275,12 +1388,16 @@ impl Drop for StagedDir {
             return;
         }
         self.armed = false;
+        self.scope.cancel();
         let path = std::mem::take(&mut self.path);
+        let scope = Arc::clone(&self.scope);
         if let Some(owner) = cleanup_owner() {
-            if let Err(job) = owner.send(CleanupJob { path, done: None }) {
+            if let Err(job) = owner.send(CleanupJob { path, scope, done: None }) {
+                job.0.scope.wait_until_idle();
                 let _ = std::fs::remove_dir_all(&job.0.path);
             }
         } else {
+            scope.wait_until_idle();
             let _ = std::fs::remove_dir_all(&path);
         }
     }
@@ -1456,7 +1573,7 @@ pub(crate) async fn run_staged_call_in(
     // A staging directory with `in/` and `out/` subdirectories; stale
     // staging directories are swept at staging start.
     let staging_root = staging_base.join(format!("hp-mcp-staging-{}", uuid::Uuid::new_v4()));
-    let mut staging = StagedDir::new(staging_root.clone());
+    let mut staging = StagedDir::new(staging_root);
     let outcome = run_staged_call_body(
         &parsed,
         server,
@@ -1464,7 +1581,7 @@ pub(crate) async fn run_staged_call_in(
         client,
         host,
         abort,
-        &staging_root,
+        &staging,
         staging_base,
         lane_root,
         &input_lanes,
@@ -1490,7 +1607,7 @@ async fn run_staged_call_body(
     client: &std::sync::Arc<tokio::sync::Mutex<Client>>,
     host: &Host,
     abort: AbortHandle,
-    staging_root: &Path,
+    staging: &StagedDir,
     staging_base: &Path,
     lane_root: &Path,
     input_lanes: &[String],
@@ -1498,6 +1615,8 @@ async fn run_staged_call_body(
     has_files: bool,
     mut paths: HashMap<String, String>,
 ) -> StagedOutcome {
+    let staging_root = staging.path();
+    let scope = staging.scope();
     let staged_dir = |sub: &str, index: usize, lane_path: &str| {
         let extension = Path::new(lane_path)
             .extension()
@@ -1511,10 +1630,12 @@ async fn run_staged_call_body(
             .unwrap_or_default();
         staging_root.join(sub).join(format!("{index}{extension}"))
     };
+    let prepare_lease = staging.begin_task();
     let prepare_root = staging_root.to_path_buf();
     let prepare_base = staging_base.to_path_buf();
     let canonical_lane_input = lane_root.to_path_buf();
     let prepared = tokio::task::spawn_blocking(move || {
+        let _lease = prepare_lease;
         sweep_stale_staging_dirs(&prepare_base);
         let dirs_ok = std::fs::create_dir_all(prepare_root.join("in")).is_ok()
             && std::fs::create_dir_all(prepare_root.join("out")).is_ok();
@@ -1543,7 +1664,9 @@ async fn run_staged_call_body(
         let lane_path = file.lane_path.clone();
         let canonical_root = canonical_lane_root.clone();
         let staged_for_write = staged.clone();
+        let lease = staging.begin_task();
         let staged_result = tokio::task::spawn_blocking(move || {
+            let _lease = lease;
             stage_input_file(&resolved, &name, &lane_path, &canonical_root, &staged_for_write)
         })
         .await;
@@ -1710,8 +1833,10 @@ async fn run_staged_call_body(
             ),
         );
     };
+    let canonicalize_lease = staging.begin_task();
     let staging_root_real = staging_root.to_path_buf();
     let staging_real = match tokio::task::spawn_blocking(move || {
+        let _lease = canonicalize_lease;
         std::fs::canonicalize(&staging_root_real)
     })
     .await
@@ -1742,7 +1867,11 @@ async fn run_staged_call_body(
         let relative = relative.clone();
         let canonical_root = canonical_lane_root.clone();
         let lane_root_for_collect = lane_root.to_path_buf();
+        let lease = staging.begin_task();
+        let abort_for_collect = abort.clone();
+        let scope_for_collect = Arc::clone(&scope);
         let collected = tokio::task::spawn_blocking(move || {
+            let _lease = lease;
             collect_staged_output(
                 &staged,
                 &staging_real,
@@ -1751,6 +1880,8 @@ async fn run_staged_call_body(
                 &relative,
                 &canonical_root,
                 &lane_root_for_collect,
+                &abort_for_collect,
+                &scope_for_collect,
             )
         })
         .await;
@@ -1764,6 +1895,9 @@ async fn run_staged_call_body(
                 );
             }
         };
+        if abort.is_aborted() || scope.is_cancelled() {
+            return staged_failure_outcome("tool_error", STAGED_CANCELLED_DETAIL);
+        }
         produced.push(json!({
             "lane_path": file.lane_path,
             "etag": etag,

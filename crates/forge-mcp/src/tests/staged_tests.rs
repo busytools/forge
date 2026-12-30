@@ -684,3 +684,27 @@ async fn staged_dir_cleanup_after_runtime_shutdown_still_removes_the_directory()
     assert!(outcome.is_ok(), "cleanup must not hang on a shut-down runtime");
     assert!(!path.exists(), "cleanup removes the staging dir");
 }
+
+#[tokio::test]
+async fn staging_cleanup_waits_for_an_in_flight_task_before_removing_the_root() {
+    use std::time::Duration;
+
+    let temp = super::TempDir::new("staged-cleanup-in-flight");
+    let root = temp.join("hp-mcp-staging-in-flight");
+    std::fs::create_dir_all(root.join("in")).expect("staging root");
+    std::fs::write(root.join("in").join("0.txt"), "in flight").expect("staged input");
+    let mut dir = StagedDir::new(root.clone());
+    let lease = dir.begin_task();
+    let mut cleanup = tokio::spawn(async move {
+        dir.cleanup().await;
+    });
+    let early = tokio::time::timeout(Duration::from_millis(200), &mut cleanup).await;
+    assert!(early.is_err(), "cleanup must wait for the in-flight task");
+    assert!(root.exists(), "the staging root stays while the task is in flight");
+    drop(lease);
+    tokio::time::timeout(Duration::from_secs(5), cleanup)
+        .await
+        .expect("cleanup finishes after the task")
+        .expect("cleanup task succeeds");
+    assert!(!root.exists(), "cleanup removes the root after the task releases its lease");
+}

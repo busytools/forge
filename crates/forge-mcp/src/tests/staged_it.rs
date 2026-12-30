@@ -10,12 +10,15 @@
 //! the lane-root test keeps its input and output files inside a temp dir.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 
+use crate::client::Client;
 use crate::config::McpHost;
 use crate::control::staged::{
-    STAGED_INPUT_CAP, STAGED_OUTPUT_CAP, StagedOutcome, content_sha256, run_staged_call_in,
+    STAGED_CANCELLED_DETAIL, STAGED_COLLECT_HOOK, STAGED_INPUT_CAP, STAGED_OUTPUT_CAP,
+    StagedCollectHook, StagedOutcome, content_sha256, run_staged_call_in,
 };
 use crate::host::AbortHandle;
 
@@ -148,12 +151,8 @@ async fn staged_call(host: &McpHost, request: &Value) -> StagedOutcome {
         .expect("the staged call settles")
 }
 
-async fn staged_lane_call(
-    fixture: &StagedFixture,
-    request: &Value,
-    lane_root: &Path,
-) -> StagedOutcome {
-    let client = fixture
+fn fixture_client(fixture: &StagedFixture) -> Arc<tokio::sync::Mutex<Client>> {
+    fixture
         .host
         .servers
         .read()
@@ -161,7 +160,15 @@ async fn staged_lane_call(
         .iter()
         .find(|server| server.name == "srv")
         .and_then(|server| server.client.clone())
-        .expect("the fixture client");
+        .expect("the fixture client")
+}
+
+async fn staged_lane_call(
+    fixture: &StagedFixture,
+    request: &Value,
+    lane_root: &Path,
+) -> StagedOutcome {
+    let client = fixture_client(fixture);
     let (_, abort) = AbortHandle::pair();
     wait_within(
         "staged lane-root call",
@@ -177,6 +184,62 @@ async fn staged_lane_call(
         ),
     )
     .await
+}
+
+/// Serializes the tests that install the staged collect hook, since the
+/// hook slot is process-wide; the hook itself is keyed by output name.
+static STAGED_HOOK_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct StagedCollectHookGuard {
+    _serial: tokio::sync::MutexGuard<'static, ()>,
+    previous: Option<(String, StagedCollectHook)>,
+}
+
+impl StagedCollectHookGuard {
+    async fn install(name: &str, hook: StagedCollectHook) -> Self {
+        let serial = STAGED_HOOK_SERIAL.lock().await;
+        let previous = STAGED_COLLECT_HOOK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .replace((name.to_owned(), hook));
+        Self { _serial: serial, previous }
+    }
+}
+
+impl Drop for StagedCollectHookGuard {
+    fn drop(&mut self) {
+        *STAGED_COLLECT_HOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            self.previous.take();
+    }
+}
+
+struct HookReleaseGuard(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for HookReleaseGuard {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+async fn wait_for_hook_entry(entered_rx: std::sync::mpsc::Receiver<()>) {
+    use std::time::Duration;
+
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::task::spawn_blocking(move || entered_rx.recv_timeout(Duration::from_secs(5))),
+    )
+    .await
+    .expect("the collection hook wait completes")
+    .expect("the hook waiter joins")
+    .expect("collection reaches the hook");
+}
+
+async fn wait_staging_dirs_empty(root: &Path) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !staging_dirs(root).is_empty() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert!(staging_dirs(root).is_empty(), "staging dirs remain under {}", root.display());
 }
 
 fn recorded_arguments(record: &Path) -> Vec<Value> {
@@ -529,4 +592,156 @@ async fn staged_oversized_input_is_refused_without_reading_it_all() {
     assert!(outcome.tool.is_none());
     assert!(recorded_arguments(&fixture.record).is_empty(), "the tool is never called");
     assert!(staging_dirs(fixture.temp.path()).is_empty(), "the staging dir is removed on exit");
+}
+
+#[tokio::test]
+async fn a_cancelled_staged_call_does_not_write_the_lane_output() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+
+    const OUTPUT_NAME: &str = "gated_abort";
+    let fixture = staged_fixture("staged-cancel-lane-it", "write").await;
+    let lane_root = fixture.temp.join("lane");
+    std::fs::create_dir_all(&lane_root).expect("lane root");
+    let output_path = lane_root.join("out.txt");
+    let output_lane = output_path.to_string_lossy().into_owned();
+    let request = json!({
+        "arguments": {"path": "{{out:gated_abort}}"},
+        "expires_at": "2099-01-01T00:00:00Z",
+        "output_files": [{"name": OUTPUT_NAME, "lane_path": output_lane}],
+    });
+    let (entered_tx, entered_rx) = mpsc::channel::<()>();
+    let release = Arc::new(AtomicBool::new(false));
+    let release_hook = Arc::clone(&release);
+    let hook: StagedCollectHook = Arc::new(move |_| {
+        let _ = entered_tx.send(());
+        while !release_hook.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    });
+    let _release_guard = HookReleaseGuard(Arc::clone(&release));
+    let _hook = StagedCollectHookGuard::install(OUTPUT_NAME, hook).await;
+    let client = fixture_client(&fixture);
+    let host = fixture.host.host.clone();
+    let staging_base = fixture.temp.path().to_path_buf();
+    let lane_root_for_call = lane_root.clone();
+    let (setter, abort) = AbortHandle::pair();
+    let call = tokio::spawn(async move {
+        run_staged_call_in(
+            &request,
+            "srv",
+            "produce",
+            &client,
+            &host,
+            abort,
+            &staging_base,
+            &lane_root_for_call,
+        )
+        .await
+    });
+    wait_for_hook_entry(entered_rx).await;
+    setter.cancel();
+    release.store(true, Ordering::SeqCst);
+    let outcome =
+        wait_within("the cancelled staged call", call).await.expect("the staged call task joins");
+    assert_eq!(
+        outcome.staging,
+        json!({
+            "ok": false,
+            "error_code": "tool_error",
+            "detail": STAGED_CANCELLED_DETAIL,
+        })
+    );
+    assert!(!output_path.exists(), "a cancelled call must not write the lane output");
+    wait_staging_dirs_empty(fixture.temp.path()).await;
+}
+
+#[tokio::test]
+async fn a_dropped_staged_call_does_not_write_the_lane_output_and_waits_to_clean_up() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+
+    const OUTPUT_NAME: &str = "gated_drop";
+    let fixture = staged_fixture("staged-drop-lane-it", "write").await;
+    let lane_root = fixture.temp.join("lane");
+    std::fs::create_dir_all(&lane_root).expect("lane root");
+    let output_path = lane_root.join("out.txt");
+    let output_lane = output_path.to_string_lossy().into_owned();
+    let request = json!({
+        "arguments": {"path": "{{out:gated_drop}}"},
+        "expires_at": "2099-01-01T00:00:00Z",
+        "output_files": [{"name": OUTPUT_NAME, "lane_path": output_lane}],
+    });
+    let (entered_tx, entered_rx) = mpsc::channel::<()>();
+    let release = Arc::new(AtomicBool::new(false));
+    let release_hook = Arc::clone(&release);
+    let hook: StagedCollectHook = Arc::new(move |_| {
+        let _ = entered_tx.send(());
+        while !release_hook.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    });
+    let _release_guard = HookReleaseGuard(Arc::clone(&release));
+    let _hook = StagedCollectHookGuard::install(OUTPUT_NAME, hook).await;
+    let client = fixture_client(&fixture);
+    let host = fixture.host.host.clone();
+    let staging_base = fixture.temp.path().to_path_buf();
+    let lane_root_for_call = lane_root.clone();
+    let (_, abort) = AbortHandle::pair();
+    let call = tokio::spawn(async move {
+        run_staged_call_in(
+            &request,
+            "srv",
+            "produce",
+            &client,
+            &host,
+            abort,
+            &staging_base,
+            &lane_root_for_call,
+        )
+        .await
+    });
+    wait_for_hook_entry(entered_rx).await;
+    call.abort();
+    assert!(call.await.is_err(), "the staged call task is cancelled");
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(
+        staging_dirs(fixture.temp.path()).len(),
+        1,
+        "cleanup waits for the in-flight collection task before removing the root"
+    );
+    release.store(true, Ordering::SeqCst);
+    wait_staging_dirs_empty(fixture.temp.path()).await;
+    assert!(!output_path.exists(), "a dropped call must not write the lane output");
+}
+
+#[tokio::test]
+async fn a_staged_call_sweeps_a_stale_staging_dir_under_its_base() {
+    use std::time::{Duration, SystemTime};
+
+    let fixture = staged_fixture("staged-sweep-call-it", "write").await;
+    let lane_root = fixture.temp.join("lane");
+    std::fs::create_dir_all(&lane_root).expect("lane root");
+    let stale = fixture.temp.join("hp-mcp-staging-stale");
+    std::fs::create_dir_all(&stale).expect("stale staging dir");
+    std::fs::write(stale.join("old.txt"), "old").expect("stale staging file");
+    let old_time = SystemTime::now()
+        .checked_sub(Duration::from_secs(3 * 24 * 60 * 60))
+        .expect("three days ago");
+    let stale_dir = std::fs::File::open(&stale).expect("open stale staging dir");
+    stale_dir.set_modified(old_time).expect("age the stale staging dir");
+    let fresh = fixture.temp.join("hp-mcp-staging-fresh");
+    std::fs::create_dir_all(&fresh).expect("fresh staging dir");
+    let output_path = lane_root.join("out.txt");
+    let output_lane = output_path.to_string_lossy().into_owned();
+    let request = json!({
+        "arguments": {"path": "{{out:o}}"},
+        "expires_at": "2099-01-01T00:00:00Z",
+        "output_files": [{"name": "o", "lane_path": output_lane}],
+    });
+    let outcome = staged_lane_call(&fixture, &request, &lane_root).await;
+    assert_eq!(outcome.staging["ok"], json!(true));
+    assert!(!stale.exists(), "the stale staging dir is swept at staging start");
+    assert!(fresh.exists(), "a fresh staging dir is kept");
+    assert_eq!(staging_dirs(fixture.temp.path()), vec!["hp-mcp-staging-fresh".to_owned()]);
 }
