@@ -146,6 +146,21 @@ fn remove_inflight_if_owner(inflight: &InflightDispatches, key: &str, token: u64
     }
 }
 
+/// Drops the dispatch task's in-flight registration when the task finishes
+/// or unwinds, so a panic escaping the dispatch arm cannot strand its
+/// request id in the map.
+struct InflightCleanup<'a> {
+    inflight: &'a InflightDispatches,
+    key: &'a str,
+    token: u64,
+}
+
+impl Drop for InflightCleanup<'_> {
+    fn drop(&mut self) {
+        remove_inflight_if_owner(self.inflight, self.key, self.token);
+    }
+}
+
 /// Aborts every dispatch task registered while the initialize handshake
 /// runs if the handshake does not complete. Disarmed only once the reader
 /// task takes the in-flight map over.
@@ -207,11 +222,11 @@ pub(crate) fn spawn_control_dispatch(
     let (gate_tx, gate_rx) = oneshot::channel::<()>();
     let handle = tokio::spawn(async move {
         let _ = gate_rx.await;
+        let _cleanup = InflightCleanup { inflight: &inflight_clone, key: &inflight_key, token };
         // The dispatch logs a failure with the session and request it
         // belongs to, which this task cannot name; the result is dropped
         // here rather than logged twice without them.
         let _ = dispatch.dispatch(req).await;
-        remove_inflight_if_owner(&inflight_clone, &inflight_key, token);
     });
     register_inflight(inflight, &key, handle, token, &session_id);
     // Release the gate after the registration is visible.
@@ -1320,5 +1335,62 @@ mod tests {
         .expect("the armed handshake guard aborted the request-less dispatch");
         assert!(inflight.lock().is_empty(), "the guard drained the registration");
         gate.add_permits(1);
+    }
+
+    /// A panic inside a permission callback must still answer the CLI and
+    /// clear the detached task's in-flight entry; an escaping unwind would
+    /// strand the request id and leave the CLI hanging.
+    #[tokio::test]
+    async fn a_panicking_permission_callback_answers_and_clears_the_inflight_entry() {
+        use forge_primitives::{PermissionDecision, ToolPermissionContext};
+
+        async fn panicking_callback(_ctx: ToolPermissionContext) -> PermissionDecision {
+            panic!("permission callback exploded");
+        }
+
+        let (writer, mut lines) = SharedWriter::test_stub();
+        let dispatch = ControlDispatchHandle::new(
+            Arc::new(writer),
+            Some(Arc::new(panicking_callback)),
+            None,
+            None,
+            HashMap::new(),
+            new_shared_session_id(),
+        );
+        let inflight: InflightDispatches = Arc::default();
+        let req: crate::control::ControlRequest = serde_json::from_value(serde_json::json!({
+            "type": "control_request",
+            "request_id": "req-panic-inflight",
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "Bash",
+                "input": {},
+                "tool_use_id": "tu_panic_inflight"
+            }
+        }))
+        .expect("the can_use_tool request decodes");
+
+        spawn_control_dispatch(dispatch, &inflight, req);
+
+        let written = tokio::time::timeout(std::time::Duration::from_secs(5), lines.recv())
+            .await
+            .expect("error control_response written within 5s")
+            .expect("writer channel open");
+        let v: serde_json::Value = serde_json::from_str(&written).expect("valid json line");
+        assert_eq!(v["type"], "control_response");
+        assert_eq!(v["response"]["subtype"], "error");
+        assert_eq!(v["response"]["request_id"], "req-panic-inflight");
+        assert!(
+            v["response"]["error"].as_str().is_some_and(|e| e.contains("panicked")),
+            "the error names the panic: {v}"
+        );
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !inflight.lock().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the in-flight entry is removed after the caught panic");
     }
 }

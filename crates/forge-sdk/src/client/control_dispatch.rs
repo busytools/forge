@@ -152,7 +152,32 @@ impl ControlDispatchHandle {
         // Owned before the request moves into the handler: an unknown
         // subtype's own string is the record's only name for it.
         let subtype = control_subtype(&req.request).into_owned();
-        let result = self.dispatch_inner(req).await;
+        let result =
+            match std::panic::AssertUnwindSafe(self.dispatch_inner(req)).catch_unwind().await {
+                Ok(result) => result,
+                Err(payload) => {
+                    // A callback panic must still answer the CLI and let the
+                    // detached dispatch task finish normally so the runtime
+                    // removes its in-flight entry; an unwind here would strand
+                    // both.
+                    let message = panic_payload_message(payload.as_ref());
+                    tracing::warn!(
+                        target: crate::logging::targets::BRIDGE_LIFECYCLE,
+                        event_name = "control_dispatch_panicked",
+                        session_id = %self.session_id.read(),
+                        request_id = %request_id.as_deref().unwrap_or(""),
+                        subtype = %subtype,
+                        panic = %crate::client::runtime::excerpt(&message, 200),
+                        "a control request handler panicked; answering with an error response",
+                    );
+                    self.write_error_response(
+                        request_id.as_deref(),
+                        &format!("control request handler panicked: {message}"),
+                    )
+                    .await;
+                    return Ok(());
+                }
+            };
         if let Err(err) = &result {
             // **The record this failure gets, and the only one that can name
             // the session.** A stalled stdin surfaces here as a hung turn,
@@ -551,6 +576,19 @@ mod tests {
         }
     }
 
+    struct PanickingHookCallback;
+
+    #[async_trait::async_trait]
+    impl ErasedHookCallback for PanickingHookCallback {
+        async fn call_erased(
+            &self,
+            _input: serde_json::Value,
+            _context: HookContext,
+        ) -> HookDecision {
+            panic!("hook callback exploded");
+        }
+    }
+
     fn can_use_tool_request(request_id: &str, tool_name: &str) -> ControlRequest {
         serde_json::from_value(serde_json::json!({
             "type": "control_request",
@@ -928,5 +966,92 @@ mod tests {
             let ctx = captured.lock().take().expect("the callback received the context");
             assert!(ctx.suggestions.is_empty(), "{case}: suggestions must be empty");
         }
+    }
+
+    /// A panic escaping a callback must be caught at dispatch: the CLI
+    /// receives an error control_response naming the panic, and the
+    /// dispatch returns Ok so the detached task finishes normally.
+    async fn assert_panic_is_answered_as_error(
+        handle: &ControlDispatchHandle,
+        lines: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+        req: ControlRequest,
+        expected_request_id: &str,
+        panic_message: &str,
+    ) {
+        handle.dispatch(req).await.expect("the caught panic is answered, not an unwind");
+        let line = lines.recv().await.expect("an error control_response was written");
+        let v: serde_json::Value = serde_json::from_str(&line).expect("valid json line");
+        assert_eq!(v["type"], "control_response");
+        assert_eq!(v["response"]["subtype"], "error");
+        assert_eq!(v["response"]["request_id"], expected_request_id);
+        let error = v["response"]["error"].as_str().expect("the error response carries text");
+        assert!(error.contains("panicked"), "the error says the handler panicked: {error}");
+        assert!(error.contains(panic_message), "the error carries the panic payload: {error}");
+    }
+
+    /// A panicking `can_use_tool` callback still answers the CLI with an
+    /// error control_response naming the panic instead of unwinding.
+    #[tokio::test]
+    async fn a_panicking_can_use_tool_callback_answers_an_error_and_does_not_unwind() {
+        async fn panicking_callback(
+            _ctx: forge_primitives::ToolPermissionContext,
+        ) -> forge_primitives::PermissionDecision {
+            panic!("permission callback exploded");
+        }
+
+        let (writer, mut lines) = SharedWriter::test_stub();
+        let handle = ControlDispatchHandle::new(
+            Arc::new(writer),
+            Some(Arc::new(panicking_callback)),
+            None,
+            None,
+            HashMap::new(),
+            Arc::new(parking_lot::RwLock::new(String::new())),
+        );
+
+        assert_panic_is_answered_as_error(
+            &handle,
+            &mut lines,
+            can_use_tool_request("req-can-use-panic", "Bash"),
+            "req-can-use-panic",
+            "permission callback exploded",
+        )
+        .await;
+    }
+
+    /// A panicking hook callback still answers the CLI with an error
+    /// control_response naming the panic instead of unwinding.
+    #[tokio::test]
+    async fn a_panicking_hook_callback_answers_an_error_and_does_not_unwind() {
+        let (writer, mut lines) = SharedWriter::test_stub();
+        let mut hook_callbacks: HashMap<String, Arc<dyn ErasedHookCallback>> = HashMap::new();
+        hook_callbacks.insert("hook-panic-1".to_owned(), Arc::new(PanickingHookCallback));
+        let handle = ControlDispatchHandle::new(
+            Arc::new(writer),
+            None,
+            None,
+            None,
+            hook_callbacks,
+            Arc::new(parking_lot::RwLock::new(String::new())),
+        );
+        let req: ControlRequest = serde_json::from_value(serde_json::json!({
+            "type": "control_request",
+            "request_id": "req-hook-panic",
+            "request": {
+                "subtype": "hook_callback",
+                "callback_id": "hook-panic-1",
+                "input": {"hook_event_name": "PreToolUse", "tool_name": "Bash"}
+            }
+        }))
+        .expect("the hook_callback request decodes");
+
+        assert_panic_is_answered_as_error(
+            &handle,
+            &mut lines,
+            req,
+            "req-hook-panic",
+            "hook callback exploded",
+        )
+        .await;
     }
 }
