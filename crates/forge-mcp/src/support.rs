@@ -844,10 +844,11 @@ pub fn drop_deep(value: Value) {
     }
 }
 
-/// A JSON value whose copy and release walk an explicit stack: a deeply
-/// nested stored config (a `mcp_set_servers` entry can carry an unknown key
-/// tens of thousands of levels deep) would otherwise recurse through
-/// serde's derived `Clone`/`Drop` on a 2 MiB tokio worker thread's stack.
+/// A JSON value whose copy, release and debug rendering walk an explicit
+/// stack: a deeply nested stored config (a `mcp_set_servers` entry can carry
+/// an unknown key tens of thousands of levels deep) would otherwise recurse
+/// through serde's derived `Clone`/`Drop` or `Value`'s `Debug` on a 2 MiB
+/// tokio worker thread's stack.
 /// `Deref` exposes the value for reads; [`DeepJson::into_value`] hands
 /// ownership back to a caller that will release it with [`drop_deep`].
 pub struct DeepJson(Value);
@@ -891,7 +892,178 @@ impl Drop for DeepJson {
 
 impl std::fmt::Debug for DeepJson {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Debug::fmt(&self.0, formatter)
+        // Iterative image of serde_json's `Value` Debug (std's `debug_list`
+        // and `debug_map`): a container at depth d is formatted under d
+        // `PadAdapter` layers, so each line it opens is indented four spaces
+        // per enclosing container. Leaves are single-line, so only the
+        // indentation of their first token matters.
+        enum Frame<'a> {
+            Array { items: std::slice::Iter<'a, Value>, first: bool },
+            Object { entries: serde_json::map::Iter<'a>, first: bool },
+        }
+
+        enum Advance<'a> {
+            Next(&'a Value),
+            Close(&'static str),
+        }
+
+        struct Writer<'a, 'b> {
+            formatter: &'a mut std::fmt::Formatter<'b>,
+            pretty: bool,
+            line_start: bool,
+        }
+
+        impl Writer<'_, '_> {
+            fn write_spaces(&mut self, count: usize) -> std::fmt::Result {
+                const SPACES: &str = concat!(
+                    "        ", "        ", "        ", "        ", "        ", "        ",
+                    "        ", "        ",
+                );
+                let mut remaining = count;
+                while remaining > 0 {
+                    let take = remaining.min(SPACES.len());
+                    let Some(chunk) = SPACES.get(..take) else {
+                        return Err(std::fmt::Error);
+                    };
+                    self.formatter.write_str(chunk)?;
+                    remaining -= take;
+                }
+                Ok(())
+            }
+
+            fn begin_formatted(&mut self, depth: usize) -> std::fmt::Result {
+                if self.pretty && self.line_start {
+                    self.write_spaces(4 * depth)?;
+                }
+                Ok(())
+            }
+
+            fn write_token(&mut self, depth: usize, token: &str) -> std::fmt::Result {
+                self.begin_formatted(depth)?;
+                self.formatter.write_str(token)?;
+                self.line_start = token.ends_with('\n');
+                Ok(())
+            }
+        }
+
+        let pretty = formatter.alternate();
+        let mut writer = Writer { formatter, pretty, line_start: false };
+        let mut frames: Vec<Frame<'_>> = Vec::new();
+        let mut pending: Option<&Value> = Some(&self.0);
+        let mut completed = false;
+
+        loop {
+            if let Some(value) = pending.take() {
+                let depth = frames.len();
+                match value {
+                    Value::Null => {
+                        writer.begin_formatted(depth)?;
+                        writer.formatter.write_str("Null")?;
+                        writer.line_start = false;
+                        completed = true;
+                    }
+                    Value::Bool(boolean) => {
+                        writer.begin_formatted(depth)?;
+                        write!(writer.formatter, "Bool({boolean})")?;
+                        writer.line_start = false;
+                        completed = true;
+                    }
+                    Value::Number(number) => {
+                        writer.begin_formatted(depth)?;
+                        std::fmt::Debug::fmt(number, writer.formatter)?;
+                        writer.line_start = false;
+                        completed = true;
+                    }
+                    Value::String(string) => {
+                        writer.begin_formatted(depth)?;
+                        write!(writer.formatter, "String({string:?})")?;
+                        writer.line_start = false;
+                        completed = true;
+                    }
+                    Value::Array(items) => {
+                        writer.write_token(depth, "Array ")?;
+                        writer.write_token(depth, "[")?;
+                        if items.is_empty() {
+                            writer.write_token(depth, "]")?;
+                            completed = true;
+                        } else {
+                            frames.push(Frame::Array { items: items.iter(), first: true });
+                            completed = false;
+                        }
+                    }
+                    Value::Object(map) => {
+                        writer.write_token(depth, "Object ")?;
+                        writer.write_token(depth, "{")?;
+                        if map.is_empty() {
+                            writer.write_token(depth, "}")?;
+                            completed = true;
+                        } else {
+                            frames.push(Frame::Object { entries: map.iter(), first: true });
+                            completed = false;
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if completed {
+                if frames.is_empty() {
+                    return Ok(());
+                }
+                if writer.pretty {
+                    writer.write_token(frames.len(), ",\n")?;
+                }
+                completed = false;
+            }
+
+            let entry_depth = frames.len();
+            let Some(frame) = frames.last_mut() else {
+                return Ok(());
+            };
+            let frame_depth = entry_depth - 1;
+            let advance = match frame {
+                Frame::Array { items, first } => match items.next() {
+                    Some(item) => {
+                        if writer.pretty {
+                            if *first {
+                                writer.write_token(frame_depth, "\n")?;
+                            }
+                        } else if !*first {
+                            writer.write_token(frame_depth, ", ")?;
+                        }
+                        *first = false;
+                        Advance::Next(item)
+                    }
+                    None => Advance::Close("]"),
+                },
+                Frame::Object { entries, first } => match entries.next() {
+                    Some((key, value)) => {
+                        if writer.pretty {
+                            if *first {
+                                writer.write_token(frame_depth, "\n")?;
+                            }
+                        } else if !*first {
+                            writer.write_token(frame_depth, ", ")?;
+                        }
+                        *first = false;
+                        writer.begin_formatted(entry_depth)?;
+                        write!(writer.formatter, "{key:?}")?;
+                        writer.line_start = false;
+                        writer.write_token(entry_depth, ": ")?;
+                        Advance::Next(value)
+                    }
+                    None => Advance::Close("}"),
+                },
+            };
+            match advance {
+                Advance::Next(value) => pending = Some(value),
+                Advance::Close(close) => {
+                    writer.write_token(frame_depth, close)?;
+                    frames.pop();
+                    completed = true;
+                }
+            }
+        }
     }
 }
 
@@ -2278,6 +2450,111 @@ mod tests {
         drop_deep(deep);
         drop_deep(copy);
         assert_eq!(value_depth(&json!({"a": [1]})), 3);
+    }
+
+    #[test]
+    fn deep_json_debug_matches_serde_json_value_debug() {
+        #[derive(Debug)]
+        struct Wrapped<T>(T);
+        #[derive(Debug)]
+        struct Field<T> {
+            config: Option<T>,
+        }
+
+        let cases = [
+            Value::Null,
+            json!(true),
+            json!(false),
+            json!(0),
+            json!(-17),
+            json!(1.5),
+            json!("quoted \" slash \\ newline\n tab\t unicode \u{e9} \u{1F600}"),
+            json!([]),
+            json!({}),
+            json!([1, true, null, "x", [], {}]),
+            json!({"b": 1, "10": 2, "a": [true, {"nested": null}], "empty": {}}),
+            json!({"array": [[{}], []], "text": "line\nbreak"}),
+        ];
+        for value in &cases {
+            let deep = DeepJson::new(clone_deep(value));
+            assert_eq!(format!("{deep:?}"), format!("{value:?}"), "compact {value:?}");
+            assert_eq!(format!("{deep:#?}"), format!("{value:#?}"), "alternate {value:?}");
+
+            let wrapped_value = Wrapped(clone_deep(value));
+            let wrapped_deep = Wrapped(DeepJson::new(clone_deep(value)));
+            assert_eq!(&wrapped_value.0, value);
+            assert_eq!(wrapped_deep.0.value(), value);
+            assert_eq!(format!("{wrapped_deep:?}"), format!("{wrapped_value:?}"));
+            assert_eq!(format!("{wrapped_deep:#?}"), format!("{wrapped_value:#?}"));
+
+            let field_value = Field { config: Some(clone_deep(value)) };
+            let field_deep = Field { config: Some(DeepJson::new(clone_deep(value))) };
+            assert_eq!(field_value.config.as_ref(), Some(value));
+            assert!(field_deep.config.is_some());
+            assert_eq!(format!("{field_deep:?}"), format!("{field_value:?}"));
+            assert_eq!(format!("{field_deep:#?}"), format!("{field_value:#?}"));
+        }
+        let none_value: Field<Value> = Field { config: None };
+        let none_deep: Field<DeepJson> = Field { config: None };
+        assert!(none_value.config.is_none());
+        assert!(none_deep.config.is_none());
+        assert_eq!(format!("{none_deep:?}"), format!("{none_value:?}"));
+        assert_eq!(format!("{none_deep:#?}"), format!("{none_value:#?}"));
+    }
+
+    #[test]
+    fn deep_json_debug_formats_on_a_two_mib_thread() {
+        use std::fmt::Write as _;
+
+        fn nested(depth: usize, leaf: Value) -> Value {
+            let mut value = leaf;
+            for _ in 0..depth {
+                value = Value::Array(vec![value]);
+            }
+            value
+        }
+        let handle = std::thread::Builder::new()
+            .name("deep-json-debug".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let compact_depth = 50_000;
+                let deep = DeepJson::new(nested(compact_depth, json!(0)));
+                let compact = format!("{deep:?}");
+                let expected = format!(
+                    "{}Number(0){}",
+                    "Array [".repeat(compact_depth),
+                    "]".repeat(compact_depth)
+                );
+                assert_eq!(compact, expected);
+                drop(deep);
+
+                let alternate_depth = 3_000;
+                let deep = DeepJson::new(nested(alternate_depth, json!(1)));
+                let mut alternate = String::with_capacity(
+                    4 * alternate_depth * alternate_depth + 11 * alternate_depth + 9,
+                );
+                write!(&mut alternate, "{deep:#?}").expect("pretty debug format");
+                assert!(
+                    alternate
+                        .starts_with("Array [\n    Array [\n        Array [\n            Array ["),
+                    "prefix: {:?}",
+                    &alternate[..alternate.len().min(120)]
+                );
+                assert!(alternate.ends_with("    ],\n]"), "ending");
+                assert!(
+                    alternate.contains(&format!(
+                        "Number(1),\n{}]",
+                        " ".repeat(4 * (alternate_depth - 1))
+                    )),
+                    "the leaf closes at the innermost container's indentation"
+                );
+                assert_eq!(
+                    alternate.len(),
+                    4 * alternate_depth * alternate_depth + 11 * alternate_depth + 9
+                );
+            })
+            .expect("spawn the 2 MiB thread");
+        handle.join().unwrap_or_else(|payload| std::panic::resume_unwind(payload));
     }
 
     #[test]

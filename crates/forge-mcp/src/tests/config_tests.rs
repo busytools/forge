@@ -1661,6 +1661,48 @@ async fn a_deep_stored_config_is_released_iteratively_on_replace_remove_and_host
 }
 
 #[test]
+fn a_deep_server_spec_debug_formats_on_a_two_mib_thread() {
+    fn nested(depth: usize, leaf: Value) -> Value {
+        let mut value = leaf;
+        for _ in 0..depth {
+            value = Value::Array(vec![value]);
+        }
+        value
+    }
+    let handle = std::thread::Builder::new()
+        .name("deep-server-spec-debug".to_owned())
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            let depth = 50_000;
+            let spec = ServerSpec {
+                name: "deep".to_owned(),
+                source: "dynamic",
+                transport: Transport::Stdio {
+                    command: String::new(),
+                    args: Vec::new(),
+                    env: BTreeMap::new(),
+                },
+                config: Some(crate::support::DeepJson::new(nested(depth, json!(0)))),
+                raw_config: None,
+                display_name: Some(crate::support::DeepJson::new(json!("deep"))),
+                icon_url: None,
+                config_type: None,
+                timeout: None,
+                always_load: false,
+            };
+            let rendered = format!("{spec:?}");
+            let config_text =
+                format!("{}Number(0){}", "Array [".repeat(depth), "]".repeat(depth));
+            let expected = format!(
+                "ServerSpec {{ name: \"deep\", source: \"dynamic\", transport: Stdio {{ command: \"\", args: [], env: {{}} }}, config: Some({config_text}), raw_config: None, display_name: Some(String(\"deep\")), icon_url: None, config_type: None, timeout: None, always_load: false }}"
+            );
+            assert_eq!(rendered, expected);
+        })
+        .expect("spawn the 2 MiB thread");
+    handle.join().unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+}
+
+#[test]
 fn a_project_config_entry_expands_environment_names_as_it_loads() {
     let temp = TempDir::new("load-expand");
     let cwd = temp.join("cwd");
