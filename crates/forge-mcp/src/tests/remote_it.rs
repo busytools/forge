@@ -13,14 +13,14 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::config::{ConnectBudget, ConnectFailure, McpHost, RemoteAuth};
-use crate::transport::{ServerSpec, WsClient, connect_transport_within};
+use crate::config::{ConnectBudget, ConnectFailure, HeadersHelper, McpHost, RemoteAuth};
+use crate::transport::{ServerSpec, Transport, WsClient, connect_transport_within};
 
 use super::it_support::{
     HttpRequest, MockResponse, http_spec, read_http_request, spawn_mock_server, sse_spec,
     wait_until, wait_within, ws_spec,
 };
-use super::{TestHost, spawn_json_server, sse_frame};
+use super::{TempDir, TestHost, spawn_json_server, sse_frame};
 
 async fn connect_and_status_row(test: &TestHost, spec: ServerSpec) -> (McpHost, Value) {
     let host =
@@ -363,6 +363,38 @@ async fn http_connect_reports_a_too_deep_json_body_once_with_the_depth_sentence(
         )]
     );
     task.abort();
+}
+
+#[tokio::test]
+async fn http_connect_redacts_headers_helper_values_from_the_failure_sentence() {
+    let temp = TempDir::new("helper-redaction");
+    let helper = temp.write("helper.sh", "printf '{\"X-Api-Key\":\"helper-secret-0001\"}'\n");
+    let server = spawn_mock_server(|request| {
+        let echoed = request.header("x-api-key").unwrap_or("missing").to_owned();
+        MockResponse::Json { status: 500, body: json!({"error": echoed}).to_string() }
+    })
+    .await;
+    let test = TestHost::new().env("MCP_PROTOCOL_NEGOTIATION", "legacy");
+    let mut spec = http_spec("redact", "user", &server.url("/mcp"));
+    if let Transport::Http { headers_helper, .. } = &mut spec.transport {
+        *headers_helper = Some(HeadersHelper::configured(format!("sh '{}'", helper.display())));
+    }
+    let (host, row) = Box::pin(connect_and_status_row(&test, spec)).await;
+    assert_eq!(host.status_of("redact"), Some("failed"));
+    assert_eq!(
+        row["error"],
+        json!("Error POSTing to endpoint: {\"error\":\"[redacted]\"}"),
+        "a headersHelper header value in the failure sentence is redacted"
+    );
+    let servers = host.read_servers();
+    let stored = servers.iter().find(|entry| entry.name == "redact").expect("the row lands");
+    match &stored.transport {
+        Transport::Http { headers, headers_helper, .. } => {
+            assert!(headers.is_empty(), "helper output is not cached on the row's transport");
+            assert!(headers_helper.is_some(), "reconnect still runs the helper again");
+        }
+        other => panic!("unexpected transport: {other:?}"),
+    }
 }
 
 #[tokio::test]

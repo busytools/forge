@@ -1601,6 +1601,11 @@ pub struct RemoteAuth {
     /// `(X || de)` rescue reconnects pinned legacy (measured 2026-12-09,
     /// `an_https_transport_parses_its_default_port_and_reports_a_failed_discovery`).
     pub probe_failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The headers this dial resolved: the transport's static headers merged
+    /// with any `headersHelper` answer. Per-dial so failure sentences redact
+    /// helper values without the row's transport storing them, and a reconnect
+    /// runs the helper again.
+    resolved_headers: std::sync::Arc<std::sync::Mutex<Option<BTreeMap<String, String>>>>,
 }
 
 impl RemoteAuth {
@@ -1610,6 +1615,31 @@ impl RemoteAuth {
             last_status: std::sync::Arc::new(std::sync::Mutex::new(None)),
             probe_timed_out: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             probe_failed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            resolved_headers: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+
+    /// Records the headers a remote dial resolved: the transport's static
+    /// headers plus any `headersHelper` answer.
+    pub(crate) fn record_resolved_headers(&self, headers: &BTreeMap<String, String>) {
+        if let Ok(mut slot) = self.resolved_headers.lock() {
+            *slot = Some(headers.clone());
+        }
+    }
+
+    /// A failed server's sentence sanitized against the transport's config
+    /// plus the headers this dial resolved. A dial that resolved no headers
+    /// keeps the transport's static-config redaction.
+    pub(crate) fn sanitized_status_error(&self, transport: &Transport, sentence: &str) -> String {
+        match self.resolved_headers.lock() {
+            Ok(slot) => match slot.as_ref() {
+                Some(headers) => crate::redact::sanitize_status_error(
+                    &redaction_source_with_resolved(transport, headers),
+                    sentence,
+                ),
+                None => sanitized_status_error(transport, sentence),
+            },
+            Err(_) => sanitized_status_error(transport, sentence),
         }
     }
 
@@ -1821,7 +1851,7 @@ pub(crate) fn config_always_load(value: &Value) -> bool {
 /// `allowedMcpServers`): a deny match blocks the server; when
 /// `allowedMcpServers` is defined (even empty) only a matching entry admits
 /// it, and the denylist wins over the allowlist.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(crate) struct McpPolicy {
     /// `None` (undefined) admits every server; `Some(list)` admits only a
     /// matching entry, and an empty list admits none.
@@ -1849,6 +1879,8 @@ impl McpPolicy {
     /// session's `--setting-sources`, then the sources while keeping the
     /// flag layer, then both. A settings load failure is our own problem,
     /// so it is reported to the host's stderr sink rather than swallowed.
+    /// When every attempt fails the final fallback blocks every server: an
+    /// empty allowlist admits none.
     fn from_settings_load_error(host: &Host, cwd: &Path, error: &str) -> Self {
         host.stderr().write_stderr(&format!("MCP policy: settings load failed: {error}"));
         let sources = host.settings().cli_setting_sources();
@@ -1860,7 +1892,7 @@ impl McpPolicy {
         }
         match host.settings().load_settings(cwd, Some("{}"), Some("user,project,local")) {
             Ok(settings) => Self::from_settings_value(host, settings.as_ref()),
-            Err(_) => Self::default(),
+            Err(_) => Self { allowed: Some(Vec::new()), denied: Vec::new() },
         }
     }
 
@@ -2773,12 +2805,13 @@ pub fn load(
         }
         // `Fd("project")` returns an empty server set when the project
         // settings source is not enabled, so `.mcp.json` is never read
-        // (measured 2026-12-06 on the reference). With the source enabled
-        // every ancestor `.mcp.json` from the project base up to the
-        // filesystem root is read root-most first; a malformed file is
-        // skipped without blocking the farther ones and a deeper file
-        // overrides a same-named server (measured 2026-12-15).
-        if filters.source_enabled {
+        // (measured 2026-12-06 on the reference). An unapproved project is
+        // skipped too: its `.mcp.json` servers are neither loaded nor
+        // dialled. With the source enabled every ancestor `.mcp.json` from
+        // the project base up to the filesystem root is read root-most first;
+        // a malformed file is skipped without blocking the farther ones and a
+        // deeper file overrides a same-named server (measured 2026-12-15).
+        if filters.source_enabled && host.settings().project_mcp_servers_approved(cwd) {
             // The trust store is read once for the whole walk: every
             // repo-scope helper sees the same refusal.
             let project_refusal: Option<String> = match config_dir {
@@ -3527,7 +3560,7 @@ pub(crate) async fn connect_spec_with_hold(
             // sentence before the failed state carries it (measured
             // 2026-12-08: a version-negotiation timeout redacts its URL's
             // path segment).
-            let error = error.map(|sentence| sanitized_status_error(&transport, &sentence));
+            let error = error.map(|sentence| auth.sanitized_status_error(&transport, &sentence));
             (
                 McpServer {
                     name,
@@ -3587,6 +3620,26 @@ pub(crate) fn truncated_status_error(sentence: &str) -> String {
 /// The config values the reference's status-error sanitizer (`Zl`) reads, as
 /// the transport carries them.
 pub(crate) fn redaction_source(transport: &Transport) -> crate::redact::RedactionSource<'_> {
+    redaction_source_with_headers(transport, None)
+}
+
+/// The redaction source for a dial that resolved headers at connect time:
+/// the headers a `headersHelper` answered with replace the transport's static
+/// header map so a helper-supplied secret in a failure sentence is redacted.
+pub(crate) fn redaction_source_with_resolved<'a>(
+    transport: &'a Transport,
+    resolved_headers: &'a BTreeMap<String, String>,
+) -> crate::redact::RedactionSource<'a> {
+    redaction_source_with_headers(transport, Some(resolved_headers))
+}
+
+fn redaction_source_with_headers<'a>(
+    transport: &'a Transport,
+    resolved_headers: Option<&'a BTreeMap<String, String>>,
+) -> crate::redact::RedactionSource<'a> {
+    let header_values = |headers: &'a BTreeMap<String, String>| -> Vec<&'a str> {
+        headers.values().map(String::as_str).collect()
+    };
     match transport {
         Transport::Stdio { env, .. } => crate::redact::RedactionSource {
             kind: Some("stdio"),
@@ -3596,19 +3649,19 @@ pub(crate) fn redaction_source(transport: &Transport) -> crate::redact::Redactio
         Transport::Http { url, headers, .. } => crate::redact::RedactionSource {
             kind: Some("http"),
             url: Some(url),
-            headers: headers.values().map(String::as_str).collect(),
+            headers: header_values(resolved_headers.unwrap_or(headers)),
             ..crate::redact::RedactionSource::default()
         },
         Transport::Sse { url, headers, .. } => crate::redact::RedactionSource {
             kind: Some("sse"),
             url: Some(url),
-            headers: headers.values().map(String::as_str).collect(),
+            headers: header_values(resolved_headers.unwrap_or(headers)),
             ..crate::redact::RedactionSource::default()
         },
         Transport::Ws { url, headers } => crate::redact::RedactionSource {
             kind: Some("ws"),
             url: Some(url),
-            headers: headers.values().map(String::as_str).collect(),
+            headers: header_values(resolved_headers.unwrap_or(headers)),
             ..crate::redact::RedactionSource::default()
         },
     }
@@ -5086,7 +5139,8 @@ impl McpHost {
             }
             Err(ConnectFailure::Abandoned) => (ReconnectLanding::Abandoned, None),
             Err(ConnectFailure::TimedOut(budget)) => {
-                let sentence = sanitized_status_error(&transport, &timeout_sentence(name, budget));
+                let sentence =
+                    auth.sanitized_status_error(&transport, &timeout_sentence(name, budget));
                 (
                     ReconnectLanding::Failed {
                         status: ConnectionStatus::Failed,
@@ -5123,7 +5177,7 @@ impl McpHost {
                     error_code.or_else(|| sentence_error_code(&self.host, sentence.as_str()));
                 // The reference sanitizes the sentence before the failed
                 // state and the toggle reply carry it (`Aln`).
-                let sentence = sanitized_status_error(&transport, &sentence);
+                let sentence = auth.sanitized_status_error(&transport, &sentence);
                 (
                     ReconnectLanding::Failed {
                         status: if auth_required {
@@ -5731,7 +5785,8 @@ async fn dial_dynamic_server(
             error: None,
         },
         Err(ConnectFailure::TimedOut(budget)) => {
-            let sentence = sanitized_status_error(&transport, &timeout_sentence(&name, budget));
+            let sentence =
+                auth.sanitized_status_error(&transport, &timeout_sentence(&name, budget));
             DynamicDialOutcome {
                 row: McpServer {
                     name,
@@ -5791,7 +5846,7 @@ async fn dial_dynamic_server(
                     .unwrap_or_default();
             let error_code =
                 error_code.or_else(|| sentence_error_code(&host.host, sentence.as_str()));
-            let sentence = sanitized_status_error(&transport, &sentence);
+            let sentence = auth.sanitized_status_error(&transport, &sentence);
             DynamicDialOutcome {
                 row: McpServer {
                     name,
@@ -5904,6 +5959,8 @@ async fn dial_relocated_server(host: &McpHost, spec: ServerSpec, user_agent: &st
             let error_code = error_code.or_else(|| {
                 error.as_deref().and_then(|sentence| sentence_error_code(&host.host, sentence))
             });
+            let error =
+                error.map(|sentence| auth.sanitized_status_error(&spec.transport, &sentence));
             McpServer {
                 name: spec.name,
                 source: "dynamic",

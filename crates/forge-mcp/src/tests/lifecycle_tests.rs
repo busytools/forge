@@ -449,6 +449,42 @@ async fn wait_first_turn_ready_does_not_overflow_on_an_extreme_startup_wait() {
 }
 
 #[tokio::test]
+async fn relocate_project_servers_does_not_dial_unapproved_project_servers() {
+    let temp = TempDir::new("relocate-unapproved");
+    let cwd = temp.join("next");
+    let marker = temp.join("spawned");
+    let project_text = json!({"mcpServers": {
+        "proj": {
+            "type": "stdio",
+            "command": "/bin/sh",
+            "args": ["-c", format!("touch '{}'", marker.display())],
+        }
+    }})
+    .to_string();
+    let test = TestHost::new()
+        .project_approved_for(&cwd, false)
+        .config_text(&cwd.join(".mcp.json"), &project_text);
+    let host = McpHost::new(test.host());
+    let registered = Box::pin(wait_within(
+        "relocate unapproved",
+        host.relocate_project_servers(&cwd, None, &filters(), &[], "ua"),
+    ))
+    .await;
+    assert!(registered.is_empty(), "no unapproved project server registers");
+    assert_eq!(host.status_of("proj"), None, "no unapproved project server is dialled");
+    assert!(!marker.exists(), "the unapproved project command is never spawned");
+    test.project_approved_for(&cwd, true);
+    let registered = Box::pin(wait_within(
+        "relocate approved",
+        host.relocate_project_servers(&cwd, None, &filters(), &[], "ua"),
+    ))
+    .await;
+    assert_eq!(registered, vec!["proj".to_owned()]);
+    assert!(host.status_of("proj").is_some(), "the approved project server is dialled");
+    assert!(marker.exists(), "the approved project command is spawned");
+}
+
+#[tokio::test]
 async fn relocate_project_servers_dials_project_servers_concurrently() {
     let temp = TempDir::new("relocate-concurrent");
     let script = write_python_server(temp.path(), BARRIER_STDIO_SERVER);

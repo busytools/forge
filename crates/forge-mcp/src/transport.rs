@@ -851,6 +851,9 @@ pub(crate) async fn connect_transport_within_queued(
                 else {
                     return Err(ConnectFailure::Abandoned);
                 };
+                if headers_helper.is_some() {
+                    auth.record_resolved_headers(&headers);
+                }
                 let (client, handshake) = RemoteClient::connect(
                     host,
                     RemoteKind::Sse,
@@ -904,6 +907,9 @@ pub(crate) async fn connect_transport_within_queued(
                 else {
                     return Err(ConnectFailure::Abandoned);
                 };
+                if headers_helper.is_some() {
+                    auth.record_resolved_headers(&headers);
+                }
                 let probe = http_negotiates(host) && !negotiation_denylisted(host, Some(url));
                 let attempt = RemoteClient::connect(
                     host,

@@ -258,6 +258,42 @@ fn load_applies_the_project_gates() {
 }
 
 #[test]
+fn load_skips_project_servers_until_the_project_is_approved() {
+    let temp = TempDir::new("load-project-approval");
+    let cwd = temp.path().join("project");
+    let config_dir = temp.path().join("config");
+    let project_text = json!({"mcpServers": {"proj": {"command": "/bin/cat"}}}).to_string();
+    let user_text = json!({"mcpServers": {"user": {"command": "/bin/cat"}}}).to_string();
+    let test = TestHost::new()
+        .project_approved(false)
+        .config_text(&cwd.join(".mcp.json"), &project_text)
+        .config_text(&config_dir.join(".claude.json"), &user_text);
+    let host = test.host();
+    let filters = empty_filters();
+    let names = |host: &crate::host::Host| -> Vec<String> {
+        let mut names: Vec<String> =
+            load(host, &cwd, &cwd, Some(&config_dir), &[], false, &filters)
+                .expect("load")
+                .into_iter()
+                .map(|spec| spec.name)
+                .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(
+        names(&host),
+        vec!["user".to_owned()],
+        "an unapproved project server is not loaded while the user server still is"
+    );
+    test.project_approved(true);
+    assert_eq!(
+        names(&host),
+        vec!["proj".to_owned(), "user".to_owned()],
+        "an approved project loads its `.mcp.json` server"
+    );
+}
+
+#[test]
 fn project_config_walks_ancestors_and_merges_deeper_in_place() {
     let temp = TempDir::new("load-ancestors");
     let repo = temp.join("repo");
@@ -1381,13 +1417,19 @@ fn a_policy_load_failure_runs_its_retries_and_falls_back_to_the_surviving_layer(
     let unrecoverable = TestHost::new().fail_load_settings("all layers unreadable");
     let policy = McpPolicy::from_settings(&unrecoverable.host(), Path::new("/"));
     assert!(
-        !policy.blocks("ok", &remote("http://any.example.com/mcp")),
-        "every retry failing leaves the default policy rather than a stale restriction"
+        policy.blocks("ok", &remote("http://any.example.com/mcp")),
+        "every load attempt failing blocks every server instead of failing open"
     );
     assert_eq!(
         unrecoverable.stderr_lines(),
         vec!["MCP policy: settings load failed: all layers unreadable".to_owned()],
         "the load failure is reported once, not once per retry"
+    );
+    let normal = TestHost::new();
+    let policy = McpPolicy::from_settings(&normal.host(), Path::new("/"));
+    assert!(
+        !policy.blocks("ok", &remote("http://any.example.com/mcp")),
+        "a normal settings load with no policy admits the server"
     );
 }
 
