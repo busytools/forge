@@ -11,6 +11,7 @@
  */
 
 import { lineDiff } from '../format/diff';
+import { headerOf, hunkLines, type HunkLine } from './bash-diff';
 import { decisionOf, decisionTitle, decisionWord, type Decision } from './decisions';
 import {
   browserVerb,
@@ -51,15 +52,7 @@ export type CallBody =
    */
   | { kind: 'tools'; query: string; loaded: LoadedTool[]; note: string | null };
 
-/** One line of a hunk: context, removed, or added, with the number it holds on each side. */
-export interface HunkLine {
-  kind: 'ctx' | 'del' | 'add';
-  text: string;
-  /** Its number in the file as it was, or `null` for a line the change added. */
-  old: number | null;
-  /** And in the file as it is now, or `null` for a line the change removed. */
-  new: number | null;
-}
+export type { HunkLine };
 
 /** What a mutation's result says about itself, drawn as one line under its diff. */
 export interface MutationMarks {
@@ -518,60 +511,6 @@ function hunksOf(record: unknown): CallBody[] {
     out.push({ kind: 'hunk', header: headerOf(hunk), lines });
   }
   return out;
-}
-
-/**
- * The lines of one hunk, each read by the character the wire prefixes it with
- * and numbered on both sides.
- *
- * **The numbers are counted from the hunk's own ranges**, which is what makes
- * two hunks in one file readable: without them each block is a change with no
- * way to see how far it sits from the one above it, and the header's range is
- * the only thing saying where either is. A removed line holds its number in
- * the file as it was and none in the file as it is; an added line the other way
- * round; a context line holds both, which is what holds the two sides in step.
- */
-function hunkLines(raw: unknown, oldStart: number, newStart: number): HunkLine[] {
-  if (!Array.isArray(raw)) return [];
-  const out: HunkLine[] = [];
-  let old = oldStart;
-  let next = newStart;
-  for (const line of raw) {
-    if (typeof line !== 'string' || line === '') continue;
-    // By index, not by spreading the line: the spread costs one string per character.
-    const mark = line.charAt(0);
-    const kind = mark === '-' ? 'del' : mark === '+' ? 'add' : 'ctx';
-    // **Only the three line kinds carry a column to skip.** Anything else is
-    // the wire's own meta text - `\ No newline at end of file` is the one the
-    // captures carry, 46 of them across 30 hunks - and keeps every character:
-    // peeling any other line's first column would strip a leading tab. The
-    // diff in the view this client replaced drew the same distinction, and the
-    // counters below advance only for a real line, so the text after a marker
-    // keeps its numbers too.
-    const marked = mark === ' ' || mark === '+' || mark === '-';
-    out.push({
-      kind,
-      text: marked ? line.slice(1) : line,
-      old: kind === 'add' ? null : old,
-      new: kind === 'del' ? null : next,
-    });
-    if (marked) {
-      if (kind !== 'add') old += 1;
-      if (kind !== 'del') next += 1;
-    }
-  }
-  return out;
-}
-
-/** Where a hunk sits: `@@ -30,7 +30,9 @@`, the same shape every diff prints. */
-function headerOf(hunk: {
-  oldStart?: unknown;
-  oldLines?: unknown;
-  newStart?: unknown;
-  newLines?: unknown;
-}): string {
-  const num = (value: unknown): string => (typeof value === 'number' ? String(value) : '?');
-  return `@@ -${num(hunk.oldStart)},${num(hunk.oldLines)} +${num(hunk.newStart)},${num(hunk.newLines)} @@`;
 }
 
 /**
