@@ -115,8 +115,14 @@ pub fn process_image(data: &[u8], limits: &ImageLimits) -> ProcessedImage {
         && width <= limits.max_width
         && height <= limits.max_height
     {
-        let (bytes, media_type) =
-            compress_under_budget(data.to_vec(), format_media_type(format), IMAGE_BYTE_BUDGET);
+        let (bytes, media_type) = match compress_under_budget(
+            data.to_vec(),
+            format_media_type(format),
+            IMAGE_BYTE_BUDGET,
+        ) {
+            Ok(output) => output,
+            Err(error) => return encoding_failure(&error),
+        };
         return ProcessedImage::Image {
             bytes,
             media_type,
@@ -139,14 +145,20 @@ pub fn process_image(data: &[u8], limits: &ImageLimits) -> ProcessedImage {
     let resized = image.resize_exact(display_width, display_height, FilterType::Lanczos3);
     let preferred = output_format(format);
     let mut media_type = preferred.media_type();
-    let mut encoded = encode(&resized, preferred, 80);
+    let mut encoded = match encode(&resized, preferred, 80) {
+        Ok(encoded) => encoded,
+        Err(error) => return encoding_failure(&error),
+    };
     if encoded.len() > limits.target_raw_size {
         // The reference tries a palette PNG first; this encoder has no palette
         // mode, so the JPEG ladder follows. Every step below is JPEG, and the
         // media type must say so even when the encoder is not asked again.
         let mut chosen = None;
         for quality in [80u8, 60, 40, 20] {
-            let candidate = encode(&resized, OutputFormat::Jpeg, quality);
+            let candidate = match encode(&resized, OutputFormat::Jpeg, quality) {
+                Ok(candidate) => candidate,
+                Err(error) => return encoding_failure(&error),
+            };
             if candidate.len() <= limits.target_raw_size {
                 chosen = Some(candidate);
                 break;
@@ -164,12 +176,22 @@ pub fn process_image(data: &[u8], limits: &ImageLimits) -> ProcessedImage {
             dimensions.display_height = final_height;
             let shrunk =
                 resized.resize_exact(final_width.max(1), final_height, FilterType::Lanczos3);
-            encode(&shrunk, OutputFormat::Jpeg, 20)
+            match encode(&shrunk, OutputFormat::Jpeg, 20) {
+                Ok(encoded) => encoded,
+                Err(error) => return encoding_failure(&error),
+            }
         };
         media_type = "image/jpeg";
     }
-    let (bytes, media_type) = compress_under_budget(encoded, media_type, IMAGE_BYTE_BUDGET);
+    let (bytes, media_type) = match compress_under_budget(encoded, media_type, IMAGE_BYTE_BUDGET) {
+        Ok(output) => output,
+        Err(error) => return encoding_failure(&error),
+    };
     ProcessedImage::Image { bytes, media_type, dimensions }
+}
+
+fn encoding_failure(error: &image::ImageError) -> ProcessedImage {
+    ProcessedImage::Failed(format!("Unable to resize image: image encoding failed: {error}"))
 }
 
 /// `N_e`'s catch after the decoder fails: a header-valid image within the
@@ -235,25 +257,26 @@ pub fn shrink_inline_image(data: &[u8], max_bytes: usize) -> Option<(Vec<u8>, &'
         let scaled_width = (f64::from(width) * scale).round().max(1.0) as u32;
         let scaled_height = (f64::from(height) * scale).round().max(1.0) as u32;
         let resized = image.resize_exact(scaled_width, scaled_height, FilterType::Lanczos3);
-        let encoded = encode(&resized, preferred, 80);
+        let encoded = encode(&resized, preferred, 80).ok()?;
         if encoded.len() <= max_bytes {
             return Some((encoded, preferred.media_type()));
         }
     }
     if format == ImageFormat::Png {
         let resized = fit_image(&image, 800, 800);
-        let encoded = encode(&resized, OutputFormat::Png, 80);
+        let encoded = encode(&resized, OutputFormat::Png, 80).ok()?;
         if encoded.len() <= max_bytes {
             return Some((encoded, "image/png"));
         }
     }
     let resized = fit_image(&image, 600, 600);
-    let encoded = encode(&resized, OutputFormat::Jpeg, 50);
+    let encoded = encode(&resized, OutputFormat::Jpeg, 50).ok()?;
     if encoded.len() <= max_bytes {
         return Some((encoded, "image/jpeg"));
     }
     let resized = fit_image(&image, 400, 400);
-    Some((encode(&resized, OutputFormat::Jpeg, 20), "image/jpeg"))
+    let encoded = encode(&resized, OutputFormat::Jpeg, 20).ok()?;
+    Some((encoded, "image/jpeg"))
 }
 
 /// `_cr`: the JPEG quality search under the byte budget. The input is the
@@ -263,22 +286,22 @@ fn compress_under_budget(
     bytes: Vec<u8>,
     media_type: &'static str,
     budget: usize,
-) -> (Vec<u8>, &'static str) {
+) -> Result<(Vec<u8>, &'static str), image::ImageError> {
     if bytes.len() <= budget {
-        return (bytes, media_type);
+        return Ok((bytes, media_type));
     }
     let Ok(image) = image::load_from_memory(&bytes) else {
-        return (bytes, media_type);
+        return Ok((bytes, media_type));
     };
     let mut smallest = bytes;
     let mut high = 90u8;
     if media_type != "image/jpeg" {
-        let candidate = encode(&image, OutputFormat::Jpeg, 90);
+        let candidate = encode(&image, OutputFormat::Jpeg, 90)?;
         if candidate.len() < smallest.len() {
             smallest.clone_from(&candidate);
         }
         if candidate.len() <= budget {
-            return (candidate, "image/jpeg");
+            return Ok((candidate, "image/jpeg"));
         }
         high = 89;
     }
@@ -289,7 +312,7 @@ fn compress_under_budget(
             break;
         }
         let quality = u16::from(low).midpoint(u16::from(high)) as u8;
-        let candidate = encode(&image, OutputFormat::Jpeg, quality);
+        let candidate = encode(&image, OutputFormat::Jpeg, quality)?;
         if candidate.len() < smallest.len() {
             smallest.clone_from(&candidate);
         }
@@ -300,10 +323,10 @@ fn compress_under_budget(
             high = quality.saturating_sub(1);
         }
     }
-    match fitting {
+    Ok(match fitting {
         Some(candidate) => (candidate, "image/jpeg"),
         None => (smallest, "image/jpeg"),
-    }
+    })
 }
 
 /// `N_e`'s dimension step: fit inside the limits, rounding as the reference
@@ -335,38 +358,41 @@ fn fit_image(image: &DynamicImage, max_width: u32, max_height: u32) -> DynamicIm
     image.resize_exact(scaled_width, scaled_height, FilterType::Lanczos3)
 }
 
-fn encode(image: &DynamicImage, format: OutputFormat, quality: u8) -> Vec<u8> {
+fn encode(
+    image: &DynamicImage,
+    format: OutputFormat,
+    quality: u8,
+) -> Result<Vec<u8>, image::ImageError> {
     let mut out = Vec::new();
     match format {
         OutputFormat::Png => {
-            let _ =
-                PngEncoder::new_with_quality(&mut out, CompressionType::Best, PngFilter::Adaptive)
-                    .write_image(
-                        image.as_bytes(),
-                        image.width(),
-                        image.height(),
-                        image.color().into(),
-                    );
+            PngEncoder::new_with_quality(&mut out, CompressionType::Best, PngFilter::Adaptive)
+                .write_image(
+                    image.as_bytes(),
+                    image.width(),
+                    image.height(),
+                    image.color().into(),
+                )?;
         }
         OutputFormat::Jpeg => {
             let rgb = image.to_rgb8();
-            let _ = JpegEncoder::new_with_quality(&mut out, quality).write_image(
+            JpegEncoder::new_with_quality(&mut out, quality).write_image(
                 rgb.as_raw(),
                 rgb.width(),
                 rgb.height(),
                 ExtendedColorType::Rgb8,
-            );
+            )?;
         }
         OutputFormat::Webp => {
-            let _ = WebPEncoder::new_lossless(&mut out).write_image(
+            WebPEncoder::new_lossless(&mut out).write_image(
                 image.as_bytes(),
                 image.width(),
                 image.height(),
                 image.color().into(),
-            );
+            )?;
         }
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -520,6 +546,28 @@ mod tests {
             }
         );
         assert_eq!((dimensions.display_width, dimensions.display_height), (1500, 1500));
+    }
+
+    #[test]
+    fn encode_reports_encoder_failures_and_returns_valid_bytes() {
+        let unsupported =
+            DynamicImage::ImageLuma16(image::ImageBuffer::from_pixel(2, 2, image::Luma([7u16])));
+        let error = encode(&unsupported, OutputFormat::Webp, 80)
+            .expect_err("webp lossless rejects 16-bit luma");
+        assert!(!error.to_string().is_empty());
+
+        let supported = DynamicImage::ImageRgb8(RgbImage::from_pixel(2, 2, Rgb([32, 96, 160])));
+        for (format, expected) in [
+            (OutputFormat::Png, ImageFormat::Png),
+            (OutputFormat::Jpeg, ImageFormat::Jpeg),
+            (OutputFormat::Webp, ImageFormat::WebP),
+        ] {
+            let bytes = encode(&supported, format, 80).expect("rgb image encodes");
+            assert_eq!(
+                image::guess_format(&bytes).expect("encoded bytes carry a format"),
+                expected
+            );
+        }
     }
 
     #[test]

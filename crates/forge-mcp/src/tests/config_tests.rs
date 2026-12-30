@@ -28,9 +28,9 @@ use crate::config::{
     valid_ui_meta,
 };
 use crate::tools::wire_name;
-use crate::transport::{ServerSpec, Transport};
+use crate::transport::{ConnectionStatus, ServerSpec, Transport};
 
-use super::{TempDir, TestHost};
+use super::{TempDir, TestHost, test_server};
 
 fn remote(url: &str) -> Value {
     json!({"type": "http", "url": url})
@@ -76,6 +76,39 @@ fn a_settings_disabled_server_reports_disabled() {
         vec!["alpha", "beta"],
         "the rows are sorted by name"
     );
+}
+
+#[test]
+fn connection_statuses_keep_their_wire_spellings_on_the_status_surfaces() {
+    let test = TestHost::new();
+    let host = McpHost::new(test.host());
+    let cases = [
+        ("pending-row", ConnectionStatus::Pending, "pending"),
+        ("connected-row", ConnectionStatus::Connected, "connected"),
+        ("failed-row", ConnectionStatus::Failed, "failed"),
+        ("needs-auth-row", ConnectionStatus::NeedsAuth, "needs-auth"),
+        ("disabled-row", ConnectionStatus::Disabled, "disabled"),
+    ];
+    {
+        let mut servers = host.write_servers();
+        for (name, status, _) in cases {
+            servers.push(test_server(name, "user", status, Vec::new()));
+        }
+    }
+    let rows = host.status_rows_live();
+    let init = host.init_servers();
+    for (name, status, wire) in cases {
+        assert_eq!(host.status_of(name), Some(wire), "{name}");
+        let row =
+            rows.iter().find(|row| row["name"] == json!(name)).expect("the status row is present");
+        assert_eq!(row["status"], json!(wire), "{name}");
+        let init_row =
+            init.iter().find(|row| row["name"] == json!(name)).expect("the init row is present");
+        assert_eq!(init_row["status"], json!(wire), "{name}");
+        assert_eq!(status.as_str(), wire, "{name}");
+        assert_eq!(wire.parse::<ConnectionStatus>(), Ok(status), "{name}");
+    }
+    assert!("unknown".parse::<ConnectionStatus>().is_err());
 }
 
 #[test]
@@ -2154,21 +2187,24 @@ fn retryable_remote_connect_failures_follow_the_reference_sets() {
     assert_eq!(retryable_codes.len(), 20);
     for code in retryable_codes {
         assert!(
-            retryable_remote_connect_failure(&http, "failed", Some(code)),
+            retryable_remote_connect_failure(&http, ConnectionStatus::Failed, Some(code)),
             "http {code} retries"
         );
-        assert!(retryable_remote_connect_failure(&sse, "failed", Some(code)), "sse {code} retries");
+        assert!(
+            retryable_remote_connect_failure(&sse, ConnectionStatus::Failed, Some(code)),
+            "sse {code} retries"
+        );
     }
     for code in ["404", "ENDPOINT_NOT_FOUND", "ENOENT", "401", "ERANGE"] {
         assert!(
-            !retryable_remote_connect_failure(&http, "failed", Some(code)),
+            !retryable_remote_connect_failure(&http, ConnectionStatus::Failed, Some(code)),
             "http {code} is permanent"
         );
     }
-    assert!(retryable_remote_connect_failure(&sse, "failed", None));
-    assert!(!retryable_remote_connect_failure(&http, "failed", None));
-    assert!(!retryable_remote_connect_failure(&http, "pending", Some("500")));
-    assert!(!retryable_remote_connect_failure(&stdio, "failed", Some("500")));
+    assert!(retryable_remote_connect_failure(&sse, ConnectionStatus::Failed, None));
+    assert!(!retryable_remote_connect_failure(&http, ConnectionStatus::Failed, None));
+    assert!(!retryable_remote_connect_failure(&http, ConnectionStatus::Pending, Some("500")));
+    assert!(!retryable_remote_connect_failure(&stdio, ConnectionStatus::Failed, Some("500")));
 }
 
 #[test]

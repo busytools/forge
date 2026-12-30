@@ -39,7 +39,7 @@ use crate::transport::schema::{
 };
 use crate::transport::stream::message_union_dump;
 use crate::transport::{
-    Handshake, NegotiatedEra, Negotiation, report_json_parser_unavailable_for,
+    ConnectionStatus, Handshake, NegotiatedEra, Negotiation, report_json_parser_unavailable_for,
     report_json_too_deep_for,
 };
 
@@ -2164,12 +2164,12 @@ pub(crate) fn prompt_request_failure_sentence(transport: PromptTransport, error:
 /// The reference's `Zn` sentence for a prompt command whose server is not
 /// connected when its expansion runs: it resolves the connection first and
 /// throws a TelemetrySafeError.
-pub(crate) fn prompt_connection_sentence(server: &str, status: Option<&str>) -> String {
+pub(crate) fn prompt_connection_sentence(server: &str, status: Option<ConnectionStatus>) -> String {
     match status {
-        Some("needs-auth") => {
+        Some(ConnectionStatus::NeedsAuth) => {
             format!("TelemetrySafeError: MCP server \"{server}\" needs authentication")
         }
-        Some("disabled") => format!(
+        Some(ConnectionStatus::Disabled) => format!(
             "TelemetrySafeError: MCP server \"{server}\" is disabled \u{2014} re-enable it via /mcp to use its tools"
         ),
         _ => format!("TelemetrySafeError: MCP server \"{server}\" is not connected"),

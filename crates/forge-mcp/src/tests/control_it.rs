@@ -229,6 +229,23 @@ async fn control_read_resource_and_control_call_enforce_the_gates() {
 }
 
 #[tokio::test]
+async fn staged_control_call_returns_the_control_error_type() {
+    let test = TestHost::new();
+    let host = McpHost::new(test.host());
+    let (_, abort) = AbortHandle::pair();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let error: crate::control::ControlCallError =
+        match host.control_call_staged(&json!({}), "ghost", "echo", abort, deadline).await {
+            Ok(_) => panic!("an unknown server is refused"),
+            Err(error) => error,
+        };
+    assert_eq!(error.message(), "MCP server not connected: ghost");
+    assert_eq!(error.code(), None);
+    assert!(error.data().is_none());
+    assert!(!error.is_url_elicitation());
+}
+
+#[tokio::test]
 async fn skills_extension_loads_skill_commands_and_renders_prompt() {
     let temp = TempDir::new("skills-on-it");
     let script = write_python_server(temp.path(), STDIO_SKILLS_SERVER);

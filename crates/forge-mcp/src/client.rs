@@ -27,7 +27,7 @@ use crate::transport::stdio::{
     ResponseRouter, StdioClient, ToolCallError, call_params, called_result, called_tool_result,
     request_round_within, write_error_sentence,
 };
-use crate::transport::{Transport, WsClient};
+use crate::transport::{ConnectionStatus, Transport, WsClient};
 
 /// A detached tool call's future: it owns its transport snapshot and router,
 /// so it can outlive the client lock guard.
@@ -662,8 +662,13 @@ pub(crate) enum Client {
 
 /// One registry row `RefreshMcpTools` refreshes: its name, status, live
 /// client, transport and advertised capabilities.
-pub(crate) type RefreshRow =
-    (String, &'static str, Option<std::sync::Arc<tokio::sync::Mutex<Client>>>, Transport, DeepJson);
+pub(crate) type RefreshRow = (
+    String,
+    ConnectionStatus,
+    Option<std::sync::Arc<tokio::sync::Mutex<Client>>>,
+    Transport,
+    DeepJson,
+);
 
 /// One server's whole `tools/list`: the era picks the walk, so a modern
 /// connection rides the reference SDK's `_listAllPages` walk

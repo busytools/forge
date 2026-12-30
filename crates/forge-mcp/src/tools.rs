@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use crate::config::{DeferredToolsOwner, McpHost};
 use crate::host::Mode;
 use crate::support::{js_truthy, locale_compare};
-use crate::transport::McpServer;
+use crate::transport::{ConnectionStatus, McpServer};
 
 impl McpHost {
     pub fn is_empty(&self) -> bool {
@@ -65,7 +65,7 @@ impl McpHost {
                 // `pending`.
                 json!({
                     "name": server.name,
-                    "status": server.status,
+                    "status": server.status.as_str(),
                     "source": server.source,
                 })
             })
@@ -78,7 +78,7 @@ impl McpHost {
     pub fn instructions_state(&self) -> Vec<(String, Option<String>)> {
         self.read_servers()
             .iter()
-            .filter(|server| server.status == "connected")
+            .filter(|server| server.status == ConnectionStatus::Connected)
             .map(|server| {
                 (
                     server.name.clone(),

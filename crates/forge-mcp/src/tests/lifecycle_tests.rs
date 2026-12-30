@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::config::{McpHost, ProjectMcpFilters};
-use crate::transport::{McpServer, Transport};
+use crate::transport::{ConnectionStatus, McpServer, Transport};
 
 use super::it_support::{stdio_spec, wait_within};
 use super::stdio_it::{BARRIER_STDIO_SERVER, STDIO_SERVER_IT};
@@ -20,7 +20,12 @@ fn filters() -> ProjectMcpFilters {
     ProjectMcpFilters { user_source_enabled: false, source_enabled: true, disabled: Vec::new() }
 }
 
-fn remote_row(name: &str, source: &'static str, status: &'static str, config: Value) -> McpServer {
+fn remote_row(
+    name: &str,
+    source: &'static str,
+    status: ConnectionStatus,
+    config: Value,
+) -> McpServer {
     let url =
         config.get("url").and_then(Value::as_str).unwrap_or("http://127.0.0.1:1/mcp").to_owned();
     let mut row = test_server(name, source, status, Vec::new());
@@ -108,7 +113,7 @@ fn toggle_enable_refusal_checks_unknown_owner_config_and_policy() {
     live_host.write_servers().push(remote_row(
         "dyn",
         "dynamic",
-        "connected",
+        ConnectionStatus::Connected,
         json!({"type": "http", "url": "http://dyn.example/mcp"}),
     ));
     assert_eq!(
@@ -138,19 +143,19 @@ fn reconnect_refusal_orders_policy_disabled_and_project_approval() {
         servers.push(remote_row(
             "blocked",
             "project",
-            "connected",
+            ConnectionStatus::Connected,
             json!({"type": "http", "url": "http://blocked.example/mcp"}),
         ));
         servers.push(remote_row(
             "off",
             "project",
-            "connected",
+            ConnectionStatus::Connected,
             json!({"type": "http", "url": "http://off.example/mcp"}),
         ));
         servers.push(remote_row(
             "appr",
             "project",
-            "connected",
+            ConnectionStatus::Connected,
             json!({"type": "http", "url": "http://appr.example/mcp"}),
         ));
     }
@@ -210,40 +215,45 @@ async fn control_clear_auth_lands_failed_and_disabled_rows() {
         servers.push(remote_row(
             "blocked",
             "project",
-            "connected",
+            ConnectionStatus::Connected,
             json!({"type": "http", "url": "http://blocked.example/mcp"}),
         ));
         servers.push(remote_row(
             "off",
             "project",
-            "connected",
+            ConnectionStatus::Connected,
             json!({"type": "http", "url": "http://off.example/mcp"}),
         ));
         servers.push(remote_row(
             "appr",
             "project",
-            "connected",
+            ConnectionStatus::Connected,
             json!({"type": "http", "url": "http://appr.example/mcp"}),
         ));
         servers.push(remote_row(
             "gone",
             "project",
-            "connected",
+            ConnectionStatus::Connected,
             json!({"type": "http", "url": "http://gone.example/mcp"}),
         ));
         servers.push(remote_row(
             "already-off",
             "project",
-            "disabled",
+            ConnectionStatus::Disabled,
             json!({"type": "http", "url": "http://already-off.example/mcp"}),
         ));
         servers.push(remote_row(
             "stdio-row",
             "dynamic",
-            "connected",
+            ConnectionStatus::Connected,
             json!({"type": "stdio", "command": "true"}),
         ));
-        servers.push(remote_row("untyped", "dynamic", "connected", json!({"command": "true"})));
+        servers.push(remote_row(
+            "untyped",
+            "dynamic",
+            ConnectionStatus::Connected,
+            json!({"command": "true"}),
+        ));
     }
     assert_eq!(
         host.control_clear_auth("ghost", &cwd, &cwd, None, &filters(), "ua").await,
@@ -325,10 +335,30 @@ async fn relocate_project_servers_drops_stale_project_and_previous_dynamic_rows(
     let host = McpHost::new(test.host());
     {
         let mut servers = host.write_servers();
-        servers.push(test_server("old-proj", "project", "connected", vec![json!({"name": "x"})]));
-        servers.push(test_server("prev-dyn", "dynamic", "connected", vec![json!({"name": "y"})]));
-        servers.push(test_server("stay-dyn", "dynamic", "connected", vec![json!({"name": "z"})]));
-        servers.push(test_server("keep-user", "user", "connected", vec![json!({"name": "u"})]));
+        servers.push(test_server(
+            "old-proj",
+            "project",
+            ConnectionStatus::Connected,
+            vec![json!({"name": "x"})],
+        ));
+        servers.push(test_server(
+            "prev-dyn",
+            "dynamic",
+            ConnectionStatus::Connected,
+            vec![json!({"name": "y"})],
+        ));
+        servers.push(test_server(
+            "stay-dyn",
+            "dynamic",
+            ConnectionStatus::Connected,
+            vec![json!({"name": "z"})],
+        ));
+        servers.push(test_server(
+            "keep-user",
+            "user",
+            ConnectionStatus::Connected,
+            vec![json!({"name": "u"})],
+        ));
     }
     let registered = host
         .relocate_project_servers(&new_cwd, None, &filters(), &["prev-dyn".to_owned()], "ua")
@@ -345,7 +375,7 @@ async fn relocate_project_servers_drops_stale_project_and_previous_dynamic_rows(
             .find(|row| row.name == "merged")
             .expect("the new project server registers");
         assert_eq!(merged.source, "dynamic");
-        assert_eq!(merged.status, "failed");
+        assert_eq!(merged.status, ConnectionStatus::Failed);
         assert_eq!(merged.error.as_deref(), Some("Connection closed"));
         assert!(servers.iter().all(|row| row.name != "old-proj"));
     }

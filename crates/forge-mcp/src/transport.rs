@@ -323,11 +323,54 @@ pub struct McpPromptCommand {
     pub is_skill: bool,
 }
 
+/// A server row's connection state. The wire spelling [`Self::as_str`] returns
+/// is the kebab-case status every status surface reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConnectionStatus {
+    Pending,
+    Connected,
+    Failed,
+    NeedsAuth,
+    Disabled,
+    /// The reference's cached group, which the wait surface reports beside
+    /// connected; no connect lands a row in it.
+    Cached,
+}
+
+impl ConnectionStatus {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Connected => "connected",
+            Self::Failed => "failed",
+            Self::NeedsAuth => "needs-auth",
+            Self::Disabled => "disabled",
+            Self::Cached => "cached",
+        }
+    }
+}
+
+impl std::str::FromStr for ConnectionStatus {
+    type Err = String;
+
+    fn from_str(status: &str) -> Result<Self, Self::Err> {
+        match status {
+            "pending" => Ok(Self::Pending),
+            "connected" => Ok(Self::Connected),
+            "failed" => Ok(Self::Failed),
+            "needs-auth" => Ok(Self::NeedsAuth),
+            "disabled" => Ok(Self::Disabled),
+            "cached" => Ok(Self::Cached),
+            other => Err(format!("unknown connection status: {other}")),
+        }
+    }
+}
+
 /// A connected server.
 pub struct McpServer {
     pub name: String,
     pub source: &'static str,
-    pub(crate) status: &'static str,
+    pub(crate) status: ConnectionStatus,
     /// The server's tools, as `tools/list` returned them.
     pub(crate) tools: Vec<Value>,
     /// The prompt commands its `prompts/list` rows became (`Ar`): named

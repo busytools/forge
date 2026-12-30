@@ -38,7 +38,8 @@ use crate::transport::stdio::{
     read_control_resource_result, signal_group, validate_tool_call_result,
 };
 use crate::transport::{
-    McpPromptCommand, McpServer, Transport, report_json_parser_unavailable, report_json_too_deep,
+    ConnectionStatus, McpPromptCommand, McpServer, Transport, report_json_parser_unavailable,
+    report_json_too_deep,
 };
 
 /// The `mcp_call` control request's failure: the message the control error
@@ -154,7 +155,7 @@ impl McpHost {
     pub fn prompt_commands(&self) -> Vec<Value> {
         self.read_servers()
             .iter()
-            .filter(|server| server.status == "connected")
+            .filter(|server| server.status == ConnectionStatus::Connected)
             .flat_map(|server| server.commands.iter().map(clone_deep))
             .collect()
     }
@@ -178,7 +179,7 @@ impl McpHost {
         let entry = McpServer {
             name: server.to_owned(),
             source: "dynamic",
-            status: "connected",
+            status: ConnectionStatus::Connected,
             tools: Vec::new(),
             commands,
             resource_rows: None,
@@ -214,7 +215,7 @@ impl McpHost {
     /// tables). `None` for a name no connected server produced.
     pub fn prompt_command(&self, name: &str) -> Option<McpPromptCommand> {
         let servers = self.read_servers();
-        for server in servers.iter().filter(|server| server.status == "connected") {
+        for server in servers.iter().filter(|server| server.status == ConnectionStatus::Connected) {
             if let Some(command) = server.commands.iter().find(|command| {
                 command["name"].as_str() == Some(name)
                     && command["markdownContent"].is_string()
@@ -254,8 +255,10 @@ impl McpHost {
     /// The connected server's MCP-sourced skill row named `<server>:<skill>`,
     /// as the Skill tool resolves it.
     pub fn mcp_skill(&self, name: &str) -> Option<McpSkill> {
-        self.read_servers().iter().filter(|server| server.status == "connected").find_map(
-            |server| {
+        self.read_servers()
+            .iter()
+            .filter(|server| server.status == ConnectionStatus::Connected)
+            .find_map(|server| {
                 server
                     .commands
                     .iter()
@@ -263,8 +266,7 @@ impl McpHost {
                         row["name"].as_str() == Some(name) && row["markdownContent"].is_string()
                     })
                     .map(McpSkill::from_row)
-            },
-        )
+            })
     }
 
     /// The reference's `getPromptForCommand` over an MCP-sourced skill row
@@ -282,7 +284,7 @@ impl McpHost {
         let servers = self.read_servers();
         let row = servers
             .iter()
-            .find(|entry| entry.name == server && entry.status == "connected")
+            .find(|entry| entry.name == server && entry.status == ConnectionStatus::Connected)
             .and_then(|entry| {
                 entry.commands.iter().find(|row| {
                     row["name"].as_str() == Some(prompt) && row["markdownContent"].is_string()
@@ -334,7 +336,7 @@ impl McpHost {
                 servers.iter().find(|entry| entry.name == server).map(|entry| entry.status);
             let client = servers
                 .iter()
-                .find(|entry| entry.name == server && entry.status == "connected")
+                .find(|entry| entry.name == server && entry.status == ConnectionStatus::Connected)
                 .and_then(|entry| entry.client.clone());
             (client, status)
         };
@@ -818,7 +820,7 @@ impl McpHost {
                 return Err(format!("No such server: {server}"));
             };
             if entry.client.is_none()
-                && entry.status == "disabled"
+                && entry.status == ConnectionStatus::Disabled
                 && self.is_dynamic_set(&entry.name)
             {
                 Some(entry.name.clone())
@@ -955,7 +957,7 @@ impl McpHost {
         if let Some(client) = &entry.client {
             return ControlClientLookup::Connected(client.clone());
         }
-        if entry.status == "pending" || self.is_connecting(&entry.name) {
+        if entry.status == ConnectionStatus::Pending || self.is_connecting(&entry.name) {
             return ControlClientLookup::Connecting;
         }
         ControlClientLookup::NotConnected(format!(
@@ -1147,11 +1149,8 @@ impl McpHost {
         tool: &str,
         abort: AbortHandle,
         connect_deadline: tokio::time::Instant,
-    ) -> Result<StagedOutcome, String> {
-        let client = self
-            .control_connect_client(server, &abort, connect_deadline)
-            .await
-            .map_err(|error| error.to_string())?;
+    ) -> Result<StagedOutcome, ControlCallError> {
+        let client = self.control_connect_client(server, &abort, connect_deadline).await?;
         Ok(run_staged_call(request, server, tool, &client, &self.host, abort).await)
     }
 }
@@ -2015,7 +2014,7 @@ impl McpHost {
                 control_sanitize(server)
             ));
         }
-        if status == "disabled"
+        if status == ConnectionStatus::Disabled
             || self
                 .host
                 .settings()
@@ -2037,15 +2036,16 @@ impl McpHost {
         // The live client is required for the request, and a detached row
         // (no client) reads pending.
         let client = match (status, client) {
-            ("connected" | "cached", Some(client)) => client,
-            ("connected" | "cached", None) => {
+            (ConnectionStatus::Connected | ConnectionStatus::Cached, Some(client)) => client,
+            (ConnectionStatus::Connected | ConnectionStatus::Cached, None) => {
                 return Err(format!(
                     "MCP server {} is not connected (status: pending)",
                     control_sanitize(server)
                 ));
             }
             _ => {
-                let shown = if status == "cached" { "pending" } else { status };
+                let shown =
+                    if status == ConnectionStatus::Cached { "pending" } else { status.as_str() };
                 return Err(format!(
                     "MCP server {} is not connected (status: {shown})",
                     control_sanitize(server)

@@ -13,11 +13,11 @@ use crate::host::Host;
 use crate::list::fetch_resource_rows;
 use crate::support::{base64_decode, byte_size, clone_deep, persisted_extension, persisted_suffix};
 use crate::tools::{matching_servers, server_declares_directory_read};
-use crate::transport::McpServer;
 use crate::transport::stdio::{
     PROMPT_REQUEST_TIMEOUT, legacy_read_resource_result_schema, modern_read_resource_result_schema,
     modern_result_envelope_failure, result_schema_failure,
 };
+use crate::transport::{ConnectionStatus, McpServer};
 
 /// The `mSn` result for a resource tool: the resolved server name and its
 /// live client when it has one.
@@ -30,7 +30,9 @@ pub(crate) struct MatchedResourceServer {
 impl McpHost {
     /// Whether any connected server advertised the `resources` capability.
     pub fn resources_available(&self) -> bool {
-        self.read_servers().iter().any(|server| server.status == "connected" && server.resources)
+        self.read_servers()
+            .iter()
+            .any(|server| server.status == ConnectionStatus::Connected && server.resources)
     }
 
     /// The three resource tool schemas when a resources-capable server is
@@ -71,7 +73,7 @@ impl McpHost {
         let Some(entry) = matching_servers(&servers, server).into_iter().next() else {
             return Err(Self::server_not_found_sentence(&servers, server));
         };
-        if !matches!(entry.status, "connected" | "cached") {
+        if !matches!(entry.status, ConnectionStatus::Connected | ConnectionStatus::Cached) {
             return Err(format!("Server \"{}\" is not connected", entry.name));
         }
         if !entry.resources {
@@ -125,7 +127,7 @@ impl McpHost {
             };
             chosen
                 .into_iter()
-                .filter(|entry| entry.status == "connected")
+                .filter(|entry| entry.status == ConnectionStatus::Connected)
                 .map(|entry| {
                     (
                         entry.name.clone(),

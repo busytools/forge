@@ -29,8 +29,8 @@ use crate::tools::{
 };
 use crate::transport::schema::apply_tool_schema_gates;
 use crate::transport::{
-    LaunchConnector, McpServer, ReadyCallback, ServerSpec, Transport, connect_failure,
-    connect_transport, connect_transport_within_queued, server_commands,
+    ConnectionStatus, LaunchConnector, McpServer, ReadyCallback, ServerSpec, Transport,
+    connect_failure, connect_transport, connect_transport_within_queued, server_commands,
 };
 
 /// The MCP protocol version the reference's client requests.
@@ -641,15 +641,14 @@ pub(crate) fn serialize_status_entry(entry: StatusEntry) -> Option<Value> {
     Some(Value::Object(output))
 }
 
-/// The connection state a status row reports for this crate's internal state
-/// string.
-pub(crate) fn connection_status(status: &str) -> McpServerConnectionStatus {
+/// The connection state a status row reports for this crate's internal state.
+pub(crate) fn connection_status(status: ConnectionStatus) -> McpServerConnectionStatus {
     match status {
-        "connected" => McpServerConnectionStatus::Connected,
-        "failed" => McpServerConnectionStatus::Failed,
-        "needs-auth" => McpServerConnectionStatus::NeedsAuth,
-        "disabled" => McpServerConnectionStatus::Disabled,
-        _ => McpServerConnectionStatus::Pending,
+        ConnectionStatus::Connected => McpServerConnectionStatus::Connected,
+        ConnectionStatus::Failed => McpServerConnectionStatus::Failed,
+        ConnectionStatus::NeedsAuth => McpServerConnectionStatus::NeedsAuth,
+        ConnectionStatus::Disabled => McpServerConnectionStatus::Disabled,
+        ConnectionStatus::Pending | ConnectionStatus::Cached => McpServerConnectionStatus::Pending,
     }
 }
 
@@ -1720,10 +1719,10 @@ const RETRYABLE_REMOTE_CONNECT_ERROR_CODES: [&str; 20] = [
 /// retryable set, or, with no code, when it is an `sse` row.
 pub(crate) fn retryable_remote_connect_failure(
     transport: &Transport,
-    status: &str,
+    status: ConnectionStatus,
     error_code: Option<&str>,
 ) -> bool {
-    if status != "failed" {
+    if status != ConnectionStatus::Failed {
         return false;
     }
     let remote = match transport {
@@ -3444,7 +3443,7 @@ pub(crate) async fn connect_spec_with_hold(
             McpServer {
                 name: name.clone(),
                 source,
-                status: "connected",
+                status: ConnectionStatus::Connected,
                 commands: server_commands(
                     &name,
                     config.as_deref(),
@@ -3534,11 +3533,11 @@ pub(crate) async fn connect_spec_with_hold(
                     name,
                     source,
                     status: if aborted {
-                        "pending"
+                        ConnectionStatus::Pending
                     } else if auth_required {
-                        "needs-auth"
+                        ConnectionStatus::NeedsAuth
                     } else {
-                        "failed"
+                        ConnectionStatus::Failed
                     },
                     tools: Vec::new(),
                     commands: Vec::new(),
@@ -3624,11 +3623,14 @@ pub(crate) fn sanitized_status_error(transport: &Transport, sentence: &str) -> S
 /// The reference's `Pt`: a configured connect answers success only for a
 /// connected row, the row's error sentence for a failed one, and
 /// `Server status: <status>` for any other landed status.
-pub(crate) fn configured_connect_outcome(status: &str, error: Option<&str>) -> Result<(), String> {
+pub(crate) fn configured_connect_outcome(
+    status: ConnectionStatus,
+    error: Option<&str>,
+) -> Result<(), String> {
     match status {
-        "connected" => Ok(()),
-        "failed" => Err(error.unwrap_or("Connection failed").to_owned()),
-        status => Err(format!("Server status: {status}")),
+        ConnectionStatus::Connected => Ok(()),
+        ConnectionStatus::Failed => Err(error.unwrap_or("Connection failed").to_owned()),
+        status => Err(format!("Server status: {}", status.as_str())),
     }
 }
 
@@ -3686,8 +3688,8 @@ impl McpHost {
     /// reference's dynamic-clients layer keeps those tools beside the engine
     /// set).
     pub(crate) fn serves_advertised_tools(&self, server: &McpServer) -> bool {
-        server.status == "connected"
-            || (server.status == "disabled" && self.is_dynamic_set(&server.name))
+        server.status == ConnectionStatus::Connected
+            || (server.status == ConnectionStatus::Disabled && self.is_dynamic_set(&server.name))
     }
 
     /// Whether `WaitForMcpServers` joins the tool list: never. Under the
@@ -3704,7 +3706,7 @@ impl McpHost {
     /// still-connecting paragraph and the `deferred_tools_delta` rows name
     /// them (measured on 2.1.280, deferral-on 2026-12-27).
     pub fn pending_server_names(&self) -> Vec<String> {
-        let mut names = self.status_names("pending");
+        let mut names = self.status_names(ConnectionStatus::Pending);
         names.sort();
         names
     }
@@ -3771,8 +3773,8 @@ impl McpHost {
             .map(|list| list.iter().filter_map(Value::as_str).map(str::to_owned).collect())
             .unwrap_or_default();
         let selected: Vec<String> = if asked.is_empty() {
-            let pending = self.status_names("pending");
-            if pending.is_empty() { self.status_names("failed") } else { pending }
+            let pending = self.status_names(ConnectionStatus::Pending);
+            if pending.is_empty() { self.status_names(ConnectionStatus::Failed) } else { pending }
         } else {
             asked
         };
@@ -3784,7 +3786,8 @@ impl McpHost {
             let any_pending = {
                 let servers = self.read_servers();
                 servers.iter().any(|entry| {
-                    entry.status == "pending" && wanted_wire.contains(&wire_name(&entry.name))
+                    entry.status == ConnectionStatus::Pending
+                        && wanted_wire.contains(&wire_name(&entry.name))
                 })
             };
             if !any_pending || tokio::time::Instant::now() >= deadline {
@@ -3806,16 +3809,15 @@ impl McpHost {
             {
                 matched_wire.insert(wire_name(&entry.name));
                 match entry.status {
-                    "connected" => connected.push(entry.name.clone()),
-                    "cached" => cached.push(entry.name.clone()),
+                    ConnectionStatus::Connected => connected.push(entry.name.clone()),
+                    ConnectionStatus::Cached => cached.push(entry.name.clone()),
                     // This crate carries no `UNCONFIGURED` error code, so every
                     // failed row reports in `failed` (as the reference does
                     // for a failed row without that code).
-                    "failed" => failed.push(entry.name.clone()),
-                    "pending" => still_pending.push(entry.name.clone()),
-                    "needs-auth" => needs_auth.push(entry.name.clone()),
-                    "disabled" => disabled.push(entry.name.clone()),
-                    _ => {}
+                    ConnectionStatus::Failed => failed.push(entry.name.clone()),
+                    ConnectionStatus::Pending => still_pending.push(entry.name.clone()),
+                    ConnectionStatus::NeedsAuth => needs_auth.push(entry.name.clone()),
+                    ConnectionStatus::Disabled => disabled.push(entry.name.clone()),
                 }
             }
         }
@@ -3885,12 +3887,13 @@ impl McpHost {
         };
         let mut report = Vec::new();
         for (name, status, client, transport, capabilities) in rows {
-            if status != "connected" || client.is_none() {
+            if status != ConnectionStatus::Connected || client.is_none() {
                 report.push(json!({
                     "server": name,
                     "status": "not_connected",
                     "error": format!(
-                        "server connection state is \"{status}\" \u{2014} this tool only re-reads tool lists over live connections and never dials"
+                        "server connection state is \"{}\" \u{2014} this tool only re-reads tool lists over live connections and never dials",
+                        status.as_str()
                     ),
                 }));
                 continue;
@@ -3980,11 +3983,11 @@ impl McpHost {
         self.read_servers()
             .iter()
             .find(|server| Self::server_answers_to(&server.name, name))
-            .map(|server| server.status)
+            .map(|server| server.status.as_str())
     }
 
     /// The names with one status, in registry order.
-    fn status_names(&self, status: &str) -> Vec<String> {
+    fn status_names(&self, status: ConnectionStatus) -> Vec<String> {
         self.read_servers()
             .iter()
             .filter(|server| server.status == status)
@@ -3995,7 +3998,7 @@ impl McpHost {
     pub fn pending_tool_search_names(&self) -> Vec<String> {
         self.read_servers()
             .iter()
-            .filter(|server| server.status == "pending")
+            .filter(|server| server.status == ConnectionStatus::Pending)
             .map(|server| server.name.clone())
             .collect()
     }
@@ -4007,7 +4010,7 @@ impl McpHost {
     pub fn failed_tool_search_rows(&self) -> Vec<Value> {
         self.read_servers()
             .iter()
-            .filter(|server| server.status == "failed")
+            .filter(|server| server.status == ConnectionStatus::Failed)
             .map(|server| {
                 let mut row = json!({"name": server.name});
                 if let Some(code) = server.error_code() {
@@ -4051,7 +4054,7 @@ impl McpHost {
         McpServer {
             name: spec.name.clone(),
             source: spec.source,
-            status: "pending",
+            status: ConnectionStatus::Pending,
             tools: Vec::new(),
             commands: Vec::new(),
             resource_rows: None,
@@ -4259,7 +4262,7 @@ impl McpHost {
             // The row is between connections while the supervisor awaits its
             // reconnect: it must not stay `connected` with no client to answer
             // requests.
-            server.status = "pending";
+            server.status = ConnectionStatus::Pending;
             client
         };
         // Release the client outside the write lock so its close waits cannot
@@ -4450,12 +4453,12 @@ impl McpHost {
     /// The state a status surface reports for one server: a project stdio
     /// child inside its publish hold reads `pending`, whatever its connect
     /// has already concluded.
-    fn visible_status(&self, server: &McpServer) -> &'static str {
-        if server.status != "pending"
+    fn visible_status(&self, server: &McpServer) -> ConnectionStatus {
+        if server.status != ConnectionStatus::Pending
             && let Ok(holds) = self.publish_holds.lock()
             && holds.get(&server.name).is_some_and(|at| std::time::Instant::now() < *at)
         {
-            return "pending";
+            return ConnectionStatus::Pending;
         }
         server.status
     }
@@ -4479,7 +4482,7 @@ impl McpHost {
             let pending = self.read_servers().iter().any(|server| {
                 server.source == "project"
                     && matches!(&server.transport, Transport::Stdio { .. })
-                    && server.status == "pending"
+                    && server.status == ConnectionStatus::Pending
             });
             if !pending || tokio::time::Instant::now() >= deadline {
                 return;
@@ -4583,7 +4586,7 @@ impl McpHost {
                 let pending = {
                     let servers = self.read_servers();
                     servers.iter().any(|server| {
-                        server.status == "pending"
+                        server.status == ConnectionStatus::Pending
                             && (self.blocking_connects || required_names.contains(&server.name))
                     })
                 };
@@ -4643,7 +4646,7 @@ impl McpHost {
                 return Err(format!("Server not found: {name}"));
             };
             let client = server.client.take();
-            server.status = "disabled";
+            server.status = ConnectionStatus::Disabled;
             server.error = None;
             server.error_code = None;
             if !dynamic_set {
@@ -4792,32 +4795,33 @@ impl McpHost {
         };
         let owner_scope = owner.as_ref().and_then(|(_, scope)| *scope);
         let ue_block = blocked(ue.value(), owner_scope);
-        let disabled = row.as_ref().is_some_and(|(_, status, _, _)| *status == "disabled")
-            || self
-                .host
-                .settings()
-                .disabled_mcp_servers(cwd)
-                .iter()
-                .any(|disabled| disabled == name);
+        let disabled =
+            row.as_ref().is_some_and(|(_, status, _, _)| *status == ConnectionStatus::Disabled)
+                || self
+                    .host
+                    .settings()
+                    .disabled_mcp_servers(cwd)
+                    .iter()
+                    .any(|disabled| disabled == name);
         if owner.is_none() || ue_block.is_some() || disabled {
             if let Some((_, status, _, _)) = &row
-                && *status != "disabled"
+                && *status != ConnectionStatus::Disabled
             {
                 let live_block =
                     live_config.as_ref().and_then(|config| blocked(config.value(), row_scope));
                 if live_block == Some("managed-policy") {
                     self.land_clear_auth_row(
                         name,
-                        "failed",
+                        ConnectionStatus::Failed,
                         Some("Blocked by enterprise managed policy".to_owned()),
                         Some("POLICY_BLOCKED".to_owned()),
                     );
                 } else if disabled {
-                    self.land_clear_auth_row(name, "disabled", None, None);
+                    self.land_clear_auth_row(name, ConnectionStatus::Disabled, None, None);
                 } else if live_block.is_some() {
                     self.land_clear_auth_row(
                         name,
-                        "failed",
+                        ConnectionStatus::Failed,
                         Some(
                             "Not approved for this project - approve it via /mcp first".to_owned(),
                         ),
@@ -4826,7 +4830,7 @@ impl McpHost {
                 } else {
                     self.land_clear_auth_row(
                         name,
-                        "failed",
+                        ConnectionStatus::Failed,
                         Some("Authentication cleared".to_owned()),
                         None,
                     );
@@ -4847,7 +4851,7 @@ impl McpHost {
     fn land_clear_auth_row(
         &self,
         name: &str,
-        status: &'static str,
+        status: ConnectionStatus,
         error: Option<String>,
         error_code: Option<String>,
     ) {
@@ -5085,7 +5089,7 @@ impl McpHost {
                 let sentence = sanitized_status_error(&transport, &timeout_sentence(name, budget));
                 (
                     ReconnectLanding::Failed {
-                        status: "failed",
+                        status: ConnectionStatus::Failed,
                         error: Some(sentence.clone()),
                         error_code,
                     },
@@ -5122,7 +5126,11 @@ impl McpHost {
                 let sentence = sanitized_status_error(&transport, &sentence);
                 (
                     ReconnectLanding::Failed {
-                        status: if auth_required { "needs-auth" } else { "failed" },
+                        status: if auth_required {
+                            ConnectionStatus::NeedsAuth
+                        } else {
+                            ConnectionStatus::Failed
+                        },
                         // A remote 401 or 403 leaves the row `needs-auth` with
                         // no error sentence; the toggle reply still carries the
                         // sentence.
@@ -5150,7 +5158,7 @@ impl McpHost {
                     server.protocol_version = handshake.protocol_version;
                     server.error = None;
                     server.error_code = None;
-                    server.status = "connected";
+                    server.status = ConnectionStatus::Connected;
                     replaced
                 }
                 ReconnectLanding::Abandoned => {
@@ -5164,7 +5172,7 @@ impl McpHost {
                     server.protocol_version = None;
                     server.error = None;
                     server.error_code = None;
-                    server.status = "pending";
+                    server.status = ConnectionStatus::Pending;
                     replaced
                 }
                 ReconnectLanding::Failed { status, error, error_code } => {
@@ -5528,27 +5536,27 @@ impl McpHost {
                 let masked = mask
                     && server.source == "project"
                     && !project_approved
-                    && live != "connected"
-                    && live != "disabled";
-                let status = if masked { "pending" } else { live };
+                    && live != ConnectionStatus::Connected
+                    && live != ConnectionStatus::Disabled;
+                let status = if masked { ConnectionStatus::Pending } else { live };
                 // The reference puts a failure's sentence directly after the
                 // status, and a connected row's serverInfo there instead.
-                let error = if status == "pending" {
+                let error = if status == ConnectionStatus::Pending {
                     None
                 } else {
                     server.error.as_deref().map(truncated_status_error)
                 };
-                let raw_server_info = if status == "connected" {
+                let raw_server_info = if status == ConnectionStatus::Connected {
                     server.server_info.as_ref().map(clone_deep)
                 } else {
                     None
                 };
-                let server_info = if status == "connected" {
+                let server_info = if status == ConnectionStatus::Connected {
                     server.server_info.as_ref().and_then(status_server_info)
                 } else {
                     None
                 };
-                let raw_tools = if status == "connected" {
+                let raw_tools = if status == ConnectionStatus::Connected {
                     Some(server.tools.iter().filter_map(status_tool).collect())
                 } else {
                     None
@@ -5586,7 +5594,7 @@ impl McpHost {
 enum ReconnectLanding {
     Connected(Box<(crate::client::Client, crate::transport::Handshake)>),
     Abandoned,
-    Failed { status: &'static str, error: Option<String>, error_code: Option<String> },
+    Failed { status: ConnectionStatus, error: Option<String>, error_code: Option<String> },
 }
 
 /// The row and optional error sentence a dynamic `mcp_set_servers` dial
@@ -5609,7 +5617,7 @@ fn dynamic_invalid_row(host: &Host, name: &str, config: &Value, sentence: String
     McpServer {
         name: name.to_owned(),
         source: "dynamic",
-        status: "failed",
+        status: ConnectionStatus::Failed,
         tools: Vec::new(),
         commands: Vec::new(),
         resource_rows: None,
@@ -5663,7 +5671,7 @@ async fn dial_dynamic_server(
             row: McpServer {
                 name: name.clone(),
                 source: "dynamic",
-                status: "connected",
+                status: ConnectionStatus::Connected,
                 commands: server_commands(
                     &name,
                     Some(config),
@@ -5693,7 +5701,7 @@ async fn dial_dynamic_server(
             row: McpServer {
                 name,
                 source: "dynamic",
-                status: "pending",
+                status: ConnectionStatus::Pending,
                 tools: Vec::new(),
                 commands: Vec::new(),
                 resource_rows: None,
@@ -5720,7 +5728,7 @@ async fn dial_dynamic_server(
                 row: McpServer {
                     name,
                     source: "dynamic",
-                    status: "failed",
+                    status: ConnectionStatus::Failed,
                     tools: Vec::new(),
                     commands: Vec::new(),
                     resource_rows: None,
@@ -5746,7 +5754,7 @@ async fn dial_dynamic_server(
             row: McpServer {
                 name,
                 source: "dynamic",
-                status: "needs-auth",
+                status: ConnectionStatus::NeedsAuth,
                 tools: Vec::new(),
                 commands: Vec::new(),
                 resource_rows: None,
@@ -5780,7 +5788,7 @@ async fn dial_dynamic_server(
                 row: McpServer {
                     name,
                     source: "dynamic",
-                    status: "failed",
+                    status: ConnectionStatus::Failed,
                     tools: Vec::new(),
                     commands: Vec::new(),
                     resource_rows: None,
@@ -5833,7 +5841,7 @@ async fn dial_relocated_server(host: &McpHost, spec: ServerSpec, user_agent: &st
             resource_rows: handshake.resource_rows,
             name: spec.name,
             source: "dynamic",
-            status: "connected",
+            status: ConnectionStatus::Connected,
             tools: handshake.tools,
             instructions: handshake.instructions,
             resources: handshake.resources,
@@ -5853,7 +5861,7 @@ async fn dial_relocated_server(host: &McpHost, spec: ServerSpec, user_agent: &st
         Err(ConnectFailure::Abandoned) => McpServer {
             name: spec.name,
             source: "dynamic",
-            status: "pending",
+            status: ConnectionStatus::Pending,
             tools: Vec::new(),
             commands: Vec::new(),
             resource_rows: None,
@@ -5875,14 +5883,14 @@ async fn dial_relocated_server(host: &McpHost, spec: ServerSpec, user_agent: &st
         Err(failure) => {
             let (status, error) = match failure {
                 ConnectFailure::TimedOut(budget) => {
-                    ("failed", Some(timeout_sentence(&spec.name, budget)))
+                    (ConnectionStatus::Failed, Some(timeout_sentence(&spec.name, budget)))
                 }
-                ConnectFailure::AuthRequired { .. } => ("needs-auth", None),
+                ConnectFailure::AuthRequired { .. } => (ConnectionStatus::NeedsAuth, None),
                 ConnectFailure::Message(sentence) | ConnectFailure::SpawnFailed(sentence) => {
-                    ("failed", Some(sentence))
+                    (ConnectionStatus::Failed, Some(sentence))
                 }
                 // Matched by the arm above; kept total without a panic.
-                ConnectFailure::Abandoned => ("pending", None),
+                ConnectFailure::Abandoned => (ConnectionStatus::Pending, None),
             };
             let error = apply_endpoint_not_found(&spec.transport, error_code.as_deref(), error);
             let error_code = error_code.or_else(|| {
@@ -5924,7 +5932,7 @@ impl McpHost {
             vec![McpServer {
                 name: server.to_owned(),
                 source: "dynamic",
-                status: "connected",
+                status: ConnectionStatus::Connected,
                 tools,
                 commands: Vec::new(),
                 resource_rows: None,
@@ -5981,7 +5989,7 @@ impl McpHost {
             servers.push(McpServer {
                 name: server.to_owned(),
                 source: "project",
-                status: "pending",
+                status: ConnectionStatus::Pending,
                 tools: Vec::new(),
                 commands: Vec::new(),
                 resource_rows: None,

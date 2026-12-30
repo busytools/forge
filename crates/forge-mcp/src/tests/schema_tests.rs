@@ -32,7 +32,7 @@ use crate::transport::stdio::{
     request_round_within, schema_issues, validate_tool_call_result,
 };
 use crate::transport::stream::{json_parse_sentence, probe_timeout_sentence};
-use crate::transport::{NegotiatedEra, Transport};
+use crate::transport::{ConnectionStatus, NegotiatedEra, Transport};
 
 use super::{ScriptedListSource, TestHost};
 
@@ -798,10 +798,16 @@ fn prompt_request_failure_sentence_carries_the_sdk_error_class() {
 fn prompt_connection_sentence_names_the_server_and_status() {
     for (status, expected) in [
         (None, "TelemetrySafeError: MCP server \"probe\" is not connected"),
-        (Some("failed"), "TelemetrySafeError: MCP server \"probe\" is not connected"),
-        (Some("needs-auth"), "TelemetrySafeError: MCP server \"probe\" needs authentication"),
         (
-            Some("disabled"),
+            Some(ConnectionStatus::Failed),
+            "TelemetrySafeError: MCP server \"probe\" is not connected",
+        ),
+        (
+            Some(ConnectionStatus::NeedsAuth),
+            "TelemetrySafeError: MCP server \"probe\" needs authentication",
+        ),
+        (
+            Some(ConnectionStatus::Disabled),
             "TelemetrySafeError: MCP server \"probe\" is disabled \u{2014} re-enable it via /mcp to use its tools",
         ),
     ] {
