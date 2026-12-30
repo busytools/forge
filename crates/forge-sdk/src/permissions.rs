@@ -11,9 +11,9 @@ use forge_primitives::{PermissionDecision, ToolPermissionContext};
 /// # Panics and error handling
 ///
 /// Callbacks are expected to never panic. If a callback does panic, the
-/// `tokio` task running the current `next_event` call is aborted; the next
-/// call to `next_event` returns an [`Error::Io`](crate::Error::Io) with a
-/// broken-pipe or similar message. Authors should return
+/// panic is caught at control dispatch: the `claude` binary receives an
+/// error `control_response` naming the panic, the in-flight dispatch entry
+/// is removed, and the session continues. Authors should still return
 /// [`PermissionDecision::deny`] to signal rejection rather than panicking.
 ///
 /// Callbacks cannot signal I/O or other errors. If your callback performs
