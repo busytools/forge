@@ -1393,4 +1393,45 @@ mod tests {
         .await
         .expect("the in-flight entry is removed after the caught panic");
     }
+
+    /// The cleanup guard removes its request id when the dispatch task
+    /// unwinds, and a stale token unwinding never removes the replacement
+    /// entry that took the same key.
+    #[tokio::test]
+    async fn inflight_cleanup_removes_the_entry_on_unwind_and_preserves_a_replacement() {
+        let inflight: InflightDispatches = Arc::default();
+        let key = "req-unwind-cleanup";
+        let pending_handle = tokio::spawn(std::future::pending::<()>());
+        register_inflight(&inflight, key, pending_handle, 7, "session-unwind");
+
+        let task_inflight = Arc::clone(&inflight);
+        let task_key = key.to_owned();
+        let join = tokio::spawn(async move {
+            let _cleanup =
+                InflightCleanup { inflight: &task_inflight, key: task_key.as_str(), token: 7 };
+            panic!("dispatch task exploded");
+        });
+        assert!(join.await.is_err(), "the panic unwinds the dispatch task");
+        assert!(
+            !inflight.lock().contains_key(key),
+            "the guard removes the entry when its task unwinds"
+        );
+
+        let replacement_handle = tokio::spawn(std::future::pending::<()>());
+        inflight
+            .lock()
+            .insert(key.to_owned(), InflightDispatch { handle: replacement_handle, token: 8 });
+
+        let stale_inflight = Arc::clone(&inflight);
+        let stale_key = key.to_owned();
+        let join = tokio::spawn(async move {
+            let _cleanup =
+                InflightCleanup { inflight: &stale_inflight, key: stale_key.as_str(), token: 7 };
+            panic!("stale dispatch task exploded");
+        });
+        assert!(join.await.is_err(), "the panic unwinds the stale dispatch task");
+        let map = inflight.lock();
+        let entry = map.get(key).expect("the replacement entry survives the stale unwind");
+        assert_eq!(entry.token, 8, "the replacement entry keeps its own token");
+    }
 }
