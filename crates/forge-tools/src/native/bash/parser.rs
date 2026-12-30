@@ -3088,18 +3088,18 @@ impl Parser {
             (Some('='), _, _) if second != Some('=') => Some("="),
             (Some('<'), _, "]]") if second != Some('<') => Some("<"),
             (Some('>'), _, "]]") if second != Some('>') => Some(">"),
+            (Some('-'), _, _) if Lexer::is_letter(self.unit(1)) => Some("test_operator"),
             _ => None,
         };
         let Some(operator) = operator else {
             return Ok(Some(left));
         };
-        if operator == "-" {
-            return Ok(Some(left));
-        }
         if operator == "test_operator" {
-            return Ok(Some(left));
-        }
-        if operator == "==" || operator == "!=" || operator == "=~" {
+            self.advance();
+            while Lexer::is_name(self.unit(0)) {
+                self.advance();
+            }
+        } else if operator == "==" || operator == "!=" || operator == "=~" {
             self.advance();
             self.advance();
         } else {
@@ -6602,6 +6602,79 @@ mod tests {
                 "{source:?} should parse with no command: {}",
                 shape(&tree)
             );
+        }
+    }
+
+    fn find_node<'a>(node: &'a Node, kind: &str, text: &str) -> Option<&'a Node> {
+        let mut stack = vec![node];
+        while let Some(current) = stack.pop() {
+            if current.kind == kind && current.text == text {
+                return Some(current);
+            }
+            stack.extend(current.children.iter());
+        }
+        None
+    }
+
+    #[test]
+    fn a_test_comparison_parses_hyphen_letter_operators() {
+        for (command, operator) in [
+            ("[[ x -eq 1 ]]", "-eq"),
+            ("[ x -eq 1 ]", "-eq"),
+            ("[[ x -lt 1 ]]", "-lt"),
+            ("[[ a -nt b ]]", "-nt"),
+        ] {
+            let tree = Parser::parse(command).expect("the comparison parses");
+            assert!(
+                find_node(&tree, "test_operator", operator).is_some(),
+                "{command} has no test_operator node {operator:?}: {}",
+                shape(&tree)
+            );
+        }
+        for (command, operator) in
+            [("[[ x =~ y ]]", "=~"), ("[[ x == y ]]", "=="), ("[[ x != y ]]", "!=")]
+        {
+            let tree = Parser::parse(command).expect("the comparison parses");
+            assert!(
+                find_node(&tree, operator, operator).is_some(),
+                "{command} lost its {operator:?} operator node: {}",
+                shape(&tree)
+            );
+        }
+    }
+
+    fn classified_argv(command: &str) -> Vec<Vec<String>> {
+        let (classification, tree) = crate::native::bash::ast::classify(command);
+        assert!(tree.is_some(), "the parse tree for {command:?}");
+        match classification {
+            crate::native::bash::ast::Complexity::Simple { commands, .. } => {
+                commands.into_iter().map(|command| command.argv).collect()
+            }
+            other @ crate::native::bash::ast::Complexity::TooComplex { .. } => {
+                panic!("{command:?} was too complex: {other:?}")
+            }
+        }
+    }
+
+    #[test]
+    fn hyphen_letter_test_operators_classify_as_simple_test_commands() {
+        for (command, argv) in [
+            ("[[ x -eq 1 ]]", vec!["[[", "x", "-eq", "1"]),
+            ("[[ 1 -eq 1 ]]", vec!["[[", "1", "-eq", "1"]),
+            ("[[ x -lt 1 ]]", vec!["[[", "x", "-lt", "1"]),
+            ("[[ 1 -lt 2 ]]", vec!["[[", "1", "-lt", "2"]),
+            ("[[ a -nt b ]]", vec!["[[", "a", "-nt", "b"]),
+            ("[[ -t nope ]]", vec!["[[", "-t", "nope"]),
+            ("[ -t 1 ]", vec!["[[", "-t", "1"]),
+            ("[[ -t 1 ]]", vec!["[[", "-t", "1"]),
+            ("[ x -eq 1 ]", vec!["[[", "x", "-eq", "1"]),
+            ("[[ x =~ y ]]", vec!["[[", "x", "=~", "y"]),
+            ("[[ x == y ]]", vec!["[[", "x", "==", "y"]),
+            ("[[ x != y ]]", vec!["[[", "x", "!=", "y"]),
+        ] {
+            let got = classified_argv(command);
+            let want = vec![argv.into_iter().map(str::to_owned).collect::<Vec<_>>()];
+            assert_eq!(got, want, "{command}");
         }
     }
 }
