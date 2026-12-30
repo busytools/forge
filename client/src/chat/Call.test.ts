@@ -1781,7 +1781,7 @@ describe("a Bash call's edit diff", () => {
     );
 
     const one = bash({ bashEditDiff: { files: [], moreFiles: 1 } }, 'renamed');
-    expect(open(one), 'one more file is singular').toContain('1 more file');
+    expect(open(one), 'the caption keeps the fixed wording at one').toContain('1 more files');
   });
 
   it('draws the figure caption and appends the moreFiles marker when files are listed', () => {
@@ -1801,8 +1801,8 @@ describe("a Bash call's edit diff", () => {
     );
 
     const one = bash({ bashEditDiff: { ...PACKED, moreFiles: 1 } }, 'formatted');
-    expect(open(one), 'one more file is singular').toContain(
-      '<span class="patchmark">1 more file</span>',
+    expect(open(one), 'the caption keeps the fixed wording at one').toContain(
+      '<span class="patchmark">1 more files</span>',
     );
   });
 

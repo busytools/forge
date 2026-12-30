@@ -23,13 +23,11 @@
 
   const figure = $derived(bashDiffFigure(diff));
   const changed = $derived(diff.changedFiles.join(', '));
-  const more = $derived(
-    diff.moreFiles === 0
-      ? null
-      : diff.moreFiles === 1
-        ? '1 more file'
-        : `${diff.moreFiles} more files`,
-  );
+  /**
+   * The `moreFiles` caption at every count: the spec and the book fix the
+   * wording as `N more files`, the count of one included.
+   */
+  const more = $derived(diff.moreFiles === 0 ? null : `${diff.moreFiles} more files`);
 </script>
 
 {#if diff.skipped}
