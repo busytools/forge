@@ -110,6 +110,7 @@ fn accept_for(key: &str) -> String {
 }
 
 async fn dial_capturing_request(
+    path: &str,
     extra: &[(String, String)],
 ) -> (Result<Connection, DialError>, Option<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind tcp double");
@@ -139,12 +140,23 @@ async fn dial_capturing_request(
                 break;
             }
         }
+        let request = String::from_utf8_lossy(&request).into_owned();
+        if let Some(key) = request.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim().eq_ignore_ascii_case("sec-websocket-key").then(|| value.trim().to_owned())
+        }) {
+            let response = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
+                accept_for(&key)
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        }
         let _ = socket.shutdown().await;
-        Some(String::from_utf8_lossy(&request).into_owned())
+        Some(request)
     });
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(2),
-        Connection::dial(&format!("ws://{address}/mcp"), extra),
+        Connection::dial(&format!("ws://{address}{path}"), extra),
     )
     .await
     .expect("the dial settles");
@@ -162,13 +174,24 @@ async fn dial_refuses_header_names_or_values_that_could_inject_lines() {
         ("X-Ok".to_owned(), "bad\0value".to_owned()),
     ];
     for (name, value) in cases {
-        let (result, captured) = dial_capturing_request(&[(name, value)]).await;
+        let (result, captured) = dial_capturing_request("/mcp", &[(name, value)]).await;
         assert_eq!(result.err(), Some(DialError::Connect));
         assert!(
             captured.as_deref().is_none_or(|request| !request.contains("Evil:")),
             "no injected header reaches the wire: {captured:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn dial_accepts_a_tab_in_a_header_value() {
+    let extra = vec![("X-Note".to_owned(), "a\tb".to_owned())];
+    let (result, captured) = dial_capturing_request("/mcp", &extra).await;
+    if let Err(error) = result {
+        panic!("a tab is valid in an HTTP header value: {error:?}");
+    }
+    let request = captured.expect("the dial sends a request");
+    assert!(request.contains("\r\nX-Note: a\tb\r\n"), "the tab reaches the wire: {request:?}");
 }
 
 #[tokio::test]

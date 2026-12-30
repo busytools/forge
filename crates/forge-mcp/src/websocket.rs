@@ -193,11 +193,11 @@ fn header_name_is_valid(name: &str) -> bool {
         })
 }
 
-/// Whether `value` is a safe HTTP field value: no control characters (CR, LF,
-/// NUL and the rest), so a configured value cannot end the header line or
-/// inject another.
+/// Whether `value` is a safe HTTP field value: printable ASCII or a tab,
+/// matching `http::HeaderValue::from_str`, so a configured value cannot end
+/// the header line or inject another.
 fn header_value_is_valid(value: &str) -> bool {
-    !value.chars().any(char::is_control)
+    value.bytes().all(|byte| byte == b'\t' || (0x20..0x7f).contains(&byte))
 }
 
 /// Why a dial failed.
