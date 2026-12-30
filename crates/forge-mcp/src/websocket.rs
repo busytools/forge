@@ -145,18 +145,59 @@ pub(crate) fn endpoint(url: &str) -> Result<(bool, String, u16, String), ()> {
 }
 
 /// The TLS client config for a `wss://` dial, the same roots the raw API
-/// client trusts. The provider is named rather than taken from the process
+/// client trusts plus any host extra DER roots (`NODE_EXTRA_CA_CERTS` /
+/// `SSL_CERT_FILE`). The provider is named rather than taken from the process
 /// default: the workspace builds with more than one rustls provider feature,
 /// so the process default can be unset when no TLS client has run yet.
-pub(crate) fn tls_config() -> Result<rustls::ClientConfig, String> {
+pub(crate) fn tls_config(extra_ca_certs: &[Vec<u8>]) -> Result<rustls::ClientConfig, String> {
     let mut store = rustls::RootCertStore::empty();
     store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    for certificate in extra_ca_certs {
+        store
+            .add(rustls::pki_types::CertificateDer::from(certificate.clone()))
+            .map_err(|error| error.to_string())?;
+    }
     rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .map_err(|error| error.to_string())
     .map(|builder| builder.with_root_certificates(store).with_no_client_auth())
+}
+
+/// Whether `name` is a non-empty HTTP token (`tchar`, RFC 7230): a configured
+/// header name cannot inject a new header line.
+fn header_name_is_valid(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|byte| {
+            matches!(
+                byte,
+                b'!' | b'#'
+                    | b'$'
+                    | b'%'
+                    | b'&'
+                    | b'\''
+                    | b'*'
+                    | b'+'
+                    | b'-'
+                    | b'.'
+                    | b'^'
+                    | b'_'
+                    | b'`'
+                    | b'|'
+                    | b'~'
+                    | b'0'..=b'9'
+                    | b'A'..=b'Z'
+                    | b'a'..=b'z'
+            )
+        })
+}
+
+/// Whether `value` is a safe HTTP field value: no control characters (CR, LF,
+/// NUL and the rest), so a configured value cannot end the header line or
+/// inject another.
+fn header_value_is_valid(value: &str) -> bool {
+    !value.chars().any(char::is_control)
 }
 
 /// Why a dial failed.
@@ -298,14 +339,31 @@ async fn next_frame<R: tokio::io::AsyncRead + Unpin>(
 impl Connection {
     /// Dials the WebSocket and completes the upgrade. `extra` are the request
     /// headers beyond the standard upgrade set, in order; a `Host` there
-    /// replaces the derived one.
+    /// replaces the derived one. An invalid header name or value fails the
+    /// dial with [`DialError::Connect`] before any request is written.
     pub async fn dial(url: &str, extra: &[(String, String)]) -> Result<Connection, DialError> {
+        Self::dial_with_extra_ca_certs(url, extra, &[]).await
+    }
+
+    /// [`Self::dial`] with extra DER trust anchors trusted for a `wss://`
+    /// dial, beside the bundled webpki roots.
+    pub async fn dial_with_extra_ca_certs(
+        url: &str,
+        extra: &[(String, String)],
+        extra_ca_certs: &[Vec<u8>],
+    ) -> Result<Connection, DialError> {
+        if extra
+            .iter()
+            .any(|(name, value)| !header_name_is_valid(name) || !header_value_is_valid(value))
+        {
+            return Err(DialError::Connect);
+        }
         let (tls, host, port, path) = endpoint(url).map_err(|()| DialError::Connect)?;
         let tcp = tokio::net::TcpStream::connect((host.as_str(), port))
             .await
             .map_err(|_| DialError::Connect)?;
         let mut stream: Box<dyn Stream> = if tls {
-            let config = tls_config().map_err(|_| DialError::Connect)?;
+            let config = tls_config(extra_ca_certs).map_err(|_| DialError::Connect)?;
             let name = rustls::pki_types::ServerName::try_from(host.clone())
                 .map_err(|_| DialError::Connect)?;
             let connector = tokio_rustls::TlsConnector::from(Arc::new(config));

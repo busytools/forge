@@ -337,6 +337,9 @@ pub(crate) struct ResponseRouter {
 struct ResponseRouterState {
     events: VecDeque<RouterEvent>,
     poisoned: HashSet<String>,
+    /// The poisoned ids in insertion order, so the oldest can be evicted once
+    /// the set reaches [`MAX_POISONED_IDS`].
+    poisoned_order: VecDeque<String>,
     closed: Option<String>,
 }
 
@@ -349,12 +352,17 @@ enum RouterEvent {
 /// flooding answers nobody awaits cannot grow the buffer without bound.
 pub(crate) const MAX_ROUTER_EVENTS: usize = 4096;
 
+/// The most poisoned ids remembered; past this the oldest id is forgotten so
+/// a long-lived connection cannot grow the set without bound.
+pub(crate) const MAX_POISONED_IDS: usize = MAX_ROUTER_EVENTS;
+
 impl ResponseRouter {
     pub(crate) fn new() -> Self {
         Self {
             state: std::sync::Mutex::new(ResponseRouterState {
                 events: VecDeque::new(),
                 poisoned: HashSet::new(),
+                poisoned_order: VecDeque::new(),
                 closed: None,
             }),
             notify: tokio::sync::Notify::new(),
@@ -409,6 +417,8 @@ impl ResponseRouter {
         if state.closed.is_none() {
             state.closed = Some(error.into());
         }
+        state.poisoned.clear();
+        state.poisoned_order.clear();
         drop(state);
         self.notify.notify_waiters();
     }
@@ -492,12 +502,26 @@ impl ResponseRouterState {
                 }
                 Some(RouterEvent::Poison(_)) => {
                     poisoned = true;
-                    self.poisoned.insert(key.to_owned());
+                    self.mark_poisoned(key);
                 }
                 None => {}
             }
         }
         None
+    }
+
+    /// Remembers `key` as poisoned, evicting the oldest remembered id once
+    /// the set passes [`MAX_POISONED_IDS`].
+    fn mark_poisoned(&mut self, key: &str) {
+        if !self.poisoned.insert(key.to_owned()) {
+            return;
+        }
+        self.poisoned_order.push_back(key.to_owned());
+        while self.poisoned_order.len() > MAX_POISONED_IDS {
+            if let Some(oldest) = self.poisoned_order.pop_front() {
+                self.poisoned.remove(&oldest);
+            }
+        }
     }
 }
 
@@ -579,14 +603,9 @@ impl StdioClient {
         let stdout =
             group.child.as_mut().and_then(|child| child.stdout.take()).ok_or("no stdout")?;
         if let Some(stderr) = group.child.as_mut().and_then(|child| child.stderr.take()) {
-            // Drain stderr so a chatty server cannot block on a full pipe.
-            tokio::spawn(async move {
-                let mut reader = BufReader::new(stderr);
-                let mut line = String::new();
-                while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
-                    line.clear();
-                }
-            });
+            // Drain stderr so a chatty server cannot block on a full pipe; the
+            // bounded drain discards an over-long line while still reading.
+            tokio::spawn(drain_stderr(BufReader::new(stderr)));
         }
         let stdin = std::sync::Arc::new(tokio::sync::Mutex::new(stdin));
         let router = std::sync::Arc::new(ResponseRouter::new());
@@ -1088,6 +1107,64 @@ impl StdioClient {
         tool: &str,
     ) -> Result<Option<CompiledOutputSchema>, String> {
         output_validator_for_tool(&self.tools_listing, tool)
+    }
+}
+
+/// The largest stderr line the drain buffers before discarding the rest of
+/// the line while continuing to drain the pipe.
+pub(crate) const STDERR_LINE_CAP: usize = 64 * 1024;
+
+/// Reads one line from stderr into `kept`, keeping at most `cap` bytes and
+/// consuming (and counting as discarded) the rest of an over-long line so the
+/// pipe keeps draining. Returns the discarded byte count, or `None` at EOF
+/// with no bytes read.
+pub(crate) async fn read_stderr_line<R>(
+    reader: &mut R,
+    kept: &mut Vec<u8>,
+    cap: usize,
+) -> std::io::Result<Option<usize>>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+{
+    kept.clear();
+    let mut discarded = 0;
+    let mut read_any = false;
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return Ok(read_any.then_some(discarded));
+        }
+        read_any = true;
+        let end = available.iter().position(|byte| *byte == b'\n');
+        let take = end.map_or(available.len(), |at| at + 1);
+        for byte in &available[..take] {
+            if kept.len() < cap {
+                kept.push(*byte);
+            } else {
+                discarded += 1;
+            }
+        }
+        reader.consume(take);
+        if end.is_some() {
+            return Ok(Some(discarded));
+        }
+    }
+}
+
+/// Drains a child's stderr to EOF without retaining more than
+/// [`STDERR_LINE_CAP`] bytes of any line: an over-long line is skipped to its
+/// newline as it is read, so a chatty server cannot block on a full pipe and a
+/// huge stderr line cannot grow memory.
+pub(crate) async fn drain_stderr<R>(mut reader: R)
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+{
+    let mut kept = Vec::new();
+    loop {
+        match read_stderr_line(&mut reader, &mut kept, STDERR_LINE_CAP).await {
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => return,
+        }
     }
 }
 
@@ -2188,4 +2265,83 @@ pub(crate) fn validate_tool_call_result(server: &str, result: Value) -> Result<V
     };
     let issues = schema_issues(&call_tool_result_schema(), Some(&bridged));
     if issues.is_empty() { Ok(bridged) } else { Err(schema_error(server, issues)) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Incoming, MAX_POISONED_IDS, ResponseRouter, STDERR_LINE_CAP, drain_stderr, read_stderr_line,
+    };
+
+    #[test]
+    fn the_poisoned_set_evicts_the_oldest_id_at_the_bound() {
+        let router = ResponseRouter::new();
+        let newest = u64::try_from(MAX_POISONED_IDS).expect("the bound fits u64") + 10;
+        for id in 0..=newest {
+            router.route(Incoming::Poison(id));
+            let key = id.to_string();
+            assert!(router.lock().take(&key).is_none(), "a poisoned id never settles");
+        }
+        {
+            let state = router.lock();
+            assert_eq!(state.poisoned.len(), MAX_POISONED_IDS);
+            assert!(!state.poisoned.contains("0"), "the oldest id is evicted at the bound");
+            assert!(state.poisoned.contains(&newest.to_string()), "the newest id stays remembered");
+        }
+        let blocked = serde_json::json!({"jsonrpc": "2.0", "id": newest, "result": {}});
+        router.route(Incoming::Message(blocked));
+        assert!(
+            router.lock().take(&newest.to_string()).is_none(),
+            "a later answer for a remembered poisoned id is dropped"
+        );
+        router.close("Connection closed");
+        assert!(router.lock().poisoned.is_empty(), "close clears the remembered poisons");
+    }
+
+    #[tokio::test]
+    async fn a_stderr_line_longer_than_the_cap_is_discarded_while_the_drain_keeps_reading() {
+        use tokio::io::{AsyncWriteExt, BufReader, duplex};
+
+        let (client, mut server) = duplex(256);
+        let writer = tokio::spawn(async move {
+            let mut data = vec![b'a'; 100];
+            data.push(b'\n');
+            data.extend_from_slice(b"short\n");
+            server.write_all(&data).await.expect("write stderr");
+            server.shutdown().await.expect("close stderr");
+        });
+        let mut reader = BufReader::new(client);
+        let mut kept = Vec::new();
+        let discarded = read_stderr_line(&mut reader, &mut kept, 8)
+            .await
+            .expect("the long line reads")
+            .expect("a line was read");
+        assert_eq!(kept.len(), 8, "only the cap is kept");
+        assert_eq!(discarded, 93, "the rest of the long line is discarded");
+        let discarded = read_stderr_line(&mut reader, &mut kept, 8)
+            .await
+            .expect("the next line reads")
+            .expect("a line was read");
+        assert_eq!(kept.as_slice(), b"short\n");
+        assert_eq!(discarded, 0);
+        assert_eq!(read_stderr_line(&mut reader, &mut kept, 8).await.expect("eof"), None);
+        writer.await.expect("writer task");
+    }
+
+    #[tokio::test]
+    async fn draining_a_huge_stderr_line_reads_to_eof() {
+        use tokio::io::{AsyncWriteExt, BufReader, duplex};
+
+        let (client, mut server) = duplex(256);
+        let writer = tokio::spawn(async move {
+            server
+                .write_all(&vec![b'x'; STDERR_LINE_CAP + 1024])
+                .await
+                .expect("write the huge line");
+            server.write_all(b"\n").await.expect("end the line");
+            server.shutdown().await.expect("close stderr");
+        });
+        drain_stderr(BufReader::new(client)).await;
+        writer.await.expect("the drain reads the huge line to eof");
+    }
 }

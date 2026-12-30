@@ -1088,8 +1088,11 @@ pub(crate) async fn dial_ws(
     tools_changed: Option<ToolsChanged>,
 ) -> Result<WsGeneration, String> {
     let extra = ws_request_headers(headers, user_agent);
-    let conn =
-        crate::websocket::Connection::dial(url, &extra).await.map_err(|_| ws_dial_failure(url))?;
+    let extra_ca_certs =
+        if url.starts_with("wss://") { host.http().extra_ca_certs(url) } else { Vec::new() };
+    let conn = crate::websocket::Connection::dial_with_extra_ca_certs(url, &extra, &extra_ca_certs)
+        .await
+        .map_err(|_| ws_dial_failure(url))?;
     let (reader, writer) = conn.split(crate::websocket::MAX_MESSAGE_BYTES);
     let writer = std::sync::Arc::new(tokio::sync::Mutex::new(writer));
     let router = std::sync::Arc::new(ResponseRouter::new());

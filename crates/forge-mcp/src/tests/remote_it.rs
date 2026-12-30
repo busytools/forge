@@ -998,3 +998,100 @@ async fn websocket_rebuild_is_bounded_when_the_reconnected_server_never_answers(
     assert_eq!(result, Err(crate::transport::WS_CONNECTION_CLOSED.to_owned()));
     server.abort();
 }
+
+fn legacy_initialize_response(request: &HttpRequest) -> MockResponse {
+    let body = request.json().unwrap_or(Value::Null);
+    match body.get("method").and_then(Value::as_str) {
+        Some("initialize") => {
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            MockResponse::Json {
+                status: 200,
+                body: json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {},
+                        "serverInfo": {"name": "getmock", "version": "1.0.0"},
+                    },
+                })
+                .to_string(),
+            }
+        }
+        _ => MockResponse::Status(202),
+    }
+}
+
+async fn connect_streamable_legacy(
+    test: &TestHost,
+    url: &str,
+    reconnect: tokio::sync::mpsc::UnboundedSender<String>,
+) -> crate::transport::remote::RemoteClient {
+    let deadline = Some(tokio::time::Instant::now() + std::time::Duration::from_secs(5));
+    crate::transport::remote::RemoteClient::connect(
+        &test.host(),
+        crate::transport::remote::RemoteKind::Http,
+        "probe",
+        url,
+        &BTreeMap::new(),
+        "ua",
+        &RemoteAuth::default(),
+        deadline,
+        Some(reconnect),
+        None,
+        true,
+        crate::transport::Negotiation::Http { probe: false },
+    )
+    .await
+    .map(|(client, _handshake)| client)
+    .expect("the streamable-HTTP connect completes")
+}
+
+#[tokio::test]
+async fn get_stream_reconnect_exhaustion_signals_the_host_reconnect_queue() {
+    let gets = Arc::new(AtomicUsize::new(0));
+    let gets_handler = Arc::clone(&gets);
+    let server = spawn_mock_server(move |request| {
+        if request.method == "GET" {
+            let attempt = gets_handler.fetch_add(1, Ordering::SeqCst);
+            if attempt == 0 {
+                return MockResponse::EventStream {
+                    frames: vec!["retry: 0\n\n".to_owned()],
+                    keep_open: false,
+                };
+            }
+            return MockResponse::Status(500);
+        }
+        legacy_initialize_response(&request)
+    })
+    .await;
+    let test = TestHost::new();
+    let (reconnect, mut signals) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let client = connect_streamable_legacy(&test, &server.url("/mcp"), reconnect).await;
+    let signal = Box::pin(wait_within("reconnect signal", signals.recv())).await;
+    assert_eq!(signal, Some("probe".to_owned()));
+    assert_eq!(gets.load(Ordering::SeqCst), 3, "the initial GET plus the two reconnect attempts");
+    drop(client);
+}
+
+#[tokio::test]
+async fn an_initial_get_stream_failure_does_not_retry_or_signal_reconnect() {
+    let gets = Arc::new(AtomicUsize::new(0));
+    let gets_handler = Arc::clone(&gets);
+    let server = spawn_mock_server(move |request| {
+        if request.method == "GET" {
+            gets_handler.fetch_add(1, Ordering::SeqCst);
+            return MockResponse::Status(500);
+        }
+        legacy_initialize_response(&request)
+    })
+    .await;
+    let test = TestHost::new();
+    let (reconnect, mut signals) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let client = connect_streamable_legacy(&test, &server.url("/mcp"), reconnect).await;
+    wait_until("the initial GET reaches the server", || gets.load(Ordering::SeqCst) >= 1).await;
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    assert_eq!(gets.load(Ordering::SeqCst), 1, "the initial GET is never retried");
+    assert!(signals.try_recv().is_err(), "an initial GET failure signals no reconnect");
+    drop(client);
+}

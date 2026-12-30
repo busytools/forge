@@ -891,6 +891,73 @@ async fn closing_a_connection_aborts_a_pending_server_request_handler() {
 }
 
 #[tokio::test]
+async fn response_tail_readers_beyond_the_cap_abort_the_oldest() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Context, Poll};
+
+    use futures_util::Stream;
+
+    use crate::call::MAX_CONNECTION_TASKS;
+    use crate::transport::stream::{ResponseStreamDispatch, spawn_response_tail_reader};
+
+    struct PendingStream(Arc<AtomicBool>);
+    impl Drop for PendingStream {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    impl Stream for PendingStream {
+        type Item = Result<Vec<u8>, reqwest::Error>;
+
+        fn poll_next(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Option<Self::Item>> {
+            Poll::Pending
+        }
+    }
+
+    let test = TestHost::new();
+    let host = test.host();
+    let wire = test_remote_wire(host.clone(), "http://127.0.0.1:1/mcp", RemoteKind::Http);
+    let activity = Arc::clone(&wire.activity);
+    let flags: Vec<Arc<AtomicBool>> =
+        (0..=MAX_CONNECTION_TASKS).map(|_| Arc::new(AtomicBool::new(false))).collect();
+    for flag in &flags {
+        spawn_response_tail_reader(
+            host.clone(),
+            PendingStream(Arc::clone(flag)),
+            Vec::new(),
+            SseFrameScanner::new(),
+            true,
+            ResponseStreamDispatch { wire: wire.clone(), tools_changed: None, notice_owner: None },
+            1,
+            &activity,
+        );
+    }
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !flags[0].load(Ordering::SeqCst) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert!(flags[0].load(Ordering::SeqCst), "the oldest tail reader is aborted at the cap");
+    assert!(
+        !flags[MAX_CONNECTION_TASKS].load(Ordering::SeqCst),
+        "the newest tail reader stays live"
+    );
+    activity.close();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !flags[MAX_CONNECTION_TASKS].load(Ordering::SeqCst)
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert!(
+        flags[MAX_CONNECTION_TASKS].load(Ordering::SeqCst),
+        "closing the connection aborts the remaining tail reader"
+    );
+}
+
+#[tokio::test]
 async fn a_server_reply_post_is_bounded_by_the_connection_timeout() {
     use crate::elicitation::post_server_reply;
     use tokio::net::TcpListener;

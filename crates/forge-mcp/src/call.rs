@@ -131,6 +131,11 @@ pub(crate) struct CallSettleAbort {
     pub(crate) entry: std::sync::Arc<CallAbortEntry>,
 }
 
+/// The most live connection-owned tasks tracked before the oldest is
+/// aborted, so tail readers and detached server-request handlers cannot grow
+/// the set without bound.
+pub(crate) const MAX_CONNECTION_TASKS: usize = 1024;
+
 /// One connection's call-state shared between its in-flight tool calls, its
 /// reader and its server-request handlers: how many elicitations are open,
 /// when the last one closed (the reference's `transportErrorState`), the
@@ -177,8 +182,9 @@ impl ConnectionActivity {
     }
 
     /// Records a task owned by this connection; finished handles are pruned
-    /// first so the list stays bounded to the live tasks. A task tracked after
-    /// the connection closed is aborted at once.
+    /// first so the list stays bounded to the live tasks, and past
+    /// [`MAX_CONNECTION_TASKS`] the oldest live task is aborted at once. A
+    /// task tracked after the connection closed is aborted at once.
     pub(crate) fn track_task(&self, handle: tokio::task::JoinHandle<()>) {
         let mut tasks = match self.tasks.lock() {
             Ok(tasks) => tasks,
@@ -190,6 +196,12 @@ impl ConnectionActivity {
             return;
         }
         tasks.push(handle);
+        if tasks.len() > MAX_CONNECTION_TASKS {
+            let excess = tasks.len() - MAX_CONNECTION_TASKS;
+            for oldest in tasks.drain(..excess) {
+                oldest.abort();
+            }
+        }
     }
 
     /// Whether [`Self::close`] has run for this connection.
@@ -210,6 +222,7 @@ impl ConnectionActivity {
         for handle in tasks.iter() {
             handle.abort();
         }
+        tasks.clear();
     }
 
     pub(crate) fn begin_elicitation(&self) {

@@ -2653,6 +2653,14 @@ impl RemoteClient {
             loop {
                 if let Some(attempt) = scheduled {
                     if attempt >= STREAM_RECONNECT_MAX_RETRIES {
+                        // The reconnect ladder is exhausted, whether it
+                        // started after failed GETs or a cleanly ended stream:
+                        // hand the server to the host's reconnect supervisor
+                        // instead of leaving the GET stream dead behind a
+                        // connected row.
+                        if let Some(reconnect) = &reconnect {
+                            let _ = reconnect.send(server.clone());
+                        }
                         return;
                     }
                     tokio::time::sleep(stream_reconnect_delay(server_retry_ms, attempt)).await;
