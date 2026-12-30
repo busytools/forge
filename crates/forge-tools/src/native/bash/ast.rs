@@ -4072,15 +4072,14 @@ fn herestring_check(
     Ok(())
 }
 
+/// The reference `jue` predicate: assignment-sensitive names (`UAt`, matched
+/// case-insensitively plus the `ld_`, `dyld_` and `bash_func_` prefixes),
+/// `IFS`, `PS4`, `PROMPT4` and the special-variables `FET` set. `REPLY` is
+/// not part of it; `QXT_SET` stays only for the for-loop variable check.
 fn sensitive_name(name: &str) -> bool {
-    FET_SET.contains(name)
-        || J_SET.contains(name)
-        || QXT_SET.contains(name)
-        || name.starts_with("LD_")
-        || name.starts_with("DYLD_")
-        || name.starts_with("BASH_FUNC_")
-        || name.eq_ignore_ascii_case("BASH_ENV")
-        || name.eq_ignore_ascii_case("ENV")
+    assignment_sensitive_name(name)
+        || matches!(name, "IFS" | "PS4" | "PROMPT4")
+        || FET_SET.contains(name)
 }
 
 /// `UAt`: the assignment-time sensitive names, matched case-insensitively.
@@ -4255,6 +4254,22 @@ static FET_SET: LazyLock<std::collections::HashSet<&'static str>> = LazyLock::ne
         "LOGCHECK",
         "PERIOD",
         "FUNCNEST",
+        "UID",
+        "EUID",
+        "GID",
+        "EGID",
+        "REPORTTIME",
+        "REPORTMEMORY",
+        "DIRSTACKSIZE",
+        "BAUD",
+        "ZLE_RPROMPT_INDENT",
+        "MBEGIN",
+        "MEND",
+        "PPID",
+        "ARGC",
+        "ZSH_SUBSHELL",
+        "TTYIDLE",
+        "status",
     ]
     .into_iter()
     .collect()
@@ -4654,6 +4669,95 @@ mod tests {
             ("INTEGER_LITERAL", INTEGER_LITERAL.is_valid()),
         ] {
             assert!(valid, "pattern {name} compiles");
+        }
+    }
+
+    #[test]
+    fn read_without_positional_operands_passes_through() {
+        for (command, argv) in [
+            ("read", vec!["read"]),
+            ("read -t foo", vec!["read", "-t", "foo"]),
+            ("read -p 'a[0]'", vec!["read", "-p", "a[0]"]),
+            ("read -pa[0]", vec!["read", "-pa[0]"]),
+            ("read -t foo x", vec!["read", "-t", "foo", "x"]),
+            ("read -p 'a[0]' x", vec!["read", "-p", "a[0]", "x"]),
+            ("read -pa[0] x", vec!["read", "-pa[0]", "x"]),
+        ] {
+            let (classification, tree) = classify(command);
+            assert!(tree.is_some(), "the parse tree for {command:?}");
+            assert!(
+                matches!(classification, Complexity::Simple { .. }),
+                "{command}: {classification:?}"
+            );
+            let want = vec![argv.into_iter().map(str::to_owned).collect::<Vec<_>>()];
+            assert_eq!(simple_commands(command), want, "{command} keeps its argv");
+        }
+        assert_eq!(
+            simple_commands("read x"),
+            vec![vec!["read".to_owned(), "x".to_owned()]],
+            "read x keeps its argv"
+        );
+    }
+
+    #[test]
+    fn sensitive_name_matches_the_reference_jue_predicate() {
+        for name in [
+            "IFS",
+            "PS4",
+            "PROMPT4",
+            "UID",
+            "EUID",
+            "GID",
+            "EGID",
+            "REPORTTIME",
+            "REPORTMEMORY",
+            "DIRSTACKSIZE",
+            "BAUD",
+            "ZLE_RPROMPT_INDENT",
+            "MBEGIN",
+            "MEND",
+            "PPID",
+            "ARGC",
+            "ZSH_SUBSHELL",
+            "TTYIDLE",
+            "status",
+            "RANDOM",
+            "HOME",
+            "LD_PRELOAD",
+            "bash_env",
+            "ld_preload",
+            "dyld_insert_libraries",
+            "bash_func_x",
+        ] {
+            assert!(sensitive_name(name), "{name} must be sensitive");
+        }
+        for name in ["REPLY", "reply", "FOO", "PWD", "PIPESTATUS"] {
+            assert!(!sensitive_name(name), "{name} must not be sensitive");
+        }
+    }
+
+    #[test]
+    fn unset_follows_jue_and_for_loop_keeps_qxt_reply() {
+        for (command, expected_reason) in [
+            ("unset PS4", Some("'unset' targets shell variable PS4")),
+            ("unset IFS", Some("'unset' targets shell variable IFS")),
+            ("unset REPLY", None),
+            (
+                "for REPLY in a; do true; done",
+                Some("REPLY as loop variable bypasses assignment validation"),
+            ),
+        ] {
+            let (classification, tree) = classify(command);
+            assert!(tree.is_some(), "the parse tree for {command:?}");
+            match (classification, expected_reason) {
+                (Complexity::Simple { .. }, None) => {}
+                (Complexity::TooComplex { reason, .. }, Some(want)) => {
+                    assert!(reason.contains(want), "{command}: {reason}");
+                }
+                (other, expected) => {
+                    panic!("{command}: {other:?} (expected refusal {expected:?})")
+                }
+            }
         }
     }
 }
