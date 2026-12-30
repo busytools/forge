@@ -1734,8 +1734,9 @@ fn page_transient_kinds(frames: &[Value]) -> HashSet<&'static str> {
 
 /// The keys a client actually draws out of a structured record: a mutation's
 /// patch and its outside-edit mark, a question's answers and the notes typed
-/// beside them.
-const DRAWN_RECORD_KEYS: [&str; 4] = ["structuredPatch", "userModified", "answers", "annotations"];
+/// beside them, and a Bash call's edit diff.
+const DRAWN_RECORD_KEYS: [&str; 5] =
+    ["structuredPatch", "userModified", "answers", "annotations", "bashEditDiff"];
 
 /// What the cap did to one served record, for the log line beside it.
 #[derive(Clone)]
@@ -12692,6 +12693,104 @@ provider = "anthropic"
         assert!(
             record["bytes"].as_u64().is_some_and(|bytes| bytes > 100_000),
             "and says how much it weighed: {record}",
+        );
+    }
+
+    /// **An over-cap Bash record keeps its drawn diff and drops the output**
+    /// (AC7): a client draws `bashEditDiff`, so the cap reduces the record to
+    /// that key on both the live frame and the served page.
+    #[test]
+    fn a_capped_bash_record_keeps_its_bash_edit_diff() {
+        let seat = fixture_seat();
+        let diff = serde_json::json!({
+            "files": [{
+                "filePath": "src/lib.rs",
+                "created": false,
+                "deleted": false,
+                "hunks": [{
+                    "oldStart": 1,
+                    "oldLines": 1,
+                    "newStart": 1,
+                    "newLines": 1,
+                    "lines": ["-one", "+two"],
+                }],
+            }],
+            "moreFiles": 0,
+            "changedFiles": ["src/lib.rs"],
+            "skipped": false,
+            "unavailable": false,
+        });
+        let record = serde_json::json!({
+            "stdout": "x".repeat(100_000),
+            "stderr": "y".repeat(100_000),
+            "bashEditDiff": diff.clone(),
+        });
+        let expected = serde_json::json!({"bashEditDiff": diff});
+
+        let mut msg: Message = serde_json::from_value(serde_json::json!({
+            "type": "user",
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_bash", "content": "ok"}
+            ]},
+            "session_id": "s1",
+            "tool_use_result": record.clone(),
+        }))
+        .expect("the frame decodes");
+        cap_message_record(&mut msg, 64 * 1024, &seat);
+        let Message::User { tool_use_result, .. } = msg else {
+            panic!("the live frame is the user frame it was seeded with");
+        };
+        let served = tool_use_result.expect("the capped frame keeps a record");
+        assert_eq!(
+            served, expected,
+            "the live record keeps the drawn diff and drops the unread output: {served}",
+        );
+
+        let mut turns = vec![TurnWire {
+            key: None,
+            messages: vec![serde_json::json!({
+                "type": "user",
+                "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "toolu_bash", "content": "ok"}
+                ]},
+                "tool_use_result": record,
+            })],
+        }];
+        cap_tool_records(&mut turns, 64 * 1024, &seat);
+        let served = &turns[0].messages[0]["tool_use_result"];
+        assert_eq!(
+            served, &expected,
+            "the served page keeps the drawn diff and drops the unread output: {served}",
+        );
+    }
+
+    /// **A Bash record whose diff alone exceeds the cap becomes the marker**
+    /// (AC7), keeping `userModified` when the outside-edit mark is set.
+    #[test]
+    fn a_bash_record_whose_diff_exceeds_the_cap_is_omitted() {
+        let mut record = serde_json::json!({
+            "stdout": "ok",
+            "bashEditDiff": {
+                "files": [{
+                    "filePath": "src/lib.rs",
+                    "hunks": [{
+                        "oldStart": 1,
+                        "oldLines": 1,
+                        "newStart": 1,
+                        "newLines": 1,
+                        "lines": [format!("+{}", "x".repeat(100_000))],
+                    }],
+                }],
+            },
+            "userModified": true,
+        });
+        let bytes = serde_json::to_string(&record).expect("serialises").len();
+        let report = cap_tool_record(&mut record, 64 * 1024).expect("the record is over the cap");
+        assert_eq!(report.kept, "", "nothing fits under the cap, so the marker replaced it");
+        assert_eq!(
+            record,
+            serde_json::json!({"omitted": true, "bytes": bytes, "userModified": true}),
+            "the diff alone is over the cap, so the record is the omitted marker: {record}",
         );
     }
 
