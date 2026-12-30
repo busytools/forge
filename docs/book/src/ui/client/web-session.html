@@ -1078,16 +1078,27 @@
      the exception. Bare rather than under `.term`: a rule that names a body's own
      class reaches every row that draws one, and this belongs to one kind of row. */
   .patchmark { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
-    border: 1px solid var(--line); border-radius: 6px; padding: 1px 7px; margin-right: 6px; }
+    border: 1px solid var(--line); border-radius: 6px; padding: 1px 7px; margin-right: 2px; }
   /* The figures the marks follow, which are the line's own words rather than a
      mark. Bare for the same reason `.patchmark` is. */
   /* The line under a mutation's diff: the change's own figures as a caption
      rather than as output. It carries no frame of its own - the diff above is
      the panel, and this is its caption - and it sits at the label size, the
      one the marks beside it already take. */
-  .patchline { display: flex; align-items: center; padding: 4px 0 0;
+  .patchline { display: flex; align-items: center; flex-wrap: wrap; gap: 0 6px; padding: 4px 0 0;
     font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); }
-  .patchsize { margin-right: 8px; }
+  .patchsize { margin-right: 2px; }
+  /* The header above one file's patch grid, inside the Bash row's panel: the
+     path, with a chip only when the file is the exception. */
+  .filehead { display: flex; align-items: center; gap: 8px; padding: 5px 10px;
+    border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
+    background: var(--s1); font-family: var(--mono); font-size: var(--fs-data); color: var(--text); }
+  .panel > .filehead:first-child { border-top: 0; }
+  .fh-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .fh-chip { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line);
+    border-radius: 99px; padding: 0 7px; color: var(--dim); flex: none; line-height: 1.6; }
+  .fh-chip.new { color: var(--ok); border-color: rgba(130,199,107,.4); }
+  .fh-chip.del { color: var(--bad); border-color: rgba(224,104,62,.4); }
   /* A failed call's own words, in the same caption chrome rather than the error
      box's: the CLI's envelope is read off in the fold (`leaves.ts`), and what is
      left is a line for a reader - what happened first, the detail under it. The
@@ -2642,6 +2653,127 @@ Set `service_key` per environment in the bot's own config.</pre>
               </div>
               </div>
               <div class="patchline"><span class="patchsize">1 hunk &#183; +1 &#8722;1</span><span class="patchmark">changed outside this edit</span><span class="patchmark">omitted, 5.0 MB</span></div>
+            </div>
+          </details>
+
+          <!-- A Bash edit diff draws inside the Bash row when the call's
+               record carries a drawable bashEditDiff: a closed row states
+               `N files · +A −m` beside its title - the listed files and the
+               displayed hunks' additions and removals, with `1 file` for a
+               single file - and stays closed until opened. Opening it draws
+               the command's output first, then one patch panel with a file
+               header per listed file and the Edit row's diff grid under each
+               header; the caption repeats the row's figure, appends N more
+               files when the record carries more, and draws the skipped,
+               unavailable and omitted captions in place of a patch. -->
+          <details class="leaf">
+            <summary><svg class="ic gl ok"><use href="#i-square-terminal"/></svg><span class="tn">tighten the chat type scale and add the bash diff parser</span><span class="fam-fig">3 files &#183; +11 &#8722;1</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+          </details>
+          <details class="leaf" open>
+            <summary><svg class="ic gl ok"><use href="#i-square-terminal"/></svg><span class="tn">tighten the chat type scale and add the bash diff parser</span><span class="fam-fig">3 files &#183; +11 &#8722;1</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body">
+              <div class="panel bodytext"><span class="pfx">$</span> bun run scripts/retune-chat.ts
+retuned 3 files</div>
+              <div class="code panel">
+                <div class="filehead"><span class="fh-path">/Users/you/Projects/forge/client/src/theme.ts</span></div>
+                <div class="dif">
+                  <div class="h">@@ -52,3 +52,3 @@</div>
+                  <div class="ln ctx"><span class="on">52</span><span class="nn">52</span><span class="n"></span><span class="l">  '--text': '#c9d1d9',</span></div>
+                  <div class="ln ctx"><span class="on">53</span><span class="nn">53</span><span class="n"></span><span class="l">  '--muted': '#8f98a8',</span></div>
+                  <div class="ln d"><span class="on">54</span><span class="nn">54</span><span class="n">&#8722;</span><span class="l">  '--dim': '#5d6675',</span></div>
+                  <div class="ln a"><span class="on"></span><span class="nn">54</span><span class="n">+</span><span class="l">  '--dim': '#788294',</span></div>
+                </div>
+                <div class="filehead"><span class="fh-path">/Users/you/Projects/forge/client/src/chat/leaves.ts</span></div>
+                <div class="dif">
+                  <div class="h">@@ -607,3 +607,7 @@ function mutationBody(name: string, input: unknown, record: unknown): CallBody[] {</div>
+                  <div class="ln ctx"><span class="on">607</span><span class="nn">607</span><span class="n"></span><span class="l">  if (!isEdit(name)) {</span></div>
+                  <div class="ln a"><span class="on"></span><span class="nn">608</span><span class="n">+</span><span class="l">    if (name === 'Bash') {</span></div>
+                  <div class="ln a"><span class="on"></span><span class="nn">609</span><span class="n">+</span><span class="l">      const files = bashEditDiffOf(record);</span></div>
+                  <div class="ln a"><span class="on"></span><span class="nn">610</span><span class="n">+</span><span class="l">      if (files.length &gt; 0) return files.flatMap(fileBody);</span></div>
+                  <div class="ln a"><span class="on"></span><span class="nn">611</span><span class="n">+</span><span class="l">    }</span></div>
+                  <div class="ln ctx"><span class="on">608</span><span class="nn">612</span><span class="n"></span><span class="l">    const omitted = omittedRecord(record);</span></div>
+                </div>
+                <div class="filehead"><span class="fh-path">/Users/you/Projects/forge/client/src/chat/bash-diff.ts</span><span class="fh-chip new">created</span></div>
+                <div class="dif added">
+                  <div class="h">@@ -0,0 +1,6 @@</div>
+                  <div class="ln a"><span class="on"></span><span class="nn">1</span><span class="n">+</span><span class="l">export interface BashDiffFile {</span></div>
+                  <div class="ln a"><span class="on"></span><span class="nn">2</span><span class="n">+</span><span class="l">  filePath: string;</span></div>
+                  <div class="ln a"><span class="on"></span><span class="nn">3</span><span class="n">+</span><span class="l">  hunks: Hunk[];</span></div>
+                  <div class="ln a"><span class="on"></span><span class="nn">4</span><span class="n">+</span><span class="l">  created?: boolean;</span></div>
+                  <div class="ln a"><span class="on"></span><span class="nn">5</span><span class="n">+</span><span class="l">  deleted?: boolean;</span></div>
+                  <div class="ln a"><span class="on"></span><span class="nn">6</span><span class="n">+</span><span class="l">}</span></div>
+                </div>
+              </div>
+              <div class="patchline"><span class="patchsize">3 files &#183; +11 &#8722;1</span></div>
+            </div>
+          </details>
+          <details class="leaf" open>
+            <summary><svg class="ic gl ok"><use href="#i-square-terminal"/></svg><span class="tn">remove the temporary generated file</span><span class="fam-fig">1 file &#183; +0 &#8722;3</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body">
+              <div class="panel bodytext"><span class="pfx">$</span> rm client/src/chat/old-diff.ts</div>
+              <div class="code panel">
+                <div class="filehead"><span class="fh-path">/Users/you/Projects/forge/client/src/chat/old-diff.ts</span><span class="fh-chip del">deleted</span></div>
+                <div class="dif">
+                  <div class="h">@@ -1,3 +0,0 @@</div>
+                  <div class="ln d"><span class="on">1</span><span class="nn"></span><span class="n">&#8722;</span><span class="l">export const old = true;</span></div>
+                  <div class="ln d"><span class="on">2</span><span class="nn"></span><span class="n">&#8722;</span><span class="l">export function gone() {}</span></div>
+                  <div class="ln d"><span class="on">3</span><span class="nn"></span><span class="n">&#8722;</span><span class="l">export default gone;</span></div>
+                </div>
+              </div>
+              <div class="patchline"><span class="patchsize">1 file &#183; +0 &#8722;3</span></div>
+            </div>
+          </details>
+          <!-- A Bash diff with edge states draws its caption rather than a
+               patch: skipped, unavailable with any changed paths, moreFiles
+               alone or beside the listed files' totals, and the omitted record
+               marker. -->
+          <details class="leaf" open>
+            <summary><svg class="ic gl ok"><use href="#i-square-terminal"/></svg><span class="tn">reset the last commit</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body">
+              <div class="panel bodytext"><span class="pfx">$</span> git reset --hard HEAD~1
+HEAD is now at e3c40afb merge the control dispatch fix</div>
+              <div class="patchline"><span class="patchmark">diff skipped (destructive git command)</span></div>
+            </div>
+          </details>
+          <details class="leaf" open>
+            <summary><svg class="ic gl ok"><use href="#i-square-terminal"/></svg><span class="tn">regenerate the API table</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body">
+              <div class="panel bodytext"><span class="pfx">$</span> ./scripts/gen-api-table.sh
+wrote docs/api.md</div>
+              <div class="patchline"><span class="patchmark">diff unavailable</span><span class="patchsize">changed: docs/api.md, docs/api-index.md</span></div>
+            </div>
+          </details>
+          <details class="leaf" open>
+            <summary><svg class="ic gl ok"><use href="#i-square-terminal"/></svg><span class="tn">regenerate the vendored lockfiles</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body">
+              <div class="panel bodytext"><span class="pfx">$</span> ./scripts/regen-lockfiles.sh
+rewrote 3 lockfiles</div>
+              <div class="patchline"><span class="patchmark">3 more files</span></div>
+            </div>
+          </details>
+          <details class="leaf" open>
+            <summary><svg class="ic gl ok"><use href="#i-square-terminal"/></svg><span class="tn">bulk rename the test fixtures</span><span class="fam-fig">5 files &#183; +38 &#8722;12</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body">
+              <div class="panel bodytext"><span class="pfx">$</span> ./scripts/rename-fixtures.sh
+renamed 7 files</div>
+              <div class="code panel">
+                <div class="filehead"><span class="fh-path">/Users/you/Projects/forge/crates/forge-mcp/src/tests/fixtures/a-probe.json</span></div>
+                <div class="dif">
+                  <div class="h">@@ -1,2 +1,2 @@</div>
+                  <div class="ln d"><span class="on">1</span><span class="nn">1</span><span class="n">&#8722;</span><span class="l">{ "name": "probe-a",</span></div>
+                  <div class="ln a"><span class="on"></span><span class="nn">1</span><span class="n">+</span><span class="l">{ "name": "probe-alpha",</span></div>
+                  <div class="ln ctx"><span class="on">2</span><span class="nn">2</span><span class="n"></span><span class="l">  "ok": true }</span></div>
+                </div>
+              </div>
+              <div class="patchline"><span class="patchsize">5 files &#183; +38 &#8722;12</span><span class="patchmark">2 more files</span></div>
+            </div>
+          </details>
+          <details class="leaf" open>
+            <summary><svg class="ic gl ok"><use href="#i-square-terminal"/></svg><span class="tn">write a large generated report</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body">
+              <div class="panel bodytext"><span class="pfx">$</span> ./scripts/gen-report.sh
+wrote build/report.json</div>
+              <div class="patchline"><span class="patchmark">omitted, 5.0 MB</span></div>
             </div>
           </details>
 
