@@ -5,9 +5,12 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use serde_json::json;
+
+use crate::config::{DeferredToolsOwner, McpHost};
 use crate::tools::{
-    TOOLS_LIST_CHANGED_REFETCH_DELAY, ToolsChanged, ToolsChangedNotice, ToolsListChangedPacer,
-    run_tools_changed_pacer,
+    DEFERRED_TOOLS_CHANGED_MAX, TOOLS_LIST_CHANGED_REFETCH_DELAY, ToolsChanged, ToolsChangedNotice,
+    ToolsListChangedPacer, run_tools_changed_pacer,
 };
 
 fn notice(server: &str) -> ToolsChangedNotice {
@@ -124,6 +127,7 @@ async fn the_supervisor_ignores_a_superseded_connections_late_notice() {
                 .as_ref()
                 .is_some_and(|id| *id == gate.connection)
         },
+        |_server| true,
     ));
     let first = ToolsChanged::new(requests_tx.clone());
     let second = ToolsChanged::new(requests_tx.clone());
@@ -180,6 +184,7 @@ async fn the_supervisor_cancels_a_superseded_entrys_armed_pending_run() {
                 .as_ref()
                 .is_some_and(|id| *id == gate.connection)
         },
+        |_server| true,
     ));
     let current = ToolsChanged::new(requests_tx.clone());
     let old = ToolsChanged::new(requests_tx.clone());
@@ -207,4 +212,150 @@ async fn the_supervisor_cancels_a_superseded_entrys_armed_pending_run() {
     let _ = settled_tx.send((old_connection, true));
     tokio::task::yield_now().await;
     task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_supervisor_prunes_idle_entries_for_removed_servers() {
+    let (requests_tx, requests_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (settled_tx, settled_rx) = tokio::sync::mpsc::unbounded_channel();
+    let runs: Arc<Mutex<Vec<(u64, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&runs);
+    let alive: Arc<Mutex<std::collections::HashSet<String>>> =
+        Arc::new(Mutex::new(["steady".to_owned(), "gone".to_owned()].into_iter().collect()));
+    let alive_for = Arc::clone(&alive);
+    let task = tokio::spawn(run_tools_changed_pacer(
+        requests_rx,
+        settled_rx,
+        move |connection, notice| {
+            recorded.lock().expect("runs").push((connection, notice.server));
+        },
+        |_server, _gate| false,
+        move |server| alive_for.lock().expect("alive").contains(server),
+    ));
+    let steady = ToolsChanged::new(requests_tx.clone());
+    let gone = ToolsChanged::new(requests_tx.clone());
+    let steady_gate = steady.gate();
+    let gone_gate = gone.gate();
+    let steady_connection = steady_gate.connection;
+    let gone_connection = gone_gate.connection;
+    requests_tx.send(notice_for("steady", Arc::clone(&steady_gate))).expect("steady notice");
+    tokio::task::yield_now().await;
+    requests_tx.send(notice_for("gone", Arc::clone(&gone_gate))).expect("gone notice");
+    tokio::task::yield_now().await;
+    assert_eq!(runs.lock().expect("runs").len(), 2, "both connections run once");
+    settled_tx.send((steady_connection, true)).expect("steady settled");
+    tokio::task::yield_now().await;
+    settled_tx.send((gone_connection, true)).expect("gone settled");
+    tokio::task::yield_now().await;
+    alive.lock().expect("alive").remove("gone");
+    requests_tx
+        .send(notice_for("steady", Arc::clone(&steady_gate)))
+        .expect("steady notice re-arms the delay");
+    tokio::task::yield_now().await;
+    assert_eq!(
+        runs.lock().expect("runs").len(),
+        2,
+        "the live connection's last settle still delays its next run"
+    );
+    alive.lock().expect("alive").insert("gone".to_owned());
+    requests_tx.send(notice_for("gone", Arc::clone(&gone_gate))).expect("gone notice after re-add");
+    tokio::task::yield_now().await;
+    {
+        let recorded_runs = runs.lock().expect("runs");
+        assert_eq!(
+            recorded_runs.len(),
+            3,
+            "the pruned removed-server entry starts fresh and runs immediately"
+        );
+        assert_eq!(recorded_runs[2].1, "gone");
+    }
+    tokio::time::advance(Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    let recorded_runs = runs.lock().expect("runs");
+    assert_eq!(recorded_runs.len(), 4, "the live server's armed entry still fires");
+    assert_eq!(recorded_runs[3].1, "steady");
+    task.abort();
+}
+
+#[tokio::test]
+async fn deferred_tools_changed_queue_is_bounded_and_releases_the_matching_owner() {
+    let test = super::TestHost::new();
+    let mut host = McpHost::with_tools_for_test(test.host(), "srv", Vec::new());
+    let (notice_tx, mut notice_rx) = tokio::sync::mpsc::unbounded_channel();
+    host.tools_changed = Some(notice_tx.clone());
+    let tools =
+        ToolsChanged::new(notice_tx).with_deferred(Arc::clone(&host.deferred_tools_changed));
+    tools.advertise(&json!({"tools": {"listChanged": true}}));
+    let coalesced = DeferredToolsOwner::next();
+    for _ in 0..3 {
+        tools.notify_deferred("srv", Some(coalesced));
+    }
+    assert_eq!(
+        host.deferred_tools_changed.lock().expect("queue").len(),
+        1,
+        "the latest notice per connection and owner coalesces"
+    );
+    for _ in 0..(DEFERRED_TOOLS_CHANGED_MAX * 3) {
+        let owner = DeferredToolsOwner::next();
+        tools.notify_deferred("srv", Some(owner));
+    }
+    assert_eq!(
+        host.deferred_tools_changed.lock().expect("queue").len(),
+        DEFERRED_TOOLS_CHANGED_MAX,
+        "unreleased owners cannot grow the queue past the bound"
+    );
+    let target = DeferredToolsOwner::next();
+    tools.notify_deferred("srv", Some(target));
+    host.release_deferred_tools_changed(target);
+    let forwarded = notice_rx.try_recv().expect("the matching owner's notice forwards");
+    assert_eq!(forwarded.server, "srv");
+    assert_eq!(forwarded.owner, Some(target));
+    assert!(notice_rx.try_recv().is_err(), "other owners' notices stay deferred");
+}
+
+#[tokio::test]
+async fn deferred_tools_changed_release_matches_owner_none_and_its_own_owner() {
+    let test = super::TestHost::new();
+    let mut host = McpHost::with_tools_for_test(test.host(), "srv", Vec::new());
+    let (notice_tx, mut notice_rx) = tokio::sync::mpsc::unbounded_channel();
+    host.tools_changed = Some(notice_tx.clone());
+    let tools =
+        ToolsChanged::new(notice_tx).with_deferred(Arc::clone(&host.deferred_tools_changed));
+    tools.advertise(&json!({"tools": {"listChanged": true}}));
+    let mine = DeferredToolsOwner::next();
+    let other = DeferredToolsOwner::next();
+    tools.notify_deferred("srv", Some(other));
+    tools.notify_deferred("srv", None);
+    tools.notify_deferred("srv", Some(mine));
+    host.release_deferred_tools_changed(mine);
+    let first = notice_rx.try_recv().expect("an owner-none notice matches every release");
+    assert_eq!(first.owner, None);
+    let second = notice_rx.try_recv().expect("the releasing owner's notice forwards");
+    assert_eq!(second.owner, Some(mine));
+    assert!(notice_rx.try_recv().is_err());
+    assert_eq!(
+        host.deferred_tools_changed.lock().expect("queue").len(),
+        1,
+        "another turn's notice stays queued"
+    );
+    host.release_deferred_tools_changed(other);
+    let third = notice_rx.try_recv().expect("the other owner's notice forwards on its own release");
+    assert_eq!(third.owner, Some(other));
+}
+
+#[tokio::test]
+async fn release_deferred_tools_changed_drops_notices_for_a_removed_server() {
+    let test = super::TestHost::new();
+    let mut host = McpHost::with_tools_for_test(test.host(), "srv", Vec::new());
+    let (notice_tx, mut notice_rx) = tokio::sync::mpsc::unbounded_channel();
+    host.tools_changed = Some(notice_tx.clone());
+    let tools =
+        ToolsChanged::new(notice_tx).with_deferred(Arc::clone(&host.deferred_tools_changed));
+    tools.advertise(&json!({"tools": {"listChanged": true}}));
+    let owner = DeferredToolsOwner::next();
+    tools.notify_deferred("srv", Some(owner));
+    host.write_servers().clear();
+    host.release_deferred_tools_changed(owner);
+    assert!(notice_rx.try_recv().is_err(), "a removed server's notice is dropped");
+    assert_eq!(host.deferred_tools_changed.lock().expect("queue").len(), 0);
 }

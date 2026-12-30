@@ -4350,6 +4350,9 @@ impl McpHost {
             .map(|mut queue| {
                 let mut released = Vec::new();
                 queue.retain(|notice| {
+                    if !self.server_present(&notice.server) {
+                        return false;
+                    }
                     let mine = notice.owner.is_none() || notice.owner == Some(owner);
                     if mine {
                         released.push(notice.clone());
@@ -4370,6 +4373,13 @@ impl McpHost {
                 let _ = sender.send(notice);
             }
         }
+    }
+
+    /// Whether `name` still has a server row or a connect in flight; an idle
+    /// tools-changed pacing entry or a deferred notice for a name that has
+    /// neither can no longer refetch anything.
+    pub(crate) fn server_present(&self, name: &str) -> bool {
+        self.is_connecting(name) || self.read_servers().iter().any(|entry| entry.name == name)
     }
 
     /// Whether a connect for `name` is in flight.

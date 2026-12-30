@@ -228,6 +228,37 @@ pub(crate) struct ToolsChangedNotice {
     pub(crate) owner: Option<DeferredToolsOwner>,
 }
 
+/// Upper bound on notices a POST response stream defers until their owning
+/// turn releases them. A turn that never releases (aborted or crashed) would
+/// otherwise grow the queue for the host's lifetime, so the oldest entry is
+/// dropped once the bound is reached.
+pub(crate) const DEFERRED_TOOLS_CHANGED_MAX: usize = 64;
+
+/// Queues a deferred tools-changed notice: an existing notice for the same
+/// connection and owner is replaced by this latest one, and the oldest entry
+/// is dropped when the queue is at [`DEFERRED_TOOLS_CHANGED_MAX`].
+pub(crate) fn enqueue_deferred_tools_changed(
+    queue: &std::sync::Mutex<Vec<ToolsChangedNotice>>,
+    notice: ToolsChangedNotice,
+) {
+    let Ok(mut queue) = queue.lock() else {
+        return;
+    };
+    if let Some(existing) = queue.iter_mut().find(|queued| {
+        queued.gate.connection == notice.gate.connection
+            && queued.server == notice.server
+            && queued.owner == notice.owner
+    }) {
+        *existing = notice;
+        return;
+    }
+    if queue.len() >= DEFERRED_TOOLS_CHANGED_MAX {
+        let overflow = queue.len() + 1 - DEFERRED_TOOLS_CHANGED_MAX;
+        queue.drain(..overflow);
+    }
+    queue.push(notice);
+}
+
 impl ToolsChanged {
     pub(crate) fn new(sender: mpsc::UnboundedSender<ToolsChangedNotice>) -> Self {
         Self {
@@ -276,11 +307,7 @@ impl ToolsChanged {
         }
         let notice = ToolsChangedNotice { server: server.to_owned(), gate: self.gate(), owner };
         match &self.deferred {
-            Some(queue) => {
-                if let Ok(mut queue) = queue.lock() {
-                    queue.push(notice);
-                }
-            }
+            Some(queue) => enqueue_deferred_tools_changed(queue, notice),
             None => {
                 let _ = self.sender.send(notice);
             }
@@ -459,24 +486,50 @@ pub(crate) async fn run_tools_changed_supervisor(
             let _ = settled.send((connection, matched));
         });
     };
+    let superseded_weak = std::sync::Weak::clone(&weak);
     let superseded = move |server: &str, gate: &std::sync::Arc<ToolsChangedGate>| {
-        weak.upgrade().is_some_and(|host| host.tools_changed_gate_superseded(server, gate))
+        superseded_weak
+            .upgrade()
+            .is_some_and(|host| host.tools_changed_gate_superseded(server, gate))
     };
-    run_tools_changed_pacer(requests, settled_rx, run, superseded).await;
+    let alive = move |server: &str| weak.upgrade().is_some_and(|host| host.server_present(server));
+    run_tools_changed_pacer(requests, settled_rx, run, superseded, alive).await;
 }
 
-pub(crate) async fn run_tools_changed_pacer<Run, Superseded>(
+/// Drops pacing entries that can no longer refetch anything: a superseded
+/// connection once idle, and an idle connection whose server no longer exists
+/// in the host (removed, failed or disabled rows keep their row, so only a
+/// removed server fails this). A run still in flight stays tracked until its
+/// settle arrives.
+fn prune_connections<Alive>(
+    connections: &mut std::collections::HashMap<u64, ToolsChangedPacing>,
+    alive: &Alive,
+) where
+    Alive: Fn(&str) -> bool,
+{
+    connections.retain(|_, entry| {
+        if entry.superseded && entry.is_idle() {
+            return false;
+        }
+        !entry.is_idle() || alive(&entry.server)
+    });
+}
+
+pub(crate) async fn run_tools_changed_pacer<Run, Superseded, Alive>(
     mut requests: mpsc::UnboundedReceiver<ToolsChangedNotice>,
     mut settled: mpsc::UnboundedReceiver<(u64, bool)>,
     run: Run,
     superseded: Superseded,
+    alive: Alive,
 ) where
     Run: Fn(u64, ToolsChangedNotice),
     Superseded: Fn(&str, &std::sync::Arc<ToolsChangedGate>) -> bool,
+    Alive: Fn(&str) -> bool,
 {
     let mut connections: std::collections::HashMap<u64, ToolsChangedPacing> =
         std::collections::HashMap::new();
     loop {
+        prune_connections(&mut connections, &alive);
         let deadline = connections.values().filter_map(|entry| entry.pacer.next_deadline()).min();
         tokio::select! {
             // Settled first under `biased;`: the reference's promise `finally`
@@ -506,7 +559,7 @@ pub(crate) async fn run_tools_changed_pacer<Run, Superseded>(
                         }
                     }
                 }
-                connections.retain(|_, entry| !(entry.superseded && entry.is_idle()));
+                prune_connections(&mut connections, &alive);
             }
             () = wait_until(deadline), if deadline.is_some() => {
                 let now = tokio::time::Instant::now();
@@ -529,7 +582,7 @@ pub(crate) async fn run_tools_changed_pacer<Run, Superseded>(
                         run(connection, notice);
                     }
                 }
-                connections.retain(|_, entry| !(entry.superseded && entry.is_idle()));
+                prune_connections(&mut connections, &alive);
             }
             received = requests.recv() => {
                 let Some(notice) = received else {
@@ -542,7 +595,7 @@ pub(crate) async fn run_tools_changed_pacer<Run, Superseded>(
                 {
                     // A superseded connection's late notice: its run would
                     // drop at the gate check; do not respawn it.
-                    connections.retain(|_, entry| !(entry.superseded && entry.is_idle()));
+                    prune_connections(&mut connections, &alive);
                     continue;
                 }
                 let server = notice.server.clone();
@@ -567,7 +620,7 @@ pub(crate) async fn run_tools_changed_pacer<Run, Superseded>(
                     entry.in_flight = true;
                     run(connection, notice);
                 }
-                connections.retain(|_, entry| !(entry.superseded && entry.is_idle()));
+                prune_connections(&mut connections, &alive);
             }
         }
     }
