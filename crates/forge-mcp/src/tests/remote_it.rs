@@ -1244,6 +1244,152 @@ async fn ws_write_deadline_abandons_the_stalled_generation_and_rebuild_recovers(
     server.abort();
 }
 
+async fn spawn_ws_delayed_request_server(
+    delay: std::time::Duration,
+) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ws server");
+    let address = listener.local_addr().expect("ws server address");
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((socket, _)) = listener.accept().await else {
+                return;
+            };
+            tokio::spawn(serve_ws_delayed_requests(socket, delay));
+        }
+    });
+    (address, server)
+}
+
+async fn serve_ws_delayed_requests(mut socket: TcpStream, delay: std::time::Duration) {
+    let Some(mut frames) = accept_ws_connection(&mut socket).await else {
+        return;
+    };
+    loop {
+        let Some((opcode, _fin, payload, consumed)) =
+            read_client_frame(&mut socket, &mut frames).await
+        else {
+            return;
+        };
+        frames.drain(..consumed);
+        match opcode {
+            0x1 => {
+                let Ok(message) = serde_json::from_slice::<Value>(&payload) else {
+                    continue;
+                };
+                let method = message.get("method").and_then(Value::as_str).unwrap_or_default();
+                let id = message.get("id").cloned().unwrap_or(Value::Null);
+                let result = match method {
+                    "initialize" => Some(json!({
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {"tools": {}, "prompts": {}, "resources": {}},
+                        "serverInfo": {"name": "wsdelay", "version": "1.0.0"},
+                    })),
+                    "tools/list" => Some(json!({"tools": [
+                        {"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}},
+                    ]})),
+                    "prompts/list" => Some(json!({"prompts": [
+                        {"name": "greet", "description": "Greet", "arguments": []},
+                    ]})),
+                    "resources/list" => Some(json!({"resources": [
+                        {
+                            "name": "notes",
+                            "uri": "file:///notes.txt",
+                            "description": "Notes",
+                            "mimeType": "text/plain",
+                        },
+                    ]})),
+                    "prompts/get" => {
+                        tokio::time::sleep(delay).await;
+                        Some(json!({"messages": [{
+                            "role": "user",
+                            "content": {"type": "text", "text": "delayed prompt"},
+                        }]}))
+                    }
+                    "resources/read" => {
+                        tokio::time::sleep(delay).await;
+                        Some(json!({"contents": [{
+                            "uri": "file:///notes.txt",
+                            "mimeType": "text/plain",
+                            "text": "delayed resource",
+                        }]}))
+                    }
+                    _ => None,
+                };
+                if let Some(result) = result {
+                    let reply = ws_reply(&id, &result);
+                    let frame = encode_server_frame(0x1, reply.to_string().as_bytes());
+                    if socket.write_all(&frame).await.is_err() {
+                        return;
+                    }
+                }
+            }
+            0x8 => {
+                let close = encode_server_frame(0x8, &[]);
+                let _ = socket.write_all(&close).await;
+                let _ = socket.shutdown().await;
+                return;
+            }
+            0x9 => {
+                let pong = encode_server_frame(0xA, &payload);
+                let _ = socket.write_all(&pong).await;
+            }
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn ws_prompt_and_resource_requests_use_the_round_timeout_not_the_connect_budget() {
+    let delay = std::time::Duration::from_millis(400);
+    let (address, server) = spawn_ws_delayed_request_server(delay).await;
+    let test = TestHost::new();
+    let spec = ws_spec("wsdelay", "user", &format!("ws://{address}/mcp"));
+    let host = Box::pin(wait_within(
+        "ws delayed connect",
+        McpHost::connect(test.host(), vec![spec], "ua"),
+    ))
+    .await;
+    assert_eq!(host.status_of("wsdelay"), Some("connected"));
+    test.env("MCP_TIMEOUT", "200");
+    let prompt = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        host.get_prompt("wsdelay", "greet", json!({})),
+    )
+    .await
+    .expect("the ws prompt is bounded by the round timeout")
+    .expect("the delayed prompt answers");
+    assert_eq!(prompt[0]["content"]["text"], json!("delayed prompt"));
+    let temp = TempDir::new("ws-resource-delay-it");
+    let read = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        host.read_resource_value("wsdelay", "file:///notes.txt", temp.path(), "sess-1"),
+    )
+    .await
+    .expect("the ws resource read is bounded by the round timeout")
+    .expect("the delayed resource answers");
+    assert_eq!(read["contents"][0]["text"], json!("delayed resource"));
+    let client = host
+        .read_servers()
+        .iter()
+        .find(|entry| entry.name == "wsdelay")
+        .and_then(|entry| entry.client.clone())
+        .expect("the connected client");
+    let result = crate::client::request_full_with_input_required(
+        host.host(),
+        &client,
+        "wsdelay",
+        "prompts/get",
+        Some(json!({"name": "greet", "arguments": {}})),
+        std::time::Duration::from_millis(150),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(crate::client::InputRequiredError::Timeout)),
+        "a ws round timeout keeps the SDK timeout class: {result:?}"
+    );
+    server.abort();
+}
+
 fn legacy_initialize_response(request: &HttpRequest) -> MockResponse {
     let body = request.json().unwrap_or(Value::Null);
     match body.get("method").and_then(Value::as_str) {

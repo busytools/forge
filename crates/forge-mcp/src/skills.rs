@@ -149,10 +149,12 @@ impl McpSkillsClient for SharedSkillClient<'_> {
     ) -> Result<Value, String> {
         let mut client = self.0.lock().await;
         match deadline {
-            Some(deadline) => tokio::time::timeout_at(deadline, (*client).request(method, params))
-                .await
-                .map_err(|_| MCP_TIMEOUT_SENTENCE.to_owned())?,
-            None => (*client).request(method, params).await,
+            Some(deadline) => {
+                tokio::time::timeout_at(deadline, (*client).request(method, params, Some(deadline)))
+                    .await
+                    .map_err(|_| MCP_TIMEOUT_SENTENCE.to_owned())?
+            }
+            None => (*client).request(method, params, None).await,
         }
     }
 

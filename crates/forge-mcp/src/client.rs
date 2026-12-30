@@ -616,7 +616,7 @@ pub(crate) async fn request_full_with_input_required(
         let response = {
             let deadline = tokio::time::Instant::now() + round_timeout;
             let mut guard = lock_client_until(client, deadline).await?;
-            let request = guard.request_full(method, round_params);
+            let request = guard.request_full(method, round_params, Some(deadline));
             request_round_within_deadline(deadline, request).await?
         };
         let modern = {
@@ -1280,24 +1280,31 @@ impl Client {
     }
 
     /// One JSON-RPC request, for the tools that read server state
-    /// (`resources/list`, `resources/read`).
+    /// (`resources/list`, `resources/read`). `deadline` is the caller's round
+    /// deadline; the ws and remote transports honour it, while stdio is
+    /// bounded by the caller's own round wrapper.
     pub(crate) async fn request(
         &mut self,
         method: &str,
         params: Option<Value>,
+        deadline: Option<tokio::time::Instant>,
     ) -> Result<Value, String> {
         match self {
             Client::Stdio(client) => client.request(method, params).await,
             Client::Remote(client) => {
                 let response =
-                    client.request(method, params.unwrap_or_else(|| json!({})), None).await?;
+                    client.request(method, params.unwrap_or_else(|| json!({})), deadline).await?;
                 // RemoteClient::request answers the whole JSON-RPC message;
                 // every other arm answers only the response's `result`.
                 called_result(&response)
             }
             Client::Ws(client) => {
-                let response = client.request(method, params.unwrap_or_else(|| json!({}))).await?;
-                // WsClient::request answers the whole JSON-RPC message; this
+                let params = params.unwrap_or_else(|| json!({}));
+                let response = match deadline {
+                    Some(deadline) => client.request_within(method, params, Some(deadline)).await?,
+                    None => client.request(method, params).await?,
+                };
+                // WsClient requests answer the whole JSON-RPC message; this
                 // accessor's contract is its `result`, as every other arm
                 // returns.
                 called_result(&response)
@@ -1312,13 +1319,20 @@ impl Client {
         &mut self,
         method: &str,
         params: Option<Value>,
+        deadline: Option<tokio::time::Instant>,
     ) -> Result<Value, String> {
         match self {
             Client::Stdio(client) => client.request_full(method, params).await,
             Client::Remote(client) => {
-                client.request(method, params.unwrap_or_else(|| json!({})), None).await
+                client.request(method, params.unwrap_or_else(|| json!({})), deadline).await
             }
-            Client::Ws(client) => client.request(method, params.unwrap_or_else(|| json!({}))).await,
+            Client::Ws(client) => {
+                let params = params.unwrap_or_else(|| json!({}));
+                match deadline {
+                    Some(deadline) => client.request_within(method, params, Some(deadline)).await,
+                    None => client.request(method, params).await,
+                }
+            }
         }
     }
 

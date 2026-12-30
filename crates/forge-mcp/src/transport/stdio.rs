@@ -2246,7 +2246,12 @@ pub(crate) async fn request_round_within_deadline<T>(
     request: impl std::future::Future<Output = Result<T, String>>,
 ) -> Result<T, InputRequiredError> {
     match tokio::time::timeout_at(deadline, request).await {
-        Ok(result) => result.map_err(InputRequiredError::Request),
+        Ok(Ok(value)) => Ok(value),
+        // A transport that enforces the round deadline itself answers the
+        // same timeout sentence `until` uses; keep it in the timeout class
+        // the lane renders as its SDK timeout sentence.
+        Ok(Err(message)) if message == MCP_TIMEOUT_SENTENCE => Err(InputRequiredError::Timeout),
+        Ok(Err(message)) => Err(InputRequiredError::Request(message)),
         Err(_) => Err(InputRequiredError::Timeout),
     }
 }
