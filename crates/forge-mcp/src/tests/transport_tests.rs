@@ -852,6 +852,60 @@ async fn a_connect_probe_waits_without_blocking_the_runtime() {
 }
 
 #[tokio::test]
+async fn a_wedged_probe_worker_bounds_its_pending_queue() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use crate::transport::{PROBE_OVERRIDE, ProbeHook, connect_failure_within};
+
+    const CAPACITY: usize = 16;
+    let server = "bounded-probe-test";
+    let calls = Arc::new(AtomicUsize::new(0));
+    let release = Arc::new(AtomicBool::new(false));
+    let calls_hook = Arc::clone(&calls);
+    let release_hook = Arc::clone(&release);
+    let hook: ProbeHook = Arc::new(move |_, _, _| {
+        calls_hook.fetch_add(1, Ordering::SeqCst);
+        while !release_hook.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        None
+    });
+    *PROBE_OVERRIDE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+        Some((server.to_owned(), hook));
+    let budget = ConnectBudget { duration: Duration::from_secs(5), millis: 5000.0 };
+    let total = CAPACITY + 6;
+    let (results_tx, mut results_rx) = tokio::sync::mpsc::unbounded_channel::<Option<String>>();
+    for _ in 0..total {
+        let results = results_tx.clone();
+        tokio::spawn(async move {
+            let outcome = connect_failure_within(server, "http://127.0.0.1:1/", budget).await;
+            let _ = results.send(outcome);
+        });
+    }
+    drop(results_tx);
+    let first = tokio::time::timeout(Duration::from_millis(500), results_rx.recv())
+        .await
+        .expect("a probe rejected by the full queue answers immediately")
+        .expect("a probe result");
+    assert_eq!(
+        first,
+        Some(format!("MCP server \"{server}\" connection timed out after 5000ms")),
+        "the full queue answers the timeout sentence"
+    );
+    release.store(true, Ordering::SeqCst);
+    let mut results = vec![first];
+    while let Some(result) = results_rx.recv().await {
+        results.push(result);
+    }
+    assert_eq!(results.len(), total);
+    let accepted = results.iter().filter(|result| result.is_none()).count();
+    assert_eq!(accepted, CAPACITY + 1, "the worker plus the bounded queue accepted the probes");
+    assert_eq!(calls.load(Ordering::SeqCst), accepted, "dropped probes never reach the worker");
+    PROBE_OVERRIDE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+}
+
+#[tokio::test]
 async fn a_response_tail_reader_spawned_after_close_is_aborted() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::task::{Context, Poll};

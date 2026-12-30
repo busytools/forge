@@ -122,14 +122,20 @@ pub(crate) struct ProbeJob {
     reply: tokio::sync::oneshot::Sender<Option<String>>,
 }
 
+/// How many connect probes may wait behind the one probe thread. A wedged
+/// resolver holds the worker; a bounded queue stops later failed connects and
+/// reconnects from piling jobs up for the host's lifetime.
+const PROBE_QUEUE_CAPACITY: usize = 16;
+
 /// The one thread every connect probe runs on. A resolver that never returns
 /// wedges the worker, not the process: each caller still bounds itself with
-/// its own timeout, so probes cannot multiply threads.
-pub(crate) fn probe_worker() -> &'static std::sync::mpsc::Sender<ProbeJob> {
-    static WORKER: std::sync::OnceLock<std::sync::mpsc::Sender<ProbeJob>> =
+/// its own timeout, so probes cannot multiply threads, and a full queue
+/// answers the timeout sentence instead of growing without bound.
+pub(crate) fn probe_worker() -> &'static std::sync::mpsc::SyncSender<ProbeJob> {
+    static WORKER: std::sync::OnceLock<std::sync::mpsc::SyncSender<ProbeJob>> =
         std::sync::OnceLock::new();
     WORKER.get_or_init(|| {
-        let (sender, receiver) = std::sync::mpsc::channel::<ProbeJob>();
+        let (sender, receiver) = std::sync::mpsc::sync_channel::<ProbeJob>(PROBE_QUEUE_CAPACITY);
         let _ = std::thread::Builder::new().name("mcp-probe".to_owned()).spawn(move || {
             for job in receiver {
                 let _ = job.reply.send(run_probe(&job.name, &job.url, job.budget));
@@ -164,7 +170,7 @@ pub(crate) async fn connect_failure_within(
     // a stalled resolver must not outlive the reference's budget.
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let job = ProbeJob { name: name.to_owned(), url: url.to_owned(), budget, reply: sender };
-    if probe_worker().send(job).is_err() {
+    if probe_worker().try_send(job).is_err() {
         return Some(timeout_sentence(name, budget));
     }
     match tokio::time::timeout(budget.duration, receiver).await {
