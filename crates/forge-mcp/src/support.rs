@@ -12,8 +12,9 @@
 //! configs, staged requests) bypass the cap and are why [`DeepJson`],
 //! [`clone_deep`] and [`drop_deep`] exist. The remaining JavaScript-shaped
 //! helpers are coercion semantics (`Number(value)`, `String(value)`,
-//! `String.prototype.trim`, truthiness, UTF-16 lengths), not formatting
-//! emulation.
+//! `String.prototype.trim`, truthiness, UTF-16 lengths) and the exact
+//! ECMAScript `Number::toString` spelling in [`js_number_text`], not
+//! formatting emulation.
 
 mod scrub;
 
@@ -760,6 +761,78 @@ pub fn js_number(value: f64) -> serde_json::Number {
         }
     }
     serde_json::Number::from_f64(value).unwrap_or_else(|| serde_json::Number::from(0))
+}
+
+/// ECMAScript `Number::toString`: the `ToString` of a Number. The shortest
+/// round-trip digits come from serde_json's float formatting, so exact
+/// decimal midpoint ties follow ECMAScript's round-half-to-even; the decimal
+/// and exponential layout is ECMA-262 `Number::toString`, decimal in
+/// [1e-6, 1e21) and exponential outside it, so `1e-6` spells `0.000001` and
+/// `1e21` spells `1e+21`.
+pub fn js_number_text(value: f64) -> String {
+    if value.is_nan() {
+        return "NaN".to_owned();
+    }
+    if value == 0.0 {
+        return "0".to_owned();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { "Infinity".to_owned() } else { "-Infinity".to_owned() };
+    }
+    let text = serde_json::Number::from_f64(value.abs())
+        .map(|number| number.to_string())
+        .unwrap_or_default();
+    let (digits, n) = if let Some((mantissa, exponent)) = text.split_once('e') {
+        let digits: String = mantissa.chars().filter(|character| *character != '.').collect();
+        let exponent: i32 = exponent.parse().unwrap_or(0);
+        (digits, exponent + 1)
+    } else {
+        let digits: String = text.chars().filter(|character| *character != '.').collect();
+        let point = text.find('.').unwrap_or(text.len());
+        (digits, i32::try_from(point).unwrap_or(i32::MAX))
+    };
+    let leading = digits.bytes().take_while(|byte| *byte == b'0').count();
+    let digits = digits.trim_start_matches('0').trim_end_matches('0');
+    // value = s x 10^(n-k), with the decimal point sitting before digit n.
+    let n = n - i32::try_from(leading).unwrap_or(0);
+    // An f64's shortest round-trip mantissa carries at most 17 digits.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        reason = "an f64's shortest round-trip mantissa carries at most 17 digits"
+    )]
+    let k = digits.len() as i32;
+    let mut out = String::new();
+    if value.is_sign_negative() {
+        out.push('-');
+    }
+    if k <= n && n <= 21 {
+        out.push_str(digits);
+        for _ in 0..(n - k) {
+            out.push('0');
+        }
+    } else if 0 < n && n <= 21 && n < k {
+        let split = usize::try_from(n).unwrap_or(digits.len());
+        out.push_str(&digits[..split]);
+        out.push('.');
+        out.push_str(&digits[split..]);
+    } else if -6 < n && n <= 0 {
+        out.push_str("0.");
+        for _ in 0..(-n) {
+            out.push('0');
+        }
+        out.push_str(digits);
+    } else {
+        out.push_str(&digits[..1]);
+        if k > 1 {
+            out.push('.');
+            out.push_str(&digits[1..]);
+        }
+        let power = n - 1;
+        out.push_str(if power >= 0 { "e+" } else { "e-" });
+        let _ = write!(out, "{}", power.unsigned_abs());
+    }
+    out
 }
 
 /// A text's length in UTF-16 code units, the unit the reference's size caps
@@ -2374,6 +2447,55 @@ mod tests {
         assert_eq!(js_number(5.0), serde_json::Number::from(5));
         assert_eq!(js_number(5.5).as_f64(), Some(5.5));
         assert_eq!(js_number(f64::NAN).as_f64(), Some(0.0));
+    }
+
+    #[test]
+    fn js_number_text_matches_javascript_string_number() {
+        // Values confirmed against node's `String(x)` on this machine.
+        let cases: [(f64, &str); 37] = [
+            (1e-7, "1e-7"),
+            (-1e-7, "-1e-7"),
+            (1e-6, "0.000001"),
+            (9.999_999_999_999_999e-6, "0.000009999999999999999"),
+            (1e-5, "0.00001"),
+            (1e-4, "0.0001"),
+            (0.1, "0.1"),
+            (0.300_000_000_000_000_04, "0.30000000000000004"),
+            (5.0, "5"),
+            (5.5, "5.5"),
+            (-1.0, "-1"),
+            (-0.0, "0"),
+            (100.0, "100"),
+            (123_456_789.0, "123456789"),
+            (1e16, "10000000000000000"),
+            (1e19, "10000000000000000000"),
+            (1.844_674_407_370_955_2e19, "18446744073709552000"),
+            (1e20, "100000000000000000000"),
+            (9.999_999_999_999_999e20, "999999999999999900000"),
+            (1e21, "1e+21"),
+            (-1e21, "-1e+21"),
+            (1e22, "1e+22"),
+            (1.797_693_134_862_315_7e308, "1.7976931348623157e+308"),
+            (5e-324, "5e-324"),
+            (2.225_073_858_507_201_4e-308, "2.2250738585072014e-308"),
+            (123_456_789_012_345_680_000.0, "123456789012345680000"),
+            (1.23e-6, "0.00000123"),
+            (1.23e-5, "0.0000123"),
+            (f64::NAN, "NaN"),
+            (f64::INFINITY, "Infinity"),
+            (f64::NEG_INFINITY, "-Infinity"),
+            // Exact decimal midpoint ties: the shortest round-trip digit
+            // picks the even last digit, as ECMAScript does.
+            (f64::from_bits(0x4300_0000_0000_0002), "562949953421312.2"),
+            (f64::from_bits(0x3e60_0000_0000_0000), "2.9802322387695312e-8"),
+            (f64::from_bits(0x4313_d27d_a8ac_08c1), "1394865425023536.2"),
+            (f64::from_bits(0x42ee_7717_8229_0d54), "267974754781290.62"),
+            (f64::from_bits(0xc302_0a19_a02f_6f22), "-634706844839396.2"),
+            (f64::from_bits(0x42d8_9c44_afd1_5c88), "108237785351538.12"),
+        ];
+        for (value, expected) in cases {
+            assert_eq!(js_number_text(value), expected, "{value:?}");
+        }
     }
 
     #[test]

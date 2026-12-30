@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use serde_json::{Map, Value, json};
 
 use crate::host::Host;
-use crate::support::{js_number, json_pretty};
+use crate::support::{js_number_text, json_pretty};
 
 /// One tool `ToolSearch` can see, in the session's advertised order.
 pub struct Entry<'a> {
@@ -474,7 +474,7 @@ pub fn search_max_results(value: &Value) -> Option<f64> {
             if !number.is_finite() {
                 return None;
             }
-            (js_number(number).to_string() == *text).then_some(number)
+            (js_number_text(number) == *text).then_some(number)
         }
         _ => None,
     }
@@ -736,6 +736,79 @@ mod tests {
         assert_eq!(
             decide("+worktree enter", &entries(), 5.0),
             vec!["EnterWorktree", "ExitWorktree"]
+        );
+    }
+
+    #[test]
+    fn search_max_results_accepts_only_the_canonical_js_spelling() {
+        let accepted: [(&str, f64); 15] = [
+            ("5", 5.0),
+            ("5.5", 5.5),
+            ("-1", -1.0),
+            ("0", 0.0),
+            ("0.000001", 1e-6),
+            ("0.00001", 1e-5),
+            ("1e-7", 1e-7),
+            ("18446744073709552000", 1.844_674_407_370_955_2e19),
+            ("100000000000000000000", 1e20),
+            ("1e+21", 1e21),
+            ("562949953421312.2", f64::from_bits(0x4300_0000_0000_0002)),
+            ("1394865425023536.2", f64::from_bits(0x4313_d27d_a8ac_08c1)),
+            ("267974754781290.62", f64::from_bits(0x42ee_7717_8229_0d54)),
+            ("-634706844839396.2", f64::from_bits(0xc302_0a19_a02f_6f22)),
+            ("2.9802322387695312e-8", f64::from_bits(0x3e60_0000_0000_0000)),
+        ];
+        for (text, expected) in accepted {
+            assert_eq!(
+                search_max_results(&Value::String(text.to_owned())),
+                Some(expected),
+                "{text}"
+            );
+        }
+        let refused = [
+            "01",
+            " 1 ",
+            "1e3",
+            "1e-6",
+            "1e20",
+            "1e21",
+            "5.0",
+            ".5",
+            "5.",
+            "+5",
+            "0x10",
+            "Infinity",
+            "NaN",
+            "-0",
+            "",
+            "562949953421312.3",
+            "267974754781290.63",
+            "-634706844839396.3",
+            "2.9802322387695313e-8",
+        ];
+        for text in refused {
+            assert_eq!(search_max_results(&Value::String(text.to_owned())), None, "{text}");
+        }
+        for value in [json!(true), Value::Null] {
+            assert_eq!(search_max_results(&value), None, "{value}");
+        }
+        assert_eq!(search_max_results(&json!(5)), Some(5.0));
+        assert_eq!(search_max_results(&json!(5.5)), Some(5.5));
+    }
+
+    #[test]
+    fn tool_search_validation_accepts_only_the_canonical_js_max_results_spelling() {
+        assert!(
+            tool_search_validation(&json!({"query": "x", "max_results": "0.000001"})).is_none()
+        );
+        assert!(tool_search_validation(&json!({"query": "x", "max_results": 5})).is_none());
+        let expected = (
+            "<tool_use_error>InputValidationError: ToolSearch failed due to the following issue:\nThe parameter `max_results` type is expected as `number` but provided as `unknown`</tool_use_error>".to_owned(),
+            "InputValidationError: [\n  {\n    \"expected\": \"number\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"max_results\"\n    ],\n    \"message\": \"Invalid input\"\n  }\n]".to_owned(),
+        );
+        assert_eq!(
+            tool_search_validation(&json!({"query": "x", "max_results": "1e-6"})),
+            Some(expected)
         );
     }
 
