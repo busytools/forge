@@ -2988,6 +2988,36 @@ pub fn load(
     Ok(servers)
 }
 
+/// Unpacks the blocking project-server load a relocation runs: a clean load
+/// returns its specs, while a load error or a failed blocking task reports
+/// the cwd and cause through the host's stderr sink and yields nothing.
+pub(crate) fn relocate_load_outcome(
+    host: &Host,
+    cwd: &Path,
+    loaded: Result<Result<Vec<ServerSpec>, String>, tokio::task::JoinError>,
+) -> Option<Vec<ServerSpec>> {
+    match loaded {
+        Ok(Ok(specs)) => Some(specs),
+        Ok(Err(cause)) => {
+            report_relocate_load_failure(host, cwd, &cause);
+            None
+        }
+        Err(error) => {
+            report_relocate_load_failure(host, cwd, &error.to_string());
+            None
+        }
+    }
+}
+
+/// Writes one relocation load failure to the host's stderr sink, naming the
+/// cwd and the cause.
+fn report_relocate_load_failure(host: &Host, cwd: &Path, cause: &str) {
+    host.stderr().write_stderr(&format!(
+        "MCP relocation: server config load failed for {}: {cause}",
+        cwd.display()
+    ));
+}
+
 /// Reads a project or user config. A missing file is silent.
 fn read_config_or_warn(host: &Host, path: &Path) -> Option<Value> {
     read_config_file(host, path).ok()
@@ -5521,13 +5551,14 @@ impl McpHost {
     ) -> Vec<String> {
         let host = self.host.clone();
         let cwd = cwd.to_path_buf();
+        let load_cwd = cwd.clone();
         let config_dir = config_dir.map(Path::to_path_buf);
         let filters = filters.clone();
         let loaded = tokio::task::spawn_blocking(move || {
-            load(&host, &cwd, &cwd, config_dir.as_deref(), &[], false, &filters)
+            load(&host, &load_cwd, &load_cwd, config_dir.as_deref(), &[], false, &filters)
         })
         .await;
-        let Ok(Ok(specs)) = loaded else {
+        let Some(specs) = relocate_load_outcome(&self.host, &cwd, loaded) else {
             return Vec::new();
         };
         {

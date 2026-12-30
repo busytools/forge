@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::config::{McpHost, ProjectMcpFilters};
+use crate::config::{McpHost, ProjectMcpFilters, relocate_load_outcome};
 use crate::transport::{ConnectionStatus, McpServer, Transport};
 
 use super::it_support::{stdio_spec, wait_until, wait_within};
@@ -577,6 +577,33 @@ async fn relocate_project_servers_lands_each_row_as_its_dial_settles() {
     assert_eq!(registered, vec!["fast".to_owned(), "slow".to_owned()]);
     assert_eq!(host.status_of("fast"), Some("connected"));
     assert_eq!(host.status_of("slow"), Some("connected"));
+}
+
+#[tokio::test]
+async fn relocate_load_failures_report_the_cwd_and_cause_to_stderr() {
+    let temp = TempDir::new("relocate-stderr");
+    let cwd = temp.path().to_path_buf();
+    let test = TestHost::new();
+    let host = test.host();
+    assert!(relocate_load_outcome(&host, &cwd, Ok(Ok(Vec::new()))).is_some());
+    assert!(test.stderr_lines().is_empty(), "a clean load writes no stderr line");
+
+    assert!(relocate_load_outcome(&host, &cwd, Ok(Err("broken load".to_owned()))).is_none());
+    let task = tokio::spawn(async {
+        std::future::pending::<()>().await;
+    });
+    task.abort();
+    let join_error = task.await.expect_err("an aborted load task yields a JoinError");
+    let join_cause = join_error.to_string();
+    assert!(relocate_load_outcome(&host, &cwd, Err(join_error)).is_none());
+
+    let lines = test.stderr_lines();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    let shown = cwd.display().to_string();
+    assert!(lines[0].contains(&shown), "{:?} names the cwd", lines[0]);
+    assert!(lines[0].contains("broken load"), "{:?} names the load cause", lines[0]);
+    assert!(lines[1].contains(&shown), "{:?} names the cwd", lines[1]);
+    assert!(lines[1].contains(&join_cause), "{:?} names the join cause {join_cause:?}", lines[1]);
 }
 
 fn launch_server(
