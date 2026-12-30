@@ -485,8 +485,13 @@ describe('the closed-row figure', () => {
     { why: 'a diff with no listed files', diff: { ...EMPTY, moreFiles: 3 }, expected: null },
     { why: 'a skipped diff', diff: { ...EMPTY, files: [FILE], skipped: true }, expected: null },
     {
-      why: 'an unavailable diff',
+      why: 'an unavailable diff beside listed files still draws its figure',
       diff: { ...EMPTY, files: [FILE], unavailable: true },
+      expected: '1 file \u{b7} +0 \u{2212}0',
+    },
+    {
+      why: 'an unavailable diff with no listed files',
+      diff: { ...EMPTY, unavailable: true },
       expected: null,
     },
     {

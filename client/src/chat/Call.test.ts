@@ -1694,13 +1694,77 @@ describe("a Bash call's edit diff", () => {
     );
 
     const alone = bash({ bashEditDiff: { unavailable: true } }, 'wrote docs');
+    expect(closed(alone), 'no figure on an unavailable diff with no files').not.toContain(
+      'fam-fig',
+    );
     const aloneBody = open(alone);
     expect(aloneBody, 'unavailable alone still draws').toContain('diff unavailable');
     expect(aloneBody, 'no changed path span').not.toContain('changed:');
+    expect(aloneBody, 'no patch panel').not.toContain('class="code panel"');
+    expect(aloneBody, 'no moreFiles caption').not.toContain('more file');
+  });
 
-    const withFiles = bash({ bashEditDiff: { unavailable: true, files: PACKED.files } }, 'wrote');
-    expect(open(withFiles), 'unavailable wins over listed files').not.toContain(
-      'class="code panel"',
+  it('draws listed files beside an unavailable note, with the figure and moreFiles caption', () => {
+    const leaf = bash(
+      {
+        bashEditDiff: {
+          files: PACKED.files,
+          moreFiles: 2,
+          changedFiles: ['src/a.ts', 'src/b.ts', 'build/huge.bin'],
+          unavailable: true,
+        },
+      },
+      'WROTE-FILES-TEXT',
+    );
+    expect(closed(leaf), 'the closed row carries the listed-files figure').toContain(
+      '<span class="fam-fig">2 files \u{b7} +2 \u{2212}1</span>',
+    );
+    const body = open(leaf);
+    expect(body, 'the patch panel draws').toContain('class="code panel"');
+    expect(body, 'a header per listed file').toContain('class="filehead"');
+    expect(body, 'the caption repeats the figure').toContain(
+      '<span class="patchsize">2 files \u{b7} +2 \u{2212}1</span>',
+    );
+    expect(body, 'the moreFiles caption draws').toContain(
+      '<span class="patchmark">2 more files</span>',
+    );
+    expect(body, 'the unavailable note draws').toContain('diff unavailable');
+    expect(body, 'the changed paths draw').toContain(
+      'changed: src/a.ts, src/b.ts, build/huge.bin',
+    );
+    expect(body.indexOf('WROTE-FILES-TEXT'), 'output precedes the panel').toBeLessThan(
+      body.indexOf('class="code panel"'),
+    );
+    expect(body.indexOf('class="code panel"'), 'the panel precedes the note').toBeLessThan(
+      body.indexOf('diff unavailable'),
+    );
+  });
+
+  it('draws moreFiles beside an unavailable note when no files are listed', () => {
+    const leaf = bash(
+      {
+        bashEditDiff: {
+          files: [],
+          moreFiles: 2,
+          changedFiles: ['build/huge.bin'],
+          unavailable: true,
+        },
+      },
+      'SKIPPED-HUGE-TEXT',
+    );
+    expect(closed(leaf), 'no figure without listed files').not.toContain('fam-fig');
+    const body = open(leaf);
+    expect(body, 'the moreFiles caption draws').toContain(
+      '<span class="patchmark">2 more files</span>',
+    );
+    expect(body, 'the unavailable note draws').toContain('diff unavailable');
+    expect(body, 'the changed paths draw').toContain('changed: build/huge.bin');
+    expect(body, 'no patch panel').not.toContain('class="code panel"');
+    expect(body.indexOf('SKIPPED-HUGE-TEXT'), 'output precedes the caption').toBeLessThan(
+      body.indexOf('2 more files'),
+    );
+    expect(body.indexOf('2 more files'), 'the caption precedes the note').toBeLessThan(
+      body.indexOf('diff unavailable'),
     );
   });
 
