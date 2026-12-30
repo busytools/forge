@@ -121,7 +121,8 @@ pub(crate) fn frame(buffer: &[u8]) -> Option<(u8, bool, Vec<u8>, usize)> {
 }
 
 /// `ws://host[:port]/path[?query]` or `wss://...` split for a raw dial.
-/// Returns `(tls, host, port, path_and_query)`.
+/// Returns `(tls, host, port, path_and_query)`; a host or path carrying a
+/// control character or a space is rejected.
 pub(crate) fn endpoint(url: &str) -> Result<(bool, String, u16, String), ()> {
     let (tls, rest) = match url.split_once("://") {
         Some(("ws", rest)) => (false, rest),
@@ -141,7 +142,16 @@ pub(crate) fn endpoint(url: &str) -> Result<(bool, String, u16, String), ()> {
         }
         _ => (authority.to_owned(), if tls { 443 } else { 80 }),
     };
+    if has_control_or_space(&host) || has_control_or_space(&path) {
+        return Err(());
+    }
     Ok((tls, host, port, path))
+}
+
+/// Whether `text` carries a control character or a space, which could alter
+/// a request line or host header if interpolated into one.
+fn has_control_or_space(text: &str) -> bool {
+    text.chars().any(|c| c.is_control() || c == ' ')
 }
 
 /// The TLS client config for a `wss://` dial, the same roots the raw API
@@ -339,8 +349,10 @@ async fn next_frame<R: tokio::io::AsyncRead + Unpin>(
 impl Connection {
     /// Dials the WebSocket and completes the upgrade. `extra` are the request
     /// headers beyond the standard upgrade set, in order; a `Host` there
-    /// replaces the derived one. An invalid header name or value fails the
-    /// dial with [`DialError::Connect`] before any request is written.
+    /// replaces the derived one. An invalid header name or value, a url host
+    /// or path with controls or spaces, or a `Host` header with controls or
+    /// spaces fails the dial with [`DialError::Connect`] before any request
+    /// is written.
     pub async fn dial(url: &str, extra: &[(String, String)]) -> Result<Connection, DialError> {
         Self::dial_with_extra_ca_certs(url, extra, &[]).await
     }
@@ -359,6 +371,20 @@ impl Connection {
             return Err(DialError::Connect);
         }
         let (tls, host, port, path) = endpoint(url).map_err(|()| DialError::Connect)?;
+        let host_header =
+            extra.iter().find(|(name, _)| name.eq_ignore_ascii_case("host")).map_or_else(
+                || {
+                    if (tls && port == 443) || (!tls && port == 80) {
+                        host.clone()
+                    } else {
+                        format!("{host}:{port}")
+                    }
+                },
+                |(_, value)| value.clone(),
+            );
+        if has_control_or_space(&host_header) {
+            return Err(DialError::Connect);
+        }
         let tcp = tokio::net::TcpStream::connect((host.as_str(), port))
             .await
             .map_err(|_| DialError::Connect)?;
@@ -373,17 +399,6 @@ impl Connection {
         };
         let key_bytes = uuid::Uuid::new_v4();
         let key = base64_encode(&key_bytes.as_bytes()[..16]);
-        let host_header =
-            extra.iter().find(|(name, _)| name.eq_ignore_ascii_case("host")).map_or_else(
-                || {
-                    if (tls && port == 443) || (!tls && port == 80) {
-                        host.clone()
-                    } else {
-                        format!("{host}:{port}")
-                    }
-                },
-                |(_, value)| value.clone(),
-            );
         let mut request = format!(
             "GET {path} HTTP/1.1\r\nHost: {host_header}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
         );
@@ -502,6 +517,14 @@ mod tests {
         assert!(!protocol_mismatch(&["v1", "v2"], Some("v2")));
         assert!(!protocol_mismatch(&["v1"], None));
         assert!(!protocol_mismatch(&[], None));
+    }
+
+    #[test]
+    fn endpoint_rejects_control_characters_and_spaces_in_host_and_path() {
+        assert!(super::endpoint("ws://example.test/mcp\r\nEvil: 1").is_err());
+        assert!(super::endpoint("ws://exa mple.test/mcp").is_err());
+        assert!(super::endpoint("ws://example.test/mcp?q=a b").is_err());
+        assert!(super::endpoint("ws://example.test/mcp?q=1").is_ok());
     }
 
     /// A declared payload length over the cap is an error, not an overflow

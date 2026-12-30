@@ -170,6 +170,7 @@ async fn dial_refuses_header_names_or_values_that_could_inject_lines() {
         ("X-Inject\r\nEvil: 1".to_owned(), "ok".to_owned()),
         ("X-Ok".to_owned(), "ok\r\nEvil: 1".to_owned()),
         ("Host".to_owned(), "example.test\r\nEvil: 1".to_owned()),
+        ("Host".to_owned(), "example.test bad".to_owned()),
         ("Bad Name".to_owned(), "ok".to_owned()),
         ("X-Ok".to_owned(), "bad\0value".to_owned()),
     ];
@@ -192,6 +193,26 @@ async fn dial_accepts_a_tab_in_a_header_value() {
     }
     let request = captured.expect("the dial sends a request");
     assert!(request.contains("\r\nX-Note: a\tb\r\n"), "the tab reaches the wire: {request:?}");
+}
+
+#[tokio::test]
+async fn dial_refuses_a_url_path_carrying_control_characters() {
+    let (result, captured) = dial_capturing_request("/mcp\r\nEvil: 1", &[]).await;
+    assert_eq!(result.err(), Some(DialError::Connect));
+    assert!(captured.is_none(), "a refused url path sends no request: {captured:?}");
+}
+
+#[tokio::test]
+async fn dial_sends_an_ordinary_path_and_query() {
+    let (result, captured) = dial_capturing_request("/mcp?session=1", &[]).await;
+    if let Err(error) = result {
+        panic!("an ordinary path and query completes the upgrade: {error:?}");
+    }
+    let request = captured.expect("the dial sends a request");
+    assert!(
+        request.starts_with("GET /mcp?session=1 HTTP/1.1\r\n"),
+        "the query reaches the request line: {request:?}"
+    );
 }
 
 #[tokio::test]
