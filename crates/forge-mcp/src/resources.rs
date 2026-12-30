@@ -234,7 +234,7 @@ impl McpHost {
             let guard = client.lock().await;
             guard.modern_protocol()
         };
-        let response = request_full_with_input_required(
+        let mut response = request_full_with_input_required(
             &self.host,
             &client,
             &registered,
@@ -244,17 +244,22 @@ impl McpHost {
         )
         .await
         .map_err(InputRequiredError::into_message)?;
+        if response.get("error").is_none() {
+            let result = response
+                .get_mut("result")
+                .map(Value::take)
+                .ok_or_else(|| "the request failed".to_owned())?;
+            let host = self.host.clone();
+            let cwd = cwd.to_path_buf();
+            let session_id = session_id.to_owned();
+            return tokio::task::spawn_blocking(move || {
+                Self::read_resource_data(&host, &result, modern, &registered, &cwd, &session_id)
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+        }
         let Some(error) = response.get("error") else {
-            let result =
-                response.get("result").cloned().ok_or_else(|| "the request failed".to_owned())?;
-            return Self::read_resource_data(
-                &self.host,
-                &result,
-                modern,
-                &registered,
-                cwd,
-                session_id,
-            );
+            return Err("the request failed".to_owned());
         };
         // The reference classifies the server's error by its JSON-RPC code: a
         // -32601 MethodNotFound answers the advertised-but-unimplemented
@@ -411,7 +416,8 @@ impl McpHost {
 
     /// `qb`'s local branch for a resource blob: writes the bytes under the
     /// session's tool-results directory as `mcp-resource-<ms>-<index>-<rand>.<ext>`
-    /// and answers the path with its byte size.
+    /// and answers the path with its byte size. Stale resource blobs in the
+    /// directory are pruned best-effort before the write.
     pub(crate) fn save_resource_blob(
         host: &Host,
         cwd: &Path,
@@ -425,6 +431,7 @@ impl McpHost {
             .tool_results_dir(cwd, session_id)
             .ok_or_else(|| "no tool-results directory".to_owned())?;
         std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+        sweep_stale_resource_blobs(&dir);
         let millis = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_millis())
@@ -437,6 +444,52 @@ impl McpHost {
         let path = dir.join(name);
         std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
         Ok((path.to_string_lossy().into_owned(), bytes.len() as u64))
+    }
+}
+
+/// Resource blobs older than two days are pruned on each save. Only regular
+/// files named `mcp-resource-*` are touched; other tool results stay.
+const RESOURCE_BLOB_STALE_SECS: u64 = 2 * 24 * 60 * 60;
+
+/// The saved resource blob name prefix.
+const RESOURCE_BLOB_PREFIX: &str = "mcp-resource-";
+
+/// Best-effort prune of stale `mcp-resource-*` blobs in the tool-results
+/// directory, bounded to files older than two days and named with the prefix;
+/// a failure to read the directory or remove an entry never fails the save.
+fn sweep_stale_resource_blobs(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let Some(cutoff) = std::time::SystemTime::now()
+        .checked_sub(std::time::Duration::from_secs(RESOURCE_BLOB_STALE_SECS))
+    else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        }
+        let name_os = entry.file_name();
+        let Some(name) = name_os.to_str() else {
+            continue;
+        };
+        if !name.starts_with(RESOURCE_BLOB_PREFIX) {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        let Ok(modified) = metadata.modified() else {
+            continue;
+        };
+        if modified >= cutoff {
+            continue;
+        }
+        let _ = std::fs::remove_file(entry.path());
     }
 }
 

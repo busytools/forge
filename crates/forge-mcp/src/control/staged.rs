@@ -13,7 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
-use std::io::Read as _;
+use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
@@ -739,6 +739,17 @@ pub(crate) const STAGED_LANE_RESERVED: &str = "/working/.ccr-seed is reserved fo
 /// `Qy`: the staged output collection cap (25 MiB).
 pub(crate) const STAGED_OUTPUT_CAP: u64 = 26_214_400;
 
+/// The staged input cap, matching the output cap so an input file cannot be
+/// read unbounded into memory.
+pub(crate) const STAGED_INPUT_CAP: u64 = STAGED_OUTPUT_CAP;
+
+/// Stale staging directories older than two days are swept at staging start,
+/// mirroring the shadow-repo stale sweep.
+const STAGED_STALE_SECS: u64 = 2 * 24 * 60 * 60;
+
+/// The staging directory name prefix; only directories carrying it are swept.
+const STAGED_DIR_PREFIX: &str = "hp-mcp-staging-";
+
 /// `path.posix.normalize`: lexical `.`/`..` resolution and repeated-slash
 /// collapse, keeping a trailing slash except for the root `/`; an absolute
 /// path clamps `..` at the root.
@@ -878,15 +889,355 @@ pub(crate) fn staged_io_code(error: &std::io::Error) -> Option<&'static str> {
     })
 }
 
+/// Removes `hp-mcp-staging-*` directories under `staging_base` older than two
+/// days, mirroring the shadow-repo stale sweep. Best effort: foreign names,
+/// fresh entries, symlinks and entries whose real path escapes the base are
+/// skipped, and the base itself is kept.
+pub(crate) fn sweep_stale_staging_dirs(staging_base: &Path) {
+    let Ok(root_meta) = std::fs::symlink_metadata(staging_base) else {
+        return;
+    };
+    if !root_meta.is_dir() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(staging_base) else {
+        return;
+    };
+    let Ok(real_base) = std::fs::canonicalize(staging_base) else {
+        return;
+    };
+    let Some(cutoff) =
+        std::time::SystemTime::now().checked_sub(std::time::Duration::from_secs(STAGED_STALE_SECS))
+    else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() {
+            continue;
+        }
+        let name_os = entry.file_name();
+        let Some(name) = name_os.to_str() else {
+            continue;
+        };
+        if !name.starts_with(STAGED_DIR_PREFIX) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(metadata) = std::fs::metadata(&path) else {
+            continue;
+        };
+        let Ok(modified) = metadata.modified() else {
+            continue;
+        };
+        if modified >= cutoff {
+            continue;
+        }
+        let Ok(current_root) = std::fs::symlink_metadata(staging_base) else {
+            continue;
+        };
+        if current_root.dev() != root_meta.dev() || current_root.ino() != root_meta.ino() {
+            continue;
+        }
+        let Ok(real_path) = std::fs::canonicalize(&path) else {
+            continue;
+        };
+        if real_path != real_base.join(name) {
+            continue;
+        }
+        let _ = std::fs::remove_dir_all(&path);
+    }
+}
+
+/// A staged failure as its error code and detail, so blocking helpers return
+/// the same staged failure shape the async path answers.
+struct StagedFailure {
+    code: &'static str,
+    detail: String,
+}
+
+impl StagedFailure {
+    fn new(code: &'static str, detail: String) -> Self {
+        Self { code, detail }
+    }
+
+    fn tool_error(detail: String) -> Self {
+        Self::new("tool_error", detail)
+    }
+
+    fn into_outcome(self) -> StagedOutcome {
+        staged_failure_outcome(self.code, &self.detail)
+    }
+}
+
+/// The staged output read failure detail for an open, metadata or canonicalize
+/// error on a staged output.
+fn staged_output_failure(name: &str, error: &std::io::Error) -> StagedFailure {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        StagedFailure::tool_error(format!("tool did not produce output: {name}"))
+    } else {
+        StagedFailure::tool_error(format!(
+            "output read failed for {name}: {}",
+            staged_io_code(error).unwrap_or("unknown")
+        ))
+    }
+}
+
+/// Reads one lane input off the async worker, refusing a symlink target that
+/// escapes the canonical lane root and capping the read at
+/// [`STAGED_INPUT_CAP`]. Writes the bounded bytes to `staged` and answers the
+/// input's content hash.
+fn stage_input_file(
+    resolved: &Path,
+    name: &str,
+    lane_path: &str,
+    canonical_lane_root: &Result<PathBuf, String>,
+    staged: &Path,
+) -> Result<String, StagedFailure> {
+    let resolved_real = match std::fs::canonicalize(resolved) {
+        Ok(real) => real,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(StagedFailure::new(
+                "input_missing",
+                format!("input not found: {lane_path}"),
+            ));
+        }
+        Err(error) => {
+            return Err(StagedFailure::tool_error(format!(
+                "input fetch failed for {lane_path}: {error}"
+            )));
+        }
+    };
+    let canonical_root = match canonical_lane_root {
+        Ok(root) => root,
+        Err(error) => {
+            return Err(StagedFailure::tool_error(format!(
+                "input fetch failed for {lane_path}: {error}"
+            )));
+        }
+    };
+    if !resolved_real.starts_with(canonical_root) {
+        return Err(StagedFailure::tool_error(format!(
+            "input path escapes the lane root: {lane_path}"
+        )));
+    }
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&resolved_real)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(StagedFailure::new(
+                "input_missing",
+                format!("input not found: {lane_path}"),
+            ));
+        }
+        Err(error) => {
+            return Err(StagedFailure::tool_error(format!(
+                "input fetch failed for {lane_path}: {error}"
+            )));
+        }
+    };
+    let metadata = match file.metadata() {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            return Err(StagedFailure::tool_error(format!(
+                "input fetch failed for {lane_path}: {error}"
+            )));
+        }
+    };
+    if metadata.len() > STAGED_INPUT_CAP {
+        return Err(StagedFailure::new(
+            "input_too_large",
+            format!("input {name} is {} bytes (cap {STAGED_INPUT_CAP})", metadata.len()),
+        ));
+    }
+    let mut bytes = Vec::new();
+    let mut limited = (&file).take(STAGED_INPUT_CAP + 1);
+    if let Err(error) = limited.read_to_end(&mut bytes) {
+        return Err(StagedFailure::tool_error(format!(
+            "input fetch failed for {lane_path}: {error}"
+        )));
+    }
+    if bytes.len() as u64 > STAGED_INPUT_CAP {
+        return Err(StagedFailure::new(
+            "input_too_large",
+            format!("input {name} is {} bytes (cap {STAGED_INPUT_CAP})", bytes.len()),
+        ));
+    }
+    if let Err(error) = std::fs::write(staged, &bytes) {
+        return Err(StagedFailure::tool_error(format!("input stage failed: {error}")));
+    }
+    Ok(content_sha256(&bytes))
+}
+
+/// Collects one staged output off the async worker and writes it into the
+/// lane after canonical containment checks. Symlink targets are refused and
+/// the resolved parent must stay under the canonical lane root.
+fn collect_staged_output(
+    staged: &Path,
+    staging_real: &Path,
+    name: &str,
+    lane_path: &str,
+    relative: &str,
+    canonical_lane_root: &Result<PathBuf, String>,
+    lane_root: &Path,
+) -> Result<(usize, String), StagedFailure> {
+    let resolved = match std::fs::canonicalize(staged) {
+        Ok(resolved) => resolved,
+        Err(error) => return Err(staged_output_failure(name, &error)),
+    };
+    if resolved == staging_real || !resolved.starts_with(staging_real) {
+        return Err(StagedFailure::tool_error(format!(
+            "output path escapes the staging dir: {name}"
+        )));
+    }
+    let handle = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&resolved)
+    {
+        Ok(handle) => handle,
+        Err(error) => return Err(staged_output_failure(name, &error)),
+    };
+    let metadata = match handle.metadata() {
+        Ok(metadata) => metadata,
+        Err(error) => return Err(staged_output_failure(name, &error)),
+    };
+    if !metadata.is_file() {
+        return Err(StagedFailure::tool_error(format!("output is not a regular file: {name}")));
+    }
+    if metadata.nlink() > 1 {
+        return Err(StagedFailure::tool_error(format!("output has multiple hard links: {name}")));
+    }
+    if metadata.len() > STAGED_OUTPUT_CAP {
+        return Err(StagedFailure::new(
+            "output_too_large",
+            format!("output {name} is {} bytes (cap {STAGED_OUTPUT_CAP})", metadata.len()),
+        ));
+    }
+    let mut bytes = Vec::new();
+    let mut limited = (&handle).take(metadata.len() + 1);
+    if let Err(error) = limited.read_to_end(&mut bytes) {
+        return Err(StagedFailure::tool_error(format!(
+            "output read failed for {name}: {}",
+            staged_io_code(&error).unwrap_or("unknown")
+        )));
+    }
+    if bytes.len() as u64 != metadata.len() {
+        return Err(StagedFailure::tool_error(format!("output changed during collection: {name}")));
+    }
+    let lane_resolved = lane_root.join(relative);
+    let canonical_root = match canonical_lane_root {
+        Ok(root) => root,
+        Err(error) => {
+            return Err(StagedFailure::tool_error(format!(
+                "output write failed for {lane_path}: {error}"
+            )));
+        }
+    };
+    let Some(parent) = lane_resolved.parent() else {
+        return Err(StagedFailure::tool_error(format!(
+            "output write failed for {lane_path}: no parent directory"
+        )));
+    };
+    let parent_real = match std::fs::canonicalize(parent) {
+        Ok(parent) => parent,
+        Err(error) => {
+            return Err(StagedFailure::tool_error(format!(
+                "output write failed for {lane_path}: {error}"
+            )));
+        }
+    };
+    if !parent_real.starts_with(canonical_root) {
+        return Err(StagedFailure::tool_error(format!(
+            "output path escapes the lane root: {lane_path}"
+        )));
+    }
+    let Some(file_name) = lane_resolved.file_name() else {
+        return Err(StagedFailure::tool_error(format!(
+            "output write failed for {lane_path}: no file name"
+        )));
+    };
+    let target = parent_real.join(file_name);
+    match std::fs::symlink_metadata(&target) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(StagedFailure::tool_error(format!(
+                "output target is a symlink: {lane_path}"
+            )));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(StagedFailure::tool_error(format!(
+                "output write failed for {lane_path}: {error}"
+            )));
+        }
+    }
+    let write_result = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&target)
+        .and_then(|mut file| file.write_all(&bytes));
+    if let Err(error) = write_result {
+        if error.raw_os_error() == Some(libc::ELOOP) {
+            return Err(StagedFailure::tool_error(format!(
+                "output target is a symlink: {lane_path}"
+            )));
+        }
+        return Err(StagedFailure::tool_error(format!(
+            "output write failed for {lane_path}: {error}"
+        )));
+    }
+    Ok((bytes.len(), content_sha256(&bytes)))
+}
+
 /// A staged `mcp_call`'s temp directory: removed when the guard drops, on
 /// every exit path including a dropped future (the reference's `finally`).
+/// Normal completion awaits the blocking removal; a dropped future offloads
+/// it to the blocking pool when a runtime is still available.
 pub(crate) struct StagedDir {
     path: PathBuf,
+    armed: bool,
+}
+
+impl StagedDir {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    async fn cleanup(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.armed = false;
+        let path = self.path.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = std::fs::remove_dir_all(&path);
+        })
+        .await;
+    }
 }
 
 impl Drop for StagedDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
+        if !self.armed {
+            return;
+        }
+        self.armed = false;
+        let path = std::mem::take(&mut self.path);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            drop(handle.spawn_blocking(move || {
+                let _ = std::fs::remove_dir_all(&path);
+            }));
+        } else {
+            let _ = std::fs::remove_dir_all(&path);
+        }
     }
 }
 
@@ -1020,7 +1371,7 @@ pub(crate) async fn run_staged_call_in(
     }
     let has_files = request.get("input_files").is_some() || outputs_declared;
     // Token validation runs only when a file list is declared.
-    let mut paths: HashMap<String, String> = HashMap::new();
+    let paths: HashMap<String, String> = HashMap::new();
     if has_files {
         let mut declared: Vec<String> = Vec::new();
         for file in &parsed.input_files {
@@ -1058,9 +1409,51 @@ pub(crate) async fn run_staged_call_in(
             );
         }
     }
-    // A staging directory with `in/` and `out/` subdirectories.
+    // A staging directory with `in/` and `out/` subdirectories; stale
+    // staging directories are swept at staging start.
     let staging_root = staging_base.join(format!("hp-mcp-staging-{}", uuid::Uuid::new_v4()));
-    let _staging = StagedDir { path: staging_root.clone() };
+    let mut staging = StagedDir::new(staging_root.clone());
+    let outcome = run_staged_call_body(
+        &parsed,
+        server,
+        tool,
+        client,
+        host,
+        abort,
+        &staging_root,
+        staging_base,
+        lane_root,
+        &input_lanes,
+        &output_relatives,
+        has_files,
+        paths,
+    )
+    .await;
+    staging.cleanup().await;
+    outcome
+}
+
+/// The staged call body once every request check passed, with the staging
+/// directory at `staging_root` removed by the caller afterward.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the staged body carries the validated request, client, host, abort handle, staging root, lane root and lane paths as one flat call"
+)]
+async fn run_staged_call_body(
+    parsed: &StagedRequest,
+    server: &str,
+    tool: &str,
+    client: &std::sync::Arc<tokio::sync::Mutex<Client>>,
+    host: &Host,
+    abort: AbortHandle,
+    staging_root: &Path,
+    staging_base: &Path,
+    lane_root: &Path,
+    input_lanes: &[String],
+    output_relatives: &[String],
+    has_files: bool,
+    mut paths: HashMap<String, String>,
+) -> StagedOutcome {
     let staged_dir = |sub: &str, index: usize, lane_path: &str| {
         let extension = Path::new(lane_path)
             .extension()
@@ -1074,41 +1467,56 @@ pub(crate) async fn run_staged_call_in(
             .unwrap_or_default();
         staging_root.join(sub).join(format!("{index}{extension}"))
     };
-    if std::fs::create_dir_all(staging_root.join("in")).is_err()
-        || std::fs::create_dir_all(staging_root.join("out")).is_err()
-    {
+    let prepare_root = staging_root.to_path_buf();
+    let prepare_base = staging_base.to_path_buf();
+    let canonical_lane_input = lane_root.to_path_buf();
+    let prepared = tokio::task::spawn_blocking(move || {
+        sweep_stale_staging_dirs(&prepare_base);
+        let dirs_ok = std::fs::create_dir_all(prepare_root.join("in")).is_ok()
+            && std::fs::create_dir_all(prepare_root.join("out")).is_ok();
+        let canonical_lane_root =
+            std::fs::canonicalize(&canonical_lane_input).map_err(|error| error.to_string());
+        (dirs_ok, canonical_lane_root)
+    })
+    .await;
+    let (dirs_ok, canonical_lane_root) = match prepared {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            return staged_failure_outcome("tool_error", &format!("unexpected failure: {error}"));
+        }
+    };
+    if !dirs_ok {
         return staged_failure_outcome("tool_error", "staging unavailable: temp_dir_refused");
     }
     let mut inputs_used = Vec::new();
-    for (index, (file, relative)) in parsed.input_files.iter().zip(&input_lanes).enumerate() {
+    for (index, (file, relative)) in parsed.input_files.iter().zip(input_lanes).enumerate() {
         if abort.is_aborted() {
             return staged_failure_outcome("tool_error", STAGED_CANCELLED_DETAIL);
         }
-        let lane_path = &file.lane_path;
+        let staged = staged_dir("in", index, &file.lane_path);
         let resolved = lane_root.join(relative);
-        let bytes = match std::fs::read(&resolved) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return staged_failure_outcome(
-                    "input_missing",
-                    &format!("input not found: {lane_path}"),
-                );
-            }
+        let name = file.name.clone();
+        let lane_path = file.lane_path.clone();
+        let canonical_root = canonical_lane_root.clone();
+        let staged_for_write = staged.clone();
+        let staged_result = tokio::task::spawn_blocking(move || {
+            stage_input_file(&resolved, &name, &lane_path, &canonical_root, &staged_for_write)
+        })
+        .await;
+        let etag = match staged_result {
+            Ok(Ok(etag)) => etag,
+            Ok(Err(failure)) => return failure.into_outcome(),
             Err(error) => {
                 return staged_failure_outcome(
                     "tool_error",
-                    &format!("input fetch failed for {lane_path}: {error}"),
+                    &format!("unexpected failure: {error}"),
                 );
             }
         };
-        let staged = staged_dir("in", index, lane_path);
-        if let Err(error) = std::fs::write(&staged, &bytes) {
-            return staged_failure_outcome("tool_error", &format!("input stage failed: {error}"));
-        }
         paths.insert(format!("{{{{in:{}}}}}", file.name), staged.to_string_lossy().into_owned());
         inputs_used.push(json!({
-            "lane_path": lane_path,
-            "etag": content_sha256(&bytes),
+            "lane_path": file.lane_path,
+            "etag": etag,
         }));
     }
     for (index, file) in parsed.output_files.iter().enumerate() {
@@ -1258,9 +1666,14 @@ pub(crate) async fn run_staged_call_in(
             ),
         );
     };
-    let staging_real = match std::fs::canonicalize(&staging_root) {
-        Ok(real) => real,
-        Err(error) => {
+    let staging_root_real = staging_root.to_path_buf();
+    let staging_real = match tokio::task::spawn_blocking(move || {
+        std::fs::canonicalize(&staging_root_real)
+    })
+    .await
+    {
+        Ok(Ok(real)) => real,
+        Ok(Err(error)) => {
             return staged_failure_outcome(
                 "tool_error",
                 &format!(
@@ -1269,99 +1682,48 @@ pub(crate) async fn run_staged_call_in(
                 ),
             );
         }
-    };
-    let output_failure = |name: &str, error: &std::io::Error| -> StagedOutcome {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            staged_failure_outcome("tool_error", &format!("tool did not produce output: {name}"))
-        } else {
-            staged_failure_outcome(
-                "tool_error",
-                &format!(
-                    "output read failed for {name}: {}",
-                    staged_io_code(error).unwrap_or("unknown")
-                ),
-            )
+        Err(error) => {
+            return staged_failure_outcome("tool_error", &format!("unexpected failure: {error}"));
         }
     };
     let mut produced = Vec::new();
-    for (index, (file, relative)) in parsed.output_files.iter().zip(&output_relatives).enumerate() {
+    for (index, (file, relative)) in parsed.output_files.iter().zip(output_relatives).enumerate() {
         if abort.is_aborted() {
             return staged_failure_outcome("tool_error", STAGED_CANCELLED_DETAIL);
         }
         let staged = staged_dir("out", index, &file.lane_path);
-        let resolved = match std::fs::canonicalize(&staged) {
-            Ok(resolved) => resolved,
-            Err(error) => return output_failure(&file.name, &error),
+        let staging_real = staging_real.clone();
+        let name = file.name.clone();
+        let lane_path = file.lane_path.clone();
+        let relative = relative.clone();
+        let canonical_root = canonical_lane_root.clone();
+        let lane_root_for_collect = lane_root.to_path_buf();
+        let collected = tokio::task::spawn_blocking(move || {
+            collect_staged_output(
+                &staged,
+                &staging_real,
+                &name,
+                &lane_path,
+                &relative,
+                &canonical_root,
+                &lane_root_for_collect,
+            )
+        })
+        .await;
+        let (bytes, etag) = match collected {
+            Ok(Ok(collected)) => collected,
+            Ok(Err(failure)) => return failure.into_outcome(),
+            Err(error) => {
+                return staged_failure_outcome(
+                    "tool_error",
+                    &format!("unexpected failure: {error}"),
+                );
+            }
         };
-        if resolved == staging_real || !resolved.starts_with(&staging_real) {
-            return staged_failure_outcome(
-                "tool_error",
-                &format!("output path escapes the staging dir: {}", file.name),
-            );
-        }
-        let handle = match std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&resolved)
-        {
-            Ok(handle) => handle,
-            Err(error) => return output_failure(&file.name, &error),
-        };
-        let metadata = match handle.metadata() {
-            Ok(metadata) => metadata,
-            Err(error) => return output_failure(&file.name, &error),
-        };
-        if !metadata.is_file() {
-            return staged_failure_outcome(
-                "tool_error",
-                &format!("output is not a regular file: {}", file.name),
-            );
-        }
-        if metadata.nlink() > 1 {
-            return staged_failure_outcome(
-                "tool_error",
-                &format!("output has multiple hard links: {}", file.name),
-            );
-        }
-        if metadata.len() > STAGED_OUTPUT_CAP {
-            return staged_failure_outcome(
-                "output_too_large",
-                &format!(
-                    "output {} is {} bytes (cap {STAGED_OUTPUT_CAP})",
-                    file.name,
-                    metadata.len()
-                ),
-            );
-        }
-        let mut bytes = Vec::new();
-        let mut limited = (&handle).take(metadata.len() + 1);
-        if let Err(error) = limited.read_to_end(&mut bytes) {
-            return staged_failure_outcome(
-                "tool_error",
-                &format!(
-                    "output read failed for {}: {}",
-                    file.name,
-                    staged_io_code(&error).unwrap_or("unknown")
-                ),
-            );
-        }
-        if bytes.len() as u64 != metadata.len() {
-            return staged_failure_outcome(
-                "tool_error",
-                &format!("output changed during collection: {}", file.name),
-            );
-        }
-        let lane_resolved = lane_root.join(relative);
-        if let Err(error) = std::fs::write(&lane_resolved, &bytes) {
-            return staged_failure_outcome(
-                "tool_error",
-                &format!("output write failed for {}: {error}", file.lane_path),
-            );
-        }
         produced.push(json!({
             "lane_path": file.lane_path,
-            "etag": content_sha256(&bytes),
-            "bytes": bytes.len(),
+            "etag": etag,
+            "bytes": bytes,
         }));
     }
     let mut mapped = Map::new();

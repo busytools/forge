@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::config::McpHost;
 use crate::control::staged::{
-    STAGED_OUTPUT_CAP, StagedOutcome, content_sha256, run_staged_call_in,
+    STAGED_INPUT_CAP, STAGED_OUTPUT_CAP, StagedOutcome, content_sha256, run_staged_call_in,
 };
 use crate::host::AbortHandle;
 
@@ -148,6 +148,37 @@ async fn staged_call(host: &McpHost, request: &Value) -> StagedOutcome {
         .expect("the staged call settles")
 }
 
+async fn staged_lane_call(
+    fixture: &StagedFixture,
+    request: &Value,
+    lane_root: &Path,
+) -> StagedOutcome {
+    let client = fixture
+        .host
+        .servers
+        .read()
+        .expect("servers")
+        .iter()
+        .find(|server| server.name == "srv")
+        .and_then(|server| server.client.clone())
+        .expect("the fixture client");
+    let (_, abort) = AbortHandle::pair();
+    wait_within(
+        "staged lane-root call",
+        run_staged_call_in(
+            request,
+            "srv",
+            "produce",
+            &client,
+            &fixture.host.host,
+            abort,
+            fixture.temp.path(),
+            lane_root,
+        ),
+    )
+    .await
+}
+
 fn recorded_arguments(record: &Path) -> Vec<Value> {
     match std::fs::read_to_string(record) {
         Ok(text) => text
@@ -259,30 +290,7 @@ async fn staged_lane_reads_and_writes_under_a_supplied_lane_root() {
         "input_files": [{"name": "i", "lane_path": input_lane}],
         "output_files": [{"name": "o", "lane_path": output_lane}],
     });
-    let client = fixture
-        .host
-        .servers
-        .read()
-        .expect("servers")
-        .iter()
-        .find(|server| server.name == "srv")
-        .and_then(|server| server.client.clone())
-        .expect("the fixture client");
-    let (_, abort) = AbortHandle::pair();
-    let outcome = wait_within(
-        "staged lane-root call",
-        run_staged_call_in(
-            &request,
-            "srv",
-            "produce",
-            &client,
-            &fixture.host.host,
-            abort,
-            fixture.temp.path(),
-            &lane_root,
-        ),
-    )
-    .await;
+    let outcome = staged_lane_call(&fixture, &request, &lane_root).await;
     assert_eq!(
         outcome.staging,
         json!({
@@ -341,5 +349,184 @@ async fn staged_lane_paths_must_sit_under_the_fixed_working_root() {
     );
     assert!(outcome.tool.is_none());
     assert!(recorded_arguments(&fixture.record).is_empty());
+    assert!(staging_dirs(fixture.temp.path()).is_empty(), "the staging dir is removed on exit");
+}
+
+#[tokio::test]
+async fn staged_input_symlink_escaping_the_lane_root_is_refused() {
+    let fixture = staged_fixture("staged-input-symlink-it", "write").await;
+    let lane_root = fixture.temp.join("lane");
+    std::fs::create_dir_all(&lane_root).expect("lane root");
+    let outside = fixture.temp.join("outside-secret.txt");
+    std::fs::write(&outside, "secret").expect("write outside file");
+    let link = lane_root.join("escape.txt");
+    std::os::unix::fs::symlink(&outside, &link).expect("escaping input symlink");
+    let input_lane = link.to_string_lossy().into_owned();
+    let request = json!({
+        "arguments": {"input": "{{in:i}}"},
+        "input_files": [{"name": "i", "lane_path": input_lane}],
+    });
+    let outcome = staged_lane_call(&fixture, &request, &lane_root).await;
+    assert_eq!(
+        outcome.staging,
+        json!({
+            "ok": false,
+            "error_code": "tool_error",
+            "detail": format!("input path escapes the lane root: {input_lane}"),
+        })
+    );
+    assert!(outcome.tool.is_none());
+    assert!(recorded_arguments(&fixture.record).is_empty(), "the tool is never called");
+    assert!(staging_dirs(fixture.temp.path()).is_empty(), "the staging dir is removed on exit");
+}
+
+#[tokio::test]
+async fn staged_input_symlink_inside_the_lane_root_is_read_safely() {
+    let fixture = staged_fixture("staged-input-inroot-symlink-it", "write").await;
+    let lane_root = fixture.temp.join("lane");
+    std::fs::create_dir_all(&lane_root).expect("lane root");
+    let real = lane_root.join("real.txt");
+    std::fs::write(&real, "secret").expect("write real input");
+    let alias = lane_root.join("alias.txt");
+    std::os::unix::fs::symlink(&real, &alias).expect("in-root input symlink");
+    let input_lane = alias.to_string_lossy().into_owned();
+    let request = json!({
+        "arguments": {"input": "{{in:i}}"},
+        "input_files": [{"name": "i", "lane_path": input_lane}],
+    });
+    let outcome = staged_lane_call(&fixture, &request, &lane_root).await;
+    assert_eq!(
+        outcome.staging,
+        json!({
+            "ok": true,
+            "outputs": [],
+            "inputs_used": [{
+                "lane_path": input_lane,
+                "etag": content_sha256(b"secret"),
+            }],
+        })
+    );
+    assert!(outcome.tool.is_some());
+    let recorded = recorded_arguments(&fixture.record);
+    assert_eq!(recorded.len(), 1, "the tool is called once");
+    let staged_input = recorded[0]["input"].as_str().expect("the substituted input path");
+    assert!(staged_input.contains("hp-mcp-staging-"), "{staged_input}");
+    assert!(staged_input.ends_with("/in/0.txt"), "{staged_input}");
+    assert!(staging_dirs(fixture.temp.path()).is_empty(), "the staging dir is removed on exit");
+}
+
+#[tokio::test]
+async fn staged_output_symlink_target_is_refused() {
+    let fixture = staged_fixture("staged-output-symlink-target-it", "write").await;
+    let lane_root = fixture.temp.join("lane");
+    std::fs::create_dir_all(&lane_root).expect("lane root");
+    let victim = fixture.temp.join("victim.txt");
+    std::fs::write(&victim, "keep").expect("write outside target");
+    let link = lane_root.join("out.txt");
+    std::os::unix::fs::symlink(&victim, &link).expect("output symlink");
+    let output_lane = link.to_string_lossy().into_owned();
+    let request = json!({
+        "arguments": {"path": "{{out:o}}"},
+        "expires_at": "2099-01-01T00:00:00Z",
+        "output_files": [{"name": "o", "lane_path": output_lane}],
+    });
+    let outcome = staged_lane_call(&fixture, &request, &lane_root).await;
+    assert_eq!(
+        outcome.staging,
+        json!({
+            "ok": false,
+            "error_code": "tool_error",
+            "detail": format!("output target is a symlink: {output_lane}"),
+        })
+    );
+    assert!(outcome.tool.is_none());
+    assert_eq!(std::fs::read_to_string(&victim).expect("victim untouched"), "keep");
+    assert_eq!(recorded_arguments(&fixture.record).len(), 1, "the tool produced staged output");
+    assert!(staging_dirs(fixture.temp.path()).is_empty(), "the staging dir is removed on exit");
+}
+
+#[tokio::test]
+async fn staged_output_symlink_parent_escaping_the_lane_root_is_refused() {
+    let fixture = staged_fixture("staged-output-symlink-parent-it", "write").await;
+    let lane_root = fixture.temp.join("lane");
+    std::fs::create_dir_all(&lane_root).expect("lane root");
+    let outside_dir = fixture.temp.join("outside-dir");
+    std::fs::create_dir_all(&outside_dir).expect("outside dir");
+    let link_dir = lane_root.join("escape");
+    std::os::unix::fs::symlink(&outside_dir, &link_dir).expect("escaping output parent symlink");
+    let output_path = link_dir.join("out.txt");
+    let output_lane = output_path.to_string_lossy().into_owned();
+    let request = json!({
+        "arguments": {"path": "{{out:o}}"},
+        "expires_at": "2099-01-01T00:00:00Z",
+        "output_files": [{"name": "o", "lane_path": output_lane}],
+    });
+    let outcome = staged_lane_call(&fixture, &request, &lane_root).await;
+    assert_eq!(
+        outcome.staging,
+        json!({
+            "ok": false,
+            "error_code": "tool_error",
+            "detail": format!("output path escapes the lane root: {output_lane}"),
+        })
+    );
+    assert!(outcome.tool.is_none());
+    assert!(!outside_dir.join("out.txt").exists(), "nothing is written outside the lane root");
+    assert!(staging_dirs(fixture.temp.path()).is_empty(), "the staging dir is removed on exit");
+}
+
+#[tokio::test]
+async fn staged_output_symlink_inside_the_lane_root_is_refused() {
+    let fixture = staged_fixture("staged-output-inroot-symlink-it", "write").await;
+    let lane_root = fixture.temp.join("lane");
+    std::fs::create_dir_all(&lane_root).expect("lane root");
+    let real = lane_root.join("real.txt");
+    std::fs::write(&real, "old").expect("write real output");
+    let alias = lane_root.join("alias.txt");
+    std::os::unix::fs::symlink(&real, &alias).expect("in-root output symlink");
+    let output_lane = alias.to_string_lossy().into_owned();
+    let request = json!({
+        "arguments": {"path": "{{out:o}}"},
+        "expires_at": "2099-01-01T00:00:00Z",
+        "output_files": [{"name": "o", "lane_path": output_lane}],
+    });
+    let outcome = staged_lane_call(&fixture, &request, &lane_root).await;
+    assert_eq!(
+        outcome.staging,
+        json!({
+            "ok": false,
+            "error_code": "tool_error",
+            "detail": format!("output target is a symlink: {output_lane}"),
+        })
+    );
+    assert_eq!(std::fs::read_to_string(&real).expect("real file untouched"), "old");
+    assert!(staging_dirs(fixture.temp.path()).is_empty(), "the staging dir is removed on exit");
+}
+
+#[tokio::test]
+async fn staged_oversized_input_is_refused_without_reading_it_all() {
+    let fixture = staged_fixture("staged-oversized-input-it", "write").await;
+    let lane_root = fixture.temp.join("lane");
+    std::fs::create_dir_all(&lane_root).expect("lane root");
+    let input_path = lane_root.join("big.bin");
+    let file = std::fs::File::create(&input_path).expect("create sparse input");
+    file.set_len(STAGED_INPUT_CAP + 1).expect("size sparse input");
+    drop(file);
+    let input_lane = input_path.to_string_lossy().into_owned();
+    let request = json!({
+        "arguments": {"input": "{{in:i}}"},
+        "input_files": [{"name": "i", "lane_path": input_lane}],
+    });
+    let outcome = staged_lane_call(&fixture, &request, &lane_root).await;
+    assert_eq!(
+        outcome.staging,
+        json!({
+            "ok": false,
+            "error_code": "input_too_large",
+            "detail": format!("input i is {} bytes (cap {STAGED_INPUT_CAP})", STAGED_INPUT_CAP + 1),
+        })
+    );
+    assert!(outcome.tool.is_none());
+    assert!(recorded_arguments(&fixture.record).is_empty(), "the tool is never called");
     assert!(staging_dirs(fixture.temp.path()).is_empty(), "the staging dir is removed on exit");
 }

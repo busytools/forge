@@ -13,7 +13,7 @@ use crate::control::staged::{
     staged_js_length, staged_js_length_origin, staged_js_to_number, staged_lane_path,
     staged_lane_reserved, staged_name_valid, staged_posix_normalize, staged_required_string,
     staged_short_if_match, staged_stop_outcome, staged_timeout_ms, staged_token,
-    staged_too_many_files, substitute_staged_tokens,
+    staged_too_many_files, substitute_staged_tokens, sweep_stale_staging_dirs,
 };
 use crate::host::AbortReason;
 use crate::support::DeepJson;
@@ -604,4 +604,38 @@ fn content_sha256_and_staged_failures_follow_the_reference() {
         assert_eq!(aborted.staging["detail"], json!(STAGED_CANCELLED_DETAIL));
     }
     assert_eq!(STAGED_TIMEOUT_CANCEL_REASON, "Error: staged mcp_call timed out");
+}
+
+#[test]
+fn stale_staging_sweep_removes_only_old_staging_directories() {
+    fn set_mtime(path: &std::path::Path, time: std::time::SystemTime) {
+        let file = std::fs::File::open(path).expect("open path for mtime");
+        file.set_modified(time).expect("set mtime");
+    }
+    let temp = super::TempDir::new("staged-sweep");
+    let old = temp.join("hp-mcp-staging-stale");
+    let fresh = temp.join("hp-mcp-staging-fresh");
+    let foreign = temp.join("other-dir");
+    let target = temp.join("symlink-target");
+    std::fs::create_dir_all(&old).expect("old staging dir");
+    std::fs::create_dir_all(&fresh).expect("fresh staging dir");
+    std::fs::create_dir_all(&foreign).expect("foreign dir");
+    std::fs::create_dir_all(&target).expect("symlink target");
+    let link = temp.join("hp-mcp-staging-link");
+    std::os::unix::fs::symlink(&target, &link).expect("staging symlink");
+    let old_time = std::time::SystemTime::now()
+        .checked_sub(std::time::Duration::from_secs(3 * 24 * 60 * 60))
+        .expect("three days ago");
+    set_mtime(&old, old_time);
+    set_mtime(&foreign, old_time);
+    set_mtime(&target, old_time);
+    sweep_stale_staging_dirs(temp.path());
+    assert!(!old.exists(), "old staging directory must be swept");
+    assert!(fresh.exists(), "fresh staging directory must remain");
+    assert!(foreign.exists(), "foreign-named directory must remain");
+    assert!(
+        std::fs::symlink_metadata(&link).is_ok_and(|meta| meta.file_type().is_symlink()),
+        "symlinked staging entry must remain"
+    );
+    assert!(target.exists(), "the symlink target must remain");
 }

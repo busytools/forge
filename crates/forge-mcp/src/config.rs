@@ -5398,7 +5398,15 @@ impl McpHost {
         previous: &[String],
         user_agent: &str,
     ) -> Vec<String> {
-        let Ok(specs) = load(&self.host, cwd, cwd, config_dir, &[], false, filters) else {
+        let host = self.host.clone();
+        let cwd = cwd.to_path_buf();
+        let config_dir = config_dir.map(Path::to_path_buf);
+        let filters = filters.clone();
+        let loaded = tokio::task::spawn_blocking(move || {
+            load(&host, &cwd, &cwd, config_dir.as_deref(), &[], false, &filters)
+        })
+        .await;
+        let Ok(Ok(specs)) = loaded else {
             return Vec::new();
         };
         {

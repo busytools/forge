@@ -223,3 +223,35 @@ async fn read_resource_value_saves_a_blob_to_the_host_tool_results_dir() {
         ))
     );
 }
+
+#[test]
+fn saving_a_resource_blob_prunes_stale_blobs_and_keeps_other_results() {
+    let results = TempDir::new("seam-results-sweep");
+    let old_time = std::time::SystemTime::now()
+        .checked_sub(std::time::Duration::from_secs(3 * 24 * 60 * 60))
+        .expect("three days ago");
+    let stale = results.write("mcp-resource-1-0-old.txt", b"old");
+    let fresh = results.write("mcp-resource-2-0-fresh.txt", b"fresh");
+    let unrelated = results.write("bash-result-old.txt", b"keep");
+    for path in [&stale, &unrelated] {
+        let file =
+            std::fs::OpenOptions::new().write(true).open(path).expect("open result file for mtime");
+        file.set_modified(old_time).expect("set mtime");
+    }
+    let test = TestHost::new().tool_results_dir(results.path());
+    let host = test.host();
+    let (saved, size) = McpHost::save_resource_blob(
+        &host,
+        std::path::Path::new("/tmp"),
+        "sess-1",
+        "text/plain",
+        0,
+        b"new blob",
+    )
+    .expect("the blob saves");
+    assert_eq!(size, b"new blob".len() as u64);
+    assert_eq!(std::fs::read(&saved).expect("saved blob bytes"), b"new blob");
+    assert!(!stale.exists(), "stale mcp-resource-* blob must be pruned");
+    assert!(fresh.exists(), "fresh mcp-resource-* blob must remain");
+    assert!(unrelated.exists(), "unrelated tool result must remain");
+}
