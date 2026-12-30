@@ -7,7 +7,9 @@ use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
-use crate::client::{Client, InputRequiredError, request_full_with_input_required};
+use crate::client::{
+    Client, InputRequiredError, lock_client_until, request_full_with_input_required,
+};
 use crate::config::{McpHost, connect_budget};
 use crate::host::Host;
 use crate::list::fetch_resource_rows;
@@ -240,7 +242,10 @@ impl McpHost {
             return Err(format!("Server \"{registered}\" is not connected"));
         };
         let modern = {
-            let guard = client.lock().await;
+            let deadline = tokio::time::Instant::now() + PROMPT_REQUEST_TIMEOUT;
+            let guard = lock_client_until(&client, deadline)
+                .await
+                .map_err(InputRequiredError::into_message)?;
             guard.modern_protocol()
         };
         let mut response = request_full_with_input_required(

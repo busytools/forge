@@ -25,7 +25,7 @@ use crate::transport::schema::{
 };
 use crate::transport::stdio::{
     ResponseRouter, StdioClient, ToolCallError, call_params, called_result, called_tool_result,
-    request_round_within, write_error_sentence,
+    request_round_within_deadline, write_error_sentence,
 };
 use crate::transport::{ConnectionStatus, Transport, WsClient};
 
@@ -550,15 +550,25 @@ pub(crate) fn params_with_replay(
     Some(Value::Object(object))
 }
 
+/// Acquires one server's client lock under `deadline`, answering
+/// `InputRequiredError::Timeout` when another holder blocks past it.
+pub(crate) async fn lock_client_until(
+    client: &std::sync::Arc<tokio::sync::Mutex<Client>>,
+    deadline: tokio::time::Instant,
+) -> Result<tokio::sync::MutexGuard<'_, Client>, InputRequiredError> {
+    tokio::time::timeout_at(deadline, client.lock()).await.map_err(|_| InputRequiredError::Timeout)
+}
+
 /// Runs one modern-era JSON-RPC request under the reference's
 /// `input_required` driver: the request message is sent, an `input_required`
 /// result is fulfilled and the request re-sent with its continuation until a
 /// complete response message arrives. `round_timeout` bounds each request
 /// round alone, as the reference's per-request timeout does; handler
 /// waits and the 250 ms state pause are outside it. Every caller supplies a
-/// finite timeout, so the per-server client lock is held for at most one
-/// bounded round; an expired round drops the lock guard with its future. A
-/// JSON-RPC error message and a non-modern connection pass through unchanged.
+/// finite timeout, so the per-server client lock - including its acquisition
+/// wait - is held for at most one bounded round; an expired round drops the
+/// lock guard with its future. A JSON-RPC error message and a non-modern
+/// connection pass through unchanged.
 pub(crate) async fn request_full_with_input_required(
     host: &Host,
     client: &std::sync::Arc<tokio::sync::Mutex<Client>>,
@@ -568,7 +578,8 @@ pub(crate) async fn request_full_with_input_required(
     round_timeout: std::time::Duration,
 ) -> Result<Value, InputRequiredError> {
     let activity = {
-        let guard = client.lock().await;
+        let deadline = tokio::time::Instant::now() + round_timeout;
+        let guard = lock_client_until(client, deadline).await?;
         CallActivity::new(guard.connection_activity())
     };
     let mut replay: Option<InputRequiredReplay> = None;
@@ -576,11 +587,17 @@ pub(crate) async fn request_full_with_input_required(
     loop {
         let round_params = params_with_replay(params.as_ref(), replay.as_ref());
         let response = {
-            let mut guard = client.lock().await;
+            let deadline = tokio::time::Instant::now() + round_timeout;
+            let mut guard = lock_client_until(client, deadline).await?;
             let request = guard.request_full(method, round_params);
-            request_round_within(round_timeout, request).await?
+            request_round_within_deadline(deadline, request).await?
         };
-        if !client.lock().await.modern_protocol() {
+        let modern = {
+            let deadline = tokio::time::Instant::now() + round_timeout;
+            let guard = lock_client_until(client, deadline).await?;
+            guard.modern_protocol()
+        };
+        if !modern {
             return Ok(response);
         }
         let result_is_input_required = response

@@ -14,11 +14,17 @@ use forge_primitives::control::McpServerAttribution;
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt as _;
 
-use crate::call::{CallActivity, StagedStopSignal, cancelled_message, run_mcp_tool_call};
-use crate::client::{Client, InputRequiredError, request_full_with_input_required};
+use crate::call::{
+    CallActivity, StagedStopSignal, cancelled_message, run_mcp_tool_call, tool_call_timeout_ms,
+    tool_timeout_sentence,
+};
+use crate::client::{
+    Client, InputRequiredError, lock_client_until, request_full_with_input_required,
+};
 use crate::config::{
     DeferredToolsOwner, HeadersHelper, McpHost, McpPolicy, ProjectMcpFilters,
     command_user_invocable, configured_known_entry, connect_budget, hidden_from_model,
+    millis_duration,
 };
 pub(crate) use crate::control::staged::*;
 use crate::elicitation::{
@@ -343,7 +349,12 @@ impl McpHost {
             return Err(prompt_connection_sentence(server, status));
         };
         let (transport, modern) = {
-            let guard = client.lock().await;
+            let deadline = tokio::time::Instant::now() + PROMPT_REQUEST_TIMEOUT;
+            let guard =
+                lock_client_until(&client, deadline).await.map_err(|error| match error {
+                    InputRequiredError::Timeout => "SdkError: Request timed out".to_owned(),
+                    other => format!("SdkError: {}", other.into_message()),
+                })?;
             (PromptTransport::of(&guard), guard.modern_protocol())
         };
         let params = Some(json!({"name": prompt, "arguments": arguments}));
@@ -875,7 +886,18 @@ impl McpHost {
                 let request_tool = raw_tool.clone().unwrap_or_else(|| called_tool.clone());
                 async move {
                     let activity = {
-                        let guard = client.lock().await;
+                        let timeout_ms = tool_call_timeout_ms(&host, server_timeout);
+                        let deadline = tokio::time::Instant::now() + millis_duration(timeout_ms);
+                        let guard = match tokio::time::timeout_at(deadline, client.lock()).await {
+                            Ok(guard) => guard,
+                            Err(_) => {
+                                return Err(ToolCallError::message(tool_timeout_sentence(
+                                    &server_name,
+                                    &called_tool,
+                                    timeout_ms,
+                                )));
+                            }
+                        };
                         let activity = CallActivity::new(guard.connection_activity());
                         if let Some(owner) = owner {
                             activity.set_notice_owner(owner);
@@ -1061,9 +1083,22 @@ impl McpHost {
                 let abort = abort.clone();
                 async move {
                     let activity = {
+                        let timeout_ms = tool_call_timeout_ms(&host, server_timeout);
+                        let deadline = tokio::time::Instant::now() + millis_duration(timeout_ms);
                         let guard = tokio::select! {
                             biased;
-                            guard = client.lock() => guard,
+                            guard = tokio::time::timeout_at(deadline, client.lock()) => {
+                                match guard {
+                                    Ok(guard) => guard,
+                                    Err(_) => {
+                                        return Err(ToolCallError::message(tool_timeout_sentence(
+                                            &server_name,
+                                            &tool,
+                                            timeout_ms,
+                                        )));
+                                    }
+                                }
+                            }
                             _ = abort.aborted() => {
                                 return Err(ToolCallError::aborted(cancelled_message(&server_name)));
                             }

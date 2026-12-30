@@ -29,7 +29,7 @@ use crate::transport::stdio::{
     PromptTransport, Schema, SchemaIssue, ZOD_ISO_DATETIME_WITH_OFFSET_PATTERN,
     content_block_schema, iso_datetime_with_offset_valid, meta_schema, prompt_connection_sentence,
     prompt_request_failure_sentence, prompt_result_failure, read_control_resource_result,
-    request_round_within, schema_issues, validate_tool_call_result,
+    request_round_within_deadline, schema_issues, validate_tool_call_result,
 };
 use crate::transport::stream::{json_parse_sentence, probe_timeout_sentence};
 use crate::transport::{ConnectionStatus, NegotiatedEra, Transport};
@@ -817,14 +817,17 @@ fn prompt_connection_sentence_names_the_server_and_status() {
 
 #[tokio::test]
 async fn a_request_round_past_its_deadline_answers_the_sdk_timeout_class() {
-    let timed_out =
-        request_round_within::<Value>(std::time::Duration::from_millis(10), std::future::pending())
-            .await;
+    let timed_out = request_round_within_deadline::<Value>(
+        tokio::time::Instant::now() + std::time::Duration::from_millis(10),
+        std::future::pending(),
+    )
+    .await;
     assert!(matches!(&timed_out, Err(InputRequiredError::Timeout)), "{timed_out:?}");
     assert_eq!(timed_out.expect_err("the round times out").into_message(), "Request timed out");
-    let ready = request_round_within::<Value>(std::time::Duration::from_millis(10), async {
-        Ok(json!({}))
-    })
+    let ready = request_round_within_deadline::<Value>(
+        tokio::time::Instant::now() + std::time::Duration::from_millis(10),
+        async { Ok(json!({})) },
+    )
     .await;
     assert_eq!(ready.expect("the ready round passes"), json!({}));
 }

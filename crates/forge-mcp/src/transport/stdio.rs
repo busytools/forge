@@ -2180,14 +2180,15 @@ pub(crate) fn prompt_connection_sentence(server: &str, status: Option<Connection
 /// `resources/read`).
 pub(crate) const PROMPT_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// One request round bounded by the reference SDK's per-request timeout: a
-/// round that outlives it fails as `InputRequiredError::Timeout`, which the
+/// One request round bounded by a caller-computed deadline, so a wait for the
+/// per-server client lock and the request round share one bound. A round that
+/// outlives the deadline fails as `InputRequiredError::Timeout`, which the
 /// lane renders as its reference SDK timeout sentence.
-pub(crate) async fn request_round_within<T>(
-    limit: std::time::Duration,
+pub(crate) async fn request_round_within_deadline<T>(
+    deadline: tokio::time::Instant,
     request: impl std::future::Future<Output = Result<T, String>>,
 ) -> Result<T, InputRequiredError> {
-    match tokio::time::timeout(limit, request).await {
+    match tokio::time::timeout_at(deadline, request).await {
         Ok(result) => result.map_err(InputRequiredError::Request),
         Err(_) => Err(InputRequiredError::Timeout),
     }

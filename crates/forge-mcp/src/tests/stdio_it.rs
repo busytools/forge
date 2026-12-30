@@ -1149,6 +1149,93 @@ async fn list_resources_cache_miss_is_bounded_when_resources_list_is_ignored() {
 }
 
 #[tokio::test]
+async fn a_held_client_lock_bounds_a_control_request_round() {
+    use crate::client::{InputRequiredError, request_full_with_input_required};
+
+    let test = TestHost::new();
+    let (_temp, host) = connected_stdio_fixture("held-lock-resource-it", &test).await;
+    let client = host
+        .read_servers()
+        .iter()
+        .find(|server| server.name == "srv")
+        .and_then(|server| server.client.clone())
+        .expect("the connected client");
+    let guard = client.lock().await;
+    let started = std::time::Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(2),
+        request_full_with_input_required(
+            host.host(),
+            &client,
+            "srv",
+            "resources/read",
+            Some(json!({"uri": "file:///notes.txt"})),
+            Duration::from_millis(150),
+        ),
+    )
+    .await
+    .expect("the lock wait is bounded by the round timeout");
+    assert!(
+        matches!(result, Err(InputRequiredError::Timeout)),
+        "the lock wait maps to the round timeout: {result:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(1), "the round settles promptly");
+    drop(guard);
+    assert!(client.try_lock().is_ok(), "the client lock is free afterwards");
+}
+
+#[tokio::test]
+async fn a_held_client_lock_bounds_a_tool_call_by_the_tool_timeout() {
+    let test = TestHost::new();
+    let (_temp, host) = connected_stdio_fixture("held-lock-call-it", &test).await;
+    let client = host
+        .read_servers()
+        .iter()
+        .find(|server| server.name == "srv")
+        .and_then(|server| server.client.clone())
+        .expect("the connected client");
+    let guard = client.lock().await;
+    test.env("MCP_TOOL_TIMEOUT", "1000");
+    let started = std::time::Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(3),
+        host.call("srv", "echo", &json!({"text": "hi"}), "toolu-held-lock"),
+    )
+    .await
+    .expect("the tool call lock wait is bounded");
+    drop(guard);
+    assert_eq!(result, Err("MCP server \"srv\" tool \"echo\" timed out after 1s".to_owned()));
+    assert!(started.elapsed() < Duration::from_secs(2), "the call settles at its timeout");
+}
+
+#[tokio::test]
+async fn a_held_client_lock_bounds_a_control_call_by_the_tool_timeout() {
+    let test = TestHost::new();
+    let (_temp, host) = connected_stdio_fixture("held-lock-control-it", &test).await;
+    let client = host
+        .read_servers()
+        .iter()
+        .find(|server| server.name == "srv")
+        .and_then(|server| server.client.clone())
+        .expect("the connected client");
+    let guard = client.lock().await;
+    test.env("MCP_TOOL_TIMEOUT", "1000");
+    let (_, abort) = AbortHandle::pair();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let started = std::time::Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(3),
+        host.control_call("srv", "echo", &json!({}), abort, deadline),
+    )
+    .await
+    .expect("the control call lock wait is bounded");
+    drop(guard);
+    let error = result.expect_err("the held lock expires the call timeout");
+    assert_eq!(error.message(), "MCP server \"srv\" tool \"echo\" timed out after 1s");
+    assert!(started.elapsed() < Duration::from_secs(2), "the call settles at its timeout");
+}
+
+#[tokio::test]
 async fn a_call_whose_frame_nests_past_the_default_recursion_limit_round_trips() {
     let temp = TempDir::new("stdio-deep-it");
     let script = write_python_server(temp.path(), STDIO_SERVER_IT);
