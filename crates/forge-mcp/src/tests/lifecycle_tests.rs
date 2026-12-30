@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 use crate::config::{McpHost, ProjectMcpFilters};
 use crate::transport::{ConnectionStatus, McpServer, Transport};
 
-use super::it_support::{stdio_spec, wait_within};
-use super::stdio_it::{BARRIER_STDIO_SERVER, STDIO_SERVER_IT};
+use super::it_support::{stdio_spec, wait_until, wait_within};
+use super::stdio_it::{BARRIER_STDIO_SERVER, GATED_INITIALIZE_STDIO_SERVER, STDIO_SERVER_IT};
 use super::{TempDir, TestHost, python_server_command, test_server, write_python_server};
 
 fn filters() -> ProjectMcpFilters {
@@ -527,6 +527,56 @@ async fn relocate_project_servers_dials_project_servers_concurrently() {
         elapsed < Duration::from_secs(4),
         "the barrier servers must dial concurrently, took {elapsed:?}"
     );
+}
+
+#[tokio::test]
+async fn relocate_project_servers_lands_each_row_as_its_dial_settles() {
+    let temp = TempDir::new("relocate-incremental");
+    let slow_script = write_python_server(temp.path(), GATED_INITIALIZE_STDIO_SERVER);
+    let fast_script = write_python_server(temp.path(), STDIO_SERVER_IT);
+    let (slow_command, slow_args) = python_server_command(&slow_script);
+    let (fast_command, fast_args) = python_server_command(&fast_script);
+    let release = temp.join("release-slow");
+    let tools = json!([{"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}}])
+        .to_string();
+    let fast = json!({
+        "type": "stdio",
+        "command": fast_command,
+        "args": fast_args,
+        "env": {
+            "MCP_TEST_TOOLS": tools,
+            "MCP_TEST_CAPABILITIES": "{\"tools\": {}}",
+        },
+    });
+    let slow = json!({
+        "type": "stdio",
+        "command": slow_command,
+        "args": slow_args,
+        "env": {
+            "MCP_TEST_RELEASE_FILE": release.to_string_lossy(),
+            "MCP_TEST_RELEASE_TIMEOUT_MS": "2000",
+        },
+    });
+    temp.write(".mcp.json", json!({"mcpServers": {"fast": fast, "slow": slow}}).to_string());
+    let test = TestHost::new();
+    let host = McpHost::new(test.host());
+    let cwd = temp.path().to_path_buf();
+    let filters = filters();
+    let (registered, ()) =
+        tokio::join!(host.relocate_project_servers(&cwd, None, &filters, &[], "ua"), async {
+            wait_until("the fast server row before the slow dial settles", || {
+                host.status_of("fast") == Some("connected")
+            })
+            .await;
+            assert_eq!(host.status_of("slow"), None, "the slow row waits for its dial");
+            assert!(host.has_tool("mcp__fast__echo"), "the fast tools are advertised already");
+            assert!(host.is_connecting("slow"), "the slow dial is still in flight");
+            assert!(!host.is_connecting("fast"), "the fast connect mark drops with its row");
+            std::fs::write(&release, "go").expect("release the slow dial");
+        },);
+    assert_eq!(registered, vec!["fast".to_owned(), "slow".to_owned()]);
+    assert_eq!(host.status_of("fast"), Some("connected"));
+    assert_eq!(host.status_of("slow"), Some("connected"));
 }
 
 fn launch_server(

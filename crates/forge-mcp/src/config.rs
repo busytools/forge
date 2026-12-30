@@ -3366,6 +3366,24 @@ impl Drop for ConnectingGuard<'_> {
     }
 }
 
+/// Places one batch-dialed row as soon as its dial settles, keeping the batch's
+/// slot order among the rows already landed after `base_len`.
+fn insert_landed_row(
+    servers: &mut Vec<McpServer>,
+    base_len: usize,
+    landed: &mut [bool],
+    slot: usize,
+    row: McpServer,
+) {
+    let before =
+        landed.get(..slot).map_or(0, |earlier| earlier.iter().filter(|&&done| done).count());
+    let position = (base_len + before).min(servers.len());
+    servers.insert(position, row);
+    if let Some(entry) = landed.get_mut(slot) {
+        *entry = true;
+    }
+}
+
 /// The reference's command-table filter: a row whose `userInvocable` is
 /// explicitly `false` leaves the typed slash surface and
 /// `init.slash_commands`, while the Skill tool still resolves it. A row
@@ -5413,57 +5431,77 @@ impl McpHost {
                 }
             }
         }
-        let results: std::sync::Mutex<Vec<Option<DynamicDialOutcome>>> =
-            std::sync::Mutex::new((0..rows.len()).map(|_| None).collect());
-        // Keep the connecting marks until the new rows are pushed, so a
-        // tools-changed notice waits for these connections.
-        let connecting: Vec<ConnectingGuard<'_>> =
-            dials.iter().map(|(_, name, _)| self.mark_connecting(name)).collect();
+        let base_len = self.read_servers().len();
+        let mut landed = vec![false; rows.len()];
+        {
+            let mut servers = self.write_servers();
+            for (slot, row) in rows.iter_mut().enumerate() {
+                if let Some(row) = row.take() {
+                    insert_landed_row(&mut servers, base_len, &mut landed, slot, row);
+                }
+            }
+        }
+        let (sender, mut receiver) =
+            mpsc::unbounded_channel::<(usize, Option<DynamicDialOutcome>)>();
+        let expected = dials.len();
+        // Keep each connecting mark until its own row lands, so a
+        // tools-changed notice waits for that connection's row.
+        let mut guards: Vec<(usize, ConnectingGuard<'_>)> =
+            dials.iter().map(|(slot, name, _)| (*slot, self.mark_connecting(name))).collect();
         let (local, remote): (Vec<_>, Vec<_>) =
             dials.into_iter().partition(|(_, _, transport)| local_mcp_transport(transport));
         let local_limit = local_connection_batch_size(&self.host);
         let remote_limit = remote_connection_batch_size(&self.host);
-        {
+        let run = {
             let host = self;
-            let results = &results;
             let row_configs = &row_configs;
-            let run = move |(slot, name, transport): (usize, String, Transport)| {
+            let sender = sender.clone();
+            move |(slot, name, transport): (usize, String, Transport)| {
                 let host = host;
-                let results = results;
                 let row_configs = row_configs;
+                let sender = sender.clone();
                 async move {
-                    let Some(config) = row_configs.get(slot).and_then(|entry| *entry) else {
-                        return;
+                    let outcome = match row_configs.get(slot).and_then(|entry| *entry) {
+                        Some(config) => Some(
+                            dial_dynamic_server(host, name, config, transport, user_agent).await,
+                        ),
+                        None => None,
                     };
-                    let outcome =
-                        dial_dynamic_server(host, name, config, transport, user_agent).await;
-                    results.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[slot] =
-                        Some(outcome);
+                    let _ = sender.send((slot, outcome));
                 }
-            };
-            tokio::join!(
-                pool_each(local, local_limit, &run),
-                pool_each(remote, remote_limit, &run),
-            );
-        }
-        let mut pending = results.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut servers = self.write_servers();
-        for (slot, row) in rows.iter_mut().enumerate() {
-            if row.is_some() {
-                continue;
             }
-            if let Some(outcome) = pending.get_mut(slot).and_then(Option::take) {
+        };
+        drop(sender);
+        let landing = async {
+            for _ in 0..expected {
+                let Some((slot, outcome)) = receiver.recv().await else {
+                    break;
+                };
+                let guard = guards
+                    .iter()
+                    .position(|(entry, _)| *entry == slot)
+                    .map(|index| guards.swap_remove(index).1);
+                let Some(outcome) = outcome else {
+                    drop(guard);
+                    continue;
+                };
                 if let Some(error) = outcome.error {
                     errors.insert(outcome.row.name.clone(), error);
                 }
-                *row = Some(outcome.row);
+                let mut servers = self.write_servers();
+                insert_landed_row(&mut servers, base_len, &mut landed, slot, outcome.row);
+                drop(servers);
+                // Drop the connecting mark once the row is visible, so a
+                // tools-changed notice waits for this connection's row.
+                drop(guard);
             }
-        }
-        for row in rows.into_iter().flatten() {
-            servers.push(row);
-        }
-        drop(servers);
-        drop(connecting);
+        };
+        tokio::join!(
+            pool_each(local, local_limit, &run),
+            pool_each(remote, remote_limit, &run),
+            landing,
+        );
+        drop(guards);
         (added, removed, errors)
     }
 
@@ -5513,9 +5551,9 @@ impl McpHost {
             }
         }
         let mut registered = Vec::new();
-        let mut seen: HashSet<String> = {
+        let (base_len, mut seen): (usize, HashSet<String>) = {
             let servers = self.read_servers();
-            servers.iter().map(|server| server.name.clone()).collect()
+            (servers.len(), servers.iter().map(|server| server.name.clone()).collect())
         };
         let mut candidates: Vec<ServerSpec> = Vec::new();
         for spec in specs.into_iter().filter(|spec| spec.source == "project") {
@@ -5535,42 +5573,56 @@ impl McpHost {
             }
             candidates.push(spec);
         }
-        // Keep the connecting marks until the new rows are pushed, so a
+        // Keep each connecting mark until its own row lands, so a
         // tools-changed notice from these dials waits for its row.
-        let connecting: Vec<ConnectingGuard<'_>> =
-            candidates.iter().map(|spec| self.mark_connecting(&spec.name)).collect();
-        let rows: std::sync::Mutex<Vec<Option<McpServer>>> =
-            std::sync::Mutex::new((0..candidates.len()).map(|_| None).collect());
+        let mut guards: Vec<(usize, ConnectingGuard<'_>)> = candidates
+            .iter()
+            .enumerate()
+            .map(|(slot, spec)| (slot, self.mark_connecting(&spec.name)))
+            .collect();
+        let (sender, mut receiver) = mpsc::unbounded_channel::<(usize, McpServer)>();
+        let expected = candidates.len();
+        let mut landed = vec![false; expected];
         let (local, remote): (Vec<_>, Vec<_>) = candidates
             .into_iter()
             .enumerate()
             .partition(|(_, spec)| local_mcp_transport(&spec.transport));
         let local_limit = local_connection_batch_size(&self.host);
         let remote_limit = remote_connection_batch_size(&self.host);
-        {
+        let run = {
             let host = self;
-            let rows = &rows;
-            let run = move |(slot, spec): (usize, ServerSpec)| {
+            let sender = sender.clone();
+            move |(slot, spec): (usize, ServerSpec)| {
                 let host = host;
-                let rows = rows;
+                let sender = sender.clone();
                 async move {
                     let row = dial_relocated_server(host, spec, user_agent).await;
-                    rows.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[slot] =
-                        Some(row);
+                    let _ = sender.send((slot, row));
                 }
-            };
-            tokio::join!(
-                pool_each(local, local_limit, &run),
-                pool_each(remote, remote_limit, &run),
-            );
-        }
-        let mut pending = rows.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut servers = self.write_servers();
-        for row in pending.iter_mut().filter_map(Option::take) {
-            servers.push(row);
-        }
-        drop(servers);
-        drop(connecting);
+            }
+        };
+        drop(sender);
+        let landing = async {
+            for _ in 0..expected {
+                let Some((slot, row)) = receiver.recv().await else {
+                    break;
+                };
+                let guard = guards
+                    .iter()
+                    .position(|(entry, _)| *entry == slot)
+                    .map(|index| guards.swap_remove(index).1);
+                let mut servers = self.write_servers();
+                insert_landed_row(&mut servers, base_len, &mut landed, slot, row);
+                drop(servers);
+                drop(guard);
+            }
+        };
+        tokio::join!(
+            pool_each(local, local_limit, &run),
+            pool_each(remote, remote_limit, &run),
+            landing,
+        );
+        drop(guards);
         registered
     }
 

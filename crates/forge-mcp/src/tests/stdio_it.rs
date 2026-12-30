@@ -67,6 +67,57 @@ for line in sys.stdin:
         sys.stdout.flush()
 "#;
 
+/// A stdio MCP server whose initialize reply waits until
+/// `MCP_TEST_RELEASE_FILE` exists or `MCP_TEST_RELEASE_TIMEOUT_MS` elapses,
+/// so a test can hold one dial open while another server settles.
+pub const GATED_INITIALIZE_STDIO_SERVER: &str = r#"import json
+import os
+import sys
+import time
+
+
+def send(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+
+release = os.environ.get("MCP_TEST_RELEASE_FILE", "")
+wait_ms = float(os.environ.get("MCP_TEST_RELEASE_TIMEOUT_MS", "3000"))
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        message = json.loads(line)
+    except Exception:
+        continue
+    method = message.get("method")
+    request_id = message.get("id")
+    if method == "initialize":
+        if release:
+            deadline = time.time() + wait_ms / 1000.0
+            while not os.path.exists(release) and time.time() < deadline:
+                time.sleep(0.01)
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "gated", "version": "1.0.0"},
+                },
+            }
+        )
+    elif method == "notifications/initialized":
+        continue
+    elif method == "tools/list":
+        send({"jsonrpc": "2.0", "id": request_id, "result": {"tools": []}})
+    elif request_id is not None:
+        send({"jsonrpc": "2.0", "id": request_id, "result": {}})
+"#;
+
 /// A JSON-RPC stdio MCP server (python3) answering the handshake, the tool,
 /// prompt and resource lists, and `tools/call` with per-tool behaviour: `fail`
 /// returns an `isError` result, `slow` sleeps for `MCP_TEST_DELAY_MS`, and
@@ -989,6 +1040,62 @@ async fn set_servers_dials_dynamic_servers_concurrently() {
         elapsed < Duration::from_secs(4),
         "the barrier servers must dial concurrently, took {elapsed:?}"
     );
+}
+
+#[tokio::test]
+async fn set_servers_lands_each_row_as_its_dial_settles() {
+    let temp = TempDir::new("set-servers-incremental");
+    let slow_script = write_python_server(temp.path(), GATED_INITIALIZE_STDIO_SERVER);
+    let fast_script = write_python_server(temp.path(), STDIO_SERVER_IT);
+    let (slow_command, slow_args) = python_server_command(&slow_script);
+    let (fast_command, fast_args) = python_server_command(&fast_script);
+    let release = temp.join("release-slow");
+    let tools = json!([{"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}}])
+        .to_string();
+    let mut configs = serde_json::Map::new();
+    configs.insert(
+        "fast".to_owned(),
+        json!({
+            "type": "stdio",
+            "command": fast_command,
+            "args": fast_args,
+            "env": {
+                "MCP_TEST_TOOLS": tools,
+                "MCP_TEST_CAPABILITIES": "{\"tools\": {}}",
+            },
+        }),
+    );
+    configs.insert(
+        "slow".to_owned(),
+        json!({
+            "type": "stdio",
+            "command": slow_command,
+            "args": slow_args,
+            "env": {
+                "MCP_TEST_RELEASE_FILE": release.to_string_lossy(),
+                "MCP_TEST_RELEASE_TIMEOUT_MS": "2000",
+            },
+        }),
+    );
+    let test = TestHost::new();
+    let host = McpHost::new(test.host());
+    let (result, ()) = tokio::join!(host.set_servers(&configs, "ua"), async {
+        wait_until("the fast server row before the slow dial settles", || {
+            host.status_of("fast") == Some("connected")
+        })
+        .await;
+        assert_eq!(host.status_of("slow"), None, "the slow row waits for its dial");
+        assert!(host.has_tool("mcp__fast__echo"), "the fast tools are advertised already");
+        assert!(host.is_connecting("slow"), "the slow dial is still in flight");
+        assert!(!host.is_connecting("fast"), "the fast connect mark drops with its row");
+        std::fs::write(&release, "go").expect("release the slow dial");
+    },);
+    let (added, removed, errors) = result;
+    assert_eq!(added, vec!["fast".to_owned(), "slow".to_owned()]);
+    assert!(removed.is_empty());
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(host.status_of("fast"), Some("connected"));
+    assert_eq!(host.status_of("slow"), Some("connected"));
 }
 
 #[tokio::test]
