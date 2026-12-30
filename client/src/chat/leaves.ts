@@ -11,7 +11,7 @@
  */
 
 import { lineDiff } from '../format/diff';
-import { headerOf, hunkLines, type HunkLine } from './bash-diff';
+import { bashEditDiffOf, headerOf, hunkLines, type BashEditDiff, type HunkLine } from './bash-diff';
 import { decisionOf, decisionTitle, decisionWord, type Decision } from './decisions';
 import {
   browserVerb,
@@ -156,6 +156,14 @@ export interface ToolLeaf {
    * of both is nothing to say.
    */
   mutation: MutationMarks | null;
+  /**
+   * The edit diff a foreground Bash call's result carried, or `null` for every
+   * other call and for a record that carries none.
+   *
+   * The record is opaque JSON read through the pure parser, so a malformed
+   * shape answers `null` and the call's output still draws.
+   */
+  bashDiff?: BashEditDiff | null;
   /**
    * The System One decision the result carried, or `null` for every other
    * call and for a result the page could not read - which draws as the raw
@@ -788,6 +796,13 @@ export function leafOf(
         ? toolSearchAnswered(queryOf(input), result.content, record)
         : bodyOf(result.content, settled === 'failed' || settled === 'killed');
   const drawn = drawnBody(name, body, result, answered);
+  // **A Bash call reads its record for its edit diff and its cap omission.**
+  // The diff draws after the output and is the body when the command printed
+  // nothing; an omitted record's marker likewise lands after any output.
+  const bashDiff = name === 'Bash' ? bashEditDiffOf(record) : null;
+  const bashOmitted = name === 'Bash' ? omittedRecord(record) : null;
+  const complete =
+    bashOmitted === null ? drawn : [...drawn, { kind: 'omitted' as const, bytes: bashOmitted }];
   // A settled call with nothing to open onto says so in words, whichever way
   // it settled: the summary carries no text mark of its own, so the tone alone
   // would be the state's only carrier, and the chevron would open an empty
@@ -800,13 +815,16 @@ export function leafOf(
   // tools; every other call keeps what the result drew when it drew
   // anything.
   const refusal = denied === null ? null : denied.reason;
-  const spoken = drawn.some((piece) => piece.kind === 'text' || piece.kind === 'error');
+  const spoken = complete.some((piece) => piece.kind === 'text' || piece.kind === 'error');
   const shown =
     refusal !== null && (answered.length === 0 || (search && !spoken))
-      ? [...drawn, { kind: 'text' as const, text: refusal }]
-      : drawn.length === 0 && settled !== 'pending' && settled !== 'in_progress'
+      ? [...complete, { kind: 'text' as const, text: refusal }]
+      : complete.length === 0 &&
+          bashDiff === null &&
+          settled !== 'pending' &&
+          settled !== 'in_progress'
         ? [{ kind: 'text' as const, text: 'no result' }]
-        : drawn;
+        : complete;
   return {
     id,
     row: rowOf(name),
@@ -837,6 +855,7 @@ export function leafOf(
     note: task?.backgrounded === true ? task.note : null,
     stop,
     body: shown,
+    bashDiff,
     mutation: marksOf(name, input, body, record),
     decision: decisionOf(name, input, result),
     forge,

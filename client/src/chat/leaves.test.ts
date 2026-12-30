@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { bashDiffFigure } from './bash-diff';
 import { leafOf, omittedText, opensByDefault, type CallBody } from './leaves';
 
 /** A result block as the wire shapes one, which is where a tool's answer arrives. */
@@ -478,6 +479,90 @@ describe('what opens without being asked', () => {
   });
 });
 
+describe("a Bash call's edit diff", () => {
+  const RECORD = {
+    bashEditDiff: {
+      files: [
+        {
+          filePath: 'src/a.ts',
+          hunks: [
+            {
+              oldStart: 1,
+              oldLines: 2,
+              newStart: 1,
+              newLines: 2,
+              lines: [' keep', '-old', '+new'],
+            },
+          ],
+        },
+        {
+          filePath: 'src/b.ts',
+          created: true,
+          hunks: [{ oldStart: 0, oldLines: 0, newStart: 1, newLines: 1, lines: ['+fresh'] }],
+        },
+      ],
+      changedFiles: ['src/a.ts', 'src/b.ts'],
+    },
+  };
+
+  it('attaches the parsed diff to a Bash leaf and keeps the row closed by default', () => {
+    const leaf = leafOf('t1', 'Bash', { command: 'formatter' }, answered('formatted'), RECORD);
+    expect(leaf.bashDiff, 'the record parsed onto the leaf').not.toBeNull();
+    expect(
+      leaf.bashDiff?.files.map((file) => file.path),
+      'the listed files',
+    ).toEqual(['src/a.ts', 'src/b.ts']);
+    expect(bashDiffFigure(leaf.bashDiff ?? null), 'the closed-row figure').toBe(
+      '2 files \u{b7} +2 \u{2212}1',
+    );
+    expect(
+      opensByDefault(leaf.name, leaf.body, leaf.decision),
+      'a Bash diff does not auto-open',
+    ).toBe(false);
+    expect(leaf.body, 'the output stays the body').toEqual([{ kind: 'text', text: 'formatted' }]);
+  });
+
+  it('leaves the body empty when the output printed nothing and the diff is the body', () => {
+    const leaf = leafOf(
+      't1',
+      'Bash',
+      { command: 'true' },
+      { type: 'tool_result', content: '' },
+      RECORD,
+    );
+    expect(leaf.bashDiff, 'the diff parsed').not.toBeNull();
+    expect(leaf.body, 'no synthetic no-result piece beside a diff').toEqual([]);
+    expect(leaf.status, 'the call completed').toBe('completed');
+    expect(
+      opensByDefault(leaf.name, leaf.body, leaf.decision),
+      'and the diff still does not auto-open',
+    ).toBe(false);
+  });
+
+  it('leaves a malformed record to the output and adds no diff', () => {
+    const leaf = leafOf('t1', 'Bash', { command: 'echo ok' }, answered('ok'), {
+      bashEditDiff: { files: 'not an array', moreFiles: 0 },
+    });
+    expect(leaf.bashDiff, 'a malformed record yields no diff').toBeNull();
+    expect(leaf.body, 'the output still draws').toEqual([{ kind: 'text', text: 'ok' }]);
+
+    const empty = leafOf(
+      't2',
+      'Bash',
+      { command: 'echo ok' },
+      { type: 'tool_result', content: '' },
+      { bashEditDiff: { skipped: 'yes', unavailable: 1 } },
+    );
+    expect(empty.bashDiff, 'truthy flags that are not true yield no diff').toBeNull();
+    expect(JSON.stringify(empty.body), 'the empty result still says so').toContain('no result');
+  });
+
+  it('reads the edit diff only for a Bash call', () => {
+    const leaf = leafOf('t1', 'Read', { file_path: 'src/a.ts' }, answered('file text'), RECORD);
+    expect(leaf.bashDiff, 'another tool never reads bashEditDiff').toBeNull();
+  });
+});
+
 describe('a systemone decision on its row', () => {
   const NOUL = JSON.stringify({
     model: 'jev-1.13.0',
@@ -733,15 +818,18 @@ describe('what one hunk line costs to read', () => {
       'opening on the omission',
     ).toBe(true);
 
-    // **A call that never reads the record draws no marker**: its visible
-    // result is the whole of what it shows, so an omitted record changes
-    // nothing on the row (#2374).
+    // **A Bash call reads its record for its edit diff**, so a capped record's
+    // omission reaches its body after the output - the call has no marks line
+    // of its own to carry the bytes.
     const bash = leafOf('t3', 'Bash', { command: 'ls' }, answered('ok'), omitted);
     expect(bash.mutation, 'a call that draws no diff carries no marks').toBeNull();
-    expect(
-      bash.body.some((part) => part.kind === 'omitted'),
-      'a call that never reads the record says nothing about it',
-    ).toBe(false);
+    expect(bash.body, 'the omission lands after the output').toEqual([
+      { kind: 'text', text: 'ok' },
+      { kind: 'omitted', bytes: 5_200_000 },
+    ]);
+    expect(opensByDefault(bash.name, bash.body, bash.decision), 'opening on the omission').toBe(
+      true,
+    );
   });
 
   /** The marker's figure reads in the unit the size belongs to. */

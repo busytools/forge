@@ -4,6 +4,8 @@
   import Chevron from '../components/Chevron.svelte';
   import Icon from '../components/Icon.svelte';
   import Ansi from './Ansi.svelte';
+  import BashDiff from './BashDiff.svelte';
+  import { bashDiffFigure } from './bash-diff';
   import Code from './Code.svelte';
   import Decision from './Decision.svelte';
   import DiffCode from './DiffCode.svelte';
@@ -261,6 +263,12 @@
   const patches = $derived(
     call.body.filter((piece) => piece.kind === 'diff' || piece.kind === 'hunk'),
   );
+
+  /** The Bash call's edit diff, when its record carried one. */
+  const bashDiff = $derived(call.bashDiff ?? null);
+
+  /** The closed row's file-count figure for a drawable Bash diff, or null. */
+  const bashFigure = $derived(bashDiffFigure(bashDiff));
 
   /**
    * Whether the change only adds, which is what a file the call created is.
@@ -762,6 +770,9 @@
            at a dirty worktree - says that there too. -->
       <span class="fam-tail {rowTail.tone}" title={rowTail.text}>{rowTail.text}</span>
     {/if}
+    {#if bashFigure !== null}
+      <span class="fam-fig">{bashFigure}</span>
+    {/if}
     <Chevron />
   </summary>
 
@@ -950,7 +961,7 @@
     <div class="body">
       <Forge card={call.forge} {glyph} />
     </div>
-  {:else if opened && (call.body.length > 0 || readback !== null)}
+  {:else if opened && (call.body.length > 0 || readback !== null || bashDiff !== null)}
     <div class="body">
       {#if hits !== null}
         {#each hits as hit, at (at)}
@@ -983,6 +994,9 @@
           {/if}
         {/if}
         {@render pieces(rest)}
+        {#if bashDiff !== null}
+          <BashDiff diff={bashDiff} />
+        {/if}
         {#if readback !== null}
           <!-- The command's own output, asked for on the open and on the tick
                while it runs: the tail the task read back, or a named reason

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import Call from './Call.svelte';
 import type { DispatchAccess } from './dispatches.svelte';
-import type { ToolLeaf } from './leaves';
+import { leafOf, opensByDefault, type ToolLeaf } from './leaves';
 import { outputs } from './outputs.svelte';
 import { subagents } from './subagents.svelte';
 import type { SubagentCard } from '../session/wire';
@@ -1525,5 +1525,261 @@ describe('a tool-search row', () => {
       '<span class="tsn">vault get</span> \u{b7} <span class="dim">vault__get</span>',
     ]);
     expect(box, 'no bare query label').not.toContain('>query<');
+  });
+});
+
+describe("a Bash call's edit diff", () => {
+  const PACKED = {
+    files: [
+      {
+        filePath: 'src/a.ts',
+        hunks: [
+          {
+            oldStart: 1,
+            oldLines: 2,
+            newStart: 1,
+            newLines: 2,
+            lines: [' keep', '-old', '+new'],
+          },
+        ],
+      },
+      {
+        filePath: 'src/b.ts',
+        created: true,
+        hunks: [
+          {
+            oldStart: 0,
+            oldLines: 0,
+            newStart: 1,
+            newLines: 1,
+            lines: ['+fresh'],
+          },
+        ],
+      },
+    ],
+    changedFiles: ['src/a.ts', 'src/b.ts'],
+  };
+
+  const bash = (record: unknown, content = 'formatted'): ToolLeaf =>
+    leafOf(
+      'toolu_bash_diff',
+      'Bash',
+      { command: './scripts/format.sh' },
+      { type: 'tool_result', content },
+      record,
+    );
+
+  const closed = (call: ToolLeaf): string => render(Call, { props: { k: 'bash-diff', call } }).body;
+  const open = (call: ToolLeaf): string =>
+    render(Call, { props: { k: 'bash-diff', call, open: true } }).body;
+
+  it('draws the figure on a closed row and leaves the body unrendered', () => {
+    const leaf = bash({ bashEditDiff: PACKED });
+    expect(opensByDefault(leaf.name, leaf.body, leaf.decision), 'closed by default').toBe(false);
+    const summary = closed(leaf);
+    expect(summary, 'the summary carries the figure').toContain(
+      '<span class="fam-fig">2 files \u{b7} +2 \u{2212}1</span>',
+    );
+    expect(summary, 'no patch panel while closed').not.toContain('class="code panel"');
+    expect(summary, 'no grid while closed').not.toContain('class="dif"');
+    expect(summary, 'no caption while closed').not.toContain('class="patchline"');
+  });
+
+  it('opens onto the output, then one patch panel with the file chips and caption', () => {
+    const leaf = bash({ bashEditDiff: PACKED });
+    const body = open(leaf);
+    expect(body, 'the output draws').toContain('formatted');
+    expect(body, 'the patch panel draws').toContain('class="code panel"');
+    expect(body, 'a header per file').toContain('class="filehead"');
+    expect(body, 'the paths are named').toContain('src/a.ts');
+    expect(body, 'the created chip is text').toContain('<span class="fh-chip new">created</span>');
+    expect(body, 'the caption repeats the figure').toContain(
+      '<span class="patchsize">2 files \u{b7} +2 \u{2212}1</span>',
+    );
+    expect(body.indexOf('formatted'), 'output precedes the patch panel').toBeLessThan(
+      body.indexOf('class="filehead"'),
+    );
+    expect(body.indexOf('class="filehead"'), 'the caption follows the panel').toBeLessThan(
+      body.indexOf('class="patchline"'),
+    );
+  });
+
+  it('draws a deleted chip and both chips when both marks are true', () => {
+    const leaf = bash({
+      bashEditDiff: {
+        files: [
+          {
+            filePath: 'src/gone.ts',
+            deleted: true,
+            hunks: [{ oldStart: 1, oldLines: 1, newStart: 0, newLines: 0, lines: ['-x'] }],
+          },
+          { filePath: 'src/both.ts', created: true, deleted: true, hunks: [] },
+        ],
+      },
+    });
+    const body = open(leaf);
+    expect(body, 'a deleted chip').toContain('<span class="fh-chip del">deleted</span>');
+    expect(
+      body.match(/<span class="fh-chip new">created<\/span>/g),
+      'one created chip on the both-marked file',
+    ).toHaveLength(1);
+    expect(
+      body.match(/<span class="fh-chip del">deleted<\/span>/g),
+      'both files carry the deleted chip',
+    ).toHaveLength(2);
+  });
+
+  it('draws the diff as the body when the output printed nothing', () => {
+    const leaf = bash({ bashEditDiff: PACKED }, '');
+    expect(leaf.body, 'the body carries no text piece').toEqual([]);
+    const body = open(leaf);
+    expect(body, 'the diff still draws').toContain('class="code panel"');
+    expect(body, 'and no no-result words appear').not.toContain('no result');
+  });
+
+  it('draws skipped as its caption alone, with no figure and no panel', () => {
+    const leaf = bash({ bashEditDiff: { skipped: true } }, 'RESET-OUTPUT-TEXT');
+    const summary = closed(leaf);
+    expect(summary, 'no figure on a skipped diff').not.toContain('fam-fig');
+    const body = open(leaf);
+    expect(body, 'the skipped caption').toContain('diff skipped (destructive git command)');
+    expect(body, 'the output still draws').toContain('RESET-OUTPUT-TEXT');
+    expect(body, 'no patch panel').not.toContain('class="code panel"');
+    expect(body, 'no grid').not.toContain('class="dif"');
+    expect(body.indexOf('RESET-OUTPUT-TEXT'), 'output comes before the caption').toBeLessThan(
+      body.indexOf('diff skipped'),
+    );
+  });
+
+  it('lets skipped win over unavailable and listed files', () => {
+    const leaf = bash(
+      {
+        bashEditDiff: {
+          skipped: true,
+          unavailable: true,
+          changedFiles: ['src/a.ts'],
+          files: PACKED.files,
+        },
+      },
+      'done',
+    );
+    const body = open(leaf);
+    expect(body, 'the skipped caption draws').toContain('diff skipped (destructive git command)');
+    expect(body, 'unavailable does not draw').not.toContain('diff unavailable');
+    expect(body, 'changed paths do not draw').not.toContain('changed:');
+    expect(body, 'no panel draws').not.toContain('class="code panel"');
+    expect(body, 'no figure draws').not.toContain('fam-fig');
+  });
+
+  it('draws unavailable with changed paths, and alone without them', () => {
+    const withPaths = bash(
+      {
+        bashEditDiff: {
+          unavailable: true,
+          changedFiles: ['docs/api.md', 'docs/api-index.md'],
+        },
+      },
+      'WROTE-DOCS-TEXT',
+    );
+    expect(closed(withPaths), 'no figure on unavailable').not.toContain('fam-fig');
+    const body = open(withPaths);
+    expect(body, 'the unavailable caption').toContain('diff unavailable');
+    expect(body, 'the changed paths are named').toContain(
+      'changed: docs/api.md, docs/api-index.md',
+    );
+    expect(body, 'no patch panel').not.toContain('class="code panel"');
+    expect(body, 'no grid').not.toContain('class="dif"');
+    expect(body.indexOf('WROTE-DOCS-TEXT'), 'output precedes the caption').toBeLessThan(
+      body.indexOf('diff unavailable'),
+    );
+
+    const alone = bash({ bashEditDiff: { unavailable: true } }, 'wrote docs');
+    const aloneBody = open(alone);
+    expect(aloneBody, 'unavailable alone still draws').toContain('diff unavailable');
+    expect(aloneBody, 'no changed path span').not.toContain('changed:');
+
+    const withFiles = bash({ bashEditDiff: { unavailable: true, files: PACKED.files } }, 'wrote');
+    expect(open(withFiles), 'unavailable wins over listed files').not.toContain(
+      'class="code panel"',
+    );
+  });
+
+  it('draws only the moreFiles caption when no files are listed', () => {
+    const three = bash({ bashEditDiff: { files: [], moreFiles: 3 } }, 'RENAMED-OUTPUT-TEXT');
+    expect(three.bashDiff, 'the diff exists to carry moreFiles').not.toBeNull();
+    expect(closed(three), 'no figure draws').not.toContain('fam-fig');
+    const body = open(three);
+    expect(body, 'the caption is the only patch content').toContain('3 more files');
+    expect(body, 'no patch panel draws').not.toContain('class="code panel"');
+    expect(body, 'no patchsize totals draw').not.toContain('patchsize');
+    expect(body.indexOf('RENAMED-OUTPUT-TEXT'), 'output precedes the caption').toBeLessThan(
+      body.indexOf('3 more files'),
+    );
+
+    const one = bash({ bashEditDiff: { files: [], moreFiles: 1 } }, 'renamed');
+    expect(open(one), 'one more file is singular').toContain('1 more file');
+  });
+
+  it('draws the figure caption and appends the moreFiles marker when files are listed', () => {
+    const leaf = bash({ bashEditDiff: { ...PACKED, moreFiles: 2 } }, 'formatted');
+    expect(closed(leaf), 'the closed figure counts listed files only').toContain(
+      '<span class="fam-fig">2 files \u{b7} +2 \u{2212}1</span>',
+    );
+    const body = open(leaf);
+    expect(body, 'the caption repeats the listed totals').toContain(
+      '<span class="patchsize">2 files \u{b7} +2 \u{2212}1</span>',
+    );
+    expect(body, 'and appends the moreFiles marker').toContain(
+      '<span class="patchmark">2 more files</span>',
+    );
+    expect(body.indexOf('class="code panel"'), 'the panel precedes the caption').toBeLessThan(
+      body.indexOf('<span class="patchmark">2 more files</span>'),
+    );
+
+    const one = bash({ bashEditDiff: { ...PACKED, moreFiles: 1 } }, 'formatted');
+    expect(open(one), 'one more file is singular').toContain(
+      '<span class="patchmark">1 more file</span>',
+    );
+  });
+
+  it('draws the omitted marker after the output for a capped Bash record', () => {
+    const leaf = bash({ omitted: true, bytes: 5_200_000 }, 'OK-OUTPUT-TEXT');
+    expect(leaf.bashDiff, 'no diff on an omitted record').toBeNull();
+    expect(opensByDefault(leaf.name, leaf.body, leaf.decision), 'opens on the omission').toBe(true);
+    const body = open(leaf);
+    expect(body, 'the output draws').toContain('OK-OUTPUT-TEXT');
+    expect(body, 'the omitted marker draws').toContain('omitted, 5.0 MB');
+    expect(body, 'in the patchline chrome').toContain('class="patchmark"');
+    expect(body.indexOf('OK-OUTPUT-TEXT'), 'output precedes the marker').toBeLessThan(
+      body.indexOf('omitted, 5.0 MB'),
+    );
+    expect(closed(leaf), 'no figure').not.toContain('fam-fig');
+  });
+
+  it('keeps the output and the row intact for a malformed record', () => {
+    const leaf = bash({ bashEditDiff: { files: 'nope' } }, 'STILL-HERE-TEXT');
+    expect(leaf.bashDiff).toBeNull();
+    expect(closed(leaf), 'no figure').not.toContain('fam-fig');
+    const body = open(leaf);
+    expect(body, 'the output still draws').toContain('STILL-HERE-TEXT');
+    expect(body, 'no patch panel').not.toContain('class="code panel"');
+    expect(body, 'no grid').not.toContain('class="dif"');
+  });
+
+  it('styles the file headers, chips and wrapping caption from the existing tokens', () => {
+    const sheet = readFileSync(new URL('../assets/web.css', import.meta.url), 'utf8');
+    expect(sheet, 'the path ellipsizes').toContain(
+      '.fh-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }',
+    );
+    expect(sheet, 'the caption wraps').toContain('flex-wrap: wrap; gap: 0 6px;');
+    expect(sheet, 'created chip uses the ok token').toContain(
+      '.fh-chip.new { color: var(--ok); border-color: rgba(130,199,107,.4); }',
+    );
+    expect(sheet, 'deleted chip uses the bad token').toContain(
+      '.fh-chip.del { color: var(--bad); border-color: rgba(224,104,62,.4); }',
+    );
+    expect(sheet, 'the first file header drops its top border').toContain(
+      '.panel > .filehead:first-child { border-top: 0; }',
+    );
   });
 });

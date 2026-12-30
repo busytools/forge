@@ -2450,3 +2450,171 @@ describe('the dispatch row, mounted', () => {
     }
   });
 });
+
+describe('a Bash call edit diff, mounted', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  const FILES = [
+    {
+      filePath: 'src/theme.ts',
+      hunks: [
+        {
+          oldStart: 52,
+          oldLines: 2,
+          newStart: 52,
+          newLines: 2,
+          lines: [' keep', '-old', '+new'],
+        },
+      ],
+    },
+    {
+      filePath: 'src/bash-diff.ts',
+      created: true,
+      hunks: [
+        {
+          oldStart: 0,
+          oldLines: 0,
+          newStart: 1,
+          newLines: 2,
+          lines: ['+export interface BashDiff {', '+}'],
+        },
+      ],
+    },
+    {
+      filePath: 'src/old-diff.ts',
+      deleted: true,
+      hunks: [
+        {
+          oldStart: 1,
+          oldLines: 2,
+          newStart: 0,
+          newLines: 0,
+          lines: ['-export const old = true;', '-export default old;'],
+        },
+      ],
+    },
+  ];
+
+  const bashLeaf = (): ToolLeaf =>
+    leafOf(
+      'toolu_bash_diff',
+      'Bash',
+      { command: 'bun run scripts/retune-chat.ts' },
+      { type: 'tool_result', content: 'retuned 3 files' },
+      { bashEditDiff: { files: FILES } },
+    );
+
+  it('mounts no diff body while the Bash row is closed', () => {
+    const app = mount(Call, {
+      target: document.body,
+      props: { k: 'bash-diff-closed', call: bashLeaf() },
+    });
+    try {
+      flushSync();
+      expect(document.querySelector('.dif'), 'no grid while closed').toBeNull();
+      expect(document.querySelector('.code.panel'), 'no patch panel while closed').toBeNull();
+      expect(document.querySelector('.filehead'), 'no file header while closed').toBeNull();
+      expect(document.querySelector('.patchline'), 'no caption while closed').toBeNull();
+      expect(
+        document.querySelector('summary .fam-fig')?.textContent,
+        'the figure rides the summary',
+      ).toBe('3 files \u{b7} +3 \u{2212}3');
+    } finally {
+      void unmount(app);
+    }
+  });
+
+  it('draws output before the patch panel, one header per file, chips, headers and numbers', async () => {
+    const app = mount(Call, {
+      target: document.body,
+      props: { k: 'bash-diff-open', call: bashLeaf(), open: true },
+    });
+    try {
+      flushSync();
+      const body = document.querySelector('.body');
+      if (body === null) throw new Error('the open row drew no body');
+      const output = body.querySelector('.panel.bodytext');
+      const panel = body.querySelector('.code.panel');
+      if (output === null || panel === null) {
+        throw new Error('the output panel or the patch panel did not draw');
+      }
+      expect(output.textContent ?? '', 'the command output draws').toContain('retuned 3 files');
+      expect(
+        output.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING,
+        'the output precedes the patch panel',
+      ).toBeTruthy();
+
+      const heads = [...panel.querySelectorAll('.filehead')];
+      expect(
+        heads.map((head) => head.querySelector('.fh-path')?.textContent),
+        'one header per listed file',
+      ).toEqual(['src/theme.ts', 'src/bash-diff.ts', 'src/old-diff.ts']);
+      expect(heads[0]?.querySelector('.fh-chip'), 'a modified file carries no chip').toBeNull();
+      expect(heads[1]?.querySelector('.fh-chip.new')?.textContent, 'the created chip').toBe(
+        'created',
+      );
+      expect(heads[2]?.querySelector('.fh-chip.del')?.textContent, 'the deleted chip').toBe(
+        'deleted',
+      );
+
+      const grids = [...panel.querySelectorAll('.dif')];
+      expect(grids, 'a grid per file').toHaveLength(3);
+      expect(grids[0]?.querySelector('.h')?.textContent, 'the modified hunk header').toBe(
+        '@@ -52,2 +52,2 @@',
+      );
+      expect(grids[1]?.querySelector('.h')?.textContent, 'the created hunk header').toBe(
+        '@@ -0,0 +1,2 @@',
+      );
+      expect(grids[2]?.querySelector('.h')?.textContent, 'the deleted hunk header').toBe(
+        '@@ -1,2 +0,0 @@',
+      );
+      expect(grids[1]?.classList.contains('added'), 'a created file draws the added layout').toBe(
+        true,
+      );
+      expect(
+        grids[2]?.classList.contains('added'),
+        'a deleted file keeps both number columns',
+      ).toBe(false);
+
+      const modifiedRows = [...(grids[0]?.querySelectorAll('.ln') ?? [])];
+      expect(
+        modifiedRows.map((row) =>
+          [...row.querySelectorAll('.on, .nn')].map((cell) => cell.textContent),
+        ),
+        'line numbers on both sides of a modified file',
+      ).toEqual([
+        ['52', '52'],
+        ['53', ''],
+        ['', '53'],
+      ]);
+      const createdRows = [...(grids[1]?.querySelectorAll('.ln') ?? [])];
+      expect(
+        createdRows.map((row) => row.querySelector('.nn')?.textContent),
+        'new numbers on a created file',
+      ).toEqual(['1', '2']);
+      const deletedRows = [...(grids[2]?.querySelectorAll('.ln') ?? [])];
+      expect(
+        deletedRows.map((row) => row.querySelector('.on')?.textContent),
+        'old numbers on a deleted file',
+      ).toEqual(['1', '2']);
+
+      const caption = body.querySelector('.patchline');
+      expect(caption?.textContent ?? '', 'the caption repeats the figure').toContain(
+        '3 files \u{b7} +3 \u{2212}3',
+      );
+
+      await vi.waitFor(
+        () => {
+          flushSync();
+          const coloured = document.querySelector('.dif .ln span[style*="color"]');
+          if (coloured === null) throw new Error('waiting for the highlighter');
+        },
+        { timeout: 10_000 },
+      );
+    } finally {
+      void unmount(app);
+    }
+  });
+});
