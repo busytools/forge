@@ -1,6 +1,6 @@
 //! Paginated list walks over every transport: the `ResourceListSource` and
 //! `ListSource` traits, their per-client impls, the retry-classified failure
-//! kinds and the shared `gn`/`_listAllPages` walks.
+//! kinds and the shared list walks.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -22,10 +22,10 @@ use crate::transport::stdio::StdioClient;
 use crate::transport::{WS_CONNECTION_CLOSED, WsClient};
 
 /// How one client answers a `resources/list` page, so the shared fetch below
-/// runs over every transport (the reference's `gn` over the reference SDK
+/// runs over every transport (the reference's shared list walk over its SDK
 /// client).
-/// A failed page keeps its classification, because the reference's `an`
-/// retries different failure kinds differently.
+/// A failed page keeps its classification, because the reference retries
+/// different failure kinds differently.
 pub(crate) trait ResourceListSource {
     async fn resource_list_page(
         &mut self,
@@ -40,17 +40,17 @@ pub(crate) trait ResourceListSource {
     }
 }
 
-/// The reference v2 runtime's `an` classification for one failed list page
-/// (`chunk-s9b7tyzh.js`): transport failures retry, a timeout or an HTTP 4xx
-/// does not, and a JSON-RPC protocol error retries unless its code is
-/// terminal. The reference SDK's client-side pagination cap
-/// (`ListPaginationExceeded`) is terminal too.
+/// The reference v2 runtime's failure classification for one failed list
+/// page: transport failures retry, a timeout or an HTTP 4xx does not, and a
+/// JSON-RPC protocol error retries unless its code is terminal. The
+/// reference SDK's client-side pagination cap (`ListPaginationExceeded`) is
+/// terminal too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ListFailureKind {
     /// A transport failure other than a timeout: retried.
     Transport,
     /// A request timeout (the reference's DOMException `TimeoutError` /
-    /// `Xo(RequestTimeout)`): terminal.
+    /// `RequestTimeout`): terminal.
     Timeout,
     /// A non-2xx HTTP answer: 4xx terminal, everything else retried.
     Http(u16),
@@ -58,7 +58,7 @@ pub(crate) enum ListFailureKind {
     JsonRpc(Option<i64>),
     /// A result that failed the schema validation (`InvalidResult`): retried.
     Schema,
-    /// The connection is gone: the reference's `cn` stops retrying a dead
+    /// The connection is gone: the reference stops retrying a dead
     /// transport.
     Closed,
     /// The reference SDK's `ListPaginationExceeded`: the `_listAllPages` walk
@@ -89,7 +89,7 @@ pub(crate) fn classify_transport_error(error: &str) -> ListFailureKind {
 }
 
 /// A WebSocket list page error: a closed connection is terminal for the walk
-/// (the reference's `cn`), a request timeout is terminal as on every other
+/// as the reference has it, a request timeout is terminal as on every other
 /// transport, and every other failure retries.
 pub(crate) fn ws_list_failure(error: &str) -> ListFailureKind {
     if error == WS_CONNECTION_CLOSED {
@@ -102,12 +102,12 @@ pub(crate) fn ws_list_failure(error: &str) -> ListFailureKind {
 }
 
 /// A remote request that failed before delivering a JSON-RPC message, keeping
-/// the retry classification the reference's `an` needs.
+/// the retry classification the reference needs.
 pub(crate) struct RequestFailure {
     pub(crate) kind: ListFailureKind,
     pub(crate) message: String,
     /// The raw body of a streamable-HTTP non-2xx POST, kept for the legacy
-    /// HTTP+SSE rescue's JSON-RPC check (the reference's `Ow.data.text`).
+    /// HTTP+SSE rescue's JSON-RPC check (the reference's response body text).
     pub(crate) http_body: Option<String>,
 }
 
@@ -224,7 +224,7 @@ impl ResourceListSource for Client {
 
 /// How one client answers one page of a paginated list (`tools/list`,
 /// `prompts/list`, `resources/list`), feeding both shared walks over every
-/// transport: the legacy `gn` walk (`list_walk_checked` /
+/// transport: the legacy list walk (`list_walk_checked` /
 /// `list_all_walk`) and the modern `tools/list` `_listAllPages` walk
 /// (`list_modern_tools_checked`). A failed page keeps its classification
 /// and, when it has one, its error sentence.
@@ -376,7 +376,7 @@ impl ListSource for Client {
     }
 }
 
-/// The reference's shared list walk (`gn`): follow `nextCursor` up to twenty
+/// The reference's shared list walk: follow `nextCursor` up to twenty
 /// pages, retry a retryable failure by re-running the WHOLE walk from page 1
 /// on the 250/500/1000 ms ladder (four walks), and discard the listing when
 /// it keeps failing. A non-retryable failure stops after one walk.
@@ -402,7 +402,7 @@ pub(crate) async fn list_all_walk<S: ListSource>(
 }
 
 /// Fetches and validates one list page for both walks: a JSON-RPC error
-/// answer, a missing result and an era schema failure keep the same `an`
+/// answer, a missing result and an era schema failure keep the same retry
 /// classification, and the modern `tools/list` x-mcp-header filter runs
 /// before the page's entries are merged. Returns the entries and the raw
 /// `nextCursor`.
@@ -436,7 +436,7 @@ pub(crate) async fn fetch_list_page<S: ListSource>(
     Ok((page, next))
 }
 
-/// The reference's shared legacy list walk (`gn`): follow `nextCursor` up to
+/// The reference's shared legacy list walk: follow `nextCursor` up to
 /// twenty pages, stop on an empty cursor or the entry bound, and return the
 /// page failure for the caller's retry classification. The modern era keeps
 /// it for `prompts/list` and `resources/list`, and it serves the legacy era's
@@ -460,7 +460,7 @@ pub(crate) async fn list_walk_checked<S: ListSource>(
         let (page, next) = fetch_list_page(source, method, cursor.as_deref(), deadline).await?;
         entries.extend(page);
         // The entry bound ends the list even on a page that carries no
-        // cursor: the reference's shared `gn` checks it after each page.
+        // cursor: the reference's shared list walk checks it after each page.
         if entries.len() > MAX_MCP_ENTRIES {
             break;
         }
@@ -475,9 +475,9 @@ pub(crate) async fn list_walk_checked<S: ListSource>(
     Ok(entries)
 }
 
-/// The reference SDK's `_listAllPages` walk for `tools/list`
-/// (chunk-x6331nnc.js): page 1 carries no cursor, then follow each raw
-/// `nextCursor` while it is defined and not already visited. A repeated
+/// The reference SDK's `_listAllPages` walk for `tools/list`: page 1 carries
+/// no cursor, then follow each raw `nextCursor` while it is defined and not
+/// already visited. A repeated
 /// cursor ends the walk silently; once 64 pages have been fetched and an
 /// unvisited cursor remains, the walk throws `ListPaginationExceeded` and
 /// discards the whole listing. No retry lives here: the callers own the retry
@@ -571,16 +571,16 @@ pub(crate) fn list_page_entries(
     Ok(entries)
 }
 
-/// The reference's `er` retry delays for a paginated list (`gn`).
+/// The reference's retry delays for a paginated list.
 pub(crate) const RESOURCE_LIST_RETRY_DELAYS_MS: [u64; 3] = [250, 500, 1000];
 
-/// One `resources/list` attempt's failure and whether the reference's `an`
+/// One `resources/list` attempt's failure and whether the reference
 /// retries it.
 pub(crate) struct ResourceListFailure {
     pub(crate) kind: ListFailureKind,
 }
 
-/// The reference's `fetchResourcesForClient` listing loop (`gn`): follow
+/// The reference's `fetchResourcesForClient` listing loop: follow
 /// `nextCursor` up to twenty pages, retry a retryable failure on the
 /// 250/500/1000 ms ladder, and return `None` on any failure so the caller
 /// keeps no memo.

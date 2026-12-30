@@ -318,7 +318,7 @@ pub struct McpPromptCommand {
     /// The prompt's declared arguments, in positional order.
     pub arguments: Vec<Value>,
     /// Whether this is an MCP-sourced skill row rendered locally from its
-    /// stored SKILL.md (the reference's `oSt` command) rather than a
+    /// stored SKILL.md (the reference's command) rather than a
     /// `prompts/get` prompt.
     pub is_skill: bool,
 }
@@ -373,7 +373,7 @@ pub struct McpServer {
     pub(crate) status: ConnectionStatus,
     /// The server's tools, as `tools/list` returned them.
     pub(crate) tools: Vec<Value>,
-    /// The prompt commands its `prompts/list` rows became (`Ar`): named
+    /// The prompt commands its `prompts/list` rows became: named
     /// `mcp__<server>__<prompt>`, surfaced by `reload_skills` under the
     /// `tengu_mcp_skills` gate.
     pub(crate) commands: Vec<Value>,
@@ -567,9 +567,8 @@ impl LaunchConnector {
         self.host.retain_tools(|name| !tool_name_matches(&self.deny, name));
     }
 
-    /// `nat()`: re-dials remote servers still `failed` transiently after each
-    /// backoff; the row stays `failed` with its connect sentence through the
-    /// retries.
+    /// Re-dials remote servers still `failed` transiently after each backoff;
+    /// the row stays `failed` with its connect sentence through the retries.
     pub(crate) async fn retry_transient_remote(
         &self,
         specs: &[ServerSpec],
@@ -667,9 +666,9 @@ pub(crate) async fn connect_transport_within(
         .await
 }
 
-/// `Nc()`: ONE deadline covers transport, discover and initialize. The whole
-/// connect body is raced against one absolute instant, so a phase cannot
-/// start a fresh budget.
+/// The connect budget: ONE deadline covers transport, discover and initialize.
+/// The whole connect body is raced against one absolute instant, so a phase
+/// cannot start a fresh budget.
 #[cfg(test)]
 pub(crate) async fn within_connect_budget<T, F>(
     budget: ConnectBudget,
@@ -719,8 +718,7 @@ pub(crate) enum Negotiation {
     },
 }
 
-/// What a `server/discover` probe resolves to (`Gc`/`Bc` in the reference,
-/// measured 2026-12-08).
+/// What a `server/discover` probe resolves to (measured 2026-12-08).
 pub(crate) enum NegotiatedEra {
     /// The probe failed its modern checks; the legacy initialize handshake
     /// runs.
@@ -730,8 +728,8 @@ pub(crate) enum NegotiatedEra {
     Modern { version: String, discover: Value },
 }
 
-/// The shared head of the reference's `Wn` (measured 2026-12-08):
-/// `MCP_PROTOCOL_NEGOTIATION` is JS-trimmed and matched exactly as `legacy`
+/// The shared head of the reference's negotiation decision (measured
+/// 2026-12-08): `MCP_PROTOCOL_NEGOTIATION` is JS-trimmed and matched exactly as `legacy`
 /// or `auto`, an invalid value is ignored, and an unset value falls to the
 /// transport's cached GrowthBook gate.
 pub(crate) fn negotiation_env(host: &Host) -> Option<bool> {
@@ -743,17 +741,17 @@ pub(crate) fn negotiation_env(host: &Host) -> Option<bool> {
     }
 }
 
-/// The reference's `Wn` for a plain streamable-HTTP server: the env decision,
-/// else the cached gate `tengu_mcp_protocol_negotiation_http`, whose default
-/// is TRUE (measured 2026-12-08).
+/// The reference's negotiation decision for a plain streamable-HTTP server:
+/// the env decision, else the cached gate `tengu_mcp_protocol_negotiation_http`,
+/// whose default is TRUE (measured 2026-12-08).
 pub(crate) fn http_negotiates(host: &Host) -> bool {
     negotiation_env(host).unwrap_or_else(|| {
         host.settings().feature_gate("tengu_mcp_protocol_negotiation_http", true)
     })
 }
 
-/// The reference's `Wn` for a stdio server: the env decision (the auto set
-/// includes stdio), else the cached gate
+/// The reference's negotiation decision for a stdio server: the env decision
+/// (the auto set includes stdio), else the cached gate
 /// `tengu_mcp_protocol_negotiation_stdio`, whose default is FALSE (measured
 /// 2026-12-08).
 pub(crate) fn stdio_negotiates(host: &Host) -> bool {
@@ -762,7 +760,7 @@ pub(crate) fn stdio_negotiates(host: &Host) -> bool {
     })
 }
 
-/// The reference's era-negotiation denylist (`_r`/`yn`, measured 2026-12-08):
+/// The reference's era-negotiation denylist (measured 2026-12-08):
 /// the cached `tengu_mcp_negotiation_server_denylist` gate is an array of
 /// hostnames (or `*`) matched against the server config url's hostname,
 /// lowercased, exactly or as a dot-suffix. `*` matches every server, a
@@ -777,7 +775,7 @@ pub(crate) fn negotiation_denylisted(host: &Host, url: Option<&str>) -> bool {
     denylist_matches(&entries, url)
 }
 
-/// The reference's listen denylist (`yi`): the cached
+/// The reference's listen denylist: the cached
 /// `tengu_mcp_listen_server_denylist` gate names hostnames (or `*`) matched
 /// against the server config url's hostname with the era denylist's matcher;
 /// a match suppresses the connect-time `subscriptions/listen`.
@@ -789,7 +787,7 @@ pub(crate) fn listen_denylisted(host: &Host, url: Option<&str>) -> bool {
     denylist_matches(&entries, url)
 }
 
-/// The reference's `yn` matcher over the denylist entries.
+/// The reference's matcher over the denylist entries.
 pub(crate) fn denylist_matches(entries: &[String], url: Option<&str>) -> bool {
     if entries.is_empty() {
         return false;
@@ -929,7 +927,7 @@ pub(crate) async fn connect_transport_within_queued(
                 let (client, handshake) = match attempt {
                     Ok(pair) => pair,
                     Err(failure) => {
-                        // The reference's `(X || de)` rescue (measured
+                        // The reference's rescue (measured
                         // 2026-12-09): a `server/discover`
                         // probe that exhausts its budget or fails before
                         // answering closes the probe transport and reconnects
@@ -987,7 +985,7 @@ pub(crate) async fn connect_transport_within_queued(
         Err(failure) => {
             // A remote 401 or 403 the refresh could not answer is the
             // reference's auth-required path (measured 2026-11-26; 403
-            // measured 2026-12-27, F762). The request's own error is the POST
+            // measured 2026-12-27). The request's own error is the POST
             // sentence over the response body, so the status cell is what
             // classifies it.
             let auth_required = matches!(transport, Transport::Http { .. } | Transport::Sse { .. })

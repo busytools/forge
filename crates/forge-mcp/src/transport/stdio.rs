@@ -146,8 +146,8 @@ impl Drop for GroupGuard {
             }
             return;
         }
-        // `id()` is None once a leader has been polled to completion: its pid
-        // is free for reuse, so its group must not be signalled.
+        // The child id is None once a leader has been polled to completion:
+        // its pid is free for reuse, so its group must not be signalled.
         if self.child.as_ref().is_some_and(|child| child.id().is_some()) {
             signal_group(self.pid);
         }
@@ -582,7 +582,7 @@ impl StdioClient {
         // child environment, which this crate does not. Here the child
         // inherits the session map minus CLAUDE_CODE_CHILD_SESSION and
         // CLAUDE_CODE_CHROME_MCP_ORG_DENIED, plus CLAUDE_PROJECT_DIR, then
-        // the server's own env. No `dNe` scrub runs on this spawn.
+        // the server's own env. No scrub runs on this spawn.
         host.child_env().apply_inherited_env(&mut child_command).await;
         child_command.env_remove("CLAUDE_CODE_CHILD_SESSION");
         child_command.env_remove("CLAUDE_CODE_CHROME_MCP_ORG_DENIED");
@@ -737,7 +737,7 @@ impl StdioClient {
         let mut resource_rows = None;
         if capability_advertised(capabilities, "resources") {
             // A failed listing leaves no memo, so the tool re-lists later (the
-            // reference's `mn` drops the cache entry on any error).
+            // reference drops the cache entry on any error).
             resource_rows = fetch_resource_rows(self, deadline).await;
         }
         (prompts, resource_rows)
@@ -849,7 +849,7 @@ impl StdioClient {
     }
 
     /// The paginated listing behind `list_all`, reporting the failing page so
-    /// the modern cycle can classify it (the reference's shared `gn`).
+    /// the modern cycle can classify it (the reference's shared list walk).
     pub(crate) async fn list_all_checked(
         &mut self,
         method: &str,
@@ -870,7 +870,7 @@ impl StdioClient {
     /// leaves no entries (measured 2026-12-08). Modern `tools/list` rides the
     /// reference SDK's `_listAllPages` walk
     /// (`list_modern_tools_checked`), while `prompts/list` and
-    /// `resources/list` keep the shared `gn` walk.
+    /// `resources/list` keep the shared list walk.
     pub(crate) async fn list_modern(
         &mut self,
         tools: bool,
@@ -933,8 +933,8 @@ impl StdioClient {
         listings
     }
 
-    /// The stdio version-negotiation probe (`Gc` with `transportKind: stdio`,
-    /// measured 2026-12-08): one `server/discover` over the pipe with the
+    /// The stdio version-negotiation probe (`transportKind: stdio`, measured
+    /// 2026-12-08): one `server/discover` over the pipe with the
     /// 3 s budget. A timeout, a closed pipe, an id mismatch, a malformed body
     /// or an error answer falls back to the legacy handshake (it never fails
     /// the connect); a DiscoverResult listing `2026-07-28` selects the modern
@@ -1521,31 +1521,32 @@ pub(crate) enum Schema {
     String,
     Boolean,
     Number,
-    /// `z.number().int()`: a finite integral value within the safe integer
-    /// range, with zod's non-aborting `too_big`/`too_small` range issues.
+    /// A safe integer: a finite integral value within the safe integer range,
+    /// with zod's non-aborting `too_big`/`too_small` range issues.
     SafeInt,
-    /// `z.number().int().min(0)`: a safe integer at least zero.
+    /// A safe integer at least zero.
     NonNegativeInt,
-    /// `z.number().min(0).max(1)`.
+    /// A number between 0 and 1 inclusive.
     UnitInterval,
     Literal(&'static str),
     Base64,
-    /// `ZodISODateTime` with `{offset: true}`: the `Gr` calendar date, an
-    /// optional seconds/fraction time and a required `Z` or `+/-HH:MM` suffix.
+    /// `ZodISODateTime` with `{offset: true}`: the reference's calendar date,
+    /// an optional seconds/fraction time and a required `Z` or `+/-HH:MM`
+    /// suffix.
     IsoDateTime,
     Enum(&'static [&'static str]),
     Optional(Box<Self>),
     Array(Box<Self>),
     Object(Vec<(&'static str, Self)>),
     Record,
-    /// `z.record(z.string(), inner)`: the container must be a JSON object and
-    /// every value validates against `inner`.
+    /// A record schema: the container must be a JSON object and every value
+    /// validates against `inner`.
     RecordOf(Box<Self>),
     Union(Vec<Self>),
 }
 
-/// zod's `.int()` safe-integer bound rejection: the issue keeps `continue`
-/// true, so a union whose sibling branch aborts collapses to this one.
+/// zod's safe-integer bound rejection: the issue keeps `continue` true, so a
+/// union whose sibling branch aborts collapses to this one.
 pub(crate) fn safe_int_range_issue(code: &str, bound_key: &str, limit: i64) -> SchemaIssue {
     let mut object = serde_json::Map::new();
     object.insert("code".to_owned(), json!(code));
@@ -1794,7 +1795,7 @@ pub(crate) fn annotations_schema() -> Schema {
     ])
 }
 
-/// The reference's `Gr` date table plus its optional-seconds time, in the
+/// The reference's date table plus its optional-seconds time, in the
 /// `ZodISODateTime({offset: true})` form the annotations schema uses: a `Z` or
 /// `+/-HH:MM` suffix is required and the local (offset-less) form is not
 /// accepted. Zod compiles `\d` in JS as ASCII digits, so the classes spell
@@ -1810,9 +1811,8 @@ pub(crate) const ISO_DATETIME_WITH_OFFSET_PATTERN: &str = concat!(
 );
 
 /// The reference's `ZodISODateTime({offset: true})` regex source as zod
-/// reports it in an `invalid_format` issue (`Hr` in the reference bundle):
-/// the bundle's `\d` spelling, wrapped in slashes, with the default
-/// `Invalid input` message.
+/// reports it in an `invalid_format` issue: the `\d` spelling, wrapped in
+/// slashes, with the default `Invalid input` message.
 pub(crate) const ZOD_ISO_DATETIME_WITH_OFFSET_PATTERN: &str = r"/^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|([+-](?:[01]\d|2[0-3]):[0-5]\d)))$/";
 
 pub(crate) fn iso_datetime_with_offset_valid(text: &str) -> bool {
@@ -1935,7 +1935,7 @@ pub(crate) fn call_tool_result_schema() -> Schema {
     ])
 }
 
-/// The reference's `aM` schema for an `mcp_read_resource` result:
+/// The reference's schema for an `mcp_read_resource` result:
 /// `{contents: [{uri, mimeType?, text?, blob?, _meta?}]}`.
 pub(crate) fn read_resource_result_schema() -> Schema {
     Schema::Object(vec![(
@@ -1950,11 +1950,10 @@ pub(crate) fn read_resource_result_schema() -> Schema {
     )])
 }
 
-/// The validated and projected `mcp_read_resource` result: the `aM` schema
-/// check, each content projected in reference order `uri`, `mimeType`,
-/// `text`, `blob`, `_meta` with unknown fields dropped and absent keys
-/// omitted, then the `it` 10,485,760 UTF-16-unit cap over the projected
-/// `contents` array.
+/// The validated and projected `mcp_read_resource` result: the schema check,
+/// each content projected in reference order `uri`, `mimeType`, `text`,
+/// `blob`, `_meta` with unknown fields dropped and absent keys omitted, then
+/// the 10,485,760 UTF-16-unit cap over the projected `contents` array.
 pub(crate) fn read_control_resource_result(result: &Value) -> Result<Value, String> {
     let issues = schema_issues(&read_resource_result_schema(), Some(result));
     if !issues.is_empty() {
@@ -2007,8 +2006,8 @@ pub(crate) fn get_prompt_result_schema() -> Schema {
     ])
 }
 
-/// The 2026-07-28 era's `GetPromptResultSchema` (`yt` in chunk-x6331nnc.js):
-/// the legacy shape plus a loose object `_meta` and the string `resultType`.
+/// The 2026-07-28 era's `GetPromptResultSchema`: the legacy shape plus a loose
+/// object `_meta` and the string `resultType`.
 pub(crate) fn modern_get_prompt_result_schema() -> Schema {
     Schema::Object(vec![
         ("_meta", Schema::Optional(Box::new(Schema::Object(Vec::new())))),
@@ -2039,9 +2038,9 @@ pub(crate) fn legacy_read_resource_result_schema() -> Schema {
     ])
 }
 
-/// The 2026-07-28 era's `ReadResourceResultSchema` (`wt` in
-/// chunk-x6331nnc.js): the cacheability pair is required beside `contents`,
-/// and `_meta` is a loose object with the string `resultType`.
+/// The 2026-07-28 era's `ReadResourceResultSchema`: the cacheability pair is
+/// required beside `contents`, and `_meta` is a loose object with the string
+/// `resultType`.
 pub(crate) fn modern_read_resource_result_schema() -> Schema {
     Schema::Object(vec![
         ("_meta", Schema::Optional(Box::new(Schema::Object(Vec::new())))),
@@ -2052,8 +2051,8 @@ pub(crate) fn modern_read_resource_result_schema() -> Schema {
     ])
 }
 
-/// The reference's modern `decodeResult` envelope check (chunk-x6331nnc.js):
-/// a modern result is a plain object carrying a string `resultType`.
+/// The reference's modern `decodeResult` envelope check: a modern result is a
+/// plain object carrying a string `resultType`.
 /// `complete` passes this gate. A modern request driver already fulfils a
 /// conformant `input_required` before this validator runs; a body reaching
 /// this gate directly decodes through the shared `input_required` decode
@@ -2161,9 +2160,9 @@ pub(crate) fn prompt_request_failure_sentence(transport: PromptTransport, error:
     }
 }
 
-/// The reference's `Zn` sentence for a prompt command whose server is not
-/// connected when its expansion runs: it resolves the connection first and
-/// throws a TelemetrySafeError.
+/// The reference's sentence for a prompt command whose server is not connected
+/// when its expansion runs: it resolves the connection first and throws a
+/// TelemetrySafeError.
 pub(crate) fn prompt_connection_sentence(server: &str, status: Option<ConnectionStatus>) -> String {
     match status {
         Some(ConnectionStatus::NeedsAuth) => {
@@ -2176,8 +2175,8 @@ pub(crate) fn prompt_connection_sentence(server: &str, status: Option<Connection
     }
 }
 
-/// The reference SDK's default per-request timeout (`Pr = 60000` ms in the
-/// reference bundle), bounding each control request round (`prompts/get`,
+/// The reference SDK's default per-request timeout (60000 ms in the
+/// reference), bounding each control request round (`prompts/get`,
 /// `resources/read`).
 pub(crate) const PROMPT_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -2253,7 +2252,7 @@ pub(crate) fn schema_error(server: &str, issues: Vec<SchemaIssue>) -> String {
 
 /// Validate one `tools/call` result the way the reference SDK does,
 /// returning the bridged result or the schema-error sentence (measured
-/// 2026-12-21, F239).
+/// 2026-12-21).
 #[allow(
     clippy::needless_pass_by_value,
     reason = "callers hand the decode's owned result to validate; borrowing would touch call sites outside this module"

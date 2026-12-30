@@ -24,8 +24,8 @@ use std::sync::OnceLock;
 
 use serde_json::Value;
 
-/// The reference's `lc` result: a scientific literal that is not an integer is
-/// `NaN` there and must not fall through to the `parseInt` arm.
+/// The reference's numeric-reader result: a scientific literal that is not an
+/// integer is `NaN` there and must not fall through to the `parseInt` arm.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Numeric {
     /// A parsed number.
@@ -34,14 +34,14 @@ pub enum Numeric {
     Invalid,
 }
 
-/// The reference's numeric reader `lc`: a scientific literal or a
+/// The reference's numeric reader: a scientific literal or a
 /// thousands-separated integer reads exactly; anything else goes through
 /// `parseInt`'s leading-integer rule. Coercion semantics, not formatting
 /// emulation.
 pub fn numeric_value(value: &str) -> Numeric {
     let trimmed = js_trim(value);
-    // `N` only reads its exact forms for a value of at most 32 units; a
-    // longer one falls through to `parseInt`, as `lc` does.
+    // The exact forms are read only for a value of at most 32 units; a longer
+    // one falls through to `parseInt`, as the reference does.
     if trimmed.chars().count() <= 32 {
         if is_scientific(trimmed) {
             let Ok(number) = trimmed.parse::<f64>() else {
@@ -63,7 +63,8 @@ pub fn numeric_value(value: &str) -> Numeric {
     }
 }
 
-/// `m` in `lc`: a decimal literal with an exponent.
+/// The scientific-literal check of the numeric reader: a decimal literal
+/// with an exponent.
 fn is_scientific(value: &str) -> bool {
     let Some(index) = value.find(['e', 'E']) else {
         return false;
@@ -85,7 +86,8 @@ fn is_scientific(value: &str) -> bool {
     valid_mantissa && !exponent.is_empty() && digits(exponent)
 }
 
-/// `c` in `lc`: `+123_456` with one repeated separator.
+/// The thousands-separated check of the numeric reader: `+123_456` with one
+/// repeated separator.
 fn thousands_separated(value: &str) -> Option<f64> {
     let body = value.strip_prefix(['+', '-']).unwrap_or(value);
     let mut characters = body.chars();
@@ -264,7 +266,7 @@ fn node_error_code(error: &std::io::Error) -> Option<(&'static str, &'static str
     }
 }
 
-/// `oE`: the image media type the content's magic names, if any.
+/// The image media type the content's magic names, if any.
 pub fn image_mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.len() < 4 {
         return None;
@@ -291,7 +293,7 @@ pub fn image_mime(bytes: &[u8]) -> Option<&'static str> {
     None
 }
 
-/// `rV`: an image's pixel dimensions from its header.
+/// An image's pixel dimensions from its header.
 pub fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.len() < 10 {
         return None;
@@ -337,7 +339,7 @@ pub fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
-/// `B`: the offset of the JPEG SOF marker whose height and width follow it.
+/// The offset of the JPEG SOF marker whose height and width follow it.
 fn jpeg_sof_offset(bytes: &[u8]) -> Option<usize> {
     if bytes.len() < 4 || bytes[0] != 0xff || bytes[1] != 0xd8 {
         return None;
@@ -369,7 +371,7 @@ fn jpeg_sof_offset(bytes: &[u8]) -> Option<usize> {
     None
 }
 
-/// `Dt`: a byte count in the reference's units. The one-decimal step is the
+/// A byte count in the reference's units. The one-decimal step is the
 /// JavaScript `toFixed(1)` rule (ties pick the larger digit), not Rust's
 /// banker's rounding: 1280 bytes is 1.3KB, where `{:.1}` alone would say 1.2.
 #[allow(
@@ -424,7 +426,7 @@ pub fn persisted_suffix() -> String {
     suffix
 }
 
-/// `A8t`: the persisted file's extension by content type.
+/// The persisted file's extension by content type.
 pub fn persisted_extension(content_type: &str) -> &'static str {
     let value = content_type.split(';').next().unwrap_or_default().trim().to_lowercase();
     match value.as_str() {
@@ -545,7 +547,7 @@ impl StaticPattern {
     }
 }
 
-/// The reference's invisible-glyph class `En`: control, format, line and
+/// The reference's invisible-glyph class: control, format, line and
 /// paragraph separators, default-ignorable code points, U+2800, and every
 /// space except U+0020.
 pub fn invisible_glyph_pattern() -> &'static StaticPattern {
@@ -1547,8 +1549,8 @@ pub fn json_pretty(value: &Value) -> Option<String> {
 }
 
 /// The names a server config may never receive, whatever the environment
-/// holds: the reference's credential list (`CPt` and `vPt`), the OTEL names,
-/// the artifact base-URL names and the memory API pair. A referenced name in
+/// holds: the reference's credential list, the OTEL names, the artifact
+/// base-URL names and the memory API pair. A referenced name in
 /// this set expands to the empty string rather than handing the value to a
 /// spawned process (measured 2026-11-20: `${CLAUDE_CODE_OAUTH_TOKEN}` arrives
 /// empty while `${ANTHROPIC_API_KEY}` and `${GITHUB_TOKEN}` expand).
@@ -1574,7 +1576,7 @@ const BLANKED_ENV_NAMES: [&str; 19] = [
     "CLAUDE_CODE_MEMORY_API_TOKEN",
 ];
 
-/// The reference's `pen` set (`ien`), each with its `INPUT_` form. These are
+/// The reference's always-blank set, each with its `INPUT_` form. These are
 /// always-on blanks in the expansion set, so a config never receives them
 /// however the environment is gated.
 const PEN_ENV_NAMES: [&str; 9] = [
@@ -1592,9 +1594,9 @@ const PEN_ENV_NAMES: [&str; 9] = [
 /// Whether the reference blanks a referenced name instead of expanding it.
 fn blanks_env_name(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
-    // `jxt` strips the `INPUT_` prefix before its checks, so the dynamic
-    // env-key scan reaches the artifact, memory-API and OTEL names in both
-    // spellings. The `pen` set carries its own `INPUT_` forms.
+    // The reference strips the `INPUT_` prefix before its checks, so the
+    // dynamic env-key scan reaches the artifact, memory-API and OTEL names in
+    // both spellings. The always-blank set carries its own `INPUT_` forms.
     let bare = upper.strip_prefix("INPUT_").unwrap_or(&upper);
     BLANKED_ENV_NAMES.contains(&upper.as_str())
         || PEN_ENV_NAMES.contains(&upper.as_str())
@@ -1605,8 +1607,8 @@ fn blanks_env_name(name: &str) -> bool {
         || bare == "CLAUDE_CODE_OTEL_DIAG_STDERR"
 }
 
-/// The reference's explicit-off test, `/^(?:0|false|no|off)$/i` on
-/// `String(e).trim()`. The regex is non-Unicode, so it never folds a non-ASCII
+/// The reference's explicit-off test, `/^(?:0|false|no|off)$/i` on the
+/// trimmed string. The regex is non-Unicode, so it never folds a non-ASCII
 /// character onto an ASCII one.
 fn explicitly_off(value: &str) -> bool {
     matches!(js_trim(value).to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off")
@@ -1617,7 +1619,7 @@ fn de_bool(value: &str) -> bool {
     matches!(js_trim(value).to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
 }
 
-/// The `oNn` truth table, separated from the process environment so the gate
+/// The scrub truth table, separated from the process environment so the gate
 /// shape is testable without racing other tests' variables.
 fn scrub_enabled_from(scrub: Option<&str>, entrypoint: Option<&str>) -> bool {
     match scrub {
@@ -1627,7 +1629,7 @@ fn scrub_enabled_from(scrub: Option<&str>, entrypoint: Option<&str>) -> bool {
     }
 }
 
-/// The `oNn` gate: `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` true, or the
+/// The scrub gate: `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` true, or the
 /// `local-agent` entrypoint when the variable is not explicitly off.
 fn scrub_enabled(lookup: &dyn Fn(&str) -> Option<String>) -> bool {
     scrub_enabled_from(
@@ -1636,7 +1638,7 @@ fn scrub_enabled(lookup: &dyn Fn(&str) -> Option<String>) -> bool {
     )
 }
 
-/// `Brt`: the proxy and git-config names the value scan leaves alone. The
+/// The proxy and git-config names the value scan leaves alone. The
 /// git-config half is case-sensitive; the proxy half is case-insensitive.
 fn proxy_or_git_config_name(name: &str) -> bool {
     static GIT_CONFIG: OnceLock<Option<regex::Regex>> = OnceLock::new();
@@ -1654,7 +1656,7 @@ fn proxy_or_git_config_name(name: &str) -> bool {
         || proxy.as_ref().is_some_and(|regex| regex.is_match(name))
 }
 
-/// `Rv`: a value that is a URL carrying `user:password@` in its authority.
+/// A value that is a URL carrying `user:password@` in its authority.
 pub fn credential_url(value: &str) -> bool {
     let mut rest = value;
     while let Some(at) = rest.find("://") {
@@ -1682,8 +1684,8 @@ fn blanks_value(name: &str, value: &str, lookup: &dyn Fn(&str) -> Option<String>
     blanks_value_with(name, value, scrub_enabled(lookup))
 }
 
-/// The `SNn` gate: the environment switch, or `GITHUB_ACTIONS` when the switch
-/// is not explicitly off.
+/// The expansion scrub gate: the environment switch, or `GITHUB_ACTIONS` when
+/// the switch is not explicitly off.
 fn scrub_gate(lookup: &dyn Fn(&str) -> Option<String>) -> bool {
     scrub_gate_from(
         lookup("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB").as_deref(),
@@ -1691,8 +1693,8 @@ fn scrub_gate(lookup: &dyn Fn(&str) -> Option<String>) -> bool {
     )
 }
 
-/// The `SNn` truth table: the switch, or `GITHUB_ACTIONS` when the switch is
-/// not explicitly off.
+/// The expansion scrub gate's truth table: the switch, or `GITHUB_ACTIONS`
+/// when the switch is not explicitly off.
 fn scrub_gate_from(scrub: Option<&str>, github_actions: Option<&str>) -> bool {
     if scrub.is_some_and(de_bool) {
         return true;
@@ -1733,8 +1735,7 @@ const SECRET_SHORT_WORDS: &[&str] = &["PWD", "PASS", "JWT"];
 const SECRET_LONG_WORDS: &[&str] = &["TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASSPHRASE"];
 const SECRET_PLURAL_BASES: &[&str] = &["KEY", "SECRET", "PASSWORD", "CREDENTIAL"];
 
-/// `snake_case`/`on`: the reference's CamelCase split, with the OAuth spellings
-/// folded first.
+/// The reference's CamelCase split, with the OAuth spellings folded first.
 fn secret_snake_case(name: &str) -> String {
     let normalized = name.replace("OAuth", "Oauth").replace("NextAuth", "Nextauth");
     let chars: Vec<char> = normalized.chars().collect();
@@ -1756,8 +1757,8 @@ fn secret_snake_case(name: &str) -> String {
     out
 }
 
-/// `$J`: the secret-name heuristic (`Vt`, the CONN_STR pattern, or a bundle
-/// pair), excluding the git-config key names.
+/// The secret-name heuristic (the secret-name pattern, the CONN_STR pattern,
+/// or a bundle pair), excluding the git-config key names.
 fn secret_word(name: &str) -> bool {
     static WORD: OnceLock<Option<regex::Regex>> = OnceLock::new();
     static CONN: OnceLock<Option<regex::Regex>> = OnceLock::new();
@@ -1774,9 +1775,9 @@ fn secret_word(name: &str) -> bool {
     });
     let conn =
         CONN.get_or_init(|| regex::Regex::new(r"(?i)CONN(ECT(ION)?)?_?STR(ING)?S?($|[_0-9])").ok());
-    // `wi` is `/^AUTH0_/i`, a prefix match on the original string; a byte
-    // slice here would panic on a name whose sixth byte falls inside a
-    // multibyte character.
+    // `/^AUTH0_/i` is a prefix match on the original string; a byte slice here
+    // would panic on a name whose sixth byte falls inside a multibyte
+    // character.
     let stripped = name
         .get(..6)
         .filter(|prefix| prefix.eq_ignore_ascii_case("AUTH0_"))
@@ -1784,8 +1785,8 @@ fn secret_word(name: &str) -> bool {
         .unwrap_or(name);
     let underscored = stripped.replace('-', "_");
     let snake = secret_snake_case(&underscored);
-    // `fi`: a git-config key index is excluded outright. The reference tests
-    // the original name (no `i` flag, no dash replacement), so a hyphenated
+    // A git-config key index is excluded outright. The reference tests the
+    // original name (no `i` flag, no dash replacement), so a hyphenated
     // spelling is not excluded.
     let fi = FI.get_or_init(|| regex::Regex::new(r"^GIT_CONFIG_KEY_[0-9][A-Za-z0-9_]*$").ok());
     if fi.as_ref().is_some_and(|regex| regex.is_match(name)) {
@@ -1798,8 +1799,9 @@ fn secret_word(name: &str) -> bool {
         || bundle_pair(&underscored)
 }
 
-/// `nPt`: an `INPUT_`-optional `BUNDLE_<name>__<pair>` names a secret unless
-/// the name segment is a build-shape word whose pair is not the `Mi` shape.
+/// An `INPUT_`-optional `BUNDLE_<name>__<pair>` names a secret unless the name
+/// segment is a build-shape word whose pair does not match the bundle-pair
+/// pattern.
 fn bundle_pair(name: &str) -> bool {
     static MI: OnceLock<Option<regex::Regex>> = OnceLock::new();
     let mi = MI.get_or_init(|| {
@@ -1824,11 +1826,12 @@ fn bundle_pair(name: &str) -> bool {
     true
 }
 
-/// The GitHub tokens `aNn` excludes from the secret-word heuristic.
+/// The GitHub tokens the dynamic name decision excludes from the secret-word
+/// heuristic.
 const GITHUB_TOKENS: [&str; 4] =
     ["GITHUB_TOKEN", "GH_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"];
 
-/// `Jen`: the names the reference's secret heuristic leaves alone.
+/// The names the reference's secret heuristic leaves alone.
 fn jen(name: &str) -> bool {
     const NAMES: [&str; 9] = [
         "CLAUDE_CODE_CLIENT_KEY",
@@ -1849,9 +1852,9 @@ fn jen(name: &str) -> bool {
         || skip_auth.as_ref().is_some_and(|regex| regex.is_match(&upper))
 }
 
-/// `aNn`: the expansion's dynamic name decision. Unlike the child-env set,
-/// only the secret-word heuristic counts here, and the proxy/git-config
-/// names, the GitHub tokens and the `Jen` set are excluded.
+/// The expansion's dynamic name decision. Unlike the child-env set, only the
+/// secret-word heuristic counts here, and the proxy/git-config names, the
+/// GitHub tokens and the exempt names are excluded.
 fn a_nn(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     !proxy_or_git_config_name(name)
@@ -1904,9 +1907,9 @@ pub fn expand_env_vars_with(
             index = token_end;
             continue;
         }
-        // The reference's `B && vue(name, value)`: the dynamic arm needs the
-        // scrub arming (`B`, `SNn`) AND the name gate (`oNn`), and its name
-        // half is `aNn`, not the child-env set.
+        // The reference's dynamic arm needs the scrub arming AND the name
+        // gate, and its name half is the dynamic name decision, not the
+        // child-env set.
         let blanked =
             blanks_env_name(name) || (scrub_enabled(lookup) && scrub_gate(lookup) && a_nn(name));
         match lookup(name) {

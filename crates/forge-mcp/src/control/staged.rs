@@ -33,13 +33,13 @@ use crate::support::{
 };
 use crate::transport::stdio::validate_tool_call_result;
 
-/// The largest projected `contents` JSON an `mcp_read_resource` answers: the
-/// reference's `it`, counted in UTF-16 code units.
+/// The largest projected `contents` JSON an `mcp_read_resource` answers,
+/// counted in UTF-16 code units (the reference's cap).
 pub(crate) const CONTROL_RESOURCE_MAX_CHARS: usize = 10_485_760;
 
-/// The reference's `Qt`: `Btn` strips invisible glyphs to a fixed point (at
-/// most 64 rounds, empty on a failure to settle) after a 4096-unit cap, then
-/// the result is capped at 1024 UTF-16 units.
+/// The reference's control sanitizer: strips invisible glyphs to a fixed point
+/// (at most 64 rounds, empty on a failure to settle) after a 4096-unit cap,
+/// then caps the result at 1024 UTF-16 units.
 pub fn control_sanitize(text: &str) -> String {
     let mut current = utf16_prefix(text, 4096);
     let mut settled = false;
@@ -58,7 +58,7 @@ pub fn control_sanitize(text: &str) -> String {
     utf16_prefix(&current, 1024)
 }
 
-/// The reference's `Dr` display-name sanitizer at its default 64-unit limit:
+/// The reference's display-name sanitizer at its default 64-unit limit:
 /// NFKC-normalise, replace `'` and backticks with spaces, cap at 4096 UTF-16
 /// units, replace invisible glyphs and the reference's quoting/bracket set
 /// with spaces, collapse JS whitespace runs, trim, then cut past 64 UTF-16
@@ -116,7 +116,7 @@ pub(crate) fn utf16_prefix(text: &str, units: usize) -> String {
     out
 }
 
-/// The reference `Dr` quoting and bracket set replaced with spaces.
+/// The reference's quoting and bracket set replaced with spaces.
 pub(crate) fn display_forbidden(character: char) -> bool {
     matches!(
         character,
@@ -146,21 +146,22 @@ pub(crate) fn display_forbidden(character: char) -> bool {
     )
 }
 
-/// The reference's `tengu_mcp_strip_trailing_xml_tags` (`x(name, false)`): JS
-/// truthiness over the cached GrowthBook value, false when the disk cache is
-/// shut or the feature is absent.
+/// The reference's `tengu_mcp_strip_trailing_xml_tags` gate: JS truthiness
+/// over the cached GrowthBook value, false when the disk cache is shut or the
+/// feature is absent.
 pub(crate) fn mcp_trailing_xml_strip_enabled(host: &Host) -> bool {
     host.settings()
         .cached_growth_book_value("tengu_mcp_strip_trailing_xml_tags")
         .is_some_and(|value| js_truthy(&value))
 }
 
-/// The model-facing call's argument transform: `Xzt` runs only for a
-/// model-issued call; a hook's `mcp_tool` call and the permission-prompt
-/// tool keep their arguments verbatim even with the gate on. The result is
-/// a [`DeepJson`] because the arguments may nest as deep as the reference's
-/// [`crate::client::MCP_TOOL_ARGUMENTS_MAX_DEPTH`] (39,999-level) stack
-/// boundary, where a plain `Value::clone` would overflow the caller's stack.
+/// The model-facing call's argument transform: the trailing-XML-tag strip runs
+/// only for a model-issued call; a hook's `mcp_tool` call and the
+/// permission-prompt tool keep their arguments verbatim even with the gate on.
+/// The result is a [`DeepJson`] because the arguments may nest as deep as the
+/// reference's [`crate::client::MCP_TOOL_ARGUMENTS_MAX_DEPTH`] (39,999-level)
+/// stack boundary, where a plain `Value::clone` would overflow the caller's
+/// stack.
 pub(crate) fn call_arguments(
     arguments: &Value,
     model_issued: bool,
@@ -173,7 +174,7 @@ pub(crate) fn call_arguments(
     }
 }
 
-/// The reference's `Xzt` (`</invoke>` strip): a model sometimes emits a
+/// The reference's `</invoke>` strip: a model sometimes emits a
 /// trailing `</paramName></invoke>` suffix inside an MCP tool argument string.
 /// With the gate on, each string argument whose trimmed end carries that
 /// suffix is stripped, unless the original string holds an opening
@@ -214,8 +215,8 @@ pub(crate) fn strip_trailing_xml_tags(arguments: &Value, gate_on: bool) -> DeepJ
     )
 }
 
-/// The reference's `bgt`: the tail of `text` before `suffix` when it ends
-/// with `suffix` case-insensitively, else `None`.
+/// The tail of `text` before `suffix` when it ends with `suffix`
+/// case-insensitively, else `None`.
 pub(crate) fn strip_suffix_ignore_case<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
     let mut characters = text.char_indices().rev();
     let mut start = text.len();
@@ -230,7 +231,7 @@ pub(crate) fn strip_suffix_ignore_case<'a>(text: &'a str, suffix: &str) -> Optio
 }
 
 /// The reference's opening-tag guard: `/<paramName[\s>/]/i` over the original
-/// argument string, with the name's regex metacharacters escaped (`ru`). The
+/// argument string, with the name's regex metacharacters escaped. The
 /// whitespace class is ECMAScript `\s`, not Unicode White_Space.
 pub(crate) fn opening_tag_matches(original: &str, name: &str) -> bool {
     const JS_WHITESPACE_CLASS: &str = r"\x{0009}-\x{000D}\x{0020}\x{00A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}";
@@ -274,9 +275,9 @@ pub(crate) fn js_whitespace(character: char) -> bool {
 }
 
 /// A staged `mcp_call`'s outcome: the `staging` object the reference answers
-/// with, and the success answer's `content` (mapped through `$i` then `Bi`)
-/// with the raw `structuredContent`/`_meta` beside it (absent on every
-/// staging failure).
+/// with, and the success answer's `content` (through the reference's content
+/// mapping) with the raw `structuredContent`/`_meta` beside it (absent on
+/// every staging failure).
 pub struct StagedOutcome {
     pub staging: Value,
     pub tool: Option<Value>,
@@ -301,9 +302,9 @@ pub(crate) fn staged_token(value: &str) -> Option<(&str, &str)> {
     Some((kind, name))
 }
 
-/// `P`: every whole-string staged token in a value, in traversal order. The
-/// walk keeps an explicit stack, because the arguments arrive at untrusted
-/// depth and recursion would abort.
+/// Every whole-string staged token in a value, in traversal order. The walk
+/// keeps an explicit stack, because the arguments arrive at untrusted depth
+/// and recursion would abort.
 pub(crate) fn collect_staged_tokens(value: &Value, tokens: &mut Vec<String>) {
     let mut stack = vec![value];
     while let Some(value) = stack.pop() {
@@ -320,9 +321,9 @@ pub(crate) fn collect_staged_tokens(value: &Value, tokens: &mut Vec<String>) {
     }
 }
 
-/// `U`: replace each whole-string staged token with its staged path. The
-/// copy walks iteratively, mirroring `clone_deep`, so a deep
-/// arguments value never recurses on the control worker thread.
+/// Replace each whole-string staged token with its staged path. The copy walks
+/// iteratively, mirroring `clone_deep`, so a deep arguments value never
+/// recurses on the control worker thread.
 pub(crate) fn substitute_staged_tokens(value: &Value, paths: &HashMap<String, String>) -> Value {
     enum Job<'a> {
         Value(&'a Value),
@@ -365,8 +366,8 @@ pub(crate) fn substitute_staged_tokens(value: &Value, paths: &HashMap<String, St
     built.pop().unwrap_or(Value::Null)
 }
 
-/// `et`: the reference's staging failure object. `retryable` is present only
-/// when the reference supplies one (it is absent for `tool_error`).
+/// The reference's staging failure object. `retryable` is present only when
+/// the reference supplies one (it is absent for `tool_error`).
 pub(crate) fn staged_failure(code: &str, detail: &str) -> Value {
     let detail: String = detail.chars().take(2000).collect();
     json!({"ok": false, "error_code": code, "detail": detail})
@@ -376,13 +377,13 @@ pub(crate) fn staged_failure_outcome(code: &str, detail: &str) -> StagedOutcome 
     StagedOutcome { staging: staged_failure(code, detail), tool: None }
 }
 
-/// `MZt`'s name handle pattern's source as the reference reports it in its
+/// The name handle pattern's source as the reference reports it in its
 /// `invalid_format` issue.
 pub(crate) const STAGED_NAME_PATTERN: &str = "/^[A-Za-z0-9_-]{1,64}$/";
 
-/// The staged `mcp_call` request's validated fields (`MZt`). `subtype` (the
-/// dispatch arm's `"mcp_call"`) and `tool` (a string by the time the worker
-/// sees the request) are not rechecked.
+/// The staged `mcp_call` request's validated fields. `subtype` (the dispatch
+/// arm's `"mcp_call"`) and `tool` (a string by the time the worker sees the
+/// request) are not rechecked.
 pub(crate) struct StagedRequest {
     arguments: DeepJson,
     expires_at: Option<String>,
@@ -420,8 +421,8 @@ pub(crate) fn staged_invalid_name(path: &[Value]) -> Value {
     })
 }
 
-/// `z.string().min(1)`'s too-small issue (`if_match`), named for the origin
-/// of the value it checked.
+/// The string `min(1)` schema's too-small issue (`if_match`), named for the
+/// origin of the value it checked.
 pub(crate) fn staged_short_if_match(path: &[Value], origin: &str) -> Value {
     json!({
         "origin": origin,
@@ -433,7 +434,7 @@ pub(crate) fn staged_short_if_match(path: &[Value], origin: &str) -> Value {
     })
 }
 
-/// `z.array(...).max(64)`'s issue, which zod appends after any element
+/// The array `max(64)` schema's issue, which zod appends after any element
 /// issues because checks run after the parse.
 pub(crate) fn staged_too_many_files(path: &[Value], origin: &str) -> Value {
     json!({
@@ -468,7 +469,7 @@ pub(crate) fn staged_js_length(value: &Value) -> Result<Option<f64>, &'static st
     }
 }
 
-/// `KFn`: the origin a zod length check names for the value it inspected.
+/// The origin a zod length check names for the value it inspected.
 pub(crate) fn staged_js_length_origin(value: &Value) -> &'static str {
     match value {
         Value::Array(_) => "array",
@@ -510,7 +511,7 @@ pub(crate) fn staged_js_to_number(value: &Value) -> Result<f64, &'static str> {
 pub(crate) const STAGED_JOIN_MAX_DEPTH: usize = 4311;
 
 /// JS `Array.prototype.join(",")` over a JSON array's elements: `null` is
-/// the empty string, booleans render `true`/`false`, numbers use `String(n)`,
+/// the empty string, booleans render `true`/`false`, numbers use JS `String`,
 /// a string is itself, a nested array joins in place, and an object is
 /// `[object Object]`. An object with an own `toString` key throws in JS
 /// ToString with the same `"No default value"` message. The walk keeps an
@@ -575,7 +576,7 @@ pub(crate) fn staged_required_string(
     }
 }
 
-/// `MZt`'s `name` regex: 1 to 64 ASCII handle characters.
+/// The `name` regex: 1 to 64 ASCII handle characters.
 pub(crate) fn staged_name_valid(name: &str) -> bool {
     (1..=64).contains(&name.chars().count())
         && name
@@ -652,8 +653,8 @@ pub(crate) fn staged_files(
     Ok(files)
 }
 
-/// `MZt`'s parse of a staged `mcp_call` request: fields validate in schema
-/// order, accumulating every zod issue; a string field's pattern check runs
+/// The parse of a staged `mcp_call` request: fields validate in schema order,
+/// accumulating every zod issue; a string field's pattern check runs
 /// only when its type parsed, while the array and `min(1)` length checks run
 /// whenever the value has a JS `length`, even after a type failure. Unknown
 /// keys are stripped. Any issue is the reference's `invalid request: <pretty
@@ -722,21 +723,21 @@ pub(crate) fn staged_invalid_request(issues: Vec<Value>) -> String {
     format!("invalid request: {pretty}")
 }
 
-/// `MZt`'s `timeout_ms`: the 120000 default, clamped to [1000, 600000].
+/// The staged `timeout_ms`: the 120000 default, clamped to [1000, 600000].
 pub(crate) fn staged_timeout_ms(timeout_ms: Option<f64>) -> f64 {
     timeout_ms.unwrap_or(120_000.0).clamp(1_000.0, 600_000.0)
 }
 
-/// `Hne`: the reference's working sync dir.
+/// The reference's working sync dir.
 pub(crate) const STAGED_WORKING_DIR: &str = "/working";
 
-/// `DF`: the directory-sync tree reserved inside the working sync dir.
+/// The directory-sync tree reserved inside the working sync dir.
 pub(crate) const STAGED_RESERVED_DIR: &str = "/.ccr-seed";
 
-/// `d5t`: the refusal detail for a lane path on the reserved tree.
+/// The refusal detail for a lane path on the reserved tree.
 pub(crate) const STAGED_LANE_RESERVED: &str = "/working/.ccr-seed is reserved for directory sync";
 
-/// `Qy`: the staged output collection cap (25 MiB).
+/// The staged output collection cap (25 MiB).
 pub(crate) const STAGED_OUTPUT_CAP: u64 = 26_214_400;
 
 /// The staged input cap, matching the output cap so an input file cannot be
@@ -791,9 +792,8 @@ pub(crate) fn staged_posix_normalize(path: &str) -> String {
     }
 }
 
-/// `E2e`: a relative lane path whose normalized form (backslashes read as
-/// separators, as `Gn.join("/", e.replaceAll("\\", "/"))` does) sits on the
-/// reserved `/.ccr-seed` tree.
+/// A relative lane path whose normalized form (backslashes read as separators,
+/// as the reference's join does) sits on the reserved `/.ccr-seed` tree.
 pub(crate) fn staged_lane_reserved(relative: &str) -> bool {
     let joined = staged_posix_normalize(&format!("/{}", relative.replace('\\', "/")));
     let trimmed = joined.strip_suffix('/').unwrap_or(&joined);
@@ -803,10 +803,10 @@ pub(crate) fn staged_lane_reserved(relative: &str) -> bool {
     }
 }
 
-/// `A2e` + `J`: validates a staged file's `lane_path` against `lane_root`
-/// (production's root is [`STAGED_WORKING_DIR`]), answering its normalized
-/// relative path under that root (the duplicate-output key) or the reference's
-/// staging `tool_error` detail.
+/// Validates a staged file's `lane_path` against `lane_root` (production's
+/// root is [`STAGED_WORKING_DIR`]), answering its normalized relative path
+/// under that root (the duplicate-output key) or the reference's staging
+/// `tool_error` detail.
 pub(crate) fn staged_lane_path(
     kind: &str,
     lane_path: &str,
@@ -854,8 +854,8 @@ pub(crate) fn staged_lane_path(
     Ok(relative.to_owned())
 }
 
-/// `E`: a Rust error's raw OS error as the libuv errno name the reference
-/// reads from `error.code`; an errno libuv does not name answers `UNKNOWN`,
+/// A Rust error's raw OS error as the libuv errno name the reference reads
+/// from `error.code`; an errno libuv does not name answers `UNKNOWN`,
 /// and an error without a raw OS error answers nothing.
 pub(crate) fn staged_io_code(error: &std::io::Error) -> Option<&'static str> {
     Some(match error.raw_os_error()? {
@@ -1241,8 +1241,8 @@ impl Drop for StagedDir {
     }
 }
 
-/// The reference's staged `cancelled by client` detail (`I`) for a call the
-/// client aborted.
+/// The reference's staged `cancelled by client` detail for a call the client
+/// aborted.
 pub(crate) const STAGED_CANCELLED_DETAIL: &str = "cancelled by client";
 
 /// The staged outcome for a latched stop: the reference's `timeout` failure
@@ -1261,12 +1261,11 @@ pub(crate) const STAGED_TIMEOUT_CANCEL_REASON: &str = "Error: staged mcp_call ti
 
 /// The staged call's whole envelope (`runStagedMcpCall`). The schema parse
 /// and request checks follow the reference; lane-path validation, the
-/// duplicate-output `lane_path` check (`J`, `A2e`, `E2e`) and the collected
-/// output checks (`gt`'s escape, regular-file, hard-link, 25 MiB cap and
-/// changed-during-collection arms) are ported, while the synced-file lane's
-/// fetch/put (`hlr`/`ylr`), its traffic gate and the `if_match` CAS use stay
-/// unported, so a validated lane path is still read and written on the local
-/// filesystem.
+/// duplicate-output `lane_path` check and the collected output checks (the
+/// escape, regular-file, hard-link, 25 MiB cap and changed-during-collection
+/// arms) are ported, while the synced-file lane's fetch/put, its traffic gate
+/// and the `if_match` CAS use stay unported, so a validated lane path is still
+/// read and written on the local filesystem.
 pub(crate) async fn run_staged_call(
     request: &Value,
     server: &str,
@@ -1289,8 +1288,8 @@ pub(crate) async fn run_staged_call(
     .await
 }
 
-/// [`run_staged_call`] with the staging base the reference's `t.tempRoot`
-/// passes and the lane root lane paths resolve under (production's root is
+/// [`run_staged_call`] with the staging base the reference's temp root
+/// supplies and the lane root lane paths resolve under (production's root is
 /// [`STAGED_WORKING_DIR`]): a testable seam that needs no process-wide
 /// temp-dir mutation and lets tests keep lane files inside a temp directory.
 pub(crate) async fn run_staged_call_in(
@@ -1316,7 +1315,7 @@ pub(crate) async fn run_staged_call_in(
     }
     if let Some(expires) = &parsed.expires_at {
         // The reference validates the staged `expires_at` with the same
-        // `cKe` parser its connect deadline uses.
+        // timestamp parser its connect deadline uses.
         let Some(expires_ms) = parse_expires_at_ms(expires) else {
             return staged_failure_outcome(
                 "expired",
@@ -1631,17 +1630,17 @@ async fn run_staged_call_body(
         if let Some(kind) = stop.poll_stop() {
             return staged_stop_outcome(kind, &timeout_detail);
         }
-        // The reference's staged callback throws `zi`'s message on an
+        // The reference's staged callback throws the error's message on an
         // isError result and the staged catch wraps it as a failed call.
         return staged_failure_outcome(
             "tool_error",
             &format!("tool call failed: {}", mcp_error_text(&result)),
         );
     }
-    // The reference maps the result inside the staged `call` callback (`$i`
-    // then `Bi`) reading the live cwd, session id and model at mapping time
-    // (the host resolves them), so a result that maps no content fails as a
-    // staging error before any output is collected.
+    // The reference maps the result inside the staged `call` callback (through
+    // the same content mapping) reading the live cwd, session id and model at
+    // mapping time (the host resolves them), so a result that maps no content
+    // fails as a staging error before any output is collected.
     // The host's control channel closing silences the request while the
     // result is shaped; a silenced abort skips the shaping wait and answers
     // the staged cancelled outcome (the worker suppresses the response because

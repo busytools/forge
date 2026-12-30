@@ -258,8 +258,8 @@ pub(crate) fn json_depth_refusal_sentence() -> String {
 }
 
 /// The reference's `JSON.parse` sentence for a response body its runtime
-/// rejects (`response.json()` throwing in the transport): the parse message
-/// behind the reference's prefix. The caller reaches this only when the
+/// rejects (response JSON parsing throwing in the transport): the parse
+/// message behind the reference's prefix. The caller reaches this only when the
 /// lenient parser refused the body, so serde has an error to shape. A payload
 /// nested deeper than the cap is reported through the host stderr sink and
 /// answers [`json_depth_refusal_sentence`]; a parse that needs the unavailable
@@ -300,8 +300,8 @@ pub(crate) async fn capped_body(response: reqwest::Response) -> Result<String, S
     Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
-/// The version-negotiation probe's timeout sentence (`Gc`: `Version
-/// negotiation probe timed out after ${timeoutMs}ms`).
+/// The version-negotiation probe's timeout sentence (`Version negotiation
+/// probe timed out after <ms>ms`).
 pub(crate) fn probe_timeout_sentence(millis: f64) -> String {
     format!("Version negotiation probe timed out after {millis}ms")
 }
@@ -330,8 +330,8 @@ pub(crate) fn sse_event_data(body: &str) -> Vec<String> {
     events
 }
 
-/// The reference's modern 400 delivery (`mge` + the id match): the body parses
-/// as a strict JSON-RPC error response whose id equals the sent request's. The
+/// The reference's modern 400 delivery (with the id match): the body parses as
+/// a strict JSON-RPC error response whose id equals the sent request's. The
 /// message is then the request's answer instead of the POST sentence. A body
 /// nested deeper than the cap is reported through the host stderr sink (at
 /// most once per connection when `activity` is Some) and answers `None`; a
@@ -641,8 +641,8 @@ where
     Ok(())
 }
 
-/// The reference's terminal-error sentence (`pi`): it matches the error text
-/// against seven fixed keys, and anything else is the error's own text behind
+/// The reference's terminal-error sentence: it matches the error text against
+/// seven fixed keys, and anything else is the error's own text behind
 /// `Connection error: ` (measured 2026-11-28). The chain is
 /// searched because the socket error sits under reqwest's body error.
 pub(crate) fn terminal_error_sentence(error: &reqwest::Error) -> String {
@@ -1030,19 +1030,19 @@ pub(crate) fn spawn_response_tail_reader<S, C>(
 
 /// The change-notification refetch filter flag this crate can act on: a reopen
 /// whose filter asked for `toolsListChanged` notifies the connection's
-/// `ToolsChanged` gate (`ys`'s tools entry). Prompts and resources refetch
-/// have no path here (deferred).
+/// `ToolsChanged` gate (the reference's tools entry). Prompts and resources
+/// refetch have no path here (deferred).
 pub(crate) const LISTEN_TOOLS_CHANGED_KEY: &str = "toolsListChanged";
 
-/// The reference's `Nt`: the reopen ladder's delays in milliseconds, one rung
-/// per failed or closed stream.
+/// The reference's reopen ladder delays in milliseconds, one rung per failed
+/// or closed stream.
 pub(crate) const LISTEN_REOPEN_DELAYS_MS: [u64; 3] = [1000, 2000, 4000];
 
-/// The reference's `ds`: a stream held at least this long resets the reopen
-/// delay index to rung 0 when it closes.
+/// A stream held at least this long resets the reopen delay index to rung 0
+/// when it closes.
 pub(crate) const LISTEN_REOPEN_HELD_RESET: Duration = Duration::from_secs(10);
 
-/// The reference's `us`: a graceful close waits this long before re-listing.
+/// A graceful close waits this long before re-listing.
 pub(crate) const LISTEN_GRACEFUL_RELIST_DELAY: Duration = Duration::from_secs(5);
 
 /// The watcher's reopen timings. Production runs the reference constants;
@@ -1067,29 +1067,29 @@ impl ListenLadder {
     };
 }
 
-/// The reference's `ps`: the trailing window successful reopens are counted
-/// against before the watcher parks re-listen.
+/// The trailing window successful reopens are counted against before the
+/// watcher parks re-listen.
 pub(crate) const LISTEN_PARK_WINDOW: Duration = Duration::from_secs(3600);
 
-/// The reference's `hs`: how often a parked watcher polls its park gate.
+/// How often a parked watcher polls its park gate.
 pub(crate) const LISTEN_PARK_POLL: Duration = Duration::from_millis(5000);
 
-/// The reference's `ms`: the default number of successful reopens inside the
-/// trailing window that parks re-listen.
+/// The default number of successful reopens inside the trailing window that
+/// parks re-listen.
 pub(crate) const LISTEN_PARK_WINDOW_MAX: usize = 5;
 
-/// The reference's `fs`: the default park delay in minutes (21600000 ms).
+/// The default park delay in minutes (21600000 ms).
 pub(crate) const LISTEN_PARK_DELAY_MINUTES: f64 = 360.0;
 
-/// The reference's `x("tengu_mcp_listen_reopen_park", !0)`: whether the
+/// The reference's `tengu_mcp_listen_reopen_park` gate: whether the
 /// trailing-window park is on (default true).
 pub(crate) fn listen_reopen_park_enabled(host: &Host) -> bool {
     host.settings().feature_gate("tengu_mcp_listen_reopen_park", true)
 }
 
-/// The reference's `gs().safeParse(x("tengu_mcp_listen_reopen_park_tuning",
-/// null))`: the park's `(windowMax, parkDelayMinutes)` tuning, defaulting to
-/// `(5, 360.0)`. A non-object, an out-of-range or non-integer `windowMax`
+/// The reference's `tengu_mcp_listen_reopen_park_tuning` gate value: the
+/// park's `(windowMax, parkDelayMinutes)` tuning, defaulting to `(5, 360.0)`.
+/// A non-object, an out-of-range or non-integer `windowMax`
 /// (`1..=100`), or an out-of-range or non-number `parkDelayMinutes`
 /// (`1.0..=1440.0`) fails the whole parse and takes the defaults; unknown
 /// keys are stripped.
@@ -1133,8 +1133,8 @@ pub(crate) fn listen_reopen_park_tuning(_host: &Host, value: Option<&Value>) -> 
     (window_max, delay_minutes)
 }
 
-/// The reference's `Math.round(ve*(0.8+Math.random()*0.4))`: the park delay
-/// scaled by the jitter factor, rounded to whole milliseconds.
+/// The reference's park-delay jitter: the delay scaled by a factor in
+/// `[0.8, 1.2)` from `Math.random()`, rounded to whole milliseconds.
 #[allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
@@ -1412,15 +1412,15 @@ pub(crate) enum ListenAttemptFailure {
     Refused,
 }
 
-/// The reference's listen cancel `v()`: after a listen attempt times out (the
-/// connect-time `on()` POST or ack wait, or a reopen's `Nc()` POST or ack
-/// wait) posts `notifications/cancelled` naming the listen id that timed out,
-/// fired without awaiting so the caller still proceeds. The reference's
-/// notification carries no timeout (`notification()` ->
-/// `_notificationViaCodec` -> `transport.send(s, r)` has none; `Pr` is the
-/// default for `request()`, `listen()`'s ack timer and the era-negotiation
-/// probe's `defaultTimeoutMs`); this crate's 60 s bound on the detached POST is
-/// its own so a hung cancel cannot pin a pooled connection.
+/// The reference's listen cancel: after a listen attempt times out (the
+/// connect-time timeout POST or ack wait, or a reopen's connect-budget POST or
+/// ack wait) posts `notifications/cancelled` naming the listen id that timed
+/// out, fired without awaiting so the caller still proceeds. The reference's
+/// notification carries no timeout (`_notificationViaCodec` and the transport
+/// send have none; the 60 s default applies to `request()`, `listen()`'s ack
+/// timer and the era-negotiation probe's `defaultTimeoutMs`); this crate's
+/// 60 s bound on the detached POST is its own so a hung cancel cannot pin a
+/// pooled connection.
 pub(crate) fn spawn_listen_cancelled(wire: &RemoteWire, version: &str, listen_id: &str) {
     if wire.activity.is_closed() {
         return;
@@ -1522,9 +1522,9 @@ impl Drop for InitialListenAck {
     }
 }
 
-/// The reference's `Cs`: the connection's listen lifecycle. The first attempt
-/// is the connect-time `subscriptions/listen` (`listen:0`, bounded by `on()`
-/// and reported to the connect through `initial_ack`); its failure leaves the
+/// The connection's listen lifecycle. The first attempt is the connect-time
+/// `subscriptions/listen` (`listen:0`, bounded by the listen timeout and
+/// reported to the connect through `initial_ack`); its failure leaves the
 /// connection without a subscription and the watcher opens from zero. Each
 /// close then re-lists from the current delay index: every rung sleeps its
 /// `[1000, 2000, 4000]` ms delay, a stream held at least 10 s resets the
@@ -1535,9 +1535,9 @@ impl Drop for InitialListenAck {
 /// `tengu_mcp_listen_reopen_park` gate on (default) and the delay index still
 /// inside the ladder, the reference parks re-listen for `parkDelayMinutes`
 /// (default 360, +/-20 %), polling the gate every 5 s and then relisting from
-/// rung 0. Every attempt takes the
-/// next `listen:N` id and is bounded by `reopen_timeout` (`Nc()`). A
-/// successful reopen or open-from-zero refetches the lists the filter asked
+/// rung 0. Every attempt takes the next `listen:N` id and is bounded by
+/// `reopen_timeout` (the connect budget). A successful reopen or
+/// open-from-zero refetches the lists the filter asked
 /// for; this crate's only refetch path is tools, so a `toolsListChanged` filter
 /// notifies the connection's `ToolsChanged` gate.
 #[allow(

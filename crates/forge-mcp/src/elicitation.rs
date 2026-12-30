@@ -33,7 +33,7 @@ pub(crate) struct UrlElicitation {
     elicitation_id: String,
     url: String,
     /// The dialog display members from the entry's `_meta`, extracted the same
-    /// way the reference's `Qf` reads them off `params._meta`.
+    /// way the reference reads them off `params._meta`.
     display_fields: Vec<(&'static str, String)>,
 }
 
@@ -84,7 +84,7 @@ pub(crate) fn url_elicitations(error: &ToolCallError) -> Vec<UrlElicitation> {
 /// `mcp_call` error, where the caller can retry from the terminal.
 pub(crate) const ELICITATION_URL_TOO_LONG: &str =
     "[elicitation URL too long to relay \u{2014} re-run this call in the terminal]";
-/// The shorter placeholder the reference's `rgo` and the staged callback use.
+/// The shorter placeholder the reference and the staged callback use.
 pub(crate) const ELICITATION_URL_TOO_LONG_SHORT: &str = "[elicitation URL too long to relay]";
 
 /// Where the URL-elicitation loop asks for the user's answer.
@@ -115,8 +115,8 @@ pub(crate) fn elicitation_hook_session(core: &ElicitationCore) -> ElicitationHoo
     ElicitationHookSession { live: context_live_session(core), cwd, prompt_id }
 }
 
-/// Runs the `Elicitation` hook for one URL elicitation (the reference's
-/// `DUt`): a blocking run answers `decline`, otherwise the last hook answer
+/// Runs the `Elicitation` hook for one URL elicitation, matching the
+/// reference: a blocking run answers `decline`, otherwise the last hook answer
 /// wins; no context or no answer is `None`.
 pub(crate) async fn url_elicitation_hook(
     host: &Host,
@@ -158,8 +158,8 @@ pub(crate) async fn url_elicitation_hook(
     answer
 }
 
-/// Runs the `ElicitationResult` hook over one URL-elicitation answer (the
-/// reference's `LUt`): a blocking run answers `decline`; an answer replaces
+/// Runs the `ElicitationResult` hook over one URL-elicitation answer,
+/// matching the reference: a blocking run answers `decline`; an answer replaces
 /// the action and any non-null content; otherwise the original answer stands.
 pub(crate) async fn url_elicitation_result_hook(
     host: &Host,
@@ -482,9 +482,9 @@ where
     }
 }
 
-/// The reference's `aFn`: a URL is relayed only when its UTF-16 length fits
-/// the 16384 cap and, after stripping invisible glyphs to a fixed point (at
-/// most 64 rounds), its code-point count is at most 8192; otherwise `None`.
+/// The reference's URL relay limit: a URL is relayed only when its UTF-16
+/// length fits the 16384 cap and, after stripping invisible glyphs to a fixed
+/// point (at most 64 rounds), its code-point count is at most 8192; otherwise `None`.
 pub(crate) fn sanitize_elicitation_url(url: &str) -> Option<String> {
     if url.encode_utf16().count() > 16_384 {
         return None;
@@ -500,8 +500,8 @@ pub(crate) fn sanitize_elicitation_url(url: &str) -> Option<String> {
     None
 }
 
-/// The reference's `rgo`: up to three sanitized URLs joined with ", ", then
-/// the count of any remaining ones.
+/// The reference's URL summary: up to three sanitized URLs joined with ", ",
+/// then the count of any remaining ones.
 pub(crate) fn format_elicitation_urls(urls: &[String]) -> String {
     let shown: Vec<String> = urls
         .iter()
@@ -668,8 +668,8 @@ pub(crate) fn hold_elicitation_complete(host: &Host, server: &str, params: &Valu
 pub(crate) const URL_ELICITATION_UNSUPPORTED: (i64, &str) =
     (-32602, "Client does not support URL-mode elicitation requests");
 
-/// The reference's `Qf`: the display members an elicitation dialog carries
-/// from `params._meta["anthropic/permissionDisplay"]`. Only string-valued
+/// The reference's display members an elicitation dialog carries from
+/// `params._meta["anthropic/permissionDisplay"]`. Only string-valued
 /// members are sent, empty strings included.
 pub(crate) fn permission_display_fields(params: &Value) -> Vec<(&'static str, String)> {
     let Some(display) = params

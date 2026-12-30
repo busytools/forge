@@ -20,7 +20,7 @@ use crate::host::{AbortHandle, AbortReason, AskCanceller, HookCancel, Host};
 use crate::transport::Transport;
 use crate::transport::stdio::{ToolCallError, response_key};
 
-/// `nr(config)`: the per-call tool timeout. A config `timeout` of at least
+/// The per-call tool timeout. A config `timeout` of at least
 /// 1000 ms wins; else `MCP_TOOL_TIMEOUT` (int min 1); else 1e8 ms; clamped to
 /// [1000, 2147483647] ms.
 pub(crate) fn tool_call_timeout_ms(host: &Host, server_timeout: Option<f64>) -> f64 {
@@ -31,7 +31,7 @@ pub(crate) fn tool_call_timeout_ms(host: &Host, server_timeout: Option<f64>) -> 
     raw.clamp(1000.0, MAX_TOOL_TIMEOUT_MS)
 }
 
-/// `Ms(config)`: the idle watchdog window. Stdio defaults to 1800000 ms and
+/// The idle watchdog window. Stdio defaults to 1800000 ms and
 /// remote transports to 300000 ms; a non-positive
 /// `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT` disables it; the window is clamped to
 /// [max(env-or-default, config timeout when >= 1000, 1000), tool timeout].
@@ -446,7 +446,7 @@ impl CallActivity {
 /// The idle watchdog's decision at one tick: an open elicitation on the
 /// connection counts as activity now, a close after the baseline counts as
 /// that close time, and a silence longer than `idle_ms` aborts with the
-/// elapsed seconds (`Qn`'s `Ue`/`F` logic).
+/// elapsed seconds (the reference's idle-watchdog logic).
 pub(crate) struct IdleWatch {
     activity: Arc<CallActivity>,
     idle_ms: f64,
@@ -513,7 +513,6 @@ pub(crate) async fn abort_wake(abort: Option<&AbortHandle>) -> AbortReason {
 }
 
 /// The first stop that fired for one request. The reference's staged timer
-/// (`setTimeout(()=>{if(L.signal.aborted)return; F=!0; L.abort(...)}, u)`)
 /// races the client's abort signal, and whoever fires first wins: a timer
 /// that observes an already-aborted signal never sets its timeout flag, and
 /// a timer that fired first stays the timeout even if a cancel lands later.
@@ -691,8 +690,8 @@ pub(crate) fn cancelled_message(server: &str) -> String {
     format!("mcp_call cancelled by client: {}", control_sanitize(server))
 }
 
-/// The reference's `cKe`: `Date.parse` of a timestamp matching its ISO-like
-/// pattern, or `None` where JS yields `NaN`. The pattern accepts a `T`, `t` or
+/// The reference's timestamp parser: `Date.parse` of a timestamp matching its
+/// ISO-like pattern, or `None` where JS yields `NaN`. The pattern accepts a `T`, `t` or
 /// space separator, fractional seconds and a `Z`/`z` or `+HH:MM`/`+HHMM` zone;
 /// an out-of-range clock part is `NaN`, while a day past its month overflows
 /// into the following month as JS `MakeDay` does.
@@ -796,9 +795,9 @@ pub(crate) fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// The `mcp_call` connect-wait deadline the reference's `d_` computes:
+/// The `mcp_call` connect-wait deadline the reference computes:
 /// `min(now + 30 s, expires_at)` with an unparseable or past `expires_at`
-/// clamping to now (`cKe` yields `NaN` and `Math.min` picks `now`).
+/// clamping to now (the timestamp parser yields `NaN` and `Math.min` picks `now`).
 pub fn mcp_call_connect_deadline(expires_at: Option<&str>) -> tokio::time::Instant {
     let now = tokio::time::Instant::now();
     let Some(expires_at) = expires_at else {

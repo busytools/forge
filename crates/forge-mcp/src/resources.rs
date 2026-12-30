@@ -19,8 +19,8 @@ use crate::transport::stdio::{
 };
 use crate::transport::{ConnectionStatus, McpServer};
 
-/// The `mSn` result for a resource tool: the resolved server name and its
-/// live client when it has one.
+/// The matched resource-server result for a resource tool: the resolved
+/// server name and its live client when it has one.
 pub(crate) struct MatchedResourceServer {
     name: String,
     client: Option<std::sync::Arc<tokio::sync::Mutex<Client>>>,
@@ -51,16 +51,17 @@ impl McpHost {
         }
     }
 
-    /// The reference's `g.map(D=>D.name)` not-found sentence: every
-    /// registered server's name in registry order, whatever its status.
+    /// The reference's not-found sentence: every registered server's name in
+    /// registry order, whatever its status.
     pub(crate) fn server_not_found_sentence(servers: &[McpServer], server: &str) -> String {
         let names: Vec<&str> = servers.iter().map(|entry| entry.name.as_str()).collect();
         format!("Server \"{server}\" not found. Available servers: {}", names.join(", "))
     }
 
-    /// The reference's `mSn`: the server a `ReadMcpResource*` tool names,
-    /// looked up across every registered entry (exact name first, then the
-    /// normalized wire form) before the connected check. An unregistered
+    /// The reference's resource-server lookup: the server a
+    /// `ReadMcpResource*` tool names, looked up across every registered entry
+    /// (exact name first, then the normalized wire form) before the connected
+    /// check. An unregistered
     /// name answers the not-found sentence, a registered but disconnected
     /// server `Server "<name>" is not connected`, and a connected server
     /// without the `resources` capability `Server "<name>" does not support
@@ -101,7 +102,7 @@ impl McpHost {
         /// connect-time memo.
         type ResourceTarget =
             (String, bool, Option<std::sync::Arc<tokio::sync::Mutex<Client>>>, Option<Vec<Value>>);
-        // The reference's `c ? l1e(a, c) : a`: an empty server string is
+        // The reference's empty-server check: an empty server string is
         // falsy, so `server: ""` lists every server (measured 2026-12-22).
         let server = server.filter(|name| !name.is_empty());
         let targets: Vec<ResourceTarget> = {
@@ -153,10 +154,10 @@ impl McpHost {
             let resources = match (memo, client) {
                 (Some(rows), _) => rows,
                 (None, Some(client)) => {
-                    // The reference's cache-miss refetch is `mn`'s listing
-                    // loop: paginated, capped at twenty pages and retried on
-                    // the 250/500/1000 ms ladder; a success is memoised, a
-                    // failure leaves the entry dropped.
+                    // The reference's cache-miss refetch is its listing loop:
+                    // paginated, capped at twenty pages and retried on the
+                    // 250/500/1000 ms ladder; a success is memoised, a failure
+                    // leaves the entry dropped.
                     let rows = {
                         let mut guard = client.lock().await;
                         fetch_resource_rows(&mut *guard, None).await
@@ -217,8 +218,8 @@ impl McpHost {
         cwd: &Path,
         session_id: &str,
     ) -> Result<Value, String> {
-        // The reference's `mSn`: the lookup runs against every registered
-        // entry (exact name first, then the normalized wire form); an
+        // The reference's resource-server lookup runs against every
+        // registered entry (exact name first, then the normalized wire form); an
         // unregistered name is the not-found sentence, a registered but
         // disconnected server is `Server "<name>" is not connected`, and a
         // connected server without the `resources` capability is `Server
@@ -302,8 +303,8 @@ impl McpHost {
         Err(message.to_owned())
     }
 
-    /// `ReadMcpResourceDirTool`: the reference's `mSn` runs before its
-    /// compiled-out disabled sentence (measured 2026-12-22): the not-found
+    /// `ReadMcpResourceDirTool`: the reference's resource-server lookup runs
+    /// before its compiled-out disabled sentence (measured 2026-12-22): the not-found
     /// sentence, `Server "<name>" is not connected` and `Server "<name>"
     /// does not support resources` all precede the data object carrying the
     /// disabled sentence, which only a connected resources-capable server
@@ -377,7 +378,8 @@ impl McpHost {
         if let Some(mime_type) = content.get("mimeType") {
             row.insert("mimeType".to_owned(), mime_type.clone());
         }
-        // `if ("text" in r)`: the text arm wins even when a blob rides along.
+        // A content carrying `text` takes the text arm even when a blob rides
+        // along.
         if let Some(text) = content.get("text") {
             row.insert("text".to_owned(), text.clone());
             return Value::Object(row);
@@ -385,7 +387,7 @@ impl McpHost {
         let Some(blob) = content.get("blob").and_then(Value::as_str) else {
             return Value::Object(row);
         };
-        // `qb`'s local branch: the decoded bytes are written under a
+        // The local branch: the decoded bytes are written under a
         // `mcp-resource-<ms>-<index>-<rand>.<ext>` name.
         let Ok(bytes) = base64_decode(blob) else {
             return Value::Object(row);
@@ -414,7 +416,7 @@ impl McpHost {
         Value::Object(row)
     }
 
-    /// `qb`'s local branch for a resource blob: writes the bytes under the
+    /// The local branch for a resource blob: writes the bytes under the
     /// session's tool-results directory as `mcp-resource-<ms>-<index>-<rand>.<ext>`
     /// and answers the path with its byte size. Stale resource blobs in the
     /// directory are pruned best-effort before the write.

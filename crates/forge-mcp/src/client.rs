@@ -226,12 +226,12 @@ where
     Ok(())
 }
 
-/// The reference's `inputRequired` driver cap (`Un = 10` in 2.1.280): a
+/// The reference's `inputRequired` driver cap (10 in 2.1.280): a
 /// request still answering `input_required` after 10 re-sends fails.
 pub(crate) const INPUT_REQUIRED_MAX_ROUNDS: usize = 10;
 
 /// The reference's pause before re-sending a `requestState`-only
-/// `input_required` result (`Dn = 250` ms in 2.1.280).
+/// `input_required` result (250 ms in 2.1.280).
 pub(crate) const INPUT_REQUIRED_STATE_DELAY: Duration = Duration::from_millis(250);
 
 /// One modern-era `input_required` result's continuation onto the re-sent
@@ -245,7 +245,7 @@ pub(crate) struct InputRequiredReplay {
 }
 
 /// Applies one continuation's `inputResponses`/`requestState` onto a request's
-/// params object, the reference's `Vn` spread.
+/// params object, matching the reference's object spread.
 pub(crate) fn apply_input_required_params(
     params: &mut Map<String, Value>,
     replay: Option<&InputRequiredReplay>,
@@ -673,7 +673,7 @@ pub(crate) type RefreshRow = (
 /// One server's whole `tools/list`: the era picks the walk, so a modern
 /// connection rides the reference SDK's `_listAllPages` walk
 /// (`list_modern_tools_checked`, 64 pages, a repeated cursor ends the walk
-/// silently) while the legacy era and every other caller ride the shared `gn`
+/// silently) while the legacy era and every other caller ride the shared list
 /// walk (`list_walk_checked`, twenty pages). Both validate every page and
 /// element against the era, and this wrapper retries a retryable failure by
 /// re-running the WHOLE walk on the 250/500/1000 ms ladder (four walks). The

@@ -313,18 +313,16 @@ pub(crate) fn request_name<'a>(method: &str, params: Option<&'a Value>) -> Optio
     params?.get(field)?.as_str()
 }
 
-/// The reference's `Ms`: the inputSchema keyword declaring a parameter
-/// header.
+/// The inputSchema keyword declaring a parameter header.
 const X_MCP_HEADER_KEYWORD: &str = "x-mcp-header";
 
-/// The reference's `mn`: the prefix of a derived tools/call parameter header.
+/// The prefix of a derived tools/call parameter header.
 const MCP_PARAM_HEADER_PREFIX: &str = "Mcp-Param-";
 
-/// The reference's primitive `type` set (`pn`).
+/// The reference's primitive `type` set.
 const X_MCP_HEADER_TYPES: [&str; 4] = ["string", "integer", "boolean", "number"];
 
-/// The reference's `Sn`: the schema keywords walked outside a `properties`
-/// chain.
+/// The schema keywords walked outside a `properties` chain.
 const X_MCP_HEADER_KEYWORDS: [&str; 18] = [
     "items",
     "prefixItems",
@@ -346,8 +344,8 @@ const X_MCP_HEADER_KEYWORDS: [&str; 18] = [
     "definitions",
 ];
 
-/// The reference's `gn`: keywords whose object value is a map of subschemas
-/// walked by value rather than one schema.
+/// Keywords whose object value is a map of subschemas walked by value rather
+/// than one schema.
 const X_MCP_HEADER_VALUE_KEYWORDS: [&str; 4] =
     ["patternProperties", "dependentSchemas", "$defs", "definitions"];
 
@@ -361,8 +359,8 @@ pub(crate) struct XMcpHeaderDeclaration {
     pub(crate) header_name: String,
 }
 
-/// The reference's `rs`: walks a modern tool's `inputSchema` and collects its
-/// `x-mcp-header` declarations, rejecting the schema when a declaration sits
+/// Walks a modern tool's `inputSchema` and collects its `x-mcp-header`
+/// declarations, rejecting the schema when a declaration sits
 /// outside a chain of `properties` keys, names a non-primitive-typed
 /// property, carries an invalid RFC 9110 token or duplicates another header
 /// name case-insensitively.
@@ -374,7 +372,7 @@ pub(crate) fn x_mcp_header_scan(schema: &Value) -> Result<Vec<XMcpHeaderDeclarat
     Ok(declarations)
 }
 
-/// One schema node of the `rs` walk. `via_properties` stays true down a chain
+/// One schema node of the walk. `via_properties` stays true down a chain
 /// of `properties` keys and turns false at every other keyword.
 fn x_mcp_header_scan_node(
     node: &Value,
@@ -519,14 +517,13 @@ fn x_mcp_header_scan_at(
     outcome
 }
 
-/// The reference's `yr`: a declaration path spelled for an error message, or
-/// `<root>` at the schema root.
+/// A declaration path spelled for an error message, or `<root>` at the schema
+/// root.
 fn render_x_mcp_path(path: &[String]) -> String {
     if path.is_empty() { "<root>".to_owned() } else { path.join(".") }
 }
 
-/// The reference's `fn`: the RFC 9110 token byte set every `x-mcp-header`
-/// name must match whole.
+/// The RFC 9110 token byte set every `x-mcp-header` name must match whole.
 fn is_rfc9110_token(name: &str) -> bool {
     !name.is_empty()
         && name.bytes().all(|byte| {
@@ -564,10 +561,10 @@ pub(crate) fn exclude_invalid_x_mcp_header_tools(tools: Vec<Value>) -> Vec<Value
         .collect()
 }
 
-/// The `Mcp-Param-*` headers a modern `tools/call` derives from its
-/// arguments (the reference's `fa`, with `bn`/`_n`/`$r`): the newest
-/// `tools/list` entry for the tool supplies the declarations, and an absent
-/// tool, an invalid schema or an empty declaration list yields no headers.
+/// The `Mcp-Param-*` headers a modern `tools/call` derives from its arguments
+/// (the reference's parameter-header mapping): the newest `tools/list` entry
+/// for the tool supplies the declarations, and an absent tool, an invalid
+/// schema or an empty declaration list yields no headers.
 pub(crate) fn x_mcp_param_headers(
     tools: &[Value],
     tool: &str,
@@ -603,11 +600,11 @@ pub(crate) fn x_mcp_param_headers(
     headers
 }
 
-/// JS `bn`: walks the call's arguments along a declaration's path. Objects
-/// read the named member; arrays also answer `length` and canonical decimal
-/// index strings (JS property access); any other current value yields
-/// nothing. The walked value borrows the arguments instead of cloning them,
-/// so a deeply nested argument is never copied recursively here.
+/// Walks the call's arguments along a declaration's path. Objects read the
+/// named member; arrays also answer `length` and canonical decimal index
+/// strings (JS property access); any other current value yields nothing. The
+/// walked value borrows the arguments instead of cloning them, so a deeply
+/// nested argument is never copied recursively here.
 fn x_mcp_argument_value<'a>(
     arguments: &'a Value,
     path: &[String],
@@ -641,10 +638,10 @@ fn js_array_index(segment: &str) -> Option<usize> {
     segment.parse().ok()
 }
 
-/// The reference's `_n`: renders a looked-up argument as a header value.
-/// Strings pass as-is, booleans spell `true`/`false`, numbers follow JS
-/// `String(n)` except non-finite values and integers outside the safe range;
-/// any other JSON type yields nothing.
+/// Renders a looked-up argument as a header value. Strings pass as-is,
+/// booleans spell `true`/`false`, numbers follow JS `String` except non-finite
+/// values and integers outside the safe range; any other JSON type yields
+/// nothing.
 fn render_x_mcp_header_value(value: &Value) -> Option<String> {
     match value {
         Value::String(text) => Some(text.clone()),
@@ -663,8 +660,8 @@ fn render_x_mcp_header_value(value: &Value) -> Option<String> {
     }
 }
 
-/// The reference's `vn`: whether a header value needs the base64 sentinel -
-/// empty, already sentinel-shaped, changed by JS `trim()`, or carrying any
+/// Whether a header value needs the base64 sentinel - empty, already
+/// sentinel-shaped, changed by JS `String.prototype.trim`, or carrying any
 /// code point outside tab and printable ASCII.
 fn x_mcp_header_needs_encoding(value: &str) -> bool {
     if value.is_empty() {
@@ -682,8 +679,8 @@ fn x_mcp_header_needs_encoding(value: &str) -> bool {
     })
 }
 
-/// The reference's `$r`: encodes a value with the `=?base64?...?=` sentinel
-/// when it is not a safe plain header value.
+/// Encodes a value with the `=?base64?...?=` sentinel when it is not a safe
+/// plain header value.
 fn encode_x_mcp_header_value(value: &str) -> String {
     if x_mcp_header_needs_encoding(value) {
         format!("=?base64?{}?=", base64_encode(value.as_bytes()))
@@ -739,8 +736,7 @@ impl RemoteWire {
     }
 
     /// Whether the connection negotiated the modern era: the request
-    /// envelope applies only there (the reference's `Ae`: version >=
-    /// `2026-07-28`).
+    /// envelope applies only there (the reference: version >= `2026-07-28`).
     pub(crate) fn modern(&self) -> bool {
         modern_protocol(self.protocol.as_deref())
     }
@@ -1122,7 +1118,7 @@ fn legacy_initialize_params() -> Value {
 
 /// A streamable-HTTP initialize POST failure the reference's legacy HTTP+SSE
 /// rescue accepts: a 4xx other than 401/403/429 whose body is not a JSON-RPC
-/// error response (the reference's `_i` with its `Ci` body check).
+/// error response (the reference's rescue check on the body).
 pub(crate) struct LegacySseCandidate {
     pub(crate) post_method_not_allowed: bool,
 }
@@ -1149,9 +1145,9 @@ pub(crate) fn legacy_sse_candidate(
         .then_some(LegacySseCandidate { post_method_not_allowed: status == 405 })
 }
 
-/// The reference's `Ci`: whether a rejected response body is a JSON-RPC error
-/// response (`id` optional; an explicit `id: null` is dropped before the
-/// strict schema check). An SSE-framed body uses its first `data:` line, as
+/// Whether a rejected response body is a JSON-RPC error response (`id`
+/// optional; an explicit `id: null` is dropped before the strict schema check).
+/// An SSE-framed body uses its first `data:` line, as
 /// the reference's `split(/\r?\n/).find(...)` does. A payload nested deeper
 /// than the cap is reported through the host stderr sink (at most once per
 /// connection when `activity` is Some) and answers `false`; a
@@ -1205,7 +1201,7 @@ fn is_jsonrpc_error_response(
         && error.get("message").is_some_and(Value::is_string)
 }
 
-/// A JSON integer in the reference's `z.int()` sense (a safe integer).
+/// A JSON integer in the reference's safe-integer sense.
 #[allow(
     clippy::cast_precision_loss,
     reason = "MAX_SAFE is 2^53 - 1, which is exactly representable in f64"
@@ -1227,7 +1223,7 @@ fn is_jsonrpc_integer(value: &Value) -> bool {
 }
 
 /// Whether the reference builds a legacy HTTP+SSE transport for this dial: a
-/// first-party Design/test endpoint has none (`iD`). This crate models neither
+/// first-party Design/test endpoint has none. This crate models neither
 /// bridge-carried nor CLI-owned configs, the reference's other two guards.
 pub(crate) fn legacy_sse_available(url: &str) -> bool {
     let Ok(parsed) = reqwest::Url::parse(url) else {
@@ -1256,7 +1252,7 @@ pub(crate) enum HttpReply {
 }
 
 /// What a streamable-HTTP response's content type names: the modern transport
-/// compares the normalized media type (`$a`), the legacy HTTP+SSE transport
+/// compares the normalized media type, the legacy HTTP+SSE transport
 /// substring-matches the raw header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HttpResponseContentKind {
@@ -1265,7 +1261,7 @@ pub(crate) enum HttpResponseContentKind {
     Other,
 }
 
-/// The reference's `$a` media-type extraction: the part before the first `;`,
+/// The reference's media-type extraction: the part before the first `;`,
 /// trimmed (compared case-insensitively by the caller).
 fn content_type_media_type(raw: &str) -> &str {
     raw.split_once(';').map_or(raw, |(media, _)| media).trim()
@@ -1483,7 +1479,7 @@ impl RemoteExchange {
         // parsed as a JSON-RPC message (measured 2026-12-08: a 500 answers
         // `Error POSTing to endpoint: {}` where this crate dumped the union).
         if !status.is_success() {
-            // The reference's `text()` failure lands in the template as
+            // The reference's body-text read failure lands in the template as
             // `null`, so an unreadable body spells that.
             let body = match until(deadline, capped_body(response)).await {
                 Ok(Ok(body)) => body,
@@ -1510,9 +1506,9 @@ impl RemoteExchange {
                 };
             }
             // A 404, or a 400 whose body names a missing or expired session,
-            // is the reference's session-expiry classifier (`ref/js/cli.js`
-            // 2.1.280) when this request carried a session id; the tool-call
-            // layer re-initializes and retries once (measured 2026-12-13).
+            // is the reference's session-expiry classifier (2.1.280) when this
+            // request carried a session id; the tool-call layer re-initializes
+            // and retries once (measured 2026-12-13).
             let session_expiry =
                 status.as_u16() == 404 || (status.as_u16() == 400 && names_session_expiry(&body));
             let message = format!("Error POSTing to endpoint: {body}");
@@ -1536,8 +1532,8 @@ impl RemoteExchange {
         let kind = response_content_kind(content_type.as_deref(), self.modern());
         // The reference's transport refuses a non-202 2xx answer whose content
         // type names neither JSON nor an event stream before reading its body
-        // (measured 2026-12-27, F761); a missing header spells `null` the way
-        // JS `headers.get` does.
+        // (measured 2026-12-27); a missing header spells `null` the way JS
+        // `headers.get` does.
         if !is_202 && kind == HttpResponseContentKind::Other {
             let raw = content_type.as_deref().unwrap_or("null");
             return HttpExchangeOutcome {
@@ -1710,7 +1706,7 @@ impl RemoteExchange {
             // `JSON Parse error: Unexpected identifier "not"`). A null-body
             // status (204/205) has no body for `Response.json()`, so its
             // empty-input failure is the runtime's own sentence (measured
-            // 2026-12-27, F761).
+            // 2026-12-27).
             let sentence = if matches!(status_code, 204 | 205) {
                 "Unexpected end of JSON input".to_owned()
             } else if too_deep {
@@ -1981,9 +1977,8 @@ impl RemoteClient {
                     && legacy_sse_available(url)
                     && host.settings().feature_gate("tengu_mcp_legacy_sse_fallback", true)
                 {
-                    // Reference (`chunk-s9b7tyzh.js`): close the streamable-HTTP
-                    // dial and rescue the connection as a legacy HTTP+SSE client
-                    // on the same URL.
+                    // Reference: close the streamable-HTTP dial and rescue the
+                    // connection as a legacy HTTP+SSE client on the same URL.
                     let had_challenge = matches!(auth.last_status(), Some(401 | 403));
                     let remaining = connect_budget(host).duration.saturating_sub(started.elapsed());
                     let window =
@@ -2500,7 +2495,7 @@ impl RemoteClient {
             }
             // A transport failure before any reply is the reference's
             // `EraNegotiationFailed`: the probe fails, and the plain-http
-            // caller's `(X || de)` rescue reconnects pinned legacy (measured
+            // caller's rescue reconnects pinned legacy (measured
             // 2026-12-09 on the https failed discovery and the refused
             // connect). The flag lets that rescue tell this from a timeout.
             Ok(Err(error)) => {
@@ -2746,8 +2741,8 @@ impl RemoteClient {
     }
 
     /// Whether this connection negotiated the modern era: the request
-    /// envelope and the 400 delivery apply only there (the reference's `Ae`:
-    /// version >= `2026-07-28`).
+    /// envelope and the 400 delivery apply only there (the reference: version
+    /// >= `2026-07-28`).
     pub(crate) fn modern(&self) -> bool {
         modern_protocol(self.protocol.get().as_deref())
     }
@@ -2776,7 +2771,7 @@ impl RemoteClient {
     }
 
     /// `request` keeping why it failed, so the list loops classify a transport
-    /// failure, timeout or HTTP status the way the reference's `an` does.
+    /// failure, timeout or HTTP status the way the reference does.
     pub(crate) fn request_classified(
         &mut self,
         method: &str,
@@ -2844,7 +2839,7 @@ impl RemoteClient {
     }
 
     /// `list_all`'s inner loop, reporting the failing page so the modern
-    /// listing cycle can classify it (the reference's shared `gn`).
+    /// listing cycle can classify it (the reference's shared list walk).
     async fn list_all_checked(
         &mut self,
         method: &str,
@@ -2863,7 +2858,7 @@ impl RemoteClient {
     /// four times; a 400 arm costs four `tools/list` POSTs). Modern
     /// `tools/list` rides the reference SDK's `_listAllPages` walk
     /// (`list_modern_tools_checked`), while `prompts/list` and
-    /// `resources/list` keep the shared `gn` walk.
+    /// `resources/list` keep the shared list walk.
     async fn list_modern(
         &mut self,
         tools: bool,
@@ -3380,7 +3375,7 @@ impl RemoteClient {
     /// the discovered capabilities advertise a listChanged flag, awaited for
     /// its acknowledged notification, then handed to the connection's listen
     /// lifecycle task (`listen`). The POST and the ack wait are bounded by the
-    /// reference's listen-level `on()` timeout (`modern_listen_timeout`,
+    /// reference's listen-level connect timeout (`modern_listen_timeout`,
     /// clamped by the whole-connect deadline), so an unacknowledged listen
     /// gives up and the connect proceeds without a subscription before the
     /// whole-connect race fails it: a timeout abandons the pending POST or the
@@ -3402,8 +3397,8 @@ impl RemoteClient {
     /// `parkDelayMinutes` (default 360, +/-20 %), polling the gate every 5 s
     /// and then relisting from rung 0.
     /// Every attempt takes the next `listen:N` id, failed attempts included,
-    /// and is bounded by `Nc()` (`connect_budget().duration`); a timed-out
-    /// attempt posts `notifications/cancelled` naming its own id. A
+    /// and is bounded by the connect budget (`connect_budget().duration`); a
+    /// timed-out attempt posts `notifications/cancelled` naming its own id. A
     /// successful reopen (or open-from-zero) refetches the lists the filter
     /// asked for: this crate's only refetch path is tools, so a
     /// `toolsListChanged` filter notifies the connection's `ToolsChanged`
@@ -3715,7 +3710,7 @@ pub(crate) const MAX_LEGACY_DRAIN_BYTES: usize = MAX_SSE_BUFFER;
 /// How many drained chunks a legacy window pulls before giving other tasks a
 /// turn, so a continuously ready body cannot spin without yielding.
 pub(crate) const LEGACY_DRAIN_YIELD_EVERY: usize = 16;
-/// The legacy `gn` walk's bounds (legacy-era `tools/list` and the modern
+/// The legacy list walk's bounds (legacy-era `tools/list` and the modern
 /// era's `prompts/list` and `resources/list`): twenty pages and 10,000
 /// entries, so a server that always returns a cursor or unbounded entries
 /// cannot grow the process without limit. The modern `tools/list`
@@ -3723,13 +3718,13 @@ pub(crate) const LEGACY_DRAIN_YIELD_EVERY: usize = 16;
 /// reference's `_listAllPages`.
 pub(crate) const MAX_MCP_PAGES: usize = 20;
 pub(crate) const MAX_MCP_ENTRIES: usize = 10_000;
-/// The reference SDK's `_listAllPages` pagination bound (`_listMaxPages`, `dl =
-/// 64` in chunk-x6331nnc.js): `tools/list` throws `ListPaginationExceeded`
-/// once 64 pages are fetched and the server still hands out an unvisited
-/// cursor, unlike the legacy `gn` walk's silent twenty-page cap.
+/// The reference SDK's `_listAllPages` pagination bound (`_listMaxPages`, 64):
+/// `tools/list` throws `ListPaginationExceeded` once 64 pages are fetched and
+/// the server still hands out an unvisited cursor, unlike the legacy list
+/// walk's silent twenty-page cap.
 pub(crate) const MODERN_LIST_MAX_PAGES: usize = 64;
 
-/// The reference's tools/list retry ladder (`er`, measured 2026-12-09): a
+/// The reference's tools/list retry ladder (measured 2026-12-09): a
 /// reply that fails the tools/list parse is asked again three times, 250, 500
 /// and 1000 ms apart, so the server sees four `tools/list` calls in all. A
 /// list that still fails is discarded whole; the connection survives and the
