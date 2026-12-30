@@ -265,3 +265,57 @@ fn mcp_arguments_over_stack_limit_pins_the_reference_depth_boundary() {
     assert_eq!(over_depth, 40_000);
     assert!(over_over);
 }
+
+#[tokio::test]
+async fn send_whole_frame_tracks_its_task_on_the_connection_activity() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use crate::client::send_whole_frame;
+
+    struct SetOnDrop(Arc<AtomicBool>);
+    impl Drop for SetOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let connection = Arc::new(ConnectionActivity::default());
+    let writer = Arc::new(tokio::sync::Mutex::new(()));
+    let started = Arc::new(AtomicBool::new(false));
+    let started_flag = Arc::clone(&started);
+    let dropped = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&dropped);
+    let tracker = Arc::clone(&connection);
+    send_whole_frame(
+        Arc::clone(&writer),
+        tokio::time::Instant::now() + Duration::from_secs(5),
+        move |guard| async move {
+            let _guard = guard;
+            started_flag.store(true, Ordering::SeqCst);
+            let _drop = SetOnDrop(flag);
+            std::future::pending::<Result<(), String>>().await
+        },
+        move |abort| tracker.track_abort_handle(abort),
+    )
+    .await
+    .expect("the frame is queued");
+    let parked = tokio::time::Instant::now() + Duration::from_secs(2);
+    while !started.load(Ordering::SeqCst) && tokio::time::Instant::now() < parked {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(started.load(Ordering::SeqCst), "the write task starts and parks");
+    assert!(!dropped.load(Ordering::SeqCst), "the write task parks holding the writer guard");
+    assert!(writer.try_lock().is_err(), "the parked write holds the writer guard");
+    connection.close();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while !dropped.load(Ordering::SeqCst) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(dropped.load(Ordering::SeqCst), "closing the connection aborts the write task");
+    let released = tokio::time::Instant::now() + Duration::from_secs(2);
+    while writer.try_lock().is_err() && tokio::time::Instant::now() < released {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(writer.try_lock().is_ok(), "the aborted write task releases the writer guard");
+}

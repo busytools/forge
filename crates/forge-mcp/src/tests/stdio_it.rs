@@ -1281,6 +1281,45 @@ async fn a_held_client_lock_bounds_a_control_call_by_the_tool_timeout() {
 }
 
 #[tokio::test]
+async fn write_stdin_line_stalled_pipe_closes_the_connection_and_releases_the_writer() {
+    use crate::call::ConnectionActivity;
+    use crate::config::MCP_TIMEOUT_SENTENCE;
+    use crate::transport::stdio::write_stdin_line;
+
+    let mut child = tokio::process::Command::new("/bin/sleep")
+        .arg("60")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("spawn sleep");
+    let stdin = Arc::new(tokio::sync::Mutex::new(child.stdin.take().expect("stdin")));
+    let activity = Arc::new(ConnectionActivity::default());
+    let huge = "x".repeat(1024 * 1024);
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(150);
+    let started = std::time::Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(2),
+        write_stdin_line(&stdin, &huge, Some(deadline), &activity),
+    )
+    .await
+    .expect("the stalled line write is bounded");
+    assert_eq!(result, Err(MCP_TIMEOUT_SENTENCE.to_owned()));
+    assert!(started.elapsed() < Duration::from_secs(1), "the write settles at its deadline");
+    assert!(activity.is_closed(), "a stalled write closes the connection");
+    let released = tokio::time::Instant::now() + Duration::from_secs(2);
+    while stdin.try_lock().is_err() && tokio::time::Instant::now() < released {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(stdin.try_lock().is_ok(), "the aborted write task releases the stdin guard");
+    let second = write_stdin_line(&stdin, "x", None, &activity).await;
+    assert_eq!(second, Err("Connection closed".to_owned()));
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}
+
+#[tokio::test]
 async fn dropping_a_host_joins_its_stdio_close_worker() {
     let temp = TempDir::new("host-teardown-close-it");
     let script = write_python_server(temp.path(), STDIO_PID_SERVER);

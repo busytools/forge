@@ -666,6 +666,66 @@ async fn serve_ws_silent(mut socket: TcpStream) {
     }
 }
 
+/// A ws server whose first connection answers the three handshake frames and
+/// then stops reading while keeping the socket open, so a later large write
+/// blocks, and whose later connections serve normally.
+async fn spawn_ws_server_stalling_after_handshake()
+-> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ws server");
+    let address = listener.local_addr().expect("ws server address");
+    let server = tokio::spawn(async move {
+        let mut connections = 0_usize;
+        loop {
+            let Ok((socket, _)) = listener.accept().await else {
+                return;
+            };
+            let index = connections;
+            connections += 1;
+            tokio::spawn(async move {
+                if index == 0 {
+                    serve_ws_stall_after_handshake(socket).await;
+                } else {
+                    let received: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+                    serve_ws_connection(socket, &received, false, &[]).await;
+                }
+            });
+        }
+    });
+    (address, server)
+}
+
+async fn serve_ws_stall_after_handshake(mut socket: TcpStream) {
+    let Some(mut frames) = accept_ws_connection(&mut socket).await else {
+        return;
+    };
+    let mut handshake_frames = 0;
+    while handshake_frames < 3 {
+        let Some((opcode, _fin, payload, consumed)) =
+            read_client_frame(&mut socket, &mut frames).await
+        else {
+            return;
+        };
+        frames.drain(..consumed);
+        if opcode != 0x1 {
+            continue;
+        }
+        let Ok(message) = serde_json::from_slice::<Value>(&payload) else {
+            continue;
+        };
+        let action = handle_ws_message(&message);
+        for outgoing in action.messages {
+            let frame = encode_server_frame(0x1, outgoing.to_string().as_bytes());
+            if socket.write_all(&frame).await.is_err() {
+                return;
+            }
+        }
+        handshake_frames += 1;
+    }
+    // Hold the socket open without reading so the client's next large frame
+    // fills the kernel buffers and its write blocks.
+    let _ = tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+}
+
 /// A ws server that serves the first and third connections normally, while
 /// accepting the second without answering any frame, so a rebuild handshake
 /// times out once and a later rebuild can still succeed.
@@ -1139,6 +1199,48 @@ async fn ws_request_rebuild_is_bounded_by_the_caller_deadline() {
         "the rebuild ended at the caller deadline, took {:?}",
         started.elapsed()
     );
+    server.abort();
+}
+
+#[tokio::test]
+async fn ws_write_deadline_abandons_the_stalled_generation_and_rebuild_recovers() {
+    let (address, server) = spawn_ws_server_stalling_after_handshake().await;
+    let test = TestHost::new();
+    let url = format!("ws://{address}/mcp");
+    let mut client = wait_within(
+        "ws connect",
+        WsClient::connect(test.host(), &url, &BTreeMap::new(), "ua", "wsrv", None),
+    )
+    .await
+    .expect("ws dial");
+    wait_within("ws handshake", client.handshake()).await.expect("ws handshake");
+    test.env("MCP_TIMEOUT", "800");
+    let big = "x".repeat(8 * 1024 * 1024);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(200);
+    let started = std::time::Instant::now();
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        client.request_within("tools/list", json!({"padding": big}), Some(deadline)),
+    )
+    .await
+    .expect("the stalled frame write is bounded");
+    assert_eq!(result, Err(crate::config::MCP_TIMEOUT_SENTENCE.to_owned()));
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    let second = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        client.request("tools/list", json!({})),
+    )
+    .await
+    .expect("the rebuild after the stalled write is bounded");
+    assert_eq!(second, Err(crate::transport::WS_CONNECTION_CLOSED.to_owned()));
+    let third = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        client.request("tools/list", json!({})),
+    )
+    .await
+    .expect("the rebuilt connection answers");
+    let third = third.expect("tools/list on the rebuilt connection");
+    assert_eq!(third["result"]["tools"].as_array().map(Vec::len), Some(2));
     server.abort();
 }
 

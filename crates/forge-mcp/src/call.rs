@@ -151,7 +151,7 @@ pub(crate) struct ConnectionActivity {
     watches: Mutex<HashMap<String, Arc<CallActivity>>>,
     active_calls: AtomicUsize,
     call_aborts: Mutex<Vec<Arc<CallAbortEntry>>>,
-    tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    tasks: Mutex<Vec<tokio::task::AbortHandle>>,
     /// Set by [`Self::close`]: a task tracked afterwards is aborted at once
     /// instead of parked, so a task spawned during teardown cannot outlive the
     /// connection.
@@ -185,7 +185,13 @@ impl ConnectionActivity {
     /// first so the list stays bounded to the live tasks, and past
     /// [`MAX_CONNECTION_TASKS`] the oldest live task is aborted at once. A
     /// task tracked after the connection closed is aborted at once.
-    pub(crate) fn track_task(&self, handle: tokio::task::JoinHandle<()>) {
+    pub(crate) fn track_task<T>(&self, handle: tokio::task::JoinHandle<T>) {
+        self.track_abort_handle(handle.abort_handle());
+    }
+
+    /// [`Self::track_task`] for a caller that keeps the join handle to await
+    /// its result: only the abortable handle needs storing.
+    pub(crate) fn track_abort_handle(&self, handle: tokio::task::AbortHandle) {
         let mut tasks = match self.tasks.lock() {
             Ok(tasks) => tasks,
             Err(poisoned) => poisoned.into_inner(),

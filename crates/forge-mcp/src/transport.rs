@@ -28,7 +28,7 @@ use crate::support::{
     parse_json_bytes_checked, tool_name_matches,
 };
 use crate::tools::{ToolsChanged, capability_advertised, tools_capability_advertised};
-use crate::transport::remote::{AbortOnDrop, RemoteClient, RemoteKind, until};
+use crate::transport::remote::{AbortOnDrop, RemoteClient, RemoteKind};
 use crate::transport::schema::{apply_tool_schema_gates, initialize_result_failure};
 use crate::transport::stdio::{
     Incoming, ResponseRouter, RouterCloseGuard, StdioClient, ToolCallError, called_result,
@@ -1047,8 +1047,14 @@ pub(crate) struct WsClient {
     /// The host seam, for the reader's server-request handlers.
     host: Host,
     /// Shared with the reader (pongs) and the server-request handlers
-    /// (replies), so frames never interleave.
-    writer: std::sync::Arc<tokio::sync::Mutex<crate::websocket::Writer>>,
+    /// (replies), so frames never interleave. Cleared when a stalled write
+    /// abandons the generation, so later requests rebuild.
+    writer: Option<std::sync::Arc<tokio::sync::Mutex<crate::websocket::Writer>>>,
+    /// Abort handles for the whole-frame write tasks spawned on the current
+    /// socket generation (request frames and cancellation frames), so a
+    /// rebuild or abandonment aborts a stalled write and drops the old write
+    /// half instead of leaking the task and socket.
+    write_tasks: std::sync::Arc<std::sync::Mutex<Vec<tokio::task::AbortHandle>>>,
     /// The current socket generation's id-keyed pending responses, replaced
     /// on a rebuild.
     router: std::sync::Arc<ResponseRouter>,
@@ -1342,7 +1348,8 @@ impl WsClient {
         .await?;
         Ok(WsClient {
             host,
-            writer: generation.writer,
+            writer: Some(generation.writer),
+            write_tasks: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             router: generation.router,
             _reader: generation.reader,
             next_id: 0,
@@ -1394,7 +1401,8 @@ impl WsClient {
         // rebuild flag untouched, so a later request can rebuild again.
         let mut candidate = WsClient {
             host: self.host.clone(),
-            writer: generation.writer,
+            writer: Some(generation.writer),
+            write_tasks: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             router: generation.router,
             _reader: generation.reader,
             next_id: 0,
@@ -1412,9 +1420,15 @@ impl WsClient {
         // the box ends that cycle in the future's type.
         Box::pin(candidate.handshake_within(Some(deadline))).await?;
         // Install the handshaken generation; the swapped-out reader guard
-        // aborts the old reader and closes the old socket when the candidate
-        // drops below.
+        // aborts the old reader and the old generation's stalled writes are
+        // aborted, so the old socket closes when the candidate drops below.
+        if let Ok(mut tasks) = self.write_tasks.lock() {
+            for task in tasks.drain(..) {
+                task.abort();
+            }
+        }
         std::mem::swap(&mut self.writer, &mut candidate.writer);
+        std::mem::swap(&mut self.write_tasks, &mut candidate.write_tasks);
         std::mem::swap(&mut self.router, &mut candidate.router);
         std::mem::swap(&mut self._reader, &mut candidate._reader);
         std::mem::swap(&mut self.next_id, &mut candidate.next_id);
@@ -1424,18 +1438,74 @@ impl WsClient {
         Ok(())
     }
 
+    /// Abandons the current socket generation after a stalled write: the
+    /// generation's write tasks are aborted, its reader is aborted and its
+    /// router is closed, and the writer is dropped so the socket closes and
+    /// later requests rebuild a fresh generation.
+    #[allow(
+        clippy::used_underscore_binding,
+        reason = "the reader guard field is only aborted so the socket reader drops with the abandoned generation; it is never read"
+    )]
+    fn abandon_generation(&mut self) {
+        if let Ok(mut tasks) = self.write_tasks.lock() {
+            for task in tasks.drain(..) {
+                task.abort();
+            }
+        }
+        self._reader.abort();
+        self.router.close(WS_CONNECTION_CLOSED);
+        self.writer = None;
+        self.closed = true;
+    }
+
     /// One masked text frame, as a client must send. The frame is written
     /// whole on a task owning the writer guard, so a dropped caller future
-    /// cannot tear it and a later write queues behind the same mutex.
-    pub(crate) async fn send(&mut self, message: &Value) -> Result<(), String> {
+    /// cannot tear it and a later write queues behind the same mutex. The
+    /// task is tracked on the connection activity and this generation's write
+    /// list; `deadline` bounds both the lock wait and the write, and a write
+    /// that outlives it abandons the socket generation so the blocked write
+    /// unblocks and the old write half closes.
+    pub(crate) async fn send(
+        &mut self,
+        message: &Value,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<(), String> {
         let payload = json_bytes(message);
-        let guard = std::sync::Arc::clone(&self.writer).lock_owned().await;
-        tokio::spawn(async move {
+        let Some(writer) = self.writer.as_ref().map(std::sync::Arc::clone) else {
+            return Err(WS_CONNECTION_CLOSED.to_owned());
+        };
+        let guard = match deadline {
+            Some(deadline) => match tokio::time::timeout_at(deadline, writer.lock_owned()).await {
+                Ok(guard) => guard,
+                Err(_) => {
+                    self.abandon_generation();
+                    return Err(MCP_TIMEOUT_SENTENCE.to_owned());
+                }
+            },
+            None => writer.lock_owned().await,
+        };
+        let task = tokio::spawn(async move {
             let mut writer = guard;
             writer.send(0x1, &payload).await
-        })
-        .await
-        .map_err(|error| error.to_string())?
+        });
+        let abort = task.abort_handle();
+        self.activity.track_abort_handle(abort.clone());
+        if let Ok(mut tasks) = self.write_tasks.lock() {
+            tasks.retain(|task| !task.is_finished());
+            tasks.push(abort);
+        }
+        let outcome = match deadline {
+            Some(deadline) => tokio::time::timeout_at(deadline, task).await,
+            None => Ok(task.await),
+        };
+        match outcome {
+            Ok(Ok(result)) => result,
+            Ok(Err(join_error)) => Err(join_error.to_string()),
+            Err(_) => {
+                self.abandon_generation();
+                Err(MCP_TIMEOUT_SENTENCE.to_owned())
+            }
+        }
     }
 
     pub(crate) async fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
@@ -1461,9 +1531,10 @@ impl WsClient {
             body["params"] = params;
         }
         let body = DeepJson::new(body);
-        match until(Some(deadline), self.send(body.value())).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
+        match self.send(body.value(), Some(deadline)).await {
+            Ok(()) => {}
+            Err(error) if error == MCP_TIMEOUT_SENTENCE => return Err(error),
+            Err(error) => {
                 // A dead socket whose reader has closed the router fails the
                 // write too; the flag keys on the router, not on the error
                 // sentence, so every close shape fails the connect's end check.
@@ -1479,7 +1550,6 @@ impl WsClient {
                 }
                 return Err(error);
             }
-            Err(timeout) => return Err(timeout),
         }
         match self.router.wait(&id.to_string(), Some(deadline)).await {
             Ok(message) => Ok(message),
@@ -1525,8 +1595,7 @@ impl WsClient {
                 "method": "resources/read",
                 "params": {"uri": uri},
             });
-            let sent = until(Some(deadline), self.send(&body)).await;
-            if !matches!(sent, Ok(Ok(()))) {
+            if self.send(&body, Some(deadline)).await.is_err() {
                 if self.router.is_closed() {
                     self.closed = true;
                 }
@@ -1573,7 +1642,7 @@ impl WsClient {
     }
 
     pub(crate) async fn notify(&mut self, method: &str) -> Result<(), String> {
-        self.send(&json!({"jsonrpc": "2.0", "method": method})).await
+        self.send(&json!({"jsonrpc": "2.0", "method": method}), None).await
     }
 
     pub(crate) async fn list_all(&mut self, method: &str) -> Vec<Value> {
@@ -1621,7 +1690,7 @@ impl WsClient {
         let message = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
         match deadline {
             Some(deadline) => {
-                until(Some(deadline), self.send(&message)).await??;
+                self.send(&message, Some(deadline)).await?;
             }
             None => self.notify("notifications/initialized").await?,
         }
@@ -1675,7 +1744,13 @@ impl WsClient {
         let progress_token = self.next_id;
         if let Some(activity) = activity.as_ref() {
             activity.set_request_id(progress_token);
-            activity.set_cancel_handle(ws_cancel_handle(std::sync::Arc::clone(&self.writer)));
+            if let Some(writer) = &self.writer {
+                activity.set_cancel_handle(ws_cancel_handle(
+                    std::sync::Arc::clone(writer),
+                    std::sync::Arc::clone(&self.activity),
+                    std::sync::Arc::clone(&self.write_tasks),
+                ));
+            }
         }
         let params = call_params_with_replay(tool, arguments, tool_use_id, progress_token, replay);
         let deadline = activity

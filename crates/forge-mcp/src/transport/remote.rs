@@ -281,6 +281,13 @@ impl<T> AbortOnDrop<T> {
     fn take(mut self) -> Option<tokio::task::JoinHandle<T>> {
         self.0.take()
     }
+
+    /// Aborts the guarded task now and disarms the guard.
+    pub(crate) fn abort(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
 }
 
 impl<T> Drop for AbortOnDrop<T> {

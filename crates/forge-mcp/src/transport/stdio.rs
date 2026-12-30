@@ -18,8 +18,8 @@ use crate::client::{
     call_params_with_replay, decode_modern_input_required_result, stdio_cancel_handle,
 };
 use crate::config::{
-    CLIENT_INFO, DISCOVER_PROBE_ID, DISCOVER_VERSION, PROTOCOL_VERSION, connect_budget,
-    modern_protocol,
+    CLIENT_INFO, DISCOVER_PROBE_ID, DISCOVER_VERSION, MCP_TIMEOUT_SENTENCE, PROTOCOL_VERSION,
+    connect_budget, modern_protocol,
 };
 use crate::control::staged::CONTROL_RESOURCE_MAX_CHARS;
 use crate::elicitation::{elicitation_complete, spawn_answer_server_request_stdio};
@@ -1068,7 +1068,7 @@ impl StdioClient {
         line: &str,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<(), String> {
-        until(deadline, write_stdin_line(&self.stdin, line)).await?
+        write_stdin_line(&self.stdin, line, deadline, &self.activity).await
     }
 
     /// Waits for the response for `id` from the reader's router. A message
@@ -1101,6 +1101,7 @@ impl StdioClient {
             activity.set_cancel_handle(stdio_cancel_handle(
                 std::sync::Arc::clone(&self.stdin),
                 self.protocol.get().filter(|_| self.modern()),
+                std::sync::Arc::clone(&self.activity),
             ));
         }
         // The request map is built directly: the `json!` macro serialises an
@@ -1226,23 +1227,50 @@ where
 
 /// Writes one newline-terminated line to the server's stdin. The reader and
 /// the request path share the pipe, so a reply and a request never interleave
-/// inside a line. The line is written whole on a task owning the writer guard,
-/// so a dropped caller future cannot leave a partial line for a later write
-/// (such as a cancellation notification) to append onto.
+/// inside a line. The line is written whole on a tracked task owning the
+/// writer guard, so a dropped caller future cannot leave a partial line for a
+/// later write (such as a cancellation notification) to append onto. `deadline`
+/// bounds the lock wait and the write: a line whose write outlives it closes
+/// the connection so the stalled write task is aborted and no later write can
+/// append onto the partial line.
 pub(crate) async fn write_stdin_line(
     stdin: &std::sync::Arc<tokio::sync::Mutex<ChildStdin>>,
     line: &str,
+    deadline: Option<tokio::time::Instant>,
+    activity: &std::sync::Arc<ConnectionActivity>,
 ) -> Result<(), String> {
+    if activity.is_closed() {
+        return Err("Connection closed".to_owned());
+    }
     let mut framed = line.to_owned();
     framed.push('\n');
-    let guard = std::sync::Arc::clone(stdin).lock_owned().await;
-    tokio::spawn(async move {
+    let guard = match deadline {
+        Some(deadline) => {
+            match tokio::time::timeout_at(deadline, std::sync::Arc::clone(stdin).lock_owned()).await
+            {
+                Ok(guard) => guard,
+                Err(_) => return Err(MCP_TIMEOUT_SENTENCE.to_owned()),
+            }
+        }
+        None => std::sync::Arc::clone(stdin).lock_owned().await,
+    };
+    let task = tokio::spawn(async move {
         let mut stdin = guard;
         stdin.write_all(framed.as_bytes()).await.map_err(write_error_sentence)?;
         stdin.flush().await.map_err(write_error_sentence)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    });
+    activity.track_abort_handle(task.abort_handle());
+    match deadline {
+        Some(deadline) => match tokio::time::timeout_at(deadline, task).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(join_error)) => Err(join_error.to_string()),
+            Err(_) => {
+                activity.close();
+                Err(MCP_TIMEOUT_SENTENCE.to_owned())
+            }
+        },
+        None => task.await.map_err(|error| error.to_string())?,
+    }
 }
 
 /// A write that fails because the pipe is closed is the transport's close:

@@ -159,15 +159,22 @@ impl CancelHandle {
 pub(crate) fn stdio_cancel_handle(
     stdin: std::sync::Arc<tokio::sync::Mutex<ChildStdin>>,
     version: Option<String>,
+    activity: std::sync::Arc<ConnectionActivity>,
 ) -> CancelHandle {
     CancelHandle::new(move |request_id, reason, deadline| async move {
         let mut line = stdio_cancelled_line(request_id, reason, version.as_deref());
-        send_whole_frame(stdin, deadline, move |stdin| async move {
-            let mut stdin = stdin;
-            line.push('\n');
-            stdin.write_all(line.as_bytes()).await.map_err(write_error_sentence)?;
-            stdin.flush().await.map_err(write_error_sentence)
-        })
+        let tracker = std::sync::Arc::clone(&activity);
+        send_whole_frame(
+            stdin,
+            deadline,
+            move |stdin| async move {
+                let mut stdin = stdin;
+                line.push('\n');
+                stdin.write_all(line.as_bytes()).await.map_err(write_error_sentence)?;
+                stdin.flush().await.map_err(write_error_sentence)
+            },
+            move |abort| tracker.track_abort_handle(abort),
+        )
         .await
     })
 }
@@ -186,17 +193,31 @@ pub(crate) fn remote_cancel_handle(wire: RemoteWire) -> CancelHandle {
 }
 
 /// The ws connection's cancellation handle: its writer, shared with the
-/// connection's own sends.
+/// connection's own sends, and the generation's write-task list so a rebuild
+/// or abandonment aborts a stalled cancellation frame with the socket.
 pub(crate) fn ws_cancel_handle(
     writer: std::sync::Arc<tokio::sync::Mutex<crate::websocket::Writer>>,
+    activity: std::sync::Arc<ConnectionActivity>,
+    write_tasks: std::sync::Arc<std::sync::Mutex<Vec<tokio::task::AbortHandle>>>,
 ) -> CancelHandle {
     CancelHandle::new(move |request_id, reason, deadline| async move {
         let message = cancelled_notification(&cancelled_params(request_id, reason));
         let payload = serde_json::to_vec(&message).map_err(|error| error.to_string())?;
-        send_whole_frame(writer, deadline, move |writer| async move {
-            let mut writer = writer;
-            writer.send(0x1, &payload).await
-        })
+        send_whole_frame(
+            writer,
+            deadline,
+            move |writer| async move {
+                let mut writer = writer;
+                writer.send(0x1, &payload).await
+            },
+            move |abort| {
+                activity.track_abort_handle(abort.clone());
+                if let Ok(mut tasks) = write_tasks.lock() {
+                    tasks.retain(|task| !task.is_finished());
+                    tasks.push(abort);
+                }
+            },
+        )
         .await
     })
 }
@@ -206,23 +227,29 @@ pub(crate) fn ws_cancel_handle(
 /// send), and once the lock is held it moves into the task so the frame is
 /// always written whole. A stalled socket or pipe therefore cannot leave a
 /// partial frame for a later write to concatenate onto, and later writes wait
-/// on the same lock until this frame finishes.
-pub(crate) async fn send_whole_frame<W, F, Fut>(
+/// on the same lock until this frame finishes. Every spawned task is reported
+/// to `track`, which registers its abort handle on the connection's activity
+/// (and any generation-scoped write list), so closing the connection aborts
+/// a write that stays blocked.
+pub(crate) async fn send_whole_frame<W, F, Fut, T>(
     writer: std::sync::Arc<tokio::sync::Mutex<W>>,
     deadline: tokio::time::Instant,
     write: F,
+    track: T,
 ) -> Result<(), String>
 where
     W: Send + 'static,
     F: FnOnce(tokio::sync::OwnedMutexGuard<W>) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
+    T: FnOnce(tokio::task::AbortHandle),
 {
     let guard = tokio::time::timeout_at(deadline, writer.lock_owned())
         .await
         .map_err(|_| "the cancellation writer stayed busy".to_owned())?;
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         let _ = write(guard).await;
     });
+    track(task.abort_handle());
     Ok(())
 }
 
