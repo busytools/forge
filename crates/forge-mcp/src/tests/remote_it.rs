@@ -1248,6 +1248,105 @@ async fn ws_write_deadline_abandons_the_stalled_generation_and_rebuild_recovers(
 }
 
 #[tokio::test]
+async fn dropping_a_stalled_ws_write_abandons_the_generation_and_rebuild_recovers() {
+    let (address, server) = spawn_ws_server_stalling_after_handshake().await;
+    let test = TestHost::new();
+    let url = format!("ws://{address}/mcp");
+    let mut client = wait_within(
+        "ws connect",
+        WsClient::connect(test.host(), &url, &BTreeMap::new(), "ua", "wsrv", None),
+    )
+    .await
+    .expect("ws dial");
+    wait_within("ws handshake", client.handshake()).await.expect("ws handshake");
+    test.env("MCP_TIMEOUT", "800");
+    let big = "x".repeat(8 * 1024 * 1024);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let started = std::time::Instant::now();
+    let dropped = tokio::time::timeout(
+        Duration::from_millis(150),
+        client.request_within("tools/list", json!({"padding": big}), Some(deadline)),
+    )
+    .await;
+    assert!(dropped.is_err(), "the caller times out and drops the stalled write future");
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(
+        client.test_cancel_handle().is_none(),
+        "dropping a stalled write abandons the socket generation"
+    );
+    let second =
+        tokio::time::timeout(Duration::from_secs(3), client.request("tools/list", json!({})))
+            .await
+            .expect("the rebuild after the dropped write is bounded");
+    assert_eq!(second, Err(crate::transport::WS_CONNECTION_CLOSED.to_owned()));
+    let third =
+        tokio::time::timeout(Duration::from_secs(3), client.request("tools/list", json!({})))
+            .await
+            .expect("the rebuilt connection answers");
+    let third = third.expect("tools/list on the rebuilt connection");
+    assert_eq!(third["result"]["tools"].as_array().map(Vec::len), Some(2));
+    server.abort();
+}
+
+#[tokio::test]
+async fn dropping_a_completed_ws_write_leaves_the_generation_live() {
+    use std::future::Future;
+    use std::task::Poll;
+
+    let (address, received, server) = spawn_ws_server().await;
+    let test = TestHost::new();
+    let url = format!("ws://{address}/mcp");
+    let mut client = wait_within(
+        "ws connect",
+        WsClient::connect(test.host(), &url, &BTreeMap::new(), "ua", "wsrv", None),
+    )
+    .await
+    .expect("ws dial");
+    wait_within("ws handshake", client.handshake()).await.expect("ws handshake");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let notification = json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/message",
+        "params": {"level": "info", "data": "dropped-after-complete"},
+    });
+    let mut write = Box::pin(client.send(&notification, Some(deadline)));
+    futures_util::future::poll_fn(|cx| {
+        assert!(write.as_mut().poll(cx).is_pending(), "the write suspends on the spawned task");
+        Poll::Ready(())
+    })
+    .await;
+    wait_until("the server to receive the completed ws notification", || {
+        received.lock().expect("received").iter().any(|message| {
+            message.get("method") == Some(&json!("notifications/message"))
+                && message["params"]["data"] == json!("dropped-after-complete")
+        })
+    })
+    .await;
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
+    // The spawned task sent the whole frame before the outer drop; the
+    // generation stays live and can still carry another request.
+    drop(write);
+    assert!(
+        client.test_cancel_handle().is_some(),
+        "a completed write dropped at the caller deadline leaves the generation live"
+    );
+    assert!(
+        !client.activity.is_closed(),
+        "a completed write dropped at the caller deadline leaves the connection open"
+    );
+    let listed = wait_within(
+        "tools/list after the dropped completed write",
+        client.request("tools/list", json!({})),
+    )
+    .await
+    .expect("tools/list on the live ws generation");
+    assert_eq!(listed["result"]["tools"].as_array().map(Vec::len), Some(2));
+    server.abort();
+}
+
+#[tokio::test]
 async fn an_abandoned_ws_generation_cancel_is_a_noop() {
     let (address, server) = spawn_ws_server_stalling_after_handshake().await;
     let test = TestHost::new();

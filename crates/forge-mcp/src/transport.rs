@@ -1544,9 +1544,12 @@ impl WsClient {
     /// whole on a task owning the writer guard, so a dropped caller future
     /// cannot tear it and a later write queues behind the same mutex. The
     /// task is tracked on the connection activity and this generation's write
-    /// list; `deadline` bounds both the lock wait and the write, and a write
-    /// that outlives it abandons the socket generation so the blocked write
-    /// unblocks and the old write half closes.
+    /// list; `deadline` bounds both the lock wait and the write. A write that
+    /// outlives `deadline`, or whose caller future is dropped before the task
+    /// completes, abandons the socket generation when the write had started
+    /// and had not completed so the blocked write unblocks and the old write
+    /// half closes; a completed write keeps its result and leaves the
+    /// generation live.
     pub(crate) async fn send(
         &mut self,
         message: &Value,
@@ -1566,26 +1569,49 @@ impl WsClient {
             }
             None => writer.lock_owned().await,
         };
+        let progress = std::sync::Arc::new(WsWriteProgress::new());
+        let task_progress = std::sync::Arc::clone(&progress);
         let task = tokio::spawn(async move {
             let mut writer = guard;
-            writer.send(0x1, &payload).await
+            if !task_progress.begin() {
+                return Err(WS_CONNECTION_CLOSED.to_owned());
+            }
+            let result = writer.send(0x1, &payload).await;
+            if result.is_ok() {
+                task_progress.complete();
+            }
+            result
         });
         let abort = task.abort_handle();
         self.activity.track_abort_handle(abort.clone());
         if let Ok(mut tasks) = self.write_tasks.lock() {
             tasks.retain(|task| !task.is_finished());
-            tasks.push(abort);
+            tasks.push(abort.clone());
         }
+        let mut abort_on_drop = WsWriteAbortGuard {
+            abort: Some(abort),
+            progress: std::sync::Arc::clone(&progress),
+            client: self,
+        };
         let outcome = match deadline {
             Some(deadline) => tokio::time::timeout_at(deadline, task).await,
             None => Ok(task.await),
         };
         match outcome {
-            Ok(Ok(result)) => result,
-            Ok(Err(join_error)) => Err(join_error.to_string()),
+            Ok(Ok(result)) => {
+                abort_on_drop.disarm();
+                result
+            }
+            Ok(Err(join_error)) => {
+                abort_on_drop.disarm();
+                Err(join_error.to_string())
+            }
             Err(_) => {
-                self.abandon_generation();
-                Err(MCP_TIMEOUT_SENTENCE.to_owned())
+                if abort_on_drop.abandon() == Some(WsWriteSettlement::Completed) {
+                    Ok(())
+                } else {
+                    Err(MCP_TIMEOUT_SENTENCE.to_owned())
+                }
             }
         }
     }
@@ -1847,6 +1873,129 @@ impl WsClient {
             .await
             .map_err(ToolCallError::message)?;
         called_tool_result(&response)
+    }
+}
+
+/// Phase of the spawned whole-frame write task. The mutex serializes the
+/// task's `Unstarted -> Started -> Completed` progress against a caller's
+/// abandonment, so a first poll the runtime admitted before an abort still
+/// observes `Abandoned` instead of writing, and a completed write is never
+/// mistaken for a stalled one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WsWritePhase {
+    /// The task has not started writing.
+    Unstarted,
+    /// The task claimed the write and is inside `writer.send`.
+    Started,
+    /// The whole frame was written.
+    Completed,
+    /// A dropping or timed-out caller abandoned the write before completion.
+    Abandoned,
+}
+
+/// The write state a settled abandonment found and the generation action it
+/// requires.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WsWriteSettlement {
+    /// The task had not started: aborting it keeps its admitted first poll
+    /// from writing, and the generation stays live.
+    Unstarted,
+    /// The write had started and had not completed: the generation is
+    /// abandoned so the blocked writer guard drops with the old socket.
+    Started,
+    /// The whole frame was already written: the write keeps its result and
+    /// the generation stays live.
+    Completed,
+}
+
+/// Phase-guarded progress of one spawned ws write task.
+struct WsWriteProgress {
+    phase: std::sync::Mutex<WsWritePhase>,
+}
+
+impl WsWriteProgress {
+    fn new() -> Self {
+        Self { phase: std::sync::Mutex::new(WsWritePhase::Unstarted) }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, WsWritePhase> {
+        self.phase.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Claims the write for the spawned task: false once a caller abandoned it
+    /// before this first poll, so the task exits without writing.
+    fn begin(&self) -> bool {
+        let mut phase = self.lock();
+        if *phase == WsWritePhase::Abandoned {
+            return false;
+        }
+        *phase = WsWritePhase::Started;
+        true
+    }
+
+    /// Records that the whole frame was written; an abandoned write stays
+    /// abandoned so the caller's settlement stands.
+    fn complete(&self) {
+        let mut phase = self.lock();
+        if *phase == WsWritePhase::Started {
+            *phase = WsWritePhase::Completed;
+        }
+    }
+
+    /// Settles an abandonment and reports the state it found: only a started,
+    /// uncompleted write abandons the generation, while an unstarted one wrote
+    /// nothing and a completed one already sent its frame.
+    fn settle_abandonment(&self) -> WsWriteSettlement {
+        let mut phase = self.lock();
+        match *phase {
+            WsWritePhase::Unstarted => {
+                *phase = WsWritePhase::Abandoned;
+                WsWriteSettlement::Unstarted
+            }
+            WsWritePhase::Started => {
+                *phase = WsWritePhase::Abandoned;
+                WsWriteSettlement::Started
+            }
+            WsWritePhase::Completed => WsWriteSettlement::Completed,
+            // An earlier settlement already made the generation decision.
+            WsWritePhase::Abandoned => WsWriteSettlement::Unstarted,
+        }
+    }
+}
+
+/// Aborts the spawned ws write task when the awaiting future is dropped before
+/// the task completes, unless the completion path disarmed it. The phase
+/// settles before the abort so an admitted first poll sees the abandonment,
+/// and the socket generation is abandoned when the write had started and had
+/// not completed.
+struct WsWriteAbortGuard<'a> {
+    abort: Option<tokio::task::AbortHandle>,
+    progress: std::sync::Arc<WsWriteProgress>,
+    client: &'a mut WsClient,
+}
+
+impl WsWriteAbortGuard<'_> {
+    fn disarm(&mut self) {
+        self.abort = None;
+    }
+
+    /// Settles the phase, aborts the task, and abandons the generation when
+    /// the write had started and had not completed; returns the settled
+    /// state, or `None` when already disarmed.
+    fn abandon(&mut self) -> Option<WsWriteSettlement> {
+        let abort = self.abort.take()?;
+        let settlement = self.progress.settle_abandonment();
+        abort.abort();
+        if settlement == WsWriteSettlement::Started {
+            self.client.abandon_generation();
+        }
+        Some(settlement)
+    }
+}
+
+impl Drop for WsWriteAbortGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.abandon();
     }
 }
 
