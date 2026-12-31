@@ -2054,6 +2054,35 @@ async fn a_closed_connection_aborts_the_legacy_exchange_task_with_the_closed_sen
     assert_eq!(error.into_message(), "MCP server closed its stream");
 }
 
+#[tokio::test]
+async fn a_panicking_exchange_resumes_in_the_caller() {
+    let deep = format!(
+        "{}0{}",
+        "[".repeat(crate::support::JSON_MAX_DEPTH + 1),
+        "]".repeat(crate::support::JSON_MAX_DEPTH + 1)
+    );
+    let server = spawn_mock_server(move |request| {
+        if request.method == "GET" {
+            return MockResponse::Status(500);
+        }
+        if request.json().is_some_and(|body| body["method"] == json!("tools/call")) {
+            return MockResponse::Json { status: 200, body: deep.clone() };
+        }
+        legacy_initialize_response(&request)
+    })
+    .await;
+    let test = TestHost::new().stderr_panics(true);
+    let (reconnect, _signals) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let mut remote = connect_streamable_legacy(&test, &server.url("/mcp"), reconnect).await;
+    let joined =
+        tokio::spawn(async move { remote.call_tool("slow", &json!({}), None, None, None).await })
+            .await;
+    assert!(
+        joined.expect_err("the exchange panic resumes in the caller").is_panic(),
+        "a panic inside the exchange task is not reported as a closed stream"
+    );
+}
+
 /// Spawns a parked task tracked on `activity`; the returned receiver fires
 /// when the task's future is dropped, so an abort is observed by a latch
 /// rather than a polled timeout.

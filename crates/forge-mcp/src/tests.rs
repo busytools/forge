@@ -144,6 +144,7 @@ struct TestHostState {
     frontmatter_overrides: HashMap<String, Value>,
     skill_overrides: HashMap<String, SkillOverride>,
     stderr_lines: Vec<String>,
+    stderr_panics: bool,
 }
 
 #[derive(Clone, Default)]
@@ -208,6 +209,7 @@ fn default_state() -> TestHostState {
         frontmatter_overrides: HashMap::new(),
         skill_overrides: HashMap::new(),
         stderr_lines: Vec::new(),
+        stderr_panics: false,
     }
 }
 
@@ -264,6 +266,13 @@ impl TestHost {
     /// The stderr lines written through this host so far, in call order.
     pub fn stderr_lines(&self) -> Vec<String> {
         self.state().stderr_lines.clone()
+    }
+
+    /// Makes the host's stderr sink panic, to drive a panic inside a
+    /// spawned exchange task.
+    pub fn stderr_panics(&self, panics: bool) -> Self {
+        self.state().stderr_panics = panics;
+        self.clone()
     }
 
     // --- settings builders ---
@@ -1107,6 +1116,7 @@ impl TestStderr {
 
 impl StderrHost for TestStderr {
     fn write_stderr(&self, line: &str) {
+        assert!(!self.state().stderr_panics, "test stderr sink panic");
         self.state().stderr_lines.push(line.to_owned());
     }
 }
