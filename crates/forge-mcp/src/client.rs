@@ -546,7 +546,9 @@ where
         let result = match round(replay).await {
             Ok(result) => result,
             Err(error) => {
-                activity.clear_call();
+                // The caller clears the call state: a round error at the
+                // shared deadline still needs the cancel handle live so the
+                // stop result can post `notifications/cancelled`.
                 return Err(error);
             }
         };
@@ -1305,9 +1307,11 @@ impl Client {
                     stop_result(kind)
                 }
                 result = &mut call => {
-                    // A round that resolves at the shared deadline can beat
-                    // the stop timer's poll; settling the stop here keeps the
-                    // timeout on the stop branch with the cancel handle live.
+                    // A round that returns an error at the shared deadline can
+                    // beat the stop timer's poll; the round leaves the call
+                    // state uncleared on error, so re-checking the stop here
+                    // keeps the timeout on the stop branch with the cancel
+                    // handle live.
                     if let Some(kind) = stop.poll_stop() {
                         return stop_result(kind);
                     }

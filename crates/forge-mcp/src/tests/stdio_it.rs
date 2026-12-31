@@ -2209,6 +2209,57 @@ async fn a_held_client_lock_bounds_a_control_call_round() {
 }
 
 #[tokio::test]
+async fn a_round_error_leaves_the_cancel_handle_for_the_stop_result() {
+    use crate::call::{CallActivity, send_cancelled_notification};
+    use crate::client::{CancelHandle, run_input_required_loop};
+    use crate::control::STAGED_TIMEOUT_CANCEL_REASON;
+    use crate::transport::stdio::ToolCallError;
+
+    let test = TestHost::new();
+    let (_temp, host) = connected_stdio_fixture("staged-round-error-cancel-it", &test).await;
+    let client = host
+        .read_servers()
+        .iter()
+        .find(|server| server.name == "srv")
+        .and_then(|server| server.client.clone())
+        .expect("the connected client");
+    let connection = {
+        let guard = client.lock().await;
+        guard.connection_activity()
+    };
+    let activity = CallActivity::new(connection);
+    activity.set_request_id(41);
+    let (sent_tx, mut sent_rx) = tokio::sync::mpsc::unbounded_channel::<(u64, &'static str)>();
+    activity.set_cancel_handle(CancelHandle::new(move |id, reason, _deadline| async move {
+        let _ = sent_tx.send((id, reason));
+        Ok(())
+    }));
+    let error = wait_within(
+        "a round returning an error",
+        run_input_required_loop(
+            host.host(),
+            "srv",
+            "tools/call",
+            &client,
+            &activity,
+            |_replay| async { Err::<Value, _>(ToolCallError::staged_timeout()) },
+        ),
+    )
+    .await
+    .expect_err("the round error is returned");
+    assert!(error.timeout, "the staged deadline error is returned unchanged");
+    send_cancelled_notification(&activity, STAGED_TIMEOUT_CANCEL_REASON);
+    let sent = wait_within("the staged cancellation", sent_rx.recv())
+        .await
+        .expect("the handle stays live for the stop result");
+    assert_eq!(
+        sent,
+        (41, STAGED_TIMEOUT_CANCEL_REASON),
+        "the stop result names the round's request id and staged reason"
+    );
+}
+
+#[tokio::test]
 async fn a_held_client_lock_bounds_a_stopless_staged_call() {
     use crate::client::Client;
     use crate::config::MCP_TIMEOUT_SENTENCE;
