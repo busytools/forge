@@ -2313,7 +2313,7 @@
 
       <div class="work">
         <div class="prose">
-          <p>Every call, message and thought on its own row, in the order it arrived, the kind's glyph leading it - and a call opens on its own. Edits are the exception: their diff is already there. A row of the turn being written enters once, the first time it is drawn: a 260ms fade and a 6px rise over 220ms on one gentle curve, so a row landing as the turn ends enters too. A row the list draws again - a scroll back, a rebuild - does not replay it, and a settled page draws still; a page that lands on a turn still being written carries rows the reader has not seen, and those enter. None of it runs under reduced motion.</p>
+          <p>Every call, message and thought on its own row, in the order it arrived, the kind's glyph leading it - and a call opens on its own. Edits are the exception: their diff is already there, and a Bash row carrying an edit diff opens the same way while it draws no more than the 2000-row open bound. A row of the turn being written enters once, the first time it is drawn: a 260ms fade and a 6px rise over 220ms on one gentle curve, so a row landing as the turn ends enters too. A row the list draws again - a scroll back, a rebuild - does not replay it, and a settled page draws still; a page that lands on a turn still being written carries rows the reader has not seen, and those enter. None of it runs under reduced motion.</p>
         </div>
 
         <!-- The units a message's markdown can carry, drawn: a heading, a
@@ -2660,8 +2660,11 @@ Set `service_key` per environment in the bot's own config.</pre>
 
           <!-- A Bash edit diff draws inside the Bash row when the call's
                record carries a drawable bashEditDiff - one that lists files,
-               sets skipped or unavailable, or reports `moreFiles` above zero: a closed row
-               states `N files · +A −m` beside its title when the record lists
+               sets skipped or unavailable, or reports `moreFiles` above zero.
+               A Bash row carrying a drawable diff opens by default like an
+               Edit row, staying closed when the diff draws more than the Edit
+               rows' 2000-row open bound, and a reader can collapse it. A
+               closed row states `N files · +A −m` beside its title when the record lists
                files - the displayed hunks' additions and removals, with
                `1 file` for a single file - and states no figure when the
                record lists no files, is skipped, or could not be carried.
@@ -2678,9 +2681,14 @@ Set `service_key` per environment in the bot's own config.</pre>
                listed and no positive moreFiles count is present; the omitted
                record marker draws for a record the served page could not
                carry. -->
+          <!-- The collapsed state: a diff over the open bound, or one the
+               reader collapsed, draws only its summary with the figure in the
+               header. -->
           <details class="leaf">
             <summary><svg class="ic gl ok"><use href="#i-square-terminal"/></svg><span class="tn">tighten the chat type scale and add the bash diff parser</span><span class="fam-fig">3 files &#183; +11 &#8722;1</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
           </details>
+          <!-- The default state: a diff within the open bound opens like an
+               Edit row - the command's output first, then the patch panel. -->
           <details class="leaf" open>
             <summary><svg class="ic gl ok"><use href="#i-square-terminal"/></svg><span class="tn">tighten the chat type scale and add the bash diff parser</span><span class="fam-fig">3 files &#183; +11 &#8722;1</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
             <div class="body">

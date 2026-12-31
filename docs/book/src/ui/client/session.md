@@ -515,7 +515,10 @@ of its own.
   its question glyph and the question it asked, opening on the omission.
 - **A Bash edit diff** draws inside the Bash row when the call's record carries
   a drawable `bashEditDiff` - one that lists files, sets `skipped` or
-  `unavailable`, or reports `moreFiles` above zero: a closed row states `N files · +A −m`
+  `unavailable`, or reports `moreFiles` above zero. **A Bash row carrying a
+  drawable diff opens by default like an Edit row**, staying closed when the
+  diff exceeds the Edit rows' 2000-row open bound, and a reader can collapse
+  it. A closed row states `N files · +A −m`
   beside its title when the record lists files - the listed file count and the
   displayed hunks' additions and removals, with `1 file` for a single file - and
   states no figure when the record lists no files, is skipped, or could not be
