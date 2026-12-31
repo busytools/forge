@@ -204,10 +204,11 @@ fn header_name_is_valid(name: &str) -> bool {
 }
 
 /// Whether `value` is a safe HTTP field value: printable ASCII and HTAB are
-/// accepted, while controls and non-ASCII bytes are rejected. This is a safe,
-/// stricter subset of `http::HeaderValue::from_str` (which also admits
-/// obs-text `0x80..=0xFF`), so a configured value cannot end the header line
-/// or inject another.
+/// accepted, while controls and non-ASCII bytes are rejected. The predicate
+/// matches `http::HeaderValue::from_str` (`is_valid_ascii` accepts bytes
+/// `>= 0x20 && < 0x7f` and HTAB); the obs-text range `0x80..=0xFF` is
+/// admitted only by `HeaderValue::from_bytes` and `from_maybe_shared`, so a
+/// configured value cannot end the header line or inject another.
 fn header_value_is_valid(value: &str) -> bool {
     value.bytes().all(|byte| byte == b'\t' || (0x20..0x7f).contains(&byte))
 }
