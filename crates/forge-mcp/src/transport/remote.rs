@@ -3619,6 +3619,13 @@ impl RemoteClient {
         }
         let result = self.call_tool(tool, arguments, tool_use_id, activity.clone(), replay).await;
         if recover && result.is_err() && self.take_session_expired() {
+            // The expired round was answered (the 400/404 response settled it
+            // with no JSON-RPC code): clear its id and cancel handle so a stop
+            // landing during the re-initialization posts no cancellation for
+            // it.
+            if let Some(activity) = activity.as_ref() {
+                activity.clear_call();
+            }
             return match self.reinitialize_session().await {
                 Ok(()) => PendingToolCall::Ready(ToolCallOutcome::ready(
                     self.call_tool(tool, arguments, tool_use_id, activity, replay).await,

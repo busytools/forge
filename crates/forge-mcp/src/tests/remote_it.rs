@@ -2131,3 +2131,167 @@ async fn a_ws_request_after_a_deadline_timeout_still_succeeds() {
     assert_eq!(second["result"]["tools"].as_array().map(Vec::len), Some(1));
     server.abort();
 }
+
+/// A raw streamable-HTTP server for one session-expired `tools/call`: the
+/// first `initialize` answers a session id so the call carries it, `tools/call`
+/// answers 400 naming the missing session, and every later `initialize` answers
+/// a JSON-RPC error so the recovery stops at re-initialization. The
+/// `notifications/initialized` answer picks the call path: `202` opens the GET
+/// stream and gives the connection a response router (detached calls), while
+/// `200` leaves the calls locked under the client.
+async fn spawn_session_expired_server(
+    initialized_status: u16,
+) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind session-expired server");
+    let address = listener.local_addr().expect("session-expired server address");
+    let initializes = Arc::new(AtomicUsize::new(0));
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((socket, _)) = listener.accept().await else {
+                return;
+            };
+            let initializes = Arc::clone(&initializes);
+            tokio::spawn(async move {
+                let Some((mut socket, request)) = read_http_request(socket).await else {
+                    return;
+                };
+                if request.method == "GET" {
+                    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\nconnection: close\r\n\r\n";
+                    let _ = socket.write_all(head.as_bytes()).await;
+                    let _ = socket.flush().await;
+                    let mut buffer = [0_u8; 64];
+                    loop {
+                        match socket.read(&mut buffer).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {}
+                        }
+                    }
+                    return;
+                }
+                let body = request.json().unwrap_or(Value::Null);
+                let method = body.get("method").and_then(Value::as_str).unwrap_or_default();
+                let id = body.get("id").cloned().unwrap_or(Value::Null);
+                let (status, headers, payload) = match method {
+                    "initialize" => {
+                        if initializes.fetch_add(1, Ordering::SeqCst) == 0 {
+                            (
+                                200,
+                                "mcp-session-id: s1\r\n",
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {
+                                        "protocolVersion": "2024-11-05",
+                                        "capabilities": {"tools": {}},
+                                        "serverInfo": {"name": "expiredmock", "version": "1.0.0"},
+                                    },
+                                })
+                                .to_string(),
+                            )
+                        } else {
+                            (
+                                200,
+                                "",
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "error": {"code": -32603, "message": "reinitialize refused"},
+                                })
+                                .to_string(),
+                            )
+                        }
+                    }
+                    "notifications/initialized" => (
+                        initialized_status,
+                        "",
+                        if initialized_status == 200 { "{}" } else { "" }.to_owned(),
+                    ),
+                    "tools/list" => (
+                        200,
+                        "",
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "tools": [{
+                                    "name": "echo",
+                                    "description": "Echo",
+                                    "inputSchema": {"type": "object"},
+                                }],
+                            },
+                        })
+                        .to_string(),
+                    ),
+                    "tools/call" => (400, "", "Bad Request: No valid session id".to_owned()),
+                    _ => (200, "", "{}".to_owned()),
+                };
+                let head = format!(
+                    "HTTP/1.1 {status} {}\r\ncontent-type: application/json\r\n{headers}content-length: {}\r\nconnection: close\r\n\r\n",
+                    if status == 200 { "OK" } else { "Status" },
+                    payload.len(),
+                );
+                let _ = socket.write_all(head.as_bytes()).await;
+                let _ = socket.write_all(payload.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+    (address, task)
+}
+
+async fn run_session_expired_recovery(initialized_status: u16) -> (String, Option<u64>, bool) {
+    use crate::call::CallActivity;
+    use crate::client::Client;
+
+    let (address, server) = spawn_session_expired_server(initialized_status).await;
+    let test = TestHost::new();
+    let (reconnect, _signals) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let remote =
+        connect_streamable_legacy(&test, &format!("http://{address}/mcp"), reconnect).await;
+    let client = Arc::new(tokio::sync::Mutex::new(Client::Remote(remote)));
+    let connection = {
+        let guard = client.lock().await;
+        guard.connection_activity()
+    };
+    let activity = CallActivity::new(connection);
+    let error = wait_within(
+        "the session-expired call",
+        Client::call_tool_recovering(
+            test.host(),
+            &client,
+            "probe",
+            "echo",
+            &json!({"text": "hi"}),
+            Some("toolu-expired"),
+            Arc::clone(&activity),
+        ),
+    )
+    .await
+    .expect_err("the refused reinitialization fails the call");
+    let request_id = activity.request_id();
+    let handle_taken = activity.take_cancel_handle().is_none();
+    server.abort();
+    (error.into_message(), request_id, handle_taken)
+}
+
+#[tokio::test]
+async fn session_expired_recovery_in_a_detached_call_clears_the_answered_round() {
+    let (message, request_id, handle_taken) = run_session_expired_recovery(202).await;
+    assert_eq!(message, "reinitialize refused");
+    assert_eq!(
+        request_id, None,
+        "the expired round's request id is cleared before the reinitialization"
+    );
+    assert!(handle_taken, "the expired round's cancel handle is taken before the reinitialization");
+}
+
+#[tokio::test]
+async fn session_expired_recovery_in_a_locked_call_clears_the_answered_round() {
+    let (message, request_id, handle_taken) = run_session_expired_recovery(200).await;
+    assert_eq!(message, "reinitialize refused");
+    assert_eq!(
+        request_id, None,
+        "the expired round's request id is cleared before the reinitialization"
+    );
+    assert!(handle_taken, "the expired round's cancel handle is taken before the reinitialization");
+}

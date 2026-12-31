@@ -534,3 +534,98 @@ async fn modern_stdio_connect_lists_tools_and_calls_without_initialize() {
         json!("2026-07-28")
     );
 }
+
+#[tokio::test]
+async fn an_answered_error_clears_the_call_before_the_header_mismatch_retry() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::call::{CallActivity, send_cancelled_notification};
+    use crate::client::{CancelHandle, run_input_required_loop, run_modern_tool_call};
+    use crate::control::STAGED_TIMEOUT_CANCEL_REASON;
+    use crate::transport::stdio::ToolCallError;
+
+    let temp = TempDir::new("modern-answered-error-retry-it");
+    let script = write_python_server(temp.path(), MODERN_STDIO_SERVER);
+    let test = TestHost::new().env("MCP_PROTOCOL_NEGOTIATION", "auto");
+    let spec = stdio_spec("modern", "user", &script, &[]);
+    let host = Box::pin(wait_within(
+        "modern stdio connect",
+        McpHost::connect(test.host(), vec![spec], "ua"),
+    ))
+    .await;
+    assert_eq!(host.status_of("modern"), Some("connected"));
+    let client = host
+        .read_servers()
+        .iter()
+        .find(|server| server.name == "modern")
+        .and_then(|server| server.client.clone())
+        .expect("the connected client");
+    let connection = {
+        let guard = client.lock().await;
+        guard.connection_activity()
+    };
+    let activity = CallActivity::new(connection);
+    let sent: Arc<Mutex<Vec<(u64, &'static str)>>> = Arc::new(Mutex::new(Vec::new()));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let result = run_modern_tool_call(host.host(), &client, "echo", None, || {
+        let host = host.host();
+        let client = Arc::clone(&client);
+        let activity = Arc::clone(&activity);
+        let sent = Arc::clone(&sent);
+        let attempts = Arc::clone(&attempts);
+        async move {
+            let first = attempts.fetch_add(1, Ordering::SeqCst) == 0;
+            let round_activity = Arc::clone(&activity);
+            run_input_required_loop(
+                host,
+                "modern",
+                "tools/call",
+                &client,
+                &activity,
+                move |_replay| {
+                    let activity = Arc::clone(&round_activity);
+                    let sent = Arc::clone(&sent);
+                    async move {
+                        if first {
+                            activity.set_request_id(43);
+                            activity.set_cancel_handle(CancelHandle::new(
+                                move |id, reason, _deadline| async move {
+                                    sent.lock().expect("sent").push((id, reason));
+                                    Ok(())
+                                },
+                            ));
+                            Err(ToolCallError::from_rpc_error(
+                                &json!({"code": -32020, "message": "Header mismatch"}),
+                            ))
+                        } else {
+                            assert_eq!(
+                                activity.request_id(),
+                                None,
+                                "the answered round's request id is cleared before the retry"
+                            );
+                            assert!(
+                                activity.take_cancel_handle().is_none(),
+                                "the answered round's cancel handle is taken before the retry"
+                            );
+                            send_cancelled_notification(&activity, STAGED_TIMEOUT_CANCEL_REASON);
+                            assert!(
+                                sent.lock().expect("sent").is_empty(),
+                                "no cancellation posts for the answered round before the retry"
+                            );
+                            Ok(json!({
+                                "resultType": "complete",
+                                "content": [{"type": "text", "text": "retried"}],
+                            }))
+                        }
+                    }
+                },
+            )
+            .await
+        }
+    })
+    .await
+    .expect("the header mismatch retry completes");
+    assert_eq!(result["content"][0]["text"], json!("retried"));
+    assert!(sent.lock().expect("sent").is_empty(), "no cancellation posts for the answered round");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2, "the header mismatch retried once");
+}

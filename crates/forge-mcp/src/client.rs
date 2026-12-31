@@ -546,9 +546,14 @@ where
         let result = match round(replay).await {
             Ok(result) => result,
             Err(error) => {
-                // The caller clears the call state: a round error at the
-                // shared deadline still needs the cancel handle live so the
-                // stop result can post `notifications/cancelled`.
+                // A round answered with a JSON-RPC error (every error response
+                // carries a code) has settled: clear its id and cancel handle
+                // so a stop landing before a retry posts no cancellation for
+                // it. A transport timeout or abort carries no code and stays
+                // live so the stop result can post `notifications/cancelled`.
+                if error.code.is_some() {
+                    activity.clear_call();
+                }
                 return Err(error);
             }
         };
@@ -1065,6 +1070,11 @@ impl Client {
         };
         let outcome = started.finish().await;
         if outcome.session_expired && outcome.result.is_err() {
+            // The expired round was answered (the 400/404 response settled it
+            // with no JSON-RPC code): clear its id and cancel handle so a stop
+            // landing during the re-initialization or the retry's lock wait
+            // posts no cancellation for it.
+            activity.clear_call();
             let Ok(mut guard) = tokio::time::timeout_at(lock_deadline, client.lock()).await else {
                 return Err(ToolCallError::message(MCP_TIMEOUT_SENTENCE.to_owned()));
             };
@@ -1309,11 +1319,11 @@ impl Client {
                     stop_result(kind)
                 }
                 result = &mut call => {
-                    // A round that returns an error at the shared deadline can
-                    // beat the stop timer's poll; the round leaves the call
-                    // state uncleared on error, so re-checking the stop here
-                    // keeps the timeout on the stop branch with the cancel
-                    // handle live.
+                    // A round that returns a transport error at the shared
+                    // deadline can beat the stop timer's poll; a transport
+                    // error leaves the call state uncleared, so re-checking the
+                    // stop here keeps the timeout on the stop branch with the
+                    // cancel handle live.
                     if let Some(kind) = stop.poll_stop() {
                         return stop_result(kind);
                     }
