@@ -603,6 +603,7 @@ describe("a Bash call's edit diff", () => {
       answered('formatted'),
       recordOf(Array.from({ length: 2000 }, (_, n) => `+line ${n}`)),
     );
+    expect(over.bashDiff ?? null, 'precondition: the diff parsed').not.toBeNull();
     expect(
       opensByDefault(over.name, over.body, over.decision, over.bashDiff ?? null),
       'a Bash diff over the bound starts closed, and one click still opens it',
@@ -617,6 +618,7 @@ describe("a Bash call's edit diff", () => {
       answered('formatted'),
       recordOf([`+${'x'.repeat(2001 * 76)}`]),
     );
+    expect(longLine.bashDiff ?? null, 'precondition: the diff parsed').not.toBeNull();
     expect(
       opensByDefault(longLine.name, longLine.body, longLine.decision, longLine.bashDiff ?? null),
       'a Bash diff whose lines wrap past the bound stays closed',
