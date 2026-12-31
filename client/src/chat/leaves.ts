@@ -308,9 +308,11 @@ function drawnDiffLines(body: CallBody[]): number {
  * The rows a Bash call's edit diff would draw, counted as the patch panel
  * draws them: every hunk line of every listed file, wrapped at the diff's own
  * column. The headers are chrome rather than rows of the change, the same way
- * a mutation's hunk count leaves them out of `drawnDiffLines`.
+ * a mutation's hunk count leaves them out of `drawnDiffLines`. A skipped diff
+ * draws only its caption line and no files or hunks, so it counts no rows.
  */
 function drawnBashDiffLines(diff: BashEditDiff): number {
+  if (diff.skipped) return 0;
   let lines = 0;
   for (const file of diff.files) {
     for (const hunk of file.hunks) {

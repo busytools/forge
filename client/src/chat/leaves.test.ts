@@ -747,6 +747,39 @@ describe("a Bash call's edit diff", () => {
     ).toBe(true);
   });
 
+  it('does not count a skipped Bash diff files against the open bound', () => {
+    const leaf = leafOf(
+      't1',
+      'Bash',
+      { command: 'formatter' },
+      { type: 'tool_result', content: '' },
+      {
+        bashEditDiff: {
+          skipped: true,
+          files: [
+            {
+              filePath: 'src/skipped.ts',
+              hunks: [
+                {
+                  oldStart: 1,
+                  oldLines: 0,
+                  newStart: 1,
+                  newLines: 2001,
+                  lines: Array.from({ length: 2001 }, (_, n) => `+line ${n}`),
+                },
+              ],
+            },
+          ],
+        },
+      },
+    );
+    expect(leaf.bashDiff ?? null, 'precondition: the diff parsed').not.toBeNull();
+    expect(
+      opensByDefault(leaf.name, leaf.body, leaf.decision, leaf.bashDiff ?? null),
+      'a skipped diff draws only a caption line, so it opens by default',
+    ).toBe(true);
+  });
+
   it('leaves a malformed record to the output and adds no diff', () => {
     const leaf = leafOf('t1', 'Bash', { command: 'echo ok' }, answered('ok'), {
       bashEditDiff: { files: 'not an array', moreFiles: 0 },
