@@ -1057,28 +1057,23 @@ async fn a_wedged_probe_worker_bounds_its_pending_queue() {
         .expect("the seed probe settles after release")
         .expect("the seed probe result");
     assert_eq!(first, None, "the seed probe finishes after the worker is released");
-    let drained = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if calls.load(Ordering::SeqCst) > 1 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(2)).await;
-        }
-    })
-    .await;
-    assert!(drained.is_ok(), "queued probes drain into the released worker");
-    assert!(
-        calls.load(Ordering::SeqCst) <= PROBE_QUEUE_CAPACITY + 1,
-        "the worker plus the bounded queue ran at most the accepted probes: {}",
-        calls.load(Ordering::SeqCst)
-    );
+    // The trailing probe is sent while the queue drains and runs only after
+    // every accepted queued job: the channel is FIFO and the permit it
+    // acquires is released only when the worker dequeues a queued job. Its
+    // completion is therefore a deterministic drain point for counting the
+    // exact accepted bound.
     let after = tokio::time::timeout(
-        Duration::from_secs(2),
-        connect_failure_within(server, "http://127.0.0.1:1/", waiting_budget),
+        Duration::from_secs(5),
+        connect_failure_within(server, "http://127.0.0.1:1/", seed_budget),
     )
     .await
     .expect("a probe after the queue drains is bounded");
     assert_eq!(after, None, "the probe queue serves again after draining");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        PROBE_QUEUE_CAPACITY + 2,
+        "the wedged worker ran the seed probe, the bounded queue and the trailing probe only"
+    );
 }
 
 #[tokio::test]
