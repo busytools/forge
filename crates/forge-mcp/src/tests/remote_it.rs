@@ -1562,3 +1562,40 @@ async fn dropping_a_remote_client_aborts_its_tracked_tasks() {
         .expect("the tracked task is aborted by the drop")
         .expect("the drop latch fires");
 }
+
+#[tokio::test]
+async fn a_ws_request_after_a_deadline_timeout_still_succeeds() {
+    let delay = Duration::from_millis(400);
+    let (address, server) = spawn_ws_delayed_request_server(delay).await;
+    let test = TestHost::new();
+    let url = format!("ws://{address}/mcp");
+    let mut client = wait_within(
+        "ws connect",
+        WsClient::connect(test.host(), &url, &BTreeMap::new(), "ua", "wsrv", None),
+    )
+    .await
+    .expect("ws dial");
+    wait_within("ws handshake", client.handshake()).await.expect("ws handshake");
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(150);
+    let started = std::time::Instant::now();
+    let first = tokio::time::timeout(
+        Duration::from_secs(2),
+        client.request_within(
+            "prompts/get",
+            json!({"name": "greet", "arguments": {}}),
+            Some(deadline),
+        ),
+    )
+    .await
+    .expect("the delayed prompt is bounded by its deadline");
+    assert_eq!(first, Err(crate::config::MCP_TIMEOUT_SENTENCE.to_owned()));
+    assert!(started.elapsed() < Duration::from_secs(1), "the request settles at its deadline");
+    assert!(!client.activity.is_closed(), "a deadline timeout leaves the connection open");
+    let second =
+        tokio::time::timeout(Duration::from_secs(3), client.request("tools/list", json!({})))
+            .await
+            .expect("the request after the timeout is bounded")
+            .expect("the connection stays open after a deadline timeout");
+    assert_eq!(second["result"]["tools"].as_array().map(Vec::len), Some(1));
+    server.abort();
+}

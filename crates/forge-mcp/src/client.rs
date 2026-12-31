@@ -16,7 +16,7 @@ use crate::config::{MCP_TIMEOUT_SENTENCE, connect_budget};
 use crate::control::STAGED_TIMEOUT_CANCEL_REASON;
 use crate::elicitation::{ElicitationOpenGuard, elicitation_reply, roots_list};
 use crate::host::{AbortHandle, Host};
-use crate::list::{RequestFailure, list_modern_tools_checked, list_walk_checked};
+use crate::list::{ListSource, RequestFailure, list_modern_tools_checked, list_walk_checked};
 use crate::support::{DeepJson, clone_deep, json_text, value_depth};
 use crate::tools::ToolsChangedGate;
 use crate::transport::remote::{RemoteClient, RemoteWire, TOOL_LIST_RETRY_DELAYS_MS};
@@ -741,9 +741,18 @@ pub(crate) async fn list_all_tools(
     client: &mut Client,
     deadline: Option<tokio::time::Instant>,
 ) -> Result<Vec<Value>, String> {
+    list_all_tools_walk(client, deadline).await
+}
+
+/// [`list_all_tools`] over any [`ListSource`], so the retry ladder and its
+/// deadline can be driven over a scripted source.
+pub(crate) async fn list_all_tools_walk<S: ListSource>(
+    client: &mut S,
+    deadline: Option<tokio::time::Instant>,
+) -> Result<Vec<Value>, String> {
     let mut attempt = 0;
     loop {
-        let walked = if client.modern_protocol() {
+        let walked = if client.modern_era() {
             list_modern_tools_checked(client, deadline).await
         } else {
             list_walk_checked(client, "tools/list", deadline).await

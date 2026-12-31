@@ -319,3 +319,28 @@ async fn send_whole_frame_tracks_its_task_on_the_connection_activity() {
     }
     assert!(writer.try_lock().is_ok(), "the aborted write task releases the writer guard");
 }
+
+#[tokio::test(start_paused = true)]
+async fn list_all_tools_walk_retry_sleep_returns_the_timeout_at_the_deadline() {
+    use std::time::Duration;
+
+    use crate::client::list_all_tools_walk;
+    use crate::config::MCP_TIMEOUT_SENTENCE;
+    use crate::list::ListFailureKind;
+    use crate::transport::schema::ListPageFailure;
+
+    let failure = || {
+        Err(ListPageFailure { kind: ListFailureKind::Schema, message: Some("bad page".to_owned()) })
+    };
+    let mut source = super::ScriptedListSource::new(vec![failure(), failure(), failure()]);
+    let started = tokio::time::Instant::now();
+    let deadline = started + Duration::from_millis(300);
+    let result = list_all_tools_walk(&mut source, Some(deadline)).await;
+    assert_eq!(result, Err(MCP_TIMEOUT_SENTENCE.to_owned()));
+    assert_eq!(
+        source.requests.len(),
+        2,
+        "the second retry wait is clamped to the deadline instead of sleeping the full delay"
+    );
+    assert!(started.elapsed() >= Duration::from_millis(300), "the retry wait ran to the deadline");
+}

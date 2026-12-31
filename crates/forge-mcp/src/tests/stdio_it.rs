@@ -1709,3 +1709,95 @@ async fn the_stdio_server_reply_write_is_bounded_by_the_connection_budget() {
     let _ = child.kill().await;
     let _ = child.wait().await;
 }
+
+#[tokio::test]
+async fn refresh_mcp_tools_bounds_a_held_client_lock_by_the_connect_budget() {
+    let test = TestHost::new();
+    let (_temp, host) = connected_stdio_fixture("refresh-held-lock-it", &test).await;
+    let client = host
+        .read_servers()
+        .iter()
+        .find(|server| server.name == "srv")
+        .and_then(|server| server.client.clone())
+        .expect("the connected client");
+    let guard = client.lock().await;
+    test.env("MCP_TIMEOUT", "150");
+    let started = std::time::Instant::now();
+    let report = tokio::time::timeout(
+        Duration::from_secs(2),
+        host.refresh_mcp_tools(&json!({"server": "srv"})),
+    )
+    .await
+    .expect("the refresh lock wait is bounded by the connect budget")
+    .expect("refresh result");
+    assert_eq!(
+        report,
+        json!([{
+            "server": "srv",
+            "status": "error",
+            "error": "MCP server timed out",
+        }])
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "the refresh returns at the connect budget instead of blocking"
+    );
+    assert!(client.try_lock().is_err(), "the held lock stays held by its owner");
+    drop(guard);
+    assert!(client.try_lock().is_ok(), "the timed-out refresh did not touch the held lock");
+}
+
+#[tokio::test]
+async fn refresh_tools_after_connect_bounds_a_held_client_lock() {
+    use crate::tools::{ToolsChanged, ToolsChangedNotice};
+
+    let test = TestHost::new();
+    let (_temp, host) = connected_stdio_fixture("refresh-after-connect-held-lock-it", &test).await;
+    let client = host
+        .read_servers()
+        .iter()
+        .find(|server| server.name == "srv")
+        .and_then(|server| server.client.clone())
+        .expect("the connected client");
+    let guard = client.lock().await;
+    test.env("MCP_TIMEOUT", "150");
+    let (notice_tx, _notice_rx) = tokio::sync::mpsc::unbounded_channel();
+    let tools_changed = ToolsChanged::new(notice_tx);
+    let notice =
+        ToolsChangedNotice { server: "srv".to_owned(), gate: tools_changed.gate(), owner: None };
+    let started = std::time::Instant::now();
+    let matched =
+        tokio::time::timeout(Duration::from_secs(2), host.refresh_tools_after_connect(notice))
+            .await
+            .expect("the gate lock wait is bounded by the connect budget");
+    assert!(!matched, "the held lock expires the gate check");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "the gate wait returns at the connect budget instead of blocking"
+    );
+    drop(guard);
+    assert!(client.try_lock().is_ok(), "the timed-out gate check leaves the lock to its owner");
+}
+
+#[tokio::test(start_paused = true)]
+async fn refresh_tools_after_connect_loop_ends_at_the_connect_budget_while_connecting() {
+    use crate::tools::{ToolsChanged, ToolsChangedNotice};
+
+    let test = TestHost::new().env("MCP_TIMEOUT", "100");
+    let host = McpHost::new(test.host());
+    let _connecting = host.mark_connecting("ghost");
+    let (notice_tx, _notice_rx) = tokio::sync::mpsc::unbounded_channel();
+    let tools_changed = ToolsChanged::new(notice_tx);
+    let notice =
+        ToolsChangedNotice { server: "ghost".to_owned(), gate: tools_changed.gate(), owner: None };
+    let started = tokio::time::Instant::now();
+    let matched =
+        tokio::time::timeout(Duration::from_secs(1), host.refresh_tools_after_connect(notice))
+            .await
+            .expect("the wait loop returns at its connect budget");
+    assert!(!matched, "a connect that never lands settles false at the budget");
+    assert!(
+        started.elapsed() >= Duration::from_millis(100),
+        "the wait loop ran to its deadline instead of returning early"
+    );
+}
