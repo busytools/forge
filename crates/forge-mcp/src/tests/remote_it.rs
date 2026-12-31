@@ -1283,6 +1283,80 @@ async fn an_abandoned_ws_generation_cancel_is_a_noop() {
 }
 
 #[tokio::test]
+async fn failed_ws_rebuild_candidate_aborts_its_writes_and_closes_its_activity() {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use crate::tools::ToolsChanged;
+
+    struct DropLatch(Arc<AtomicBool>);
+    impl Drop for DropLatch {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let (address, server) = spawn_ws_server_advertising_then_closing_on_reconnect().await;
+    let test = TestHost::new();
+    let url = format!("ws://{address}/mcp");
+    let (notice_tx, _notice_rx) = tokio::sync::mpsc::unbounded_channel();
+    let tools_changed = ToolsChanged::new(notice_tx);
+    let mut client = wait_within(
+        "ws connect",
+        WsClient::connect(test.host(), &url, &BTreeMap::new(), "ua", "wsrv", Some(tools_changed)),
+    )
+    .await
+    .expect("ws dial");
+    wait_within("ws handshake", client.handshake()).await.expect("ws handshake");
+    let live_activity = Arc::clone(&client.activity);
+    let candidate_activity: Arc<Mutex<Option<Arc<crate::call::ConnectionActivity>>>> =
+        Arc::new(Mutex::new(None));
+    let parked_task_dropped = Arc::new(AtomicBool::new(false));
+    let activity_slot = Arc::clone(&candidate_activity);
+    let dropped_flag = Arc::clone(&parked_task_dropped);
+    let _probe = crate::transport::rebuild_candidate_probe::arm(move |activity, write_tasks| {
+        let _ = activity_slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .replace(Arc::clone(&activity));
+        let latch = DropLatch(dropped_flag);
+        let task = tokio::spawn(async move {
+            let _latch = latch;
+            std::future::pending::<()>().await;
+        });
+        let abort = task.abort_handle();
+        activity.track_abort_handle(abort.clone());
+        write_tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(abort);
+    });
+    let closing = wait_within(
+        "ws close_now call",
+        client.call_tool("close_now", &json!({}), None, None, None),
+    )
+    .await
+    .expect("close_now result");
+    assert_eq!(closing["content"][0]["text"], json!("closing"));
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        client.request("tools/list", json!({})),
+    )
+    .await
+    .expect("the failed rebuild is bounded");
+    assert_eq!(result, Err(crate::transport::WS_CONNECTION_CLOSED.to_owned()));
+    wait_until("the parked candidate write task to abort", || {
+        parked_task_dropped.load(Ordering::SeqCst)
+    })
+    .await;
+    let candidate_activity = candidate_activity
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+        .expect("the rebuild candidate was observed");
+    assert!(candidate_activity.is_closed(), "the failed candidate closes its own activity");
+    assert!(!live_activity.is_closed(), "the live connection's activity stays untouched");
+    server.abort();
+}
+
+#[tokio::test]
 async fn failed_ws_rebuild_does_not_advertise_the_live_gate() {
     use crate::tools::ToolsChanged;
 

@@ -1088,9 +1088,15 @@ pub(crate) const WS_CONNECTION_CLOSED: &str = "Connection closed";
 
 impl Drop for WsClient {
     /// A dropped client marks its connection closed so no task spawned during
-    /// teardown can outlive it; the reader field aborts the socket reader.
+    /// teardown can outlive it; the reader field aborts the socket reader and
+    /// any write task still pending on the generation is aborted with it.
     fn drop(&mut self) {
         self.generation_live.store(false, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut tasks) = self.write_tasks.lock() {
+            for task in tasks.drain(..) {
+                task.abort();
+            }
+        }
         if self.closes_activity {
             self.activity.close();
         }
@@ -1432,8 +1438,13 @@ impl WsClient {
             activity: candidate_activity,
             rebuild_ready: false,
             closed: false,
-            closes_activity: false,
+            closes_activity: true,
         };
+        #[cfg(test)]
+        rebuild_candidate_probe::observe(
+            std::sync::Arc::clone(&candidate.activity),
+            std::sync::Arc::clone(&candidate.write_tasks),
+        );
         // The handshake calls back into `request`, which rebuilds on a close;
         // the box ends that cycle in the future's type.
         Box::pin(candidate.handshake_within(Some(deadline))).await?;
@@ -1788,5 +1799,52 @@ impl WsClient {
             .await
             .map_err(ToolCallError::message)?;
         called_tool_result(&response)
+    }
+}
+
+/// A test seam that hands a rebuild candidate's own activity and write-task
+/// list to an armed observer before its handshake runs, so a test can plant a
+/// parked tracked write task and assert a failed candidate aborts it and
+/// closes only its own activity.
+#[cfg(test)]
+pub(crate) mod rebuild_candidate_probe {
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use crate::call::ConnectionActivity;
+
+    type Hook =
+        Box<dyn FnOnce(Arc<ConnectionActivity>, Arc<Mutex<Vec<tokio::task::AbortHandle>>>) + Send>;
+
+    static HOOK: Mutex<Option<Hook>> = Mutex::new(None);
+
+    /// Arms `hook` to receive the next rebuild candidate's pieces; restores
+    /// the previous hook on drop.
+    pub(crate) fn arm(
+        hook: impl FnOnce(Arc<ConnectionActivity>, Arc<Mutex<Vec<tokio::task::AbortHandle>>>)
+        + Send
+        + 'static,
+    ) -> Armed {
+        let previous = HOOK.lock().unwrap_or_else(PoisonError::into_inner).replace(Box::new(hook));
+        Armed { previous }
+    }
+
+    pub(crate) struct Armed {
+        previous: Option<Hook>,
+    }
+
+    impl Drop for Armed {
+        fn drop(&mut self) {
+            *HOOK.lock().unwrap_or_else(PoisonError::into_inner) = self.previous.take();
+        }
+    }
+
+    pub(crate) fn observe(
+        activity: Arc<ConnectionActivity>,
+        write_tasks: Arc<Mutex<Vec<tokio::task::AbortHandle>>>,
+    ) {
+        let hook = HOOK.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(hook) = hook {
+            hook(activity, write_tasks);
+        }
     }
 }
