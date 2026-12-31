@@ -2021,6 +2021,26 @@ async fn an_initial_get_stream_failure_does_not_retry_or_signal_reconnect() {
     drop(client);
 }
 
+#[tokio::test]
+async fn a_closed_connection_aborts_the_legacy_exchange_task_with_the_closed_sentence() {
+    let server = spawn_mock_server(|request| {
+        if request.method == "GET" {
+            return MockResponse::Status(500);
+        }
+        legacy_initialize_response(&request)
+    })
+    .await;
+    let test = TestHost::new();
+    let (reconnect, _signals) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let mut remote = connect_streamable_legacy(&test, &server.url("/mcp"), reconnect).await;
+    remote.activity.close();
+    let error = remote
+        .call_tool("slow", &json!({}), None, None, None)
+        .await
+        .expect_err("a closed connection fails the legacy HTTP call");
+    assert_eq!(error.into_message(), "MCP server closed its stream");
+}
+
 /// Spawns a parked task tracked on `activity`; the returned receiver fires
 /// when the task's future is dropped, so an abort is observed by a latch
 /// rather than a polled timeout.
