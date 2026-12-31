@@ -106,9 +106,7 @@ fn connection_statuses_keep_their_wire_spellings_on_the_status_surfaces() {
             init.iter().find(|row| row["name"] == json!(name)).expect("the init row is present");
         assert_eq!(init_row["status"], json!(wire), "{name}");
         assert_eq!(status.as_str(), wire, "{name}");
-        assert_eq!(wire.parse::<ConnectionStatus>(), Ok(status), "{name}");
     }
-    assert!("unknown".parse::<ConnectionStatus>().is_err());
 }
 
 #[test]

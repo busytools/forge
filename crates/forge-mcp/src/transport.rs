@@ -356,22 +356,6 @@ impl ConnectionStatus {
     }
 }
 
-impl std::str::FromStr for ConnectionStatus {
-    type Err = String;
-
-    fn from_str(status: &str) -> Result<Self, Self::Err> {
-        match status {
-            "pending" => Ok(Self::Pending),
-            "connected" => Ok(Self::Connected),
-            "failed" => Ok(Self::Failed),
-            "needs-auth" => Ok(Self::NeedsAuth),
-            "disabled" => Ok(Self::Disabled),
-            "cached" => Ok(Self::Cached),
-            other => Err(format!("unknown connection status: {other}")),
-        }
-    }
-}
-
 /// A connected server.
 pub struct McpServer {
     pub name: String,
