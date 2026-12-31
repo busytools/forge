@@ -1977,6 +1977,7 @@ pub(crate) mod offload_probe {
         pub(crate) entered: tokio::sync::mpsc::UnboundedReceiver<()>,
         pub(crate) gate: std::sync::mpsc::Sender<()>,
         pub(crate) released_while_gated: Arc<AtomicBool>,
+        _guard: SlotGuard,
     }
 
     struct Entry {
@@ -1988,22 +1989,45 @@ pub(crate) mod offload_probe {
 
     static SLOT: Mutex<Option<Entry>> = Mutex::new(None);
 
+    /// Serializes tests that arm the process-wide slot so they cannot overwrite
+    /// each other while running in parallel.
+    static ARM_SERIAL: Mutex<()> = Mutex::new(());
+
+    /// Holds the serial lock for the armed lifetime and restores the previous
+    /// slot on drop, so a panicking test leaves the slot clean.
+    struct SlotGuard {
+        _serial: std::sync::MutexGuard<'static, ()>,
+        previous: Option<Entry>,
+    }
+
+    impl Drop for SlotGuard {
+        fn drop(&mut self) {
+            *SLOT.lock().unwrap_or_else(PoisonError::into_inner) = self.previous.take();
+        }
+    }
+
     /// The longest a filesystem task waits for the async watcher's gate
     /// release before assuming the work ran inline; a regression fails after
     /// this bound rather than hanging.
     const GATE_WAIT: Duration = Duration::from_secs(2);
 
     pub(crate) fn arm(key: &str) -> Armed {
+        let serial = ARM_SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
         let (entered_tx, entered_rx) = tokio::sync::mpsc::unbounded_channel();
         let (gate_tx, gate_rx) = std::sync::mpsc::channel();
         let released = Arc::new(AtomicBool::new(false));
-        *SLOT.lock().unwrap_or_else(PoisonError::into_inner) = Some(Entry {
+        let previous = SLOT.lock().unwrap_or_else(PoisonError::into_inner).replace(Entry {
             key: key.to_owned(),
             entered: entered_tx,
             gate: gate_rx,
             released: Arc::clone(&released),
         });
-        Armed { entered: entered_rx, gate: gate_tx, released_while_gated: released }
+        Armed {
+            entered: entered_rx,
+            gate: gate_tx,
+            released_while_gated: released,
+            _guard: SlotGuard { _serial: serial, previous },
+        }
     }
 
     pub(crate) fn fire(key: &str) {
