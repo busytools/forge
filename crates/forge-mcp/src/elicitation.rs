@@ -1060,7 +1060,7 @@ pub(crate) fn spawn_answer_server_request_stdio(
         let reply = answer_server_request(&host, &server, &method, &params, &id, &activity).await;
         let reply = crate::support::json_text(&reply);
         let deadline = tokio::time::Instant::now() + connect_budget(&host).duration;
-        let _ = write_stdin_line(&stdin, &reply, Some(deadline), &activity).await;
+        let _ = write_stdin_line(&stdin, &reply, Some(deadline), &activity, None).await;
     });
     tracker.track_task(handle);
 }

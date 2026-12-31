@@ -370,8 +370,10 @@ pub(crate) struct StdioClient {
     reader: AbortOnDrop<()>,
     /// The server's own process group: dropping the client signals the group,
     /// so a server's grandchildren die with it (a plain kill_on_drop reaches
-    /// only the direct child).
-    group: GroupGuard,
+    /// only the direct child). Shared with the teardown handle, while the
+    /// client's Drop takes the guard out so its own close protocol runs when
+    /// the client drops rather than when the last teardown clone drops.
+    group: std::sync::Arc<std::sync::Mutex<Option<GroupGuard>>>,
     /// Shared with the reader, which answers legacy-era server requests on the
     /// same pipe (a modern-era one is dropped with no reply).
     stdin: std::sync::Arc<tokio::sync::Mutex<ChildStdin>>,
@@ -382,6 +384,8 @@ pub(crate) struct StdioClient {
     /// The connection's shared call state, updated by progress notifications
     /// and elicitation handlers.
     pub(crate) activity: std::sync::Arc<ConnectionActivity>,
+    /// The connection's shared teardown handle.
+    teardown: StdioTeardown,
     pub(crate) next_id: u64,
     /// The negotiated protocol version once the modern era is adopted; unset
     /// on the legacy handshake, whose every request carries no envelope.
@@ -403,12 +407,63 @@ pub(crate) struct StdioClient {
     host: Host,
 }
 
+/// A clonable, idempotent teardown of one stdio connection: closing its
+/// router with the transport close sentence, aborting its reader, killing the
+/// child's process group and closing the shared activity. The client's write
+/// path and the reader's server-request reply path share it so any failure
+/// that leaves the pipe in an unknown state tears the whole connection down
+/// and the connection state matches reality.
+#[derive(Clone)]
+pub(crate) struct StdioTeardown {
+    router: std::sync::Arc<ResponseRouter>,
+    /// Filled once the reader task is spawned; the reader waits for that
+    /// registration before it starts reading, so every teardown after the
+    /// client is built aborts it.
+    reader: std::sync::Arc<std::sync::OnceLock<tokio::task::AbortHandle>>,
+    group: std::sync::Arc<std::sync::Mutex<Option<GroupGuard>>>,
+    activity: std::sync::Arc<ConnectionActivity>,
+}
+
+impl StdioTeardown {
+    pub(crate) fn tear_down(&self) {
+        self.router.close("Connection closed");
+        if let Some(reader) = self.reader.get() {
+            reader.abort();
+        }
+        if let Some(group) =
+            self.group.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut()
+        {
+            group.fail_now();
+        }
+        self.activity.close();
+    }
+}
+
+/// Tears down a connection through its teardown handle when it has one, and
+/// closes only the shared activity for a raw write test with no client-owned
+/// transport pieces.
+fn tear_down_connection(
+    activity: &std::sync::Arc<ConnectionActivity>,
+    teardown: Option<&StdioTeardown>,
+) {
+    match teardown {
+        Some(teardown) => teardown.tear_down(),
+        None => activity.close(),
+    }
+}
+
 impl Drop for StdioClient {
     /// A dropped client ends its connection: abort detached server-request
     /// handlers and any other task tracked on the shared activity before the
     /// reader and child fields are released.
     fn drop(&mut self) {
         self.activity.close();
+        self.reader.abort();
+        // Take the group guard out so its own Drop (the reference's close
+        // protocol or the silent group kill) runs now, not when the last
+        // teardown clone is dropped.
+        let group = self.group.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        drop(group);
     }
 }
 
@@ -723,6 +778,15 @@ impl StdioClient {
         let activity = std::sync::Arc::new(ConnectionActivity::default());
         let protocol = SharedCell::new(None);
         let probing = SharedCell::new(false);
+        let group = std::sync::Arc::new(std::sync::Mutex::new(Some(group)));
+        let reader_abort = std::sync::Arc::new(std::sync::OnceLock::new());
+        let teardown = StdioTeardown {
+            router: std::sync::Arc::clone(&router),
+            reader: std::sync::Arc::clone(&reader_abort),
+            group: std::sync::Arc::clone(&group),
+            activity: std::sync::Arc::clone(&activity),
+        };
+        let (start_tx, start_rx) = tokio::sync::oneshot::channel::<()>();
         let reader = tokio::spawn(stdio_reader(
             host.clone(),
             server.to_owned(),
@@ -733,13 +797,18 @@ impl StdioClient {
             protocol.clone(),
             probing.clone(),
             tools_changed.clone(),
+            teardown.clone(),
+            start_rx,
         ));
+        let _ = reader_abort.set(reader.abort_handle());
+        let _ = start_tx.send(());
         Ok(Self {
             reader: AbortOnDrop::new(reader),
             group,
             stdin,
             router,
             activity,
+            teardown,
             next_id: 1,
             protocol,
             probing,
@@ -748,6 +817,16 @@ impl StdioClient {
             tools_listing: Vec::new(),
             host: host.clone(),
         })
+    }
+
+    /// Marks the connection's process-group guard connected so its drop runs
+    /// the reference's SIGINT-then-wait close protocol.
+    fn mark_group_connected(&self, server: &str) {
+        if let Some(group) =
+            self.group.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut()
+        {
+            group.mark_connected(server);
+        }
     }
 
     /// `initialize`, `notifications/initialized`, then the capability lists.
@@ -811,7 +890,7 @@ impl StdioClient {
         // The reference closes a connected server with its SIGINT protocol and
         // kills a never-connected one silently.
         let server = self.server.clone();
-        self.group.mark_connected(&server);
+        self.mark_group_connected(&server);
         Ok(Handshake {
             tools,
             prompts,
@@ -1109,7 +1188,7 @@ impl StdioClient {
         // A modern stdio connect completes the reference's connect: its close
         // protocol applies from here on.
         let server = self.server.clone();
-        self.group.mark_connected(&server);
+        self.mark_group_connected(&server);
         let has_tools = tools_capability_advertised(&capabilities);
         let has_resources = capability_advertised(&capabilities, "resources");
         if let Some(tools_changed) = &self.tools_changed {
@@ -1147,27 +1226,12 @@ impl StdioClient {
         self.router.wait(&response_key(id), deadline).await
     }
 
-    /// Tears the transport down the way a dead child appears to the host:
-    /// pending waits fail with the transport close sentence, the reader is
-    /// aborted, the child's process group is killed, and the shared activity
-    /// is closed.
-    fn fail_connection(&mut self) {
-        self.router.close("Connection closed");
-        self.reader.abort();
-        self.group.fail_now();
-        self.activity.close();
-    }
-
     pub(crate) async fn write_line(
         &mut self,
         line: &str,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<(), String> {
-        let outcome = write_stdin_line(&self.stdin, line, deadline, &self.activity).await;
-        if outcome.as_ref().is_err_and(|error| error == MCP_TIMEOUT_SENTENCE) {
-            self.fail_connection();
-        }
-        outcome
+        write_stdin_line(&self.stdin, line, deadline, &self.activity, Some(&self.teardown)).await
     }
 
     /// Waits for the response for `id` from the reader's router. A message
@@ -1327,16 +1391,21 @@ where
 /// Writes one newline-terminated line to the server's stdin. The reader and
 /// the request path share the pipe, so a reply and a request never interleave
 /// inside a line. The line is written whole on a tracked task owning the
-/// writer guard, so a dropped caller future cannot leave a partial line for a
-/// later write (such as a cancellation notification) to append onto. `deadline`
-/// bounds the lock wait and the write: a line whose write outlives it closes
-/// the connection so the stalled write task is aborted and no later write can
-/// append onto the partial line.
+/// writer guard. A started write that fails or outlives its deadline, or
+/// whose awaiting caller future is dropped before the task finishes, aborts
+/// the task and tears the connection down through `teardown` (router closed,
+/// reader aborted, child's process group killed, activity closed), so no
+/// later frame can append onto a partial line on a live connection. A
+/// deadline already expired before the write task starts answers the timeout
+/// sentence without touching the connection, since nothing was written. An
+/// aborted write task answers the transport close sentence `Connection
+/// closed`.
 pub(crate) async fn write_stdin_line(
     stdin: &std::sync::Arc<tokio::sync::Mutex<ChildStdin>>,
     line: &str,
     deadline: Option<tokio::time::Instant>,
     activity: &std::sync::Arc<ConnectionActivity>,
+    teardown: Option<&StdioTeardown>,
 ) -> Result<(), String> {
     if activity.is_closed() {
         return Err("Connection closed".to_owned());
@@ -1366,49 +1435,76 @@ pub(crate) async fn write_stdin_line(
     });
     let abort = task.abort_handle();
     activity.track_abort_handle(abort.clone());
-    let mut abort_on_drop = WriteTaskAbortGuard(Some(abort));
+    let mut abort_on_drop = WriteTaskAbortGuard {
+        abort: Some(abort),
+        activity: std::sync::Arc::clone(activity),
+        teardown: teardown.cloned(),
+    };
     match deadline {
         Some(deadline) => match tokio::time::timeout_at(deadline, task).await {
             Ok(Ok(result)) => {
                 abort_on_drop.disarm();
+                if result.is_err() {
+                    tear_down_connection(activity, teardown);
+                }
                 result
             }
             Ok(Err(join_error)) => {
                 abort_on_drop.disarm();
-                Err(join_error.to_string())
+                tear_down_connection(activity, teardown);
+                if join_error.is_cancelled() {
+                    Err("Connection closed".to_owned())
+                } else {
+                    Err(join_error.to_string())
+                }
             }
             Err(_) => {
-                activity.close();
+                // The armed guard drops with this arm and aborts the task
+                // before tearing the connection down.
                 Err(MCP_TIMEOUT_SENTENCE.to_owned())
             }
         },
         None => match task.await {
             Ok(result) => {
                 abort_on_drop.disarm();
+                if result.is_err() {
+                    tear_down_connection(activity, teardown);
+                }
                 result
             }
             Err(join_error) => {
                 abort_on_drop.disarm();
-                Err(join_error.to_string())
+                tear_down_connection(activity, teardown);
+                if join_error.is_cancelled() {
+                    Err("Connection closed".to_owned())
+                } else {
+                    Err(join_error.to_string())
+                }
             }
         },
     }
 }
 
-/// Aborts the spawned line-write task when the awaiting future is dropped
-/// before the task completes, unless the completion path disarmed it.
-struct WriteTaskAbortGuard(Option<tokio::task::AbortHandle>);
+/// Aborts the spawned line-write task and tears the connection down when the
+/// awaiting future is dropped before the task completes, unless the
+/// completion path disarmed it.
+struct WriteTaskAbortGuard {
+    abort: Option<tokio::task::AbortHandle>,
+    activity: std::sync::Arc<ConnectionActivity>,
+    teardown: Option<StdioTeardown>,
+}
 
 impl WriteTaskAbortGuard {
     fn disarm(&mut self) {
-        self.0 = None;
+        self.abort = None;
     }
 }
 
 impl Drop for WriteTaskAbortGuard {
     fn drop(&mut self) {
-        if let Some(abort) = self.0.take() {
+        if let Some(abort) = self.abort.take() {
             abort.abort();
+            tear_down_connection(&self.activity, self.teardown.as_ref());
         }
     }
 }
@@ -1449,7 +1545,13 @@ pub(crate) async fn stdio_reader(
     protocol: SharedCell<Option<String>>,
     probing: SharedCell<bool>,
     tools_changed: Option<ToolsChanged>,
+    _teardown: StdioTeardown,
+    start: tokio::sync::oneshot::Receiver<()>,
 ) {
+    // The client registers the reader's abort handle in the teardown before
+    // releasing this gate, so a teardown triggered at startup still aborts the
+    // reader.
+    let _ = start.await;
     let _close = RouterCloseGuard(std::sync::Arc::clone(&router));
     let mut line: Vec<u8> = Vec::new();
     loop {

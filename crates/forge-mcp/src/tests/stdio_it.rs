@@ -1581,7 +1581,7 @@ async fn a_held_stdin_mutex_times_out_and_closes_the_connection() {
         let stdin = Arc::clone(&stdin);
         let activity = Arc::clone(&activity);
         let huge = huge.clone();
-        tokio::spawn(async move { write_stdin_line(&stdin, &huge, None, &activity).await })
+        tokio::spawn(async move { write_stdin_line(&stdin, &huge, None, &activity, None).await })
     };
     let held = tokio::time::Instant::now() + Duration::from_secs(2);
     while stdin.try_lock().is_ok() && tokio::time::Instant::now() < held {
@@ -1592,7 +1592,7 @@ async fn a_held_stdin_mutex_times_out_and_closes_the_connection() {
     let started = std::time::Instant::now();
     let result = tokio::time::timeout(
         Duration::from_secs(2),
-        write_stdin_line(&stdin, "x", Some(deadline), &activity),
+        write_stdin_line(&stdin, "x", Some(deadline), &activity, None),
     )
     .await
     .expect("the lock wait is bounded");
@@ -1634,7 +1634,7 @@ async fn dropping_a_bounded_stdin_write_aborts_its_task_and_releases_the_writer(
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     let result = tokio::time::timeout(
         Duration::from_millis(150),
-        write_stdin_line(&stdin, &huge, Some(deadline), &activity),
+        write_stdin_line(&stdin, &huge, Some(deadline), &activity, None),
     )
     .await;
     assert!(result.is_err(), "the caller times out and drops the write future");
@@ -1644,11 +1644,66 @@ async fn dropping_a_bounded_stdin_write_aborts_its_task_and_releases_the_writer(
     }
     assert!(stdin.try_lock().is_ok(), "the dropped write aborts its task and releases the guard");
     assert!(
-        !activity.is_closed(),
-        "the connection stays open because its deadline had not expired"
+        activity.is_closed(),
+        "a started write dropped before completion tears the connection down"
+    );
+    let second = write_stdin_line(&stdin, "x", None, &activity, None).await;
+    assert_eq!(
+        second,
+        Err("Connection closed".to_owned()),
+        "no later frame appends onto the torn connection"
     );
     let _ = child.kill().await;
     let _ = child.wait().await;
+}
+
+#[tokio::test]
+async fn dropping_a_started_stdio_write_tears_the_connection_down() {
+    use std::collections::BTreeMap;
+
+    use crate::transport::stdio::StdioClient;
+
+    let temp = TempDir::new("stdio-dropped-write-teardown-it");
+    let pid_file = temp.join("pid");
+    let test = TestHost::new();
+    let host = test.host();
+    let mut env = BTreeMap::new();
+    env.insert("MCP_TEST_PID_FILE".to_owned(), pid_file.to_string_lossy().into_owned());
+    let args = vec!["-c".to_owned(), "echo $$ > \"$MCP_TEST_PID_FILE\"; exec sleep 60".to_owned()];
+    let mut client = StdioClient::spawn(&host, "srv", "/bin/sh", &args, &env, None)
+        .await
+        .expect("the stdio client spawns");
+    wait_until("the server pid file", || pid_file.exists()).await;
+    let pid = std::fs::read_to_string(&pid_file)
+        .expect("pid file")
+        .trim()
+        .parse::<u32>()
+        .expect("server pid");
+    let pid = rustix::process::Pid::from_raw(i32::try_from(pid).expect("pid fits in i32"))
+        .expect("valid pid");
+    assert!(
+        rustix::process::test_kill_process(pid).is_ok(),
+        "the server runs before the dropped write"
+    );
+    let padding = "x".repeat(1024 * 1024);
+    let line = json!({"method": "tools/call", "params": {"padding": padding}}).to_string();
+    let result =
+        tokio::time::timeout(Duration::from_millis(150), client.write_line(&line, None)).await;
+    assert!(result.is_err(), "the caller times out and drops the write future");
+    assert!(client.activity.is_closed(), "the dropped write closes the connection activity");
+    let pending = tokio::time::Instant::now() + Duration::from_secs(1);
+    let response =
+        tokio::time::timeout(Duration::from_secs(1), client.read_response(1, Some(pending)))
+            .await
+            .expect("the closed router answers at once");
+    assert_eq!(
+        response,
+        Err("Connection closed".to_owned()),
+        "the dropped write closes the router"
+    );
+    wait_until("the reader to stop", || client.reader_is_stopped()).await;
+    wait_until("the killed server is reaped", || rustix::process::test_kill_process(pid).is_err())
+        .await;
 }
 
 #[tokio::test]
@@ -1750,7 +1805,7 @@ async fn write_stdin_line_stalled_pipe_closes_the_connection_and_releases_the_wr
     let started = std::time::Instant::now();
     let result = tokio::time::timeout(
         Duration::from_secs(2),
-        write_stdin_line(&stdin, &huge, Some(deadline), &activity),
+        write_stdin_line(&stdin, &huge, Some(deadline), &activity, None),
     )
     .await
     .expect("the stalled line write is bounded");
@@ -1762,7 +1817,7 @@ async fn write_stdin_line_stalled_pipe_closes_the_connection_and_releases_the_wr
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert!(stdin.try_lock().is_ok(), "the aborted write task releases the stdin guard");
-    let second = write_stdin_line(&stdin, "x", None, &activity).await;
+    let second = write_stdin_line(&stdin, "x", None, &activity, None).await;
     assert_eq!(second, Err("Connection closed".to_owned()));
     let _ = child.kill().await;
     let _ = child.wait().await;
@@ -2016,7 +2071,7 @@ async fn the_stdio_server_reply_write_is_bounded_by_the_connection_budget() {
         started.elapsed()
     );
     wait_until("the aborted write releases the stdin guard", || stdin.try_lock().is_ok()).await;
-    let second = write_stdin_line(&stdin, "x", None, &activity).await;
+    let second = write_stdin_line(&stdin, "x", None, &activity, None).await;
     assert_eq!(second, Err("Connection closed".to_owned()));
     let _ = child.kill().await;
     let _ = child.wait().await;

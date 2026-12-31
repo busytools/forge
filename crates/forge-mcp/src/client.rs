@@ -1172,6 +1172,8 @@ impl Client {
         let tool_use_id = tool_use_id.map(str::to_owned);
         let stop = stop.cloned();
         Box::pin(async move {
+            let round_abort = stop.as_ref().and_then(|stop| stop.abort.clone());
+            let round_deadline = stop.as_ref().and_then(StagedStopSignal::deadline);
             let activity = {
                 let guard = if let Some(stop) = &stop {
                     let mut stopped = std::pin::pin!(stop.stopped());
@@ -1187,15 +1189,20 @@ impl Client {
                     };
                     guard
                 };
-                CallActivity::new(guard.connection_activity())
+                let activity = CallActivity::new(guard.connection_activity());
+                // The staged request's single deadline bounds its transport
+                // writes too, so a write that outlives it reaches the
+                // connection's teardown path instead of running unbounded.
+                if let Some(deadline) = round_deadline {
+                    activity.set_deadline(deadline);
+                }
+                activity
             };
             if let Some(stop) = &stop
                 && let Some(kind) = stop.poll_stop()
             {
                 return Err(staged_stop_error(kind, &server));
             }
-            let round_abort = stop.as_ref().and_then(|stop| stop.abort.clone());
-            let round_deadline = stop.as_ref().and_then(StagedStopSignal::deadline);
             let mut call =
                 Box::pin(run_modern_tool_call(&host, &client, &tool, activity.deadline(), || {
                     let host = host.clone();
