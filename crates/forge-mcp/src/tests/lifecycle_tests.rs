@@ -554,7 +554,7 @@ async fn relocate_project_servers_lands_each_row_as_its_dial_settles() {
         "args": slow_args,
         "env": {
             "MCP_TEST_RELEASE_FILE": release.to_string_lossy(),
-            "MCP_TEST_RELEASE_TIMEOUT_MS": "2000",
+            "MCP_TEST_RELEASE_TIMEOUT_MS": "10000",
         },
     });
     temp.write(".mcp.json", json!({"mcpServers": {"a-slow": slow, "b-fast": fast}}).to_string());

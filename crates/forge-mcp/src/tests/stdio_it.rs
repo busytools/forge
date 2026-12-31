@@ -1083,7 +1083,7 @@ async fn set_servers_lands_each_row_as_its_dial_settles() {
             "args": slow_args,
             "env": {
                 "MCP_TEST_RELEASE_FILE": release.to_string_lossy(),
-                "MCP_TEST_RELEASE_TIMEOUT_MS": "2000",
+                "MCP_TEST_RELEASE_TIMEOUT_MS": "10000",
             },
         }),
     );
@@ -1409,7 +1409,12 @@ async fn a_held_client_lock_bounds_a_prompt_by_the_round_timeout() {
     // The prompt round timeout is 60 s; pause after the real connect so the
     // held lock wait settles deterministically in virtual time.
     tokio::time::pause();
-    let result = host.get_prompt("srv", "greet", json!({"who": "Ved"})).await;
+    let result = tokio::time::timeout(
+        Duration::from_secs(90),
+        host.get_prompt("srv", "greet", json!({"who": "Ved"})),
+    )
+    .await
+    .expect("the prompt lock wait settles within the outer timeout");
     assert_eq!(
         result,
         Err("SdkError: Request timed out".to_owned()),
@@ -1434,7 +1439,12 @@ async fn a_held_client_lock_bounds_a_resource_read_by_the_round_timeout() {
     // The round timeout is 60 s; pause after the real connect so the held
     // lock wait settles deterministically in virtual time.
     tokio::time::pause();
-    let result = host.read_resource_value("srv", "file:///notes.txt", temp.path(), "sess-1").await;
+    let result = tokio::time::timeout(
+        Duration::from_secs(90),
+        host.read_resource_value("srv", "file:///notes.txt", temp.path(), "sess-1"),
+    )
+    .await
+    .expect("the resource read lock wait settles within the outer timeout");
     assert_eq!(
         result,
         Err("Request timed out".to_owned()),

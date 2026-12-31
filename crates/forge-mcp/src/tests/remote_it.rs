@@ -1259,7 +1259,6 @@ async fn an_abandoned_ws_generation_cancel_is_a_noop() {
     .expect("ws dial");
     wait_within("ws handshake", client.handshake()).await.expect("ws handshake");
     let cancel = client.test_cancel_handle().expect("a live generation cancel handle");
-    test.env("MCP_TIMEOUT", "800");
     let big = "x".repeat(8 * 1024 * 1024);
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(200);
     let result = tokio::time::timeout(
@@ -1390,6 +1389,182 @@ async fn failed_ws_rebuild_does_not_advertise_the_live_gate() {
     assert_eq!(result, Err(crate::transport::WS_CONNECTION_CLOSED.to_owned()));
     assert!(!live.is_advertised(), "a failed rebuild does not advertise the live gate");
     server.abort();
+}
+
+#[tokio::test]
+async fn a_ws_rebuild_swaps_the_tools_changed_gate_and_activity() {
+    use crate::tools::ToolsChanged;
+
+    let (address, server) = spawn_ws_server_rebuilding_with_tools_changed().await;
+    let test = TestHost::new();
+    let url = format!("ws://{address}/mcp");
+    let (notice_tx, mut notice_rx) = tokio::sync::mpsc::unbounded_channel();
+    let tools_changed = ToolsChanged::new(notice_tx);
+    let mut client = wait_within(
+        "ws connect",
+        WsClient::connect(test.host(), &url, &BTreeMap::new(), "ua", "wsrv", Some(tools_changed)),
+    )
+    .await
+    .expect("ws dial");
+    wait_within("ws handshake", client.handshake()).await.expect("ws handshake");
+    let initial_gate = client.tools_changed.as_ref().expect("tools changed").gate();
+    assert!(!client.tools_changed.as_ref().expect("tools changed").is_advertised());
+    let old_activity = Arc::clone(&client.activity);
+    let pre_rebuild_cancel = client.test_cancel_handle().expect("a live generation cancel handle");
+    let closing = wait_within(
+        "ws close_now call",
+        client.call_tool("close_now", &json!({}), None, None, None),
+    )
+    .await
+    .expect("close_now result");
+    assert_eq!(closing["content"][0]["text"], json!("closing"));
+    let rebuilt = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        client.request("tools/list", json!({})),
+    )
+    .await
+    .expect("the rebuild is bounded");
+    assert_eq!(rebuilt, Err(crate::transport::WS_CONNECTION_CLOSED.to_owned()));
+    assert!(old_activity.is_closed(), "the swapped-out activity is closed");
+    assert!(!Arc::ptr_eq(&client.activity, &old_activity), "the rebuild installs a fresh activity");
+    assert!(!client.activity.is_closed(), "the rebuilt activity stays open");
+    assert!(client.tools_changed.as_ref().expect("tools changed").is_advertised());
+    let rebuilt_gate = client.tools_changed.as_ref().expect("tools changed").gate();
+    assert!(!Arc::ptr_eq(&rebuilt_gate, &initial_gate), "the rebuild installs a fresh gate");
+    let notice = tokio::time::timeout(std::time::Duration::from_secs(2), notice_rx.recv())
+        .await
+        .expect("a tools-changed notice arrives from the rebuilt connection")
+        .expect("a notice");
+    assert_eq!(notice.server, "wsrv");
+    assert!(
+        Arc::ptr_eq(&notice.gate, &rebuilt_gate),
+        "the notice carries the rebuilt connection's gate"
+    );
+    let cancel_deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        pre_rebuild_cancel.send(7, "SdkError: Request timed out", cancel_deadline),
+    )
+    .await
+    .expect("the pre-rebuild cancel settles at once");
+    assert_eq!(outcome, Err("Connection closed".to_owned()));
+    let listed = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        client.request("tools/list", json!({})),
+    )
+    .await
+    .expect("the rebuilt connection answers the next request")
+    .expect("tools/list on the rebuilt connection");
+    assert_eq!(listed["result"]["tools"].as_array().map(Vec::len), Some(1));
+    server.abort();
+}
+
+/// A ws server whose first connection handshakes without tools-changed and
+/// serves `close_now`; later connections advertise tools-changed and stay
+/// open, sending `notifications/tools/list_changed` after each `tools/list`.
+async fn spawn_ws_server_rebuilding_with_tools_changed()
+-> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ws server");
+    let address = listener.local_addr().expect("ws server address");
+    let server = tokio::spawn(async move {
+        let mut connections = 0_usize;
+        loop {
+            let Ok((socket, _)) = listener.accept().await else {
+                return;
+            };
+            let index = connections;
+            connections += 1;
+            tokio::spawn(async move {
+                if index == 0 {
+                    let received: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+                    serve_ws_connection(socket, &received, false, &[]).await;
+                } else {
+                    serve_ws_rebuilt_advertising_tools_changed(socket).await;
+                }
+            });
+        }
+    });
+    (address, server)
+}
+
+async fn serve_ws_rebuilt_advertising_tools_changed(mut socket: TcpStream) {
+    let Some(mut frames) = accept_ws_connection(&mut socket).await else {
+        return;
+    };
+    loop {
+        let Some((opcode, _fin, payload, consumed)) =
+            read_client_frame(&mut socket, &mut frames).await
+        else {
+            return;
+        };
+        frames.drain(..consumed);
+        match opcode {
+            0x1 => {
+                let Ok(message) = serde_json::from_slice::<Value>(&payload) else {
+                    continue;
+                };
+                let method = message.get("method").and_then(Value::as_str).unwrap_or_default();
+                let id = message.get("id").cloned().unwrap_or(Value::Null);
+                match method {
+                    "initialize" => {
+                        let reply = ws_reply(
+                            &id,
+                            &json!({
+                                "protocolVersion": "2024-11-05",
+                                "capabilities": {"tools": {"listChanged": true}},
+                                "serverInfo": {"name": "wsmock", "version": "1.0.0"},
+                            }),
+                        );
+                        let frame = encode_server_frame(0x1, reply.to_string().as_bytes());
+                        if socket.write_all(&frame).await.is_err() {
+                            return;
+                        }
+                    }
+                    "tools/list" => {
+                        let reply = ws_reply(
+                            &id,
+                            &json!({"tools": [
+                                {"name": "echo", "description": "Echo WS", "inputSchema": {"type": "object"}},
+                            ]}),
+                        );
+                        let frame = encode_server_frame(0x1, reply.to_string().as_bytes());
+                        if socket.write_all(&frame).await.is_err() {
+                            return;
+                        }
+                        let notice = json!({
+                            "jsonrpc": "2.0",
+                            "method": "notifications/tools/list_changed",
+                            "params": {},
+                        });
+                        let frame = encode_server_frame(0x1, notice.to_string().as_bytes());
+                        if socket.write_all(&frame).await.is_err() {
+                            return;
+                        }
+                    }
+                    _ => {
+                        let action = handle_ws_message(&message);
+                        for outgoing in action.messages {
+                            let frame = encode_server_frame(0x1, outgoing.to_string().as_bytes());
+                            if socket.write_all(&frame).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            0x8 => {
+                let close = encode_server_frame(0x8, &[]);
+                let _ = socket.write_all(&close).await;
+                let _ = socket.shutdown().await;
+                return;
+            }
+            0x9 => {
+                let pong = encode_server_frame(0xA, &payload);
+                let _ = socket.write_all(&pong).await;
+            }
+            _ => {}
+        }
+    }
 }
 
 /// A ws server whose first connection handshakes without tools-changed and

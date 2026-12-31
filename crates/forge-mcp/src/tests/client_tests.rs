@@ -334,9 +334,13 @@ async fn send_whole_frame_writes_nothing_when_closed() {
     let wrote_flag = Arc::clone(&wrote);
     let open = Arc::new(AtomicBool::new(false));
     let open_flag = Arc::clone(&open);
+    // Hold the writer across the call: a frame that tried to acquire it before
+    // checking liveness would answer the busy-writer sentence at its deadline
+    // instead of the connection-closed sentence.
+    let held = Arc::clone(&writer).lock_owned().await;
     let result = send_whole_frame(
         Arc::clone(&writer),
-        tokio::time::Instant::now() + Duration::from_secs(5),
+        tokio::time::Instant::now() + Duration::from_millis(100),
         move || open_flag.load(Ordering::SeqCst),
         move |guard| async move {
             let _guard = guard;
@@ -348,7 +352,7 @@ async fn send_whole_frame_writes_nothing_when_closed() {
     .await;
     assert_eq!(result, Err("Connection closed".to_owned()));
     assert!(!wrote.load(Ordering::SeqCst), "a closed connection never starts the write");
-    assert!(writer.try_lock().is_ok(), "the closed frame never acquires the writer");
+    drop(held);
 }
 
 #[tokio::test]
