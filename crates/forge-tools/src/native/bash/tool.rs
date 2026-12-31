@@ -3777,13 +3777,26 @@ mod tests {
         interrupted_host.config_dir = Some(config_dir);
         let outcome = std::thread::scope(|scope| {
             let creation = scope.spawn(|| create_snapshot(&interrupted_shell, &interrupted_host));
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !interrupted_marker.exists() && Instant::now() < deadline {
+            // create_snapshot gives the shell 10 s to run the creation script
+            // (timeout_ms 10_000), so the marker can legitimately land beyond
+            // 5 s on a loaded machine. Wait on the marker or the creation
+            // finishing; the 30 s ceiling bounds polling only, create_snapshot's
+            // own 10 s timeout bounds the creation thread, and nextest's timeout
+            // is the outer stop.
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !interrupted_marker.exists()
+                && !creation.is_finished()
+                && Instant::now() < deadline
+            {
                 std::thread::sleep(Duration::from_millis(5));
             }
             assert!(
                 interrupted_marker.exists(),
                 "the shell wrote the snapshot and marker before the interrupt"
+            );
+            assert!(
+                !creation.is_finished(),
+                "the creation is still running when the interrupt is raised"
             );
             *interrupted_host.interrupt_after.lock().expect("interrupt_after") =
                 Some(Duration::ZERO);

@@ -1890,16 +1890,10 @@ fn command_writes(
     }
     let command = words.first().cloned();
     let tail = words.get(1..).unwrap_or(&[]);
-    let mut record = |name: &str| {
-        if !name.is_empty() {
-            written.push(name.to_owned());
-            bare_names.push(name.to_owned());
-        }
-    };
     match command.as_deref() {
         None => {
             for (name, _) in prefix {
-                record(name);
+                record_name(&mut written, &mut bare_names, name);
             }
         }
         Some("declare" | "typeset" | "local" | "export" | "readonly") => {
@@ -1917,29 +1911,64 @@ fn command_writes(
                 if let Some((name, _)) = arg.split_once('=')
                     && !arg.starts_with('-')
                 {
-                    record(name.trim_end_matches('+'));
+                    record_name(&mut written, &mut bare_names, name.trim_end_matches('+'));
                 }
             }
         }
         Some("read") => {
             let mut index = 0;
+            let mut end_of_flags = false;
             let mut named = false;
             while index < tail.len() {
                 let arg = &tail[index];
-                if arg.starts_with('-') {
-                    if READ_FLAGS.contains(arg.as_str()) {
-                        index += 2;
-                        continue;
-                    }
+                if !end_of_flags && arg == "--" {
+                    end_of_flags = true;
                     index += 1;
                     continue;
                 }
-                record(arg);
+                if !end_of_flags && arg.starts_with('-') {
+                    if is_read_flag_word(arg) {
+                        index += 2;
+                        continue;
+                    }
+                    let mut step = 1;
+                    for (offset, letter) in arg.char_indices().skip(1) {
+                        if matches!(letter, 'a' | 'A') {
+                            let rest = arg.get(offset + 1..).unwrap_or("");
+                            let candidate = if rest.is_empty() {
+                                tail.get(index + 1).map_or("", String::as_str)
+                            } else {
+                                rest
+                            };
+                            if !candidate.is_empty() {
+                                if let Some(name) = leading_identifier(candidate) {
+                                    record_name(&mut written, &mut bare_names, name);
+                                }
+                                named = true;
+                            }
+                            if offset + 1 == arg.len() {
+                                step = 2;
+                            }
+                            break;
+                        }
+                        if READ_FLAG_LETTERS.contains(&letter) {
+                            if offset + 1 == arg.len() {
+                                step = 2;
+                            }
+                            break;
+                        }
+                    }
+                    index += step;
+                    continue;
+                }
+                if let Some(name) = leading_identifier(arg) {
+                    record_name(&mut written, &mut bare_names, name);
+                }
                 named = true;
                 index += 1;
             }
             if !named {
-                record("REPLY");
+                written.push("REPLY".to_owned());
             }
         }
         Some("printf") => {
@@ -1951,22 +1980,22 @@ fn command_writes(
                 }
                 if arg == "-v" {
                     if let Some(name) = tail.get(index + 1) {
-                        record(name);
+                        record_name(&mut written, &mut bare_names, name);
                     }
                     index += 2;
                     continue;
                 }
                 if let Some(name) = arg.strip_prefix("-v") {
-                    record(name);
+                    record_name(&mut written, &mut bare_names, name);
                 }
                 index += 1;
             }
         }
         Some("getopts") => {
             if let Some(name) = tail.get(2) {
-                record(name);
+                record_name(&mut written, &mut bare_names, name);
             }
-            record("OPTARG");
+            record_name(&mut written, &mut bare_names, "OPTARG");
             env.insert("OPTIND".to_owned(), TRACKED_VAR.to_owned());
         }
         Some("wait") => {
@@ -1975,7 +2004,7 @@ fn command_writes(
                     break;
                 }
                 if let Some(name) = arg.strip_prefix("-p") {
-                    record(name);
+                    record_name(&mut written, &mut bare_names, name);
                 }
             }
         }
@@ -2017,7 +2046,7 @@ fn command_writes(
                     break;
                 }
                 if let Some(name) = arg.strip_prefix("-v") {
-                    record(name);
+                    record_name(&mut written, &mut bare_names, name);
                 }
                 index += 1;
             }
@@ -2028,7 +2057,7 @@ fn command_writes(
                     break;
                 }
                 if let Some(name) = arg.strip_prefix("-A") {
-                    record(name);
+                    record_name(&mut written, &mut bare_names, name);
                 }
             }
         }
@@ -2038,11 +2067,11 @@ fn command_writes(
                 if arg.starts_with('-') {
                     continue;
                 }
-                record(arg);
+                record_name(&mut written, &mut bare_names, arg);
                 named = true;
             }
             if !named {
-                record("MAPFILE");
+                record_name(&mut written, &mut bare_names, "MAPFILE");
             }
         }
         Some("cd" | "chdir" | "pushd" | "popd") => {
@@ -2056,7 +2085,7 @@ fn command_writes(
         && VXT_COMMANDS.contains(command)
     {
         for (name, _) in prefix {
-            record(name);
+            record_name(&mut written, &mut bare_names, name);
         }
     }
     for name in &written {
@@ -2079,6 +2108,36 @@ fn command_writes(
     Ok(())
 }
 
+/// The reference `f` match: the leading identifier `/^[A-Za-z_][A-Za-z0-9_]*/`.
+fn leading_identifier(text: &str) -> Option<&str> {
+    let mut bytes = text.bytes();
+    let first = bytes.next()?;
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return None;
+    }
+    let length = 1 + bytes.take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_').count();
+    text.get(..length)
+}
+
+/// Record one written name into the written list and the bare-name list.
+fn record_name(written: &mut Vec<String>, bare_names: &mut Vec<String>, name: &str) {
+    if !name.is_empty() {
+        written.push(name.to_owned());
+        bare_names.push(name.to_owned());
+    }
+}
+
+/// `ebe`: the read flags that take a separate operand.
+const READ_FLAG_LETTERS: [char; 7] = ['p', 'd', 'n', 'N', 't', 'u', 'i'];
+
+/// `ebe.has(word)`: an exact single-letter read flag word.
+fn is_read_flag_word(word: &str) -> bool {
+    let mut chars = word.chars();
+    chars.next() == Some('-')
+        && chars.next().is_some_and(|letter| READ_FLAG_LETTERS.contains(&letter))
+        && chars.next().is_none()
+}
+
 fn is_assignment_word(text: &str) -> bool {
     ASSIGNMENT_WORD.is_match(text)
 }
@@ -2092,8 +2151,6 @@ fn assignment_name(text: &str) -> Option<String> {
 
 static WRAPPERS: LazyLock<std::collections::HashSet<&'static str>> =
     LazyLock::new(|| ["command", "builtin", "noglob", "nocorrect", "time"].into_iter().collect());
-static READ_FLAGS: LazyLock<std::collections::HashSet<&'static str>> =
-    LazyLock::new(|| ["-p", "-d", "-n", "-N", "-t", "-u", "-i"].into_iter().collect());
 #[allow(dead_code, reason = "reference print-flag set kept beside the transcribed loop")]
 static PRINT_FLAGS: LazyLock<std::collections::HashSet<char>> =
     LazyLock::new(|| ['f', 'C', 'x', 'X', 'u'].into_iter().collect());
@@ -4352,6 +4409,37 @@ static QXT_SET: LazyLock<std::collections::HashSet<&'static str>> = LazyLock::ne
         "BASH_ARGC",
         "BASH_SUBSHELL",
         "BASH_LINENO",
+        "BASH_REMATCH",
+        "MATCH",
+        "match",
+        "MBEGIN",
+        "MEND",
+        "mbegin",
+        "mend",
+        "OPTARG",
+        "OPTIND",
+        "argv",
+        "FIGNORE",
+        "fignore",
+        "PSVAR",
+        "psvar",
+        "WATCH",
+        "watch",
+        "HISTCHARS",
+        "histchars",
+        "PS1",
+        "PROMPT",
+        "prompt",
+        "PS2",
+        "PROMPT2",
+        "PS3",
+        "PROMPT3",
+        "PS4",
+        "PROMPT4",
+        "RPS1",
+        "RPROMPT",
+        "RPS2",
+        "RPROMPT2",
     ]
     .into_iter()
     .collect()
@@ -4756,6 +4844,232 @@ mod tests {
                 }
                 (other, expected) => {
                     panic!("{command}: {other:?} (expected refusal {expected:?})")
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn for_loop_refuses_every_reference_qxt_variable() {
+        for name in [
+            "_",
+            "RANDOM",
+            "SECONDS",
+            "LINENO",
+            "BASH_COMMAND",
+            "FUNCNAME",
+            "EPOCHSECONDS",
+            "EPOCHREALTIME",
+            "SRANDOM",
+            "BASHPID",
+            "BASH_MONOSECONDS",
+            "BASH_TRAPSIG",
+            "HISTCMD",
+            "ERRNO",
+            "REPLY",
+            "reply",
+            "PIPESTATUS",
+            "pipestatus",
+            "BASH_SOURCE",
+            "DIRSTACK",
+            "GROUPS",
+            "BASH_ARGV",
+            "BASH_ARGC",
+            "BASH_SUBSHELL",
+            "BASH_LINENO",
+            "BASH_REMATCH",
+            "MATCH",
+            "match",
+            "MBEGIN",
+            "MEND",
+            "mbegin",
+            "mend",
+            "OPTARG",
+            "OPTIND",
+            "argv",
+            "FIGNORE",
+            "fignore",
+            "PSVAR",
+            "psvar",
+            "WATCH",
+            "watch",
+            "HISTCHARS",
+            "histchars",
+            "PS1",
+            "PROMPT",
+            "prompt",
+            "PS2",
+            "PROMPT2",
+            "PS3",
+            "PROMPT3",
+            "PS4",
+            "PROMPT4",
+            "RPS1",
+            "RPROMPT",
+            "RPS2",
+            "RPROMPT2",
+        ] {
+            let command = format!("for {name} in x; do true; done");
+            let (classification, tree) = classify(&command);
+            assert!(tree.is_some(), "the parse tree for {command:?}");
+            match classification {
+                Complexity::TooComplex { reason, .. } => assert!(
+                    reason.contains(&format!(
+                        "{name} as loop variable bypasses assignment validation"
+                    )),
+                    "{command}: {reason}"
+                ),
+                other @ Complexity::Simple { .. } => {
+                    panic!("{command} was not refused: {other:?}")
+                }
+            }
+        }
+        for name in ["FOO", "BAR", "ITEMS", "my_var"] {
+            let command = format!("for {name} in x; do true; done");
+            let (classification, tree) = classify(&command);
+            assert!(tree.is_some(), "the parse tree for {command:?}");
+            assert!(
+                matches!(classification, Complexity::Simple { .. }),
+                "{command}: {classification:?}"
+            );
+        }
+    }
+
+    fn read_classification(command: &str) -> Complexity {
+        let (classification, tree) = classify(command);
+        assert!(tree.is_some(), "the parse tree for {command:?}");
+        classification
+    }
+
+    #[test]
+    fn read_arm_records_the_reference_written_variables() {
+        for (command, bare) in [
+            ("read -aarr", vec!["arr"]),
+            ("read -A arr", vec!["arr"]),
+            ("read -Aarr x", vec!["arr", "x"]),
+            ("read -aarr x", vec!["arr", "x"]),
+            ("read -a x", vec!["x"]),
+            ("read x[0]", vec!["x"]),
+            ("read -a", vec![]),
+            ("read -- -x", vec![]),
+            ("read 1abc", vec![]),
+            ("read -a1abc", vec![]),
+            ("read -t IFS", vec![]),
+            ("read -mp IFS", vec![]),
+            ("read -pa[0]", vec![]),
+            ("read -paIFS", vec![]),
+            ("read -pt foo", vec!["foo"]),
+            ("read -x foo", vec!["foo"]),
+            ("read -pa[0] x", vec!["x"]),
+            ("read v1_2 x", vec!["v1_2", "x"]),
+            ("read _x", vec!["_x"]),
+            ("read x x", vec!["x", "x"]),
+        ] {
+            match read_classification(command) {
+                Complexity::Simple { bare_assignment_names, .. } => {
+                    let want: Vec<String> = bare.into_iter().map(str::to_owned).collect();
+                    assert_eq!(bare_assignment_names, want, "bare_assignment_names for {command}");
+                }
+                other @ Complexity::TooComplex { .. } => {
+                    panic!("{command} was refused: {other:?}")
+                }
+            }
+        }
+        for (command, name) in [
+            ("read -aIFS", "IFS"),
+            ("read -AIFS x", "IFS"),
+            ("read -a IFS x", "IFS"),
+            ("read -aIFS[0] x", "IFS"),
+            ("read -- IFS", "IFS"),
+            ("read -- -p IFS", "IFS"),
+            ("read -p -- IFS", "IFS"),
+            ("read -a -- IFS", "IFS"),
+            ("read -xaIFS", "IFS"),
+            ("read PATH[0]", "PATH"),
+            ("read -pt IFS", "IFS"),
+            ("read -pI IFS", "IFS"),
+            ("read -x IFS", "IFS"),
+            ("read LD_PRELOAD", "LD_PRELOAD"),
+            ("read IFS[0]", "IFS"),
+        ] {
+            match read_classification(command) {
+                Complexity::TooComplex { reason, .. } => assert!(
+                    reason.contains(&format!("'read' writes shell variable {name}")),
+                    "{command}: {reason}"
+                ),
+                other @ Complexity::Simple { .. } => {
+                    panic!("{command} was not refused: {other:?}")
+                }
+            }
+        }
+        for (command, name) in [
+            ("read -a; unset -f REPLY", "REPLY"),
+            ("read x; unset -f x", "x"),
+            ("read -aarr; unset -f arr", "arr"),
+        ] {
+            match read_classification(command) {
+                Complexity::TooComplex { reason, .. } => assert!(
+                    reason.contains(&format!(
+                        "'{name}' no longer has a statically known value at this unset"
+                    )),
+                    "{command}: {reason}"
+                ),
+                other @ Complexity::Simple { .. } => {
+                    panic!("{command} was not refused: {other:?}")
+                }
+            }
+        }
+        for command in [
+            "read x; unset -f REPLY",
+            "read -aarr; unset -f REPLY",
+            "read -a1abc; unset -f REPLY",
+            "read -- --; unset -f REPLY",
+        ] {
+            match read_classification(command) {
+                Complexity::Simple { .. } => {}
+                other @ Complexity::TooComplex { .. } => {
+                    panic!("{command} was refused: {other:?}")
+                }
+            }
+        }
+        for letter in ('a'..='z').chain('A'..='Z') {
+            let command = format!("read -{letter} IFS");
+            let classification = read_classification(&command);
+            if matches!(letter, 'p' | 'd' | 'n' | 'N' | 't' | 'u' | 'i') {
+                match classification {
+                    Complexity::Simple { bare_assignment_names, .. } => {
+                        assert!(
+                            bare_assignment_names.is_empty(),
+                            "{command}: {bare_assignment_names:?}"
+                        );
+                    }
+                    other @ Complexity::TooComplex { .. } => {
+                        panic!("{command} was refused: {other:?}")
+                    }
+                }
+            } else {
+                match classification {
+                    Complexity::TooComplex { reason, .. } => assert!(
+                        reason.contains("'read' writes shell variable IFS"),
+                        "{command}: {reason}"
+                    ),
+                    other @ Complexity::Simple { .. } => {
+                        panic!("{command} was not refused: {other:?}")
+                    }
+                }
+            }
+        }
+        for letter in ['p', 'd', 'n', 'N', 't', 'u', 'i'] {
+            let command = format!("read -m{letter} IFS");
+            match read_classification(&command) {
+                Complexity::Simple { bare_assignment_names, .. } => {
+                    assert!(
+                        bare_assignment_names.is_empty(),
+                        "{command}: {bare_assignment_names:?}"
+                    );
+                }
+                other @ Complexity::TooComplex { .. } => {
+                    panic!("{command} was refused: {other:?}")
                 }
             }
         }
