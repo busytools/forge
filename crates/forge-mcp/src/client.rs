@@ -1147,8 +1147,10 @@ impl Client {
     /// uses, releasing the client lock between rounds. A client abort or an
     /// expired deadline drops the call, posts `notifications/cancelled`
     /// through the call's activity handle and answers the matching error. The
-    /// stop signal owns the staged deadline so the timeout reaches the stop
-    /// branch with the cancel handle still live.
+    /// call activity carries the staged deadline so transports and lock waits
+    /// use it, and the final select polls the stop signal before the result so
+    /// a round expiring at that shared deadline reaches the stop branch with
+    /// the cancel handle still live.
     pub(crate) fn call_tool_staged(
         host: Host,
         client: &std::sync::Arc<tokio::sync::Mutex<Client>>,
@@ -1183,12 +1185,16 @@ impl Client {
                     guard
                 };
                 let activity = CallActivity::new(guard.connection_activity());
-                // The outer stop signal owns the staged deadline. Leaving the
-                // call activity's deadline unset keeps the transport round
-                // from expiring at the same instant and clearing the call's
-                // cancel handle, so the stop branch below still posts the
-                // staged-timeout cancellation; a write dropped at the deadline
-                // tears the connection down only if it started and stalled.
+                // The staged deadline bounds the transport round and every
+                // lock wait, so a ws call uses the staged budget rather than
+                // the connect budget and a held client lock waits for the
+                // staged deadline rather than the tool timeout. The final
+                // select below polls the stop signal first, so a round that
+                // expires at this same deadline still reaches the stop branch
+                // with the cancel handle live.
+                if let Some(deadline) = round_deadline {
+                    activity.set_deadline(deadline);
+                }
                 activity
             };
             if let Some(stop) = &stop
@@ -1281,10 +1287,30 @@ impl Client {
                 activity.clear_call();
                 return result;
             };
+            let stop_result = |kind: StagedStop| match kind {
+                StagedStop::Timeout => {
+                    send_cancelled_notification(&activity, STAGED_TIMEOUT_CANCEL_REASON);
+                    Err(ToolCallError::staged_timeout())
+                }
+                StagedStop::Abort(reason) => {
+                    send_cancelled_notification(&activity, abort_cancel_reason(reason));
+                    Err(ToolCallError::aborted(cancelled_message(&server)))
+                }
+            };
             let mut stopped = std::pin::pin!(stop.stopped());
             tokio::select! {
                 biased;
+                kind = &mut stopped => {
+                    drop(call);
+                    stop_result(kind)
+                }
                 result = &mut call => {
+                    // A round that resolves at the shared deadline can beat
+                    // the stop timer's poll; settling the stop here keeps the
+                    // timeout on the stop branch with the cancel handle live.
+                    if let Some(kind) = stop.poll_stop() {
+                        return stop_result(kind);
+                    }
                     activity.clear_call();
                     if result.as_ref().is_err_and(|error| error.aborted) {
                         // The call may answer the abort through its own
@@ -1293,19 +1319,6 @@ impl Client {
                         stop.cancel().fire();
                     }
                     result
-                }
-                kind = &mut stopped => {
-                    drop(call);
-                    match kind {
-                        StagedStop::Timeout => {
-                            send_cancelled_notification(&activity, STAGED_TIMEOUT_CANCEL_REASON);
-                            Err(ToolCallError::staged_timeout())
-                        }
-                        StagedStop::Abort(reason) => {
-                            send_cancelled_notification(&activity, abort_cancel_reason(reason));
-                            Err(ToolCallError::aborted(cancelled_message(&server)))
-                        }
-                    }
                 }
             }
         })

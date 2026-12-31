@@ -232,6 +232,77 @@ for line in sys.stdin:
 time.sleep(60)
 "#;
 
+/// A stdio MCP server that completes the handshake and then holds its
+/// `tools/call` answer until the test writes `release` beside the `received`
+/// marker, so a test can queue a lock waiter while the call's round holds the
+/// client lock.
+const STAGED_GATE_SERVER: &str = r#"import json
+import os
+import sys
+import time
+
+
+def send(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+
+gate = os.environ["MCP_TEST_GATE_DIR"]
+received = os.path.join(gate, "received")
+release = os.path.join(gate, "release")
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        message = json.loads(line)
+    except Exception:
+        continue
+    method = message.get("method")
+    request_id = message.get("id")
+    if method == "initialize":
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "gatemock", "version": "1.0.0"},
+                },
+            }
+        )
+    elif method == "notifications/initialized":
+        continue
+    elif method == "tools/list":
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "tools": [
+                        {"name": "gated", "description": "Gated", "inputSchema": {"type": "object"}}
+                    ]
+                },
+            }
+        )
+    elif method == "tools/call":
+        with open(received, "w") as handle:
+            handle.write("1")
+        while not os.path.exists(release):
+            time.sleep(0.005)
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {"content": [{"type": "text", "text": "gated done"}]},
+            }
+        )
+    elif request_id is not None:
+        send({"jsonrpc": "2.0", "id": request_id, "result": {}})
+"#;
+
 fn echo_tools() -> String {
     json!([{"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}}]).to_string()
 }
@@ -688,6 +759,66 @@ async fn a_staged_timeout_with_a_stalled_stdio_write_tears_the_connection_down()
     );
     wait_until("the killed server is reaped", || rustix::process::test_kill_process(pid).is_err())
         .await;
+}
+
+#[tokio::test]
+async fn a_staged_call_with_a_held_client_lock_waits_for_its_staged_deadline() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let temp = TempDir::new("staged-held-lock-it");
+    let script = write_python_server(temp.path(), STAGED_GATE_SERVER);
+    let gate = temp.join("gate");
+    std::fs::create_dir_all(&gate).expect("gate dir");
+    let gate_text = gate.to_string_lossy().into_owned();
+    let test = TestHost::new()
+        .temp_root(temp.path())
+        .control_content(Some(json!([{"type": "text", "text": "mapped"}])))
+        .env("MCP_TOOL_TIMEOUT", "100");
+    let spec = stdio_spec("srv", "user", &script, &[("MCP_TEST_GATE_DIR", gate_text.as_str())]);
+    let host = McpHost::connect(test.host(), vec![spec], "ua").await;
+    assert_eq!(host.status_of("srv"), Some("connected"));
+    let client = host
+        .read_servers()
+        .iter()
+        .find(|server| server.name == "srv")
+        .and_then(|server| server.client.clone())
+        .expect("the connected client");
+    let received = gate.join("received");
+    let release = gate.join("release");
+    let (_, abort) = AbortHandle::pair();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let call_done = tokio::sync::Notify::new();
+    let held_while_settling = AtomicBool::new(false);
+    let staged = async {
+        let outcome = host
+            .control_call_staged(&json!({"timeout_ms": 2000}), "srv", "gated", abort, deadline)
+            .await;
+        held_while_settling.store(client.try_lock().is_err(), Ordering::SeqCst);
+        call_done.notify_one();
+        outcome
+    };
+    let lock_holder = async {
+        wait_until("the gate server to receive the call", || received.exists()).await;
+        let release_path = release.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            std::fs::write(&release_path, "1").expect("release the gated answer");
+        });
+        let guard = client.lock().await;
+        call_done.notified().await;
+        drop(guard);
+    };
+    let (outcome, ()) = tokio::join!(staged, lock_holder);
+    let outcome = outcome.expect("the staged call settles");
+    assert_eq!(
+        outcome.staging,
+        json!({"ok": false, "error_code": "timeout", "detail": "tool call exceeded 2000ms"}),
+        "the held client lock waits for the staged deadline, not the tool timeout"
+    );
+    assert!(
+        held_while_settling.load(Ordering::SeqCst),
+        "the test lock stayed held when the staged call settled"
+    );
 }
 
 #[tokio::test]

@@ -16,6 +16,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::call::ConnectionActivity;
 use crate::config::{ConnectBudget, ConnectFailure, HeadersHelper, McpHost, RemoteAuth};
+use crate::host::AbortHandle;
 use crate::transport::{ServerSpec, Transport, WsClient, connect_transport_within};
 
 use super::it_support::{
@@ -1713,6 +1714,10 @@ async fn serve_ws_delayed_requests(mut socket: TcpStream, delay: std::time::Dura
                             "text": "delayed resource",
                         }]}))
                     }
+                    "tools/call" => {
+                        tokio::time::sleep(delay).await;
+                        Some(json!({"content": [{"type": "text", "text": "delayed tool"}]}))
+                    }
                     _ => None,
                 };
                 if let Some(result) = result {
@@ -1736,6 +1741,38 @@ async fn serve_ws_delayed_requests(mut socket: TcpStream, delay: std::time::Dura
             _ => {}
         }
     }
+}
+
+#[tokio::test]
+async fn a_ws_staged_call_uses_its_staged_deadline_not_the_connect_budget() {
+    let delay = std::time::Duration::from_millis(600);
+    let (address, server) = spawn_ws_delayed_request_server(delay).await;
+    let temp = TempDir::new("ws-staged-deadline-it");
+    let test = TestHost::new()
+        .temp_root(temp.path())
+        .control_content(Some(json!([{"type": "text", "text": "mapped delayed tool"}])));
+    let spec = ws_spec("wsdelay", "user", &format!("ws://{address}/mcp"));
+    let host = Box::pin(wait_within(
+        "ws delayed connect",
+        McpHost::connect(test.host(), vec![spec], "ua"),
+    ))
+    .await;
+    assert_eq!(host.status_of("wsdelay"), Some("connected"));
+    // The connect budget expires before the delayed answer; the staged
+    // call's timeout_ms must govern its tool call instead.
+    test.env("MCP_TIMEOUT", "300");
+    let (_, abort) = AbortHandle::pair();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let outcome = wait_within(
+        "ws staged call",
+        host.control_call_staged(&json!({"timeout_ms": 1500}), "wsdelay", "echo", abort, deadline),
+    )
+    .await
+    .expect("staged call");
+    assert_eq!(outcome.staging, json!({"ok": true, "outputs": [], "inputs_used": []}));
+    let tool = outcome.tool.expect("mapped tool result");
+    assert_eq!(tool["content"], json!([{"type": "text", "text": "mapped delayed tool"}]));
+    server.abort();
 }
 
 #[tokio::test]
