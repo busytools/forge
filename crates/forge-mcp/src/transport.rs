@@ -1544,12 +1544,14 @@ impl WsClient {
     /// whole on a task owning the writer guard, so a dropped caller future
     /// cannot tear it and a later write queues behind the same mutex. The
     /// task is tracked on the connection activity and this generation's write
-    /// list; `deadline` bounds both the lock wait and the write. A write that
-    /// outlives `deadline`, or whose caller future is dropped before the task
-    /// completes, abandons the socket generation when the write had started
-    /// and had not completed so the blocked write unblocks and the old write
-    /// half closes; a completed write keeps its result and leaves the
-    /// generation live.
+    /// list; `deadline` bounds both the lock wait and the write. A deadline
+    /// that expires while waiting for the writer mutex abandons the socket
+    /// generation too, since the holder may be a stalled write. Once the
+    /// spawned write task owns the guard, a write that outlives `deadline`,
+    /// or whose caller future is dropped before the task completes, abandons
+    /// the generation when the write had started and had not completed so
+    /// the blocked write unblocks and the old write half closes; a completed
+    /// write keeps its result and leaves the generation live.
     pub(crate) async fn send(
         &mut self,
         message: &Value,
