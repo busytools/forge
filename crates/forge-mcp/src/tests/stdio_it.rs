@@ -1656,6 +1656,209 @@ async fn a_stalled_stdio_write_timeout_tears_the_connection_down() {
 }
 
 #[tokio::test]
+async fn a_connected_stdio_write_timeout_teardown_runs_the_close_ladder() {
+    use crate::config::MCP_TIMEOUT_SENTENCE;
+
+    const LADDER_SERVER: &str = r#"import json
+import os
+import signal
+import sys
+import time
+
+signals = os.environ["MCP_TEST_SIGNALS"]
+
+
+def record(name):
+    with open(signals, "a") as handle:
+        handle.write(name + "\n")
+        handle.flush()
+
+
+signal.signal(signal.SIGINT, lambda signum, frame: record("INT"))
+signal.signal(signal.SIGTERM, lambda signum, frame: record("TERM"))
+
+with open(os.environ["MCP_TEST_PID_FILE"], "w") as handle:
+    handle.write(str(os.getpid()))
+
+
+def send(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        message = json.loads(line)
+    except Exception:
+        continue
+    method = message.get("method")
+    request_id = message.get("id")
+    if method == "initialize":
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "laddermock", "version": "1.0.0"},
+                },
+            }
+        )
+    elif method == "notifications/initialized":
+        continue
+    elif method == "tools/list":
+        send({"jsonrpc": "2.0", "id": request_id, "result": {"tools": []}})
+        break
+    elif request_id is not None:
+        send({"jsonrpc": "2.0", "id": request_id, "result": {}})
+
+while True:
+    time.sleep(1)
+"#;
+    let temp = TempDir::new("stdio-connected-ladder-it");
+    let script = write_python_server(temp.path(), LADDER_SERVER);
+    let signals = temp.join("signals");
+    let pid_file = temp.join("pid");
+    let signals_text = signals.to_string_lossy().into_owned();
+    let pid_text = pid_file.to_string_lossy().into_owned();
+    let test = TestHost::new();
+    let spec = stdio_spec(
+        "srv",
+        "user",
+        &script,
+        &[("MCP_TEST_SIGNALS", signals_text.as_str()), ("MCP_TEST_PID_FILE", pid_text.as_str())],
+    );
+    let host = McpHost::connect(test.host(), vec![spec], "ua").await;
+    assert_eq!(host.status_of("srv"), Some("connected"));
+    wait_until("the server pid file", || pid_file.exists()).await;
+    let pid = std::fs::read_to_string(&pid_file)
+        .expect("pid file")
+        .trim()
+        .parse::<u32>()
+        .expect("server pid");
+    let pid = rustix::process::Pid::from_raw(i32::try_from(pid).expect("pid fits in i32"))
+        .expect("valid pid");
+    assert!(
+        rustix::process::test_kill_process(pid).is_ok(),
+        "the server runs before the stalled write"
+    );
+    let client = host
+        .read_servers()
+        .iter()
+        .find(|server| server.name == "srv")
+        .and_then(|server| server.client.clone())
+        .expect("the connected client");
+    let padding = "x".repeat(1024 * 1024);
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(150);
+    let started = std::time::Instant::now();
+    let result = tokio::time::timeout(Duration::from_secs(2), async {
+        let mut guard = client.lock().await;
+        guard.request_full("tools/call", Some(json!({"padding": padding})), Some(deadline)).await
+    })
+    .await
+    .expect("the stalled write is bounded");
+    assert_eq!(result, Err(MCP_TIMEOUT_SENTENCE.to_owned()));
+    wait_until("the close ladder's first rung", || {
+        std::fs::read_to_string(&signals).is_ok_and(|text| text.lines().any(|line| line == "INT"))
+    })
+    .await;
+    wait_until("the SIGKILLed server to be reaped", || {
+        rustix::process::test_kill_process(pid).is_err()
+    })
+    .await;
+    assert!(
+        started.elapsed() >= Duration::from_millis(450),
+        "the close ladder waits out the SIGINT and SIGTERM windows instead of killing at once, took {:?}",
+        started.elapsed()
+    );
+    let record = std::fs::read_to_string(&signals).expect("signal record");
+    let lines: Vec<&str> = record.lines().collect();
+    assert!(lines.contains(&"INT"), "the ladder starts with SIGINT: {record:?}");
+    assert!(lines.contains(&"TERM"), "the ladder escalates to SIGTERM: {record:?}");
+}
+
+#[tokio::test]
+async fn a_never_connected_stdio_write_timeout_kills_the_group_without_the_ladder() {
+    use std::collections::BTreeMap;
+
+    use crate::config::MCP_TIMEOUT_SENTENCE;
+    use crate::transport::stdio::StdioClient;
+
+    const UNCONNECTED_SERVER: &str = r#"import os
+import signal
+import time
+
+
+def record(name):
+    with open(os.environ["MCP_TEST_SIGNALS"], "a") as handle:
+        handle.write(name + "\n")
+        handle.flush()
+
+
+signal.signal(signal.SIGINT, lambda signum, frame: record("INT"))
+signal.signal(signal.SIGTERM, lambda signum, frame: record("TERM"))
+
+with open(os.environ["MCP_TEST_PID_FILE"], "w") as handle:
+    handle.write(str(os.getpid()))
+
+time.sleep(60)
+"#;
+    let temp = TempDir::new("stdio-unconnected-kill-it");
+    let script = write_python_server(temp.path(), UNCONNECTED_SERVER);
+    let (command, args) = python_server_command(&script);
+    let pid_file = temp.join("pid");
+    let signals = temp.join("signals");
+    let mut env = BTreeMap::new();
+    env.insert("MCP_TEST_PID_FILE".to_owned(), pid_file.to_string_lossy().into_owned());
+    env.insert("MCP_TEST_SIGNALS".to_owned(), signals.to_string_lossy().into_owned());
+    let test = TestHost::new();
+    let host = test.host();
+    let mut client = StdioClient::spawn(&host, "srv", &command, &args, &env, None)
+        .await
+        .expect("the stdio client spawns");
+    wait_until("the server pid file", || pid_file.exists()).await;
+    let pid = std::fs::read_to_string(&pid_file)
+        .expect("pid file")
+        .trim()
+        .parse::<u32>()
+        .expect("server pid");
+    let pid = rustix::process::Pid::from_raw(i32::try_from(pid).expect("pid fits in i32"))
+        .expect("valid pid");
+    assert!(
+        rustix::process::test_kill_process(pid).is_ok(),
+        "the server runs before the stalled write"
+    );
+    let padding = "x".repeat(1024 * 1024);
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(150);
+    let started = std::time::Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(2),
+        client.request_full("tools/call", Some(json!({"padding": padding})), Some(deadline)),
+    )
+    .await
+    .expect("the stalled write is bounded");
+    assert_eq!(result, Err(MCP_TIMEOUT_SENTENCE.to_owned()));
+    assert!(client.activity.is_closed(), "the write timeout closes the connection");
+    wait_until("the group-killed server to be reaped", || {
+        rustix::process::test_kill_process(pid).is_err()
+    })
+    .await;
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "the never-connected guard kills the group without the close ladder"
+    );
+    let recorded = std::fs::read_to_string(&signals).unwrap_or_default().trim().to_owned();
+    assert!(
+        recorded.is_empty(),
+        "a never-connected guard kills the group silently, not through the signal ladder: {recorded:?}"
+    );
+}
+
+#[tokio::test]
 async fn an_expired_deadline_on_a_stdio_request_leaves_the_connection_open() {
     use crate::config::MCP_TIMEOUT_SENTENCE;
 

@@ -126,6 +126,13 @@ impl GroupGuard {
         self.armed = false;
     }
 
+    /// Whether this guard fronts a server whose handshake completed, so its
+    /// close runs the reference's signal ladder rather than the silent group
+    /// kill.
+    fn is_connected(&self) -> bool {
+        self.server.is_some()
+    }
+
     /// The leader has been reaped: its pid is free for reuse, so a later
     /// group signal could name a stranger. `kill_helper_group` then skips its
     /// group signal and only reaps the (dead) child; an arm that must still
@@ -412,11 +419,13 @@ pub(crate) struct StdioClient {
 }
 
 /// A clonable, idempotent teardown of one stdio connection: closing its
-/// router with the transport close sentence, aborting its reader, killing the
-/// child's process group and closing the shared activity. The client's write
-/// path and the reader's server-request reply path share it so any failure
-/// that leaves the pipe in an unknown state tears the whole connection down
-/// and the connection state matches reality.
+/// router with the transport close sentence, aborting its reader, closing the
+/// child's process group through the reference's close ladder for a connected
+/// server or the silent group kill for a never-connected one, and closing the
+/// shared activity. The client's write path and the reader's server-request
+/// reply path share it so any failure that leaves the pipe in an unknown
+/// state tears the whole connection down and the connection state matches
+/// reality.
 #[derive(Clone)]
 pub(crate) struct StdioTeardown {
     router: std::sync::Arc<ResponseRouter>,
@@ -434,10 +443,16 @@ impl StdioTeardown {
         if let Some(reader) = self.reader.get() {
             reader.abort();
         }
-        if let Some(group) =
-            self.group.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut()
-        {
-            group.fail_now();
+        let group = self.group.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        if let Some(mut group) = group {
+            if group.is_connected() {
+                // Dropping a connected guard sends SIGINT to the leader and
+                // hands the wait ladder to the close worker, the same close
+                // protocol a client drop runs.
+                drop(group);
+            } else {
+                group.fail_now();
+            }
         }
         self.activity.close();
     }
@@ -468,12 +483,13 @@ impl Drop for StdioClient {
     /// handlers and any other task tracked on the shared activity before the
     /// reader and child fields are released.
     fn drop(&mut self) {
+        // Take the group guard out first, before closing the activity, so a
+        // concurrent handler or write-task teardown cannot claim it and fail
+        // the server before the client's own close protocol runs; its own
+        // Drop then runs now, not when the last teardown clone is dropped.
+        let group = self.group.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
         self.activity.close();
         self.reader.abort();
-        // Take the group guard out so its own Drop (the reference's close
-        // protocol or the silent group kill) runs now, not when the last
-        // teardown clone is dropped.
-        let group = self.group.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
         drop(group);
     }
 }
