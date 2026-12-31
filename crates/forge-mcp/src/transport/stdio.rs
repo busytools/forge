@@ -1446,20 +1446,18 @@ where
 /// Writes one newline-terminated line to the server's stdin. The reader and
 /// the request path share the pipe, so a reply and a request never interleave
 /// inside a line. The line is written whole on a tracked task owning the
-/// writer guard, which records whether the write started (immediately before
-/// `write_all`) and completed (`flush` succeeded). A started write that fails
-/// or outlives its deadline, or whose awaiting caller future is dropped before
-/// the task finishes, aborts the task and tears the connection down through
-/// `teardown` (router closed, reader aborted, child's process group closed,
-/// activity closed), so no later frame can append onto a partial line on a
-/// live connection. A write that never started (aborted before its first
-/// poll, nothing written) or already completed (bytes fully flushed) is
-/// aborted without teardown, so a staged abort before the task is polled or a
-/// caller deadline that fires after the frame landed leaves the connection
-/// healthy. A deadline already expired before the write task starts answers
-/// the timeout sentence without touching the connection, since nothing was
-/// written. An aborted write task answers the transport close sentence
-/// `Connection closed`.
+/// writer guard, whose guarded phase records whether the write claimed
+/// (`Started`), fully flushed (`Completed`), or was abandoned before its first
+/// poll (`Abandoned`). A deadline expiry or a dropped awaiting future settles
+/// an unstarted write as abandoned without teardown, aborts a started one and
+/// tears the connection down synchronously through `teardown` (router closed,
+/// reader aborted, child's process group closed, activity closed), and leaves
+/// a completed one open. A write that never started writes nothing, and one
+/// that already completed has flushed its whole frame, so neither leaves a
+/// partial line for a later frame to append onto. A deadline already expired
+/// before the write task starts answers the timeout sentence without touching
+/// the connection, since nothing was written. An aborted write task answers
+/// the transport close sentence `Connection closed`.
 ///
 /// A caller whose deadline expires waiting for the stdin mutex writes nothing
 /// and does not tear the connection down by itself: every write holder is
@@ -1503,10 +1501,12 @@ pub(crate) async fn write_stdin_line(
             return Err("Connection closed".to_owned());
         }
         let mut stdin = guard;
-        task_progress.started.store(true, std::sync::atomic::Ordering::SeqCst);
+        if !task_progress.begin() {
+            return Err("Connection closed".to_owned());
+        }
         stdin.write_all(framed.as_bytes()).await.map_err(write_error_sentence)?;
         stdin.flush().await.map_err(write_error_sentence)?;
-        task_progress.completed.store(true, std::sync::atomic::Ordering::SeqCst);
+        task_progress.complete();
         Ok(())
     });
     let abort = task.abort_handle();
@@ -1528,7 +1528,7 @@ pub(crate) async fn write_stdin_line(
             }
             Ok(Err(join_error)) => {
                 abort_on_drop.disarm();
-                if progress.needs_teardown() {
+                if progress.abandon() == AbandonOutcome::TearDown {
                     tear_down_connection(activity, teardown);
                 }
                 if join_error.is_cancelled() {
@@ -1538,9 +1538,9 @@ pub(crate) async fn write_stdin_line(
                 }
             }
             Err(_) => {
-                // The armed guard drops with this arm and aborts the task,
-                // tearing the connection down only if the write had started
-                // and had not completed.
+                // Settle the phase and abort the task, tearing the connection
+                // down only if the write had started and had not completed.
+                abort_on_drop.abandon();
                 Err(MCP_TIMEOUT_SENTENCE.to_owned())
             }
         },
@@ -1554,7 +1554,7 @@ pub(crate) async fn write_stdin_line(
             }
             Err(join_error) => {
                 abort_on_drop.disarm();
-                if progress.needs_teardown() {
+                if progress.abandon() == AbandonOutcome::TearDown {
                     tear_down_connection(activity, teardown);
                 }
                 if join_error.is_cancelled() {
@@ -1567,35 +1567,89 @@ pub(crate) async fn write_stdin_line(
     }
 }
 
-/// Progress of the spawned line-write task: `started` is set immediately
-/// before `write_all`, and `completed` after `flush` succeeds, so a drop or
-/// timeout can tell a task that never ran (nothing written), one that already
-/// finished (frame fully flushed), and one abandoned mid-write (a partial
-/// frame may sit on the pipe).
+/// Phase of the spawned line-write task. The mutex serializes the task's
+/// `Unstarted -> Started -> Completed` progress against a caller's
+/// abandonment, so a first poll the runtime admitted before an abort still
+/// observes `Abandoned` instead of writing, and a completed flush is never
+/// mistaken for a partial one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WritePhase {
+    /// The task has not started writing.
+    Unstarted,
+    /// The task claimed the write and is inside `write_all` or `flush`.
+    Started,
+    /// The whole frame was written and flushed.
+    Completed,
+    /// A dropping or timed-out caller abandoned the write before completion.
+    Abandoned,
+}
+
+/// The connection action a settled abandonment requires.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AbandonOutcome {
+    /// The write may have left a partial frame on the pipe.
+    TearDown,
+    /// Nothing was written, or the whole frame already flushed.
+    LeaveOpen,
+}
+
 struct WriteProgress {
-    started: std::sync::atomic::AtomicBool,
-    completed: std::sync::atomic::AtomicBool,
+    phase: std::sync::Mutex<WritePhase>,
 }
 
 impl WriteProgress {
     fn new() -> Self {
-        Self {
-            started: std::sync::atomic::AtomicBool::new(false),
-            completed: std::sync::atomic::AtomicBool::new(false),
+        Self { phase: std::sync::Mutex::new(WritePhase::Unstarted) }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, WritePhase> {
+        self.phase.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Claims the write for the spawned task: false once a caller abandoned it
+    /// before this first poll, so the task exits without writing.
+    fn begin(&self) -> bool {
+        let mut phase = self.lock();
+        if *phase == WritePhase::Abandoned {
+            return false;
+        }
+        *phase = WritePhase::Started;
+        true
+    }
+
+    /// Records that the whole frame flushed; an abandoned write stays
+    /// abandoned so the caller's teardown stands.
+    fn complete(&self) {
+        let mut phase = self.lock();
+        if *phase == WritePhase::Started {
+            *phase = WritePhase::Completed;
         }
     }
 
-    fn needs_teardown(&self) -> bool {
-        self.started.load(std::sync::atomic::Ordering::SeqCst)
-            && !self.completed.load(std::sync::atomic::Ordering::SeqCst)
+    /// Settles an abandonment and reports whether the connection must be torn
+    /// down: a started write may have left a partial line, while an unstarted
+    /// one wrote nothing and a completed one already flushed its frame.
+    fn abandon(&self) -> AbandonOutcome {
+        let mut phase = self.lock();
+        match *phase {
+            WritePhase::Unstarted => {
+                *phase = WritePhase::Abandoned;
+                AbandonOutcome::LeaveOpen
+            }
+            WritePhase::Started => {
+                *phase = WritePhase::Abandoned;
+                AbandonOutcome::TearDown
+            }
+            WritePhase::Completed | WritePhase::Abandoned => AbandonOutcome::LeaveOpen,
+        }
     }
 }
 
 /// Aborts the spawned line-write task when the awaiting future is dropped
 /// before the task completes, unless the completion path disarmed it. The
-/// connection is torn down only when a write had started and had not
-/// completed, so a task aborted before its first poll or one whose bytes
-/// already flushed leaves the connection open.
+/// abandonment phase settles before the abort so an admitted first poll sees
+/// it, and the connection is torn down synchronously when the write had
+/// started and had not completed.
 struct WriteTaskAbortGuard {
     abort: Option<tokio::task::AbortHandle>,
     activity: std::sync::Arc<ConnectionActivity>,
@@ -1607,16 +1661,21 @@ impl WriteTaskAbortGuard {
     fn disarm(&mut self) {
         self.abort = None;
     }
+
+    fn abandon(&mut self) {
+        if let Some(abort) = self.abort.take() {
+            let outcome = self.progress.abandon();
+            abort.abort();
+            if outcome == AbandonOutcome::TearDown {
+                tear_down_connection(&self.activity, self.teardown.as_ref());
+            }
+        }
+    }
 }
 
 impl Drop for WriteTaskAbortGuard {
     fn drop(&mut self) {
-        if let Some(abort) = self.abort.take() {
-            abort.abort();
-            if self.progress.needs_teardown() {
-                tear_down_connection(&self.activity, self.teardown.as_ref());
-            }
-        }
+        self.abandon();
     }
 }
 
@@ -2686,8 +2745,39 @@ pub(crate) fn validate_tool_call_result(server: &str, result: Value) -> Result<V
 #[cfg(test)]
 mod tests {
     use super::{
-        Incoming, MAX_POISONED_IDS, ResponseRouter, STDERR_LINE_CAP, drain_stderr, read_stderr_line,
+        AbandonOutcome, Incoming, MAX_POISONED_IDS, ResponseRouter, STDERR_LINE_CAP, WriteProgress,
+        drain_stderr, read_stderr_line,
     };
+
+    #[test]
+    fn a_write_abandoned_before_its_first_poll_writes_nothing_and_leaves_the_connection_open() {
+        let progress = WriteProgress::new();
+        assert_eq!(progress.abandon(), AbandonOutcome::LeaveOpen);
+        assert!(
+            !progress.begin(),
+            "an admitted first poll sees the abandonment and exits without writing"
+        );
+    }
+
+    #[test]
+    fn a_write_abandoned_after_starting_requires_teardown() {
+        let progress = WriteProgress::new();
+        assert!(progress.begin(), "the first poll claims the write");
+        assert_eq!(progress.abandon(), AbandonOutcome::TearDown);
+        progress.complete();
+        assert!(
+            !progress.begin(),
+            "a late completion leaves the write abandoned rather than claimable"
+        );
+    }
+
+    #[test]
+    fn a_write_abandoned_after_completing_leaves_the_connection_open() {
+        let progress = WriteProgress::new();
+        assert!(progress.begin(), "the first poll claims the write");
+        progress.complete();
+        assert_eq!(progress.abandon(), AbandonOutcome::LeaveOpen);
+    }
 
     #[test]
     fn the_poisoned_set_evicts_the_oldest_id_at_the_bound() {
