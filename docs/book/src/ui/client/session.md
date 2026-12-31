@@ -526,16 +526,16 @@ of its own.
   row's diff grid under each header. The caption under the panel repeats the
   row's figure and appends the literal `N more files` when the record carries
   more changed files than it listed - the wording keeps the plural at a count
-  of one - and when no file is listed and only that count is present, the
-  caption is `N more files` alone and the row states no figure. **The edge
+  of one - and when no file is listed and the `moreFiles` count is above zero,
+  the caption is `N more files` alone and the row states no figure. **The edge
   notes draw rather than staying silent**: `diff skipped (destructive git
   command)` draws alone for a skipped diff, with no panel, figure or
   `moreFiles` caption; `diff unavailable` draws with `changed: <paths>` when
   the record named the changed files, and rides beside the listed files and
   their captions, or beside the `N more files` caption when no file is listed,
-  standing alone only when no file is listed and no `moreFiles` count is
-  present; and the same `omitted` marker an edit draws, with its size
-  (`omitted, 5.0 MB`), draws for a record the served page could not carry.
+  standing alone only when no file is listed and no positive `moreFiles`
+  count is present; and the same `omitted` marker an edit draws, with its
+  size (`omitted, 5.0 MB`), draws for a record the served page could not carry.
 - **A backgrounded call** is held open by its task fact, its result
   saying the command started, and the ending landing later as a frame of
   its own. **Its output box follows a call that is still out**: while the
