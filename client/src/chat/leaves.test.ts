@@ -609,14 +609,15 @@ describe("a Bash call's edit diff", () => {
       'a Bash diff over the bound starts closed, and one click still opens it',
     ).toBe(false);
 
-    // The unit is rows, not newlines, the same as an edit's diff: one enormous
-    // line wraps past the bound although the hunk holds a single line.
+    // The unit is rows, not newlines, the same as an edit's diff: one line of
+    // 441,094 characters wraps past the bound at any plausible column width
+    // although the hunk holds a single line.
     const longLine = leafOf(
       't3',
       'Bash',
       { command: 'formatter' },
       answered('formatted'),
-      recordOf([`+${'x'.repeat(2001 * 76)}`]),
+      recordOf([`+${'x'.repeat(441_094)}`]),
     );
     expect(longLine.bashDiff ?? null, 'precondition: the diff parsed').not.toBeNull();
     expect(
