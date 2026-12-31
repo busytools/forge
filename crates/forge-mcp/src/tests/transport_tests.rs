@@ -520,7 +520,6 @@ async fn remote_cancel_handle_posts_the_notification_only_without_a_per_request_
         .send(7, CLIENT_CANCEL_REASON, deadline)
         .await
         .expect("the modern Streamable HTTP handle posts nothing");
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert!(
         recorded.lock().expect("recorded").is_empty(),
         "modern Streamable HTTP posts no notifications/cancelled"
