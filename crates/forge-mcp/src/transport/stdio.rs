@@ -452,6 +452,13 @@ fn tear_down_connection(
     }
 }
 
+/// Whether `deadline` has already passed: a request that arrives at an expired
+/// deadline times out without touching the connection, since nothing of it
+/// was ever written.
+fn deadline_expired(deadline: Option<tokio::time::Instant>) -> bool {
+    deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
+}
+
 impl Drop for StdioClient {
     /// A dropped client ends its connection: abort detached server-request
     /// handlers and any other task tracked on the shared activity before the
@@ -961,6 +968,9 @@ impl StdioClient {
         params: Option<Value>,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<Value, String> {
+        if deadline_expired(deadline) {
+            return Err(MCP_TIMEOUT_SENTENCE.to_owned());
+        }
         let id = self.next_id;
         self.next_id += 1;
         let mut message = json!({"method": method, "jsonrpc": "2.0", "id": id});
@@ -988,6 +998,9 @@ impl StdioClient {
     ) -> Vec<Option<String>> {
         if uris.is_empty() {
             return Vec::new();
+        }
+        if deadline_expired(Some(deadline)) {
+            return vec![None; uris.len()];
         }
         let ids: Vec<u64> = (0..uris.len())
             .map(|_| {
@@ -1257,6 +1270,10 @@ impl StdioClient {
         activity: Option<std::sync::Arc<CallActivity>>,
         replay: Option<&InputRequiredReplay>,
     ) -> Result<PendingToolCall, String> {
+        let deadline = activity.as_ref().and_then(|activity| activity.deadline());
+        if deadline_expired(deadline) {
+            return Err(MCP_TIMEOUT_SENTENCE.to_owned());
+        }
         let id = self.next_id;
         self.next_id += 1;
         if let Some(activity) = activity.as_ref() {
@@ -1286,7 +1303,6 @@ impl StdioClient {
         let request = DeepJson::new(Value::Object(request));
         // The host's tool timeout and idle watchdog bound the call; the
         // transport itself imposes none.
-        let deadline = activity.as_ref().and_then(|activity| activity.deadline());
         self.write_line(&json_text(request.value()), deadline).await?;
         let watch = activity.map(|activity| self.activity.watch(&id.to_string(), activity));
         Ok(PendingToolCall::Response { router: self.router.clone(), id, deadline, watch })
@@ -1410,6 +1426,9 @@ pub(crate) async fn write_stdin_line(
     if activity.is_closed() {
         return Err("Connection closed".to_owned());
     }
+    if deadline_expired(deadline) {
+        return Err(MCP_TIMEOUT_SENTENCE.to_owned());
+    }
     let mut framed = line.to_owned();
     framed.push('\n');
     let guard = match deadline {
@@ -1417,13 +1436,15 @@ pub(crate) async fn write_stdin_line(
             let Ok(guard) =
                 tokio::time::timeout_at(deadline, std::sync::Arc::clone(stdin).lock_owned()).await
             else {
-                activity.close();
                 return Err(MCP_TIMEOUT_SENTENCE.to_owned());
             };
             guard
         }
         None => std::sync::Arc::clone(stdin).lock_owned().await,
     };
+    if deadline_expired(deadline) {
+        return Err(MCP_TIMEOUT_SENTENCE.to_owned());
+    }
     let task_activity = std::sync::Arc::clone(activity);
     let task = tokio::spawn(async move {
         if task_activity.is_closed() {

@@ -1561,7 +1561,60 @@ async fn a_stalled_stdio_write_timeout_tears_the_connection_down() {
 }
 
 #[tokio::test]
-async fn a_held_stdin_mutex_times_out_and_closes_the_connection() {
+async fn an_expired_deadline_on_a_stdio_request_leaves_the_connection_open() {
+    use crate::config::MCP_TIMEOUT_SENTENCE;
+
+    let temp = TempDir::new("stdio-expired-deadline-it");
+    let script = write_python_server(temp.path(), STDIO_PID_SERVER);
+    let pid_file = temp.join("pid");
+    let pid_text = pid_file.to_string_lossy().into_owned();
+    let test = TestHost::new();
+    let spec = stdio_spec("srv", "user", &script, &[("MCP_TEST_PID_FILE", pid_text.as_str())]);
+    let host = McpHost::connect(test.host(), vec![spec], "ua").await;
+    assert_eq!(host.status_of("srv"), Some("connected"));
+    wait_until("the server pid file", || pid_file.exists()).await;
+    let pid = std::fs::read_to_string(&pid_file)
+        .expect("pid file")
+        .trim()
+        .parse::<u32>()
+        .expect("server pid");
+    let pid = rustix::process::Pid::from_raw(i32::try_from(pid).expect("pid fits in i32"))
+        .expect("valid pid");
+    let client = host
+        .read_servers()
+        .iter()
+        .find(|server| server.name == "srv")
+        .and_then(|server| server.client.clone())
+        .expect("the connected client");
+    let expired = tokio::time::Instant::now() - Duration::from_secs(1);
+    let result = {
+        let mut guard = client.lock().await;
+        guard.request_full("tools/list", None, Some(expired)).await
+    };
+    assert_eq!(result, Err(MCP_TIMEOUT_SENTENCE.to_owned()));
+    let activity = {
+        let guard = client.lock().await;
+        guard.connection_activity()
+    };
+    assert!(!activity.is_closed(), "an expired deadline leaves the connection open");
+    assert!(rustix::process::test_kill_process(pid).is_ok(), "the child stays alive");
+    let listed = {
+        let mut guard = client.lock().await;
+        guard.request_full("tools/list", None, None).await
+    };
+    let listed = listed.expect("a later request succeeds on the open connection");
+    assert_eq!(listed["result"]["tools"], json!([]));
+    assert!(!activity.is_closed(), "the connection stays open after the later request");
+    drop(client);
+    drop(host);
+    wait_until("the server to stop after host drop", || {
+        rustix::process::test_kill_process(pid).is_err()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_held_stdin_mutex_times_out_without_closing_the_connection() {
     use crate::call::ConnectionActivity;
     use crate::config::MCP_TIMEOUT_SENTENCE;
     use crate::transport::stdio::write_stdin_line;
@@ -1576,18 +1629,7 @@ async fn a_held_stdin_mutex_times_out_and_closes_the_connection() {
         .expect("spawn sleep");
     let stdin = Arc::new(tokio::sync::Mutex::new(child.stdin.take().expect("stdin")));
     let activity = Arc::new(ConnectionActivity::default());
-    let huge = "x".repeat(1024 * 1024);
-    let first = {
-        let stdin = Arc::clone(&stdin);
-        let activity = Arc::clone(&activity);
-        let huge = huge.clone();
-        tokio::spawn(async move { write_stdin_line(&stdin, &huge, None, &activity, None).await })
-    };
-    let held = tokio::time::Instant::now() + Duration::from_secs(2);
-    while stdin.try_lock().is_ok() && tokio::time::Instant::now() < held {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    assert!(stdin.try_lock().is_err(), "the stalled write holds the stdin guard");
+    let guard = stdin.lock().await;
     let deadline = tokio::time::Instant::now() + Duration::from_millis(150);
     let started = std::time::Instant::now();
     let result = tokio::time::timeout(
@@ -1598,19 +1640,13 @@ async fn a_held_stdin_mutex_times_out_and_closes_the_connection() {
     .expect("the lock wait is bounded");
     assert_eq!(result, Err(MCP_TIMEOUT_SENTENCE.to_owned()));
     assert!(started.elapsed() < Duration::from_secs(1), "the lock wait settles at its deadline");
-    assert!(activity.is_closed(), "a lock-wait timeout closes the connection");
-    let released = tokio::time::Instant::now() + Duration::from_secs(2);
-    while stdin.try_lock().is_err() && tokio::time::Instant::now() < released {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    assert!(stdin.try_lock().is_ok(), "closing the activity releases the held write's guard");
-    let first_outcome = tokio::time::timeout(Duration::from_secs(2), first)
-        .await
-        .expect("the held write task settles");
     assert!(
-        first_outcome.expect("the held write task joins").is_err(),
-        "the held write task was aborted by the close"
+        !activity.is_closed(),
+        "an expired lock wait leaves the connection open because nothing was written"
     );
+    drop(guard);
+    let later = write_stdin_line(&stdin, "later", None, &activity, None).await;
+    assert_eq!(later, Ok(()), "the connection stays usable after the expired lock wait");
     let _ = child.kill().await;
     let _ = child.wait().await;
 }
