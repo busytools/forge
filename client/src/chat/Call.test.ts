@@ -1655,7 +1655,7 @@ describe("a Bash call's edit diff", () => {
     );
   });
 
-  it('lets skipped win over unavailable and listed files', () => {
+  it('lets skipped win over unavailable, listed files and moreFiles', () => {
     const leaf = bash(
       {
         bashEditDiff: {
@@ -1663,6 +1663,7 @@ describe("a Bash call's edit diff", () => {
           unavailable: true,
           changedFiles: ['src/a.ts'],
           files: PACKED.files,
+          moreFiles: 2,
         },
       },
       'done',
@@ -1671,6 +1672,7 @@ describe("a Bash call's edit diff", () => {
     expect(body, 'the skipped caption draws').toContain('diff skipped (destructive git command)');
     expect(body, 'unavailable does not draw').not.toContain('diff unavailable');
     expect(body, 'changed paths do not draw').not.toContain('changed:');
+    expect(body, 'moreFiles does not draw').not.toContain('more file');
     expect(body, 'no panel draws').not.toContain('class="code panel"');
     expect(body, 'no figure draws').not.toContain('fam-fig');
   });
