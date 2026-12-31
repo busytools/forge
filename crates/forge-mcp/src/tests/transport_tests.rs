@@ -792,7 +792,7 @@ async fn dropping_a_connected_stdio_guard_sends_sigint_to_the_leader_first() {
         elapsed < std::time::Duration::from_millis(200),
         "the close ladder must not run on the dropping thread, took {elapsed:?}"
     );
-    crate::transport::stdio::join_close_workers(std::time::Duration::from_secs(2));
+    crate::transport::stdio::join_close_threads(std::time::Duration::from_secs(2));
     assert_eq!(
         std::fs::read_to_string(&signals).expect("the signal record"),
         "INT",
@@ -887,7 +887,7 @@ while True:
         gone_at >= std::time::Duration::from_millis(450),
         "SIGKILL must wait out the 100 ms SIGINT and 400 ms SIGTERM windows, died at {gone_at:?}"
     );
-    crate::transport::stdio::join_close_workers(std::time::Duration::from_secs(2));
+    crate::transport::stdio::join_close_threads(std::time::Duration::from_secs(2));
     let records = std::fs::read_to_string(&signals).expect("the signal records");
     let mut lines = records.lines();
     let int_line = lines.next().expect("the SIGINT record");

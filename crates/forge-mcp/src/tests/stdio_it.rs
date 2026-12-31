@@ -2386,7 +2386,7 @@ async fn write_stdin_line_stalled_pipe_closes_the_connection_and_releases_the_wr
 }
 
 #[tokio::test]
-async fn dropping_a_host_joins_its_stdio_close_worker() {
+async fn dropping_a_host_joins_its_stdio_close_thread() {
     let temp = TempDir::new("host-teardown-close-it");
     let script = write_python_server(temp.path(), STDIO_PID_SERVER);
     let pid_file = temp.join("pid");
@@ -2407,7 +2407,7 @@ async fn dropping_a_host_joins_its_stdio_close_worker() {
     drop(host);
     assert!(
         rustix::process::test_kill_process(pid).is_err(),
-        "host teardown joined the close worker and reaped the server"
+        "host teardown joined the close thread and reaped the server"
     );
 }
 

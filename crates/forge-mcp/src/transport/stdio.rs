@@ -95,7 +95,7 @@ fn kill_process(pid: u32, signal: rustix::process::Signal) {
 /// Owns a spawned child that leads its own process group. While armed, Drop
 /// closes the child: a connected MCP server runs the reference's SIGINT-then-
 /// wait close ladder (its first rung signalled synchronously, the remaining
-/// windows on a tracked worker thread), and any other child gets the silent
+/// windows on a tracked close thread), and any other child gets the silent
 /// process-group kill: a future dropped mid-flight (the whole-connect budget)
 /// cannot leak the shell or its subtree, and a dropped never-connected stdio
 /// client takes its grandchildren with it. `disarm` keeps a clean helper
@@ -183,13 +183,13 @@ impl Drop for GroupGuard {
             // ladder, whose first rung is SIGINT to the leader only. Send it
             // here so it is delivered even if the process would exit as soon
             // as the drop returns, then hand the remaining windows to the
-            // tracked close worker so the drop never blocks.
+            // tracked close thread so the drop never blocks.
             if leader_live {
                 kill_process(self.pid, rustix::process::Signal::INT);
             }
             let pid = if leader_live { self.pid } else { 0 };
             if let Some(child) = self.child.take() {
-                spawn_close_worker(StdioCloseJob { pid, child });
+                spawn_close_thread(StdioCloseJob { pid, child });
             }
             return;
         }
@@ -207,53 +207,53 @@ impl Drop for GroupGuard {
     }
 }
 
-/// The close workers spawned by dropped connected stdio guards: a bounded
+/// The close threads spawned by dropped connected stdio guards: a bounded
 /// registry so host teardown can join their wait ladders with a bounded wait.
-const MAX_TRACKED_CLOSE_WORKERS: usize = 64;
+const MAX_TRACKED_CLOSE_THREADS: usize = 64;
 
-fn close_workers() -> &'static std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> {
+fn close_threads() -> &'static std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> {
     static WORKERS: OnceLock<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>> = OnceLock::new();
     WORKERS.get_or_init(|| std::sync::Mutex::new(Vec::new()))
 }
 
-fn track_close_worker(worker: std::thread::JoinHandle<()>) {
-    let mut workers = close_workers().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    workers.retain(|worker| !worker.is_finished());
-    if workers.len() >= MAX_TRACKED_CLOSE_WORKERS {
-        // The oldest worker was already signalled before its thread started
+fn track_close_thread(thread: std::thread::JoinHandle<()>) {
+    let mut threads = close_threads().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    threads.retain(|thread| !thread.is_finished());
+    if threads.len() >= MAX_TRACKED_CLOSE_THREADS {
+        // The oldest thread was already signalled before its thread started
         // and finishes its bounded wait on its own; detaching it keeps the
         // drop path non-blocking and the registry bounded.
-        workers.remove(0);
+        threads.remove(0);
     }
-    workers.push(worker);
+    threads.push(thread);
 }
 
-/// Joins the tracked close workers, waiting at most `wait` for them to
-/// finish. A worker still running at the deadline is left to finish its
+/// Joins the tracked close threads, waiting at most `wait` for them to
+/// finish. A thread still running at the deadline is left to finish its
 /// bounded wait on its own.
-pub(crate) fn join_close_workers(wait: Duration) {
+pub(crate) fn join_close_threads(wait: Duration) {
     let deadline = std::time::Instant::now() + wait;
     loop {
         let finished: Vec<std::thread::JoinHandle<()>> = {
-            let mut workers =
-                close_workers().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut threads =
+                close_threads().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut finished = Vec::new();
             let mut running = Vec::new();
-            for worker in workers.drain(..) {
-                if worker.is_finished() {
-                    finished.push(worker);
+            for thread in threads.drain(..) {
+                if thread.is_finished() {
+                    finished.push(thread);
                 } else {
-                    running.push(worker);
+                    running.push(thread);
                 }
             }
-            *workers = running;
+            *threads = running;
             finished
         };
-        for worker in finished {
-            let _ = worker.join();
+        for thread in finished {
+            let _ = thread.join();
         }
-        let empty = match close_workers().lock() {
-            Ok(workers) => workers.is_empty(),
+        let empty = match close_threads().lock() {
+            Ok(threads) => threads.is_empty(),
             Err(_) => true,
         };
         if empty || std::time::Instant::now() >= deadline {
@@ -263,22 +263,22 @@ pub(crate) fn join_close_workers(wait: Duration) {
     }
 }
 
-/// Runs the reference's stdio close ladder on a tracked worker thread so the
+/// Runs the reference's stdio close ladder on a tracked close thread so the
 /// drop that starts it never blocks the caller. The connected guard has
 /// already sent SIGINT to the leader; a failed thread spawn must not run the
 /// ladder inline in Drop, so the child and its process group are SIGKILLed
 /// non-blockingly and tokio's orphan queue reaps the child.
-fn spawn_close_worker(job: StdioCloseJob) {
+fn spawn_close_thread(job: StdioCloseJob) {
     let shared = std::sync::Arc::new(std::sync::Mutex::new(Some(job)));
-    let worker = std::sync::Arc::clone(&shared);
+    let thread = std::sync::Arc::clone(&shared);
     let spawned = std::thread::Builder::new().name("mcp-stdio-close".to_owned()).spawn(move || {
-        let job = worker.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        let job = thread.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
         if let Some(job) = job {
             job.run();
         }
     });
-    if let Ok(worker) = spawned {
-        track_close_worker(worker);
+    if let Ok(thread) = spawned {
+        track_close_thread(thread);
     } else {
         let job = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
         if let Some(mut job) = job {
@@ -327,7 +327,7 @@ impl StdioCloseJob {
     }
 
     /// The final rung: SIGKILL the leader and its process group, then start
-    /// the child's own kill. Also the non-blocking fallback when the worker
+    /// the child's own kill. Also the non-blocking fallback when the close
     /// thread could not start, so a child that already got SIGINT leaves no
     /// orphan behind.
     fn force_kill(&mut self) {
@@ -447,7 +447,7 @@ impl StdioTeardown {
         if let Some(mut group) = group {
             if group.is_connected() {
                 // Dropping a connected guard sends SIGINT to the leader and
-                // hands the wait ladder to the close worker, the same close
+                // hands the wait ladder to the close thread, the same close
                 // protocol a client drop runs.
                 drop(group);
             } else {

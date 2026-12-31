@@ -28,7 +28,7 @@ use crate::tools::{
     run_tools_changed_supervisor, tools_capability_advertised, wire_name,
 };
 use crate::transport::schema::apply_tool_schema_gates;
-use crate::transport::stdio::join_close_workers;
+use crate::transport::stdio::join_close_threads;
 use crate::transport::{
     ConnectionStatus, LaunchConnector, McpServer, ReadyCallback, ServerSpec, Transport,
     connect_failure, connect_transport, connect_transport_within_queued, server_commands,
@@ -3357,14 +3357,14 @@ impl McpHost {
     }
 }
 
-/// How long host teardown waits for tracked stdio close workers to finish
+/// How long host teardown waits for tracked stdio close threads to finish
 /// their bounded wait ladder before leaving them to complete on their own.
-const CLOSE_WORKER_TEARDOWN_WAIT: Duration = Duration::from_millis(750);
+const CLOSE_THREAD_TEARDOWN_WAIT: Duration = Duration::from_millis(750);
 
 impl Drop for McpHost {
     /// Drops the server rows and their live clients first so every connected
-    /// stdio child is signalled synchronously and its close worker spawned,
-    /// then joins the tracked close workers with a bounded wait so a process
+    /// stdio child is signalled synchronously and its close thread spawned,
+    /// then joins the tracked close threads with a bounded wait so a process
     /// exit cannot leave a child or its process group behind.
     fn drop(&mut self) {
         let servers = match self.servers.write() {
@@ -3372,7 +3372,7 @@ impl Drop for McpHost {
             Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
         };
         drop(servers);
-        join_close_workers(CLOSE_WORKER_TEARDOWN_WAIT);
+        join_close_threads(CLOSE_THREAD_TEARDOWN_WAIT);
     }
 }
 
