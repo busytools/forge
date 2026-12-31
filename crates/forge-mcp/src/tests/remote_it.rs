@@ -2277,7 +2277,9 @@ async fn spawn_session_expired_server(
     (address, task, holds)
 }
 
-async fn run_session_expired_recovery(initialized_status: u16) -> (String, Option<u64>, bool) {
+async fn run_session_expired_recovery(
+    initialized_status: u16,
+) -> (String, Option<u64>, bool, bool) {
     use crate::call::{CallActivity, send_cancelled_notification};
     use crate::client::Client;
     use crate::control::STAGED_TIMEOUT_CANCEL_REASON;
@@ -2308,29 +2310,32 @@ async fn run_session_expired_recovery(initialized_status: u16) -> (String, Optio
         Arc::clone(&activity),
     ));
     wait_within("the re-initialization initialize arrives", holds.arrived.notified()).await;
+    let request_id = activity.request_id();
+    let handle_taken = activity.take_cancel_handle().is_none();
     // Fire the stop while the re-initialization is held: an answered call
     // whose state was cleared posts no cancellation.
     send_cancelled_notification(&activity, STAGED_TIMEOUT_CANCEL_REASON);
     tokio::time::sleep(Duration::from_millis(100)).await;
     let cancelled_posted = holds.recorded_cancelled();
-    let request_id = activity.request_id();
     holds.release.notify_one();
     let error = wait_within("the session-expired call", call)
         .await
         .expect("the call task completes")
         .expect_err("the refused reinitialization fails the call");
     server.abort();
-    (error.into_message(), request_id, cancelled_posted)
+    (error.into_message(), request_id, handle_taken, cancelled_posted)
 }
 
 #[tokio::test]
 async fn session_expired_recovery_in_a_detached_call_clears_the_answered_round() {
-    let (message, request_id, cancelled_posted) = run_session_expired_recovery(202).await;
+    let (message, request_id, handle_taken, cancelled_posted) =
+        run_session_expired_recovery(202).await;
     assert_eq!(message, "reinitialize refused");
     assert_eq!(
         request_id, None,
         "the expired round's request id is cleared before the reinitialization"
     );
+    assert!(handle_taken, "the expired round's cancel handle is taken before the reinitialization");
     assert!(
         !cancelled_posted,
         "no cancellation posts for the answered round before the reinitialization"
@@ -2339,12 +2344,14 @@ async fn session_expired_recovery_in_a_detached_call_clears_the_answered_round()
 
 #[tokio::test]
 async fn session_expired_recovery_in_a_locked_call_clears_the_answered_round() {
-    let (message, request_id, cancelled_posted) = run_session_expired_recovery(200).await;
+    let (message, request_id, handle_taken, cancelled_posted) =
+        run_session_expired_recovery(200).await;
     assert_eq!(message, "reinitialize refused");
     assert_eq!(
         request_id, None,
         "the expired round's request id is cleared before the reinitialization"
     );
+    assert!(handle_taken, "the expired round's cancel handle is taken before the reinitialization");
     assert!(
         !cancelled_posted,
         "no cancellation posts for the answered round before the reinitialization"

@@ -608,10 +608,6 @@ async fn an_answered_error_clears_the_call_before_the_header_mismatch_retry() {
                                 "the answered round's cancel handle is taken before the retry"
                             );
                             send_cancelled_notification(&activity, STAGED_TIMEOUT_CANCEL_REASON);
-                            assert!(
-                                sent.lock().expect("sent").is_empty(),
-                                "no cancellation posts for the answered round before the retry"
-                            );
                             Ok(json!({
                                 "resultType": "complete",
                                 "content": [{"type": "text", "text": "retried"}],
@@ -630,5 +626,9 @@ async fn an_answered_error_clears_the_call_before_the_header_mismatch_retry() {
     .await
     .expect("the header mismatch retry completes");
     assert_eq!(result["content"][0]["text"], json!("retried"));
+    assert!(
+        sent.lock().expect("sent").is_empty(),
+        "no cancellation posts for the answered round before the retry"
+    );
     assert_eq!(attempts.load(Ordering::SeqCst), 2, "the header mismatch retried once");
 }
