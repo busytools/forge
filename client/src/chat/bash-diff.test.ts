@@ -479,7 +479,7 @@ describe('malformed and partial bashEditDiff records', () => {
   });
 });
 
-describe('the closed-row figure', () => {
+describe('the summary figure', () => {
   const cases: { why: string; diff: BashEditDiff | null; expected: string | null }[] = [
     { why: 'no parsed diff', diff: null, expected: null },
     { why: 'a diff with no listed files', diff: { ...EMPTY, moreFiles: 3 }, expected: null },

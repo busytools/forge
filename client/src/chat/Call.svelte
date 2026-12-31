@@ -276,7 +276,7 @@
   /** The Bash call's edit diff, when its record carried one. */
   const bashDiff = $derived(call.bashDiff ?? null);
 
-  /** The closed row's file-count figure for a drawable Bash diff, or null. */
+  /** The row's file-count summary figure for a drawable Bash diff, or null. */
   const bashFigure = $derived(bashDiffFigure(bashDiff));
 
   /**
@@ -945,7 +945,7 @@
          it. The harness's own line about it rides under as the caption, and
          the result's text rides under that: the picture is one block of the
          result, not the whole of it. A Bash result's edit diff rides under
-         the aside the same way so the closed figure and open body agree. -->
+         the aside the same way so the summary figure and open body agree. -->
     <div class="body">
       <div class="shot">
         <img src={`data:${call.image.mime};base64,${call.image.data}`} alt={call.title} />

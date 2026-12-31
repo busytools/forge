@@ -1726,7 +1726,7 @@ describe("a Bash call's edit diff", () => {
       },
       'WROTE-FILES-TEXT',
     );
-    expect(closed(leaf), 'the closed row carries the listed-files figure').toContain(
+    expect(closed(leaf), 'the summary carries the listed-files figure').toContain(
       '<span class="fam-fig">2 files \u{b7} +2 \u{2212}1</span>',
     );
     const body = open(leaf);
@@ -1794,7 +1794,7 @@ describe("a Bash call's edit diff", () => {
 
   it('draws the figure caption and appends the moreFiles marker when files are listed', () => {
     const leaf = bash({ bashEditDiff: { ...PACKED, moreFiles: 2 } }, 'formatted');
-    expect(closed(leaf), 'the closed figure counts listed files only').toContain(
+    expect(closed(leaf), 'the summary figure counts listed files only').toContain(
       '<span class="fam-fig">2 files \u{b7} +2 \u{2212}1</span>',
     );
     const body = open(leaf);
@@ -1831,7 +1831,7 @@ describe("a Bash call's edit diff", () => {
       { bashEditDiff: PACKED },
     );
     expect(leaf.image, 'precondition: the result carries an image').not.toBeNull();
-    expect(closed(leaf), 'the closed row carries the figure').toContain(
+    expect(closed(leaf), 'the summary carries the figure').toContain(
       '<span class="fam-fig">2 files \u{b7} +2 \u{2212}1</span>',
     );
     const body = open(leaf);

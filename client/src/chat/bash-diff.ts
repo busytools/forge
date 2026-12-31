@@ -221,11 +221,12 @@ export function bashEditDiffOf(record: unknown): BashEditDiff | null {
 }
 
 /**
- * The closed row's figure: the listed file count and the displayed totals, or
- * `null` when the row has no drawable patch to figure (no listed files, or a
- * skipped diff). The engine emits `unavailable` beside the files it could
- * parse when one other changed file could not be diffed, so an unavailable
- * diff that still lists files draws its figure.
+ * The row's summary figure: the listed file count and the displayed totals,
+ * shown open or collapsed and repeated in the open caption, or `null` when
+ * the row has no drawable patch to figure (no listed files, or a skipped
+ * diff). The engine emits `unavailable` beside the files it could parse when
+ * one other changed file could not be diffed, so an unavailable diff that
+ * still lists files draws its figure.
  */
 export function bashDiffFigure(diff: BashEditDiff | null): string | null {
   if (diff === null || diff.files.length === 0 || diff.skipped) return null;

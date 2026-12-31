@@ -576,7 +576,7 @@ describe("a Bash call's edit diff", () => {
       leaf.bashDiff?.files.map((file) => file.path),
       'the listed files',
     ).toEqual(['src/a.ts', 'src/b.ts']);
-    expect(bashDiffFigure(leaf.bashDiff ?? null), 'the closed-row figure').toBe(
+    expect(bashDiffFigure(leaf.bashDiff ?? null), 'the summary figure').toBe(
       '2 files \u{b7} +2 \u{2212}1',
     );
     expect(
