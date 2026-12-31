@@ -134,6 +134,21 @@ impl GroupGuard {
         self.pid = 0;
     }
 
+    /// Tears the child down without the reference's close ladder: signals its
+    /// process group, starts the direct kill, retires the pid, and hands the
+    /// killed child to tokio's orphan queue for reaping.
+    pub(crate) fn fail_now(&mut self) {
+        let leader_live = self.child.as_ref().is_some_and(|child| child.id().is_some());
+        if leader_live {
+            signal_group(self.pid);
+        }
+        if let Some(mut child) = self.child.take() {
+            let _ = child.start_kill();
+        }
+        self.mark_reaped();
+        self.disarm();
+    }
+
     /// Waits for the guard's child. A guard whose child was already handed to
     /// the close thread reports an error instead of panicking.
     pub(crate) async fn wait_child(&mut self) -> std::io::Result<std::process::ExitStatus> {
@@ -352,7 +367,7 @@ pub(crate) fn spawn_error(error: &std::io::Error) -> String {
 /// probe wrapper and `_shouldDropInbound`).
 pub(crate) struct StdioClient {
     /// Aborts the reader before the group guard's close protocol runs.
-    _reader: AbortOnDrop<()>,
+    reader: AbortOnDrop<()>,
     /// The server's own process group: dropping the client signals the group,
     /// so a server's grandchildren die with it (a plain kill_on_drop reaches
     /// only the direct child).
@@ -394,6 +409,14 @@ impl Drop for StdioClient {
     /// reader and child fields are released.
     fn drop(&mut self) {
         self.activity.close();
+    }
+}
+
+#[cfg(test)]
+impl StdioClient {
+    /// Whether the reader task has stopped.
+    pub(crate) fn reader_is_stopped(&self) -> bool {
+        self.reader.is_finished()
     }
 }
 
@@ -712,7 +735,7 @@ impl StdioClient {
             tools_changed.clone(),
         ));
         Ok(Self {
-            _reader: AbortOnDrop::new(reader),
+            reader: AbortOnDrop::new(reader),
             group,
             stdin,
             router,
@@ -1124,12 +1147,27 @@ impl StdioClient {
         self.router.wait(&response_key(id), deadline).await
     }
 
+    /// Tears the transport down the way a dead child appears to the host:
+    /// pending waits fail with the transport close sentence, the reader is
+    /// aborted, the child's process group is killed, and the shared activity
+    /// is closed.
+    fn fail_connection(&mut self) {
+        self.router.close("Connection closed");
+        self.reader.abort();
+        self.group.fail_now();
+        self.activity.close();
+    }
+
     pub(crate) async fn write_line(
-        &self,
+        &mut self,
         line: &str,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<(), String> {
-        write_stdin_line(&self.stdin, line, deadline, &self.activity).await
+        let outcome = write_stdin_line(&self.stdin, line, deadline, &self.activity).await;
+        if outcome.as_ref().is_err_and(|error| error == MCP_TIMEOUT_SENTENCE) {
+            self.fail_connection();
+        }
+        outcome
     }
 
     /// Waits for the response for `id` from the reader's router. A message

@@ -1418,6 +1418,62 @@ async fn a_held_client_lock_bounds_a_control_call_by_the_tool_timeout() {
 }
 
 #[tokio::test]
+async fn a_stalled_stdio_write_timeout_tears_the_connection_down() {
+    use std::collections::BTreeMap;
+
+    use crate::config::MCP_TIMEOUT_SENTENCE;
+    use crate::transport::stdio::StdioClient;
+
+    let temp = TempDir::new("stdio-write-timeout-teardown-it");
+    let pid_file = temp.join("pid");
+    let test = TestHost::new();
+    let host = test.host();
+    let mut env = BTreeMap::new();
+    env.insert("MCP_TEST_PID_FILE".to_owned(), pid_file.to_string_lossy().into_owned());
+    let args = vec!["-c".to_owned(), "echo $$ > \"$MCP_TEST_PID_FILE\"; exec sleep 60".to_owned()];
+    let mut client = StdioClient::spawn(&host, "srv", "/bin/sh", &args, &env, None)
+        .await
+        .expect("the stdio client spawns");
+    wait_until("the server pid file", || pid_file.exists()).await;
+    let pid = std::fs::read_to_string(&pid_file)
+        .expect("pid file")
+        .trim()
+        .parse::<u32>()
+        .expect("server pid");
+    let pid = rustix::process::Pid::from_raw(i32::try_from(pid).expect("pid fits in i32"))
+        .expect("valid pid");
+    assert!(
+        rustix::process::test_kill_process(pid).is_ok(),
+        "the server runs before the stalled write"
+    );
+    let padding = "x".repeat(1024 * 1024);
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(150);
+    let started = std::time::Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(2),
+        client.request_full("tools/call", Some(json!({"padding": padding})), Some(deadline)),
+    )
+    .await
+    .expect("the stalled write is bounded");
+    assert_eq!(result, Err(MCP_TIMEOUT_SENTENCE.to_owned()));
+    assert!(started.elapsed() < Duration::from_secs(1), "the write settles at its deadline");
+    assert!(client.activity.is_closed(), "the write timeout closes the connection activity");
+    let pending = tokio::time::Instant::now() + Duration::from_secs(1);
+    let response =
+        tokio::time::timeout(Duration::from_secs(1), client.read_response(1, Some(pending)))
+            .await
+            .expect("the closed router answers at once");
+    assert_eq!(
+        response,
+        Err("Connection closed".to_owned()),
+        "a pending request fails with the transport close sentence"
+    );
+    wait_until("the killed server is reaped", || rustix::process::test_kill_process(pid).is_err())
+        .await;
+    assert!(client.reader_is_stopped(), "the reader is aborted with the connection");
+}
+
+#[tokio::test]
 async fn a_held_stdin_mutex_times_out_and_closes_the_connection() {
     use crate::call::ConnectionActivity;
     use crate::config::MCP_TIMEOUT_SENTENCE;

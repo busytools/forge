@@ -288,6 +288,12 @@ impl<T> AbortOnDrop<T> {
             handle.abort();
         }
     }
+
+    /// Whether the guarded task is finished or the guard already aborted it.
+    #[cfg(test)]
+    pub(crate) fn is_finished(&self) -> bool {
+        self.0.as_ref().is_none_or(tokio::task::JoinHandle::is_finished)
+    }
 }
 
 impl<T> Drop for AbortOnDrop<T> {
