@@ -1397,14 +1397,19 @@ impl WsClient {
         reason = "the reader guard field is only swapped so the old socket reader is aborted on rebuild; it is never read"
     )]
     async fn rebuild_within(&mut self, deadline: tokio::time::Instant) -> Result<(), String> {
+        // The candidate carries its own tools-changed gate and connection
+        // activity: its handshake advertises and tracks only on those, and a
+        // failed candidate drops them without touching the live connection.
+        let candidate_tools_changed = self.tools_changed.as_ref().map(ToolsChanged::renew_gate);
+        let candidate_activity = std::sync::Arc::new(ConnectionActivity::default());
         let generation = dial_ws(
             &self.host,
             &self.url,
             &self.headers,
             &self.user_agent,
             &self.server,
-            std::sync::Arc::clone(&self.activity),
-            self.tools_changed.clone(),
+            std::sync::Arc::clone(&candidate_activity),
+            candidate_tools_changed.clone(),
         )
         .await?;
         // Handshake the fresh generation before installing it: a failed or
@@ -1423,8 +1428,8 @@ impl WsClient {
             headers: self.headers.clone(),
             user_agent: self.user_agent.clone(),
             server: self.server.clone(),
-            tools_changed: self.tools_changed.clone(),
-            activity: std::sync::Arc::clone(&self.activity),
+            tools_changed: candidate_tools_changed,
+            activity: candidate_activity,
             rebuild_ready: false,
             closed: false,
             closes_activity: false,
@@ -1443,11 +1448,14 @@ impl WsClient {
         std::mem::swap(&mut self.writer, &mut candidate.writer);
         std::mem::swap(&mut self.write_tasks, &mut candidate.write_tasks);
         std::mem::swap(&mut self.generation_live, &mut candidate.generation_live);
+        std::mem::swap(&mut self.tools_changed, &mut candidate.tools_changed);
+        std::mem::swap(&mut self.activity, &mut candidate.activity);
         std::mem::swap(&mut self.router, &mut candidate.router);
         std::mem::swap(&mut self._reader, &mut candidate._reader);
         std::mem::swap(&mut self.next_id, &mut candidate.next_id);
         std::mem::swap(&mut self.closed, &mut candidate.closed);
         std::mem::swap(&mut self.rebuild_ready, &mut candidate.rebuild_ready);
+        candidate.activity.close();
         drop(candidate);
         Ok(())
     }

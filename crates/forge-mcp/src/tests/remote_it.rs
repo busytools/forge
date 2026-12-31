@@ -1282,6 +1282,110 @@ async fn an_abandoned_ws_generation_cancel_is_a_noop() {
     server.abort();
 }
 
+#[tokio::test]
+async fn failed_ws_rebuild_does_not_advertise_the_live_gate() {
+    use crate::tools::ToolsChanged;
+
+    let (address, server) = spawn_ws_server_advertising_then_closing_on_reconnect().await;
+    let test = TestHost::new();
+    let url = format!("ws://{address}/mcp");
+    let (notice_tx, _notice_rx) = tokio::sync::mpsc::unbounded_channel();
+    let tools_changed = ToolsChanged::new(notice_tx);
+    let live = tools_changed.clone();
+    let mut client = wait_within(
+        "ws connect",
+        WsClient::connect(test.host(), &url, &BTreeMap::new(), "ua", "wsrv", Some(tools_changed)),
+    )
+    .await
+    .expect("ws dial");
+    wait_within("ws handshake", client.handshake()).await.expect("ws handshake");
+    assert!(!live.is_advertised(), "the live connection advertised no tools-changed capability");
+    let closing = wait_within(
+        "ws close_now call",
+        client.call_tool("close_now", &json!({}), None, None, None),
+    )
+    .await
+    .expect("close_now result");
+    assert_eq!(closing["content"][0]["text"], json!("closing"));
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        client.request("tools/list", json!({})),
+    )
+    .await
+    .expect("the failed rebuild is bounded");
+    assert_eq!(result, Err(crate::transport::WS_CONNECTION_CLOSED.to_owned()));
+    assert!(!live.is_advertised(), "a failed rebuild does not advertise the live gate");
+    server.abort();
+}
+
+/// A ws server whose first connection handshakes without tools-changed and
+/// serves `close_now`; later connections advertise tools-changed and then
+/// close during the handshake so a rebuild candidate fails after advertising.
+async fn spawn_ws_server_advertising_then_closing_on_reconnect()
+-> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ws server");
+    let address = listener.local_addr().expect("ws server address");
+    let server = tokio::spawn(async move {
+        let mut connections = 0_usize;
+        loop {
+            let Ok((socket, _)) = listener.accept().await else {
+                return;
+            };
+            let index = connections;
+            connections += 1;
+            tokio::spawn(async move {
+                if index == 0 {
+                    let received: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+                    serve_ws_connection(socket, &received, false, &[]).await;
+                } else {
+                    serve_ws_advertising_then_closing(socket).await;
+                }
+            });
+        }
+    });
+    (address, server)
+}
+
+async fn serve_ws_advertising_then_closing(mut socket: TcpStream) {
+    let Some(mut frames) = accept_ws_connection(&mut socket).await else {
+        return;
+    };
+    loop {
+        let Some((opcode, _fin, payload, consumed)) =
+            read_client_frame(&mut socket, &mut frames).await
+        else {
+            return;
+        };
+        frames.drain(..consumed);
+        if opcode != 0x1 {
+            continue;
+        }
+        let Ok(message) = serde_json::from_slice::<Value>(&payload) else {
+            continue;
+        };
+        if message.get("method").and_then(Value::as_str) != Some("initialize") {
+            continue;
+        }
+        let id = message.get("id").cloned().unwrap_or(Value::Null);
+        let reply = ws_reply(
+            &id,
+            &json!({
+                "protocolVersion": "2024-11-05",
+                "capabilities": {"tools": {"listChanged": true}},
+                "serverInfo": {"name": "wsmock", "version": "1.0.0"},
+            }),
+        );
+        let frame = encode_server_frame(0x1, reply.to_string().as_bytes());
+        if socket.write_all(&frame).await.is_err() {
+            return;
+        }
+        let close = encode_server_frame(0x8, &[]);
+        let _ = socket.write_all(&close).await;
+        let _ = socket.shutdown().await;
+        return;
+    }
+}
+
 async fn spawn_ws_delayed_request_server(
     delay: std::time::Duration,
 ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
