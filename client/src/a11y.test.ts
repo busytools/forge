@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import Board from './board/Board.svelte';
 import Call from './chat/Call.svelte';
 import type { DispatchAccess, DispatchEntryView } from './chat/dispatches.svelte';
-import type { ToolLeaf } from './chat/leaves';
+import { leafOf, type ToolLeaf } from './chat/leaves';
 import { connectors } from './chat/connectors.svelte';
 import { files } from './chat/files.svelte';
 import { git } from './chat/git.svelte';
@@ -807,6 +807,66 @@ describe('axe over the rendered pages', () => {
     } finally {
       subagents.sync(null);
     }
+  });
+
+  it('draws an open Bash row with its edit diff and no violations', async () => {
+    const leaf = leafOf(
+      'toolu_bash_diff',
+      'Bash',
+      { command: './scripts/format.sh' },
+      { type: 'tool_result', content: 'formatted' },
+      {
+        bashEditDiff: {
+          files: [
+            {
+              filePath: 'src/new.ts',
+              created: true,
+              hunks: [
+                {
+                  oldStart: 0,
+                  oldLines: 0,
+                  newStart: 1,
+                  newLines: 1,
+                  lines: ['+export const fresh = true;'],
+                },
+              ],
+            },
+            {
+              filePath: 'src/old.ts',
+              deleted: true,
+              hunks: [
+                {
+                  oldStart: 1,
+                  oldLines: 1,
+                  newStart: 0,
+                  newLines: 0,
+                  lines: ['-export const old = true;'],
+                },
+              ],
+            },
+          ],
+          moreFiles: 2,
+          changedFiles: ['src/new.ts', 'src/old.ts', 'build/huge.bin'],
+          unavailable: true,
+        },
+      },
+    );
+    const html = render(Call, {
+      props: { k: 'bash-diff-a11y', call: leaf, open: true },
+    }).body;
+    for (const [mark, what] of [
+      ['class="filehead"', 'the file headers'],
+      ['<span class="fh-chip new">created</span>', 'the created chip'],
+      ['<span class="fh-chip del">deleted</span>', 'the deleted chip'],
+      ['class="patchline"', 'the caption'],
+      ['diff unavailable', 'the unavailable note'],
+      ['changed: src/new.ts, src/old.ts, build/huge.bin', 'the changed paths'],
+    ] as const) {
+      expect(html, `${what} drew, so axe saw them`).toContain(mark);
+    }
+    expect(await idsOf(`<main>${html}</main>`), 'the open Bash diff has no axe violations').toEqual(
+      [],
+    );
   });
 
   it('draws the session page with no violations', async () => {
