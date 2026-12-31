@@ -1746,6 +1746,36 @@ impl RemoteExchange {
     }
 }
 
+/// Runs one streamable-HTTP `tools/call` exchange as a task tracked on the
+/// connection and awaits its outcome. Dropping the awaiting future detaches
+/// the task, so the POST keeps running until the server answers or the
+/// connection closes: the reference's legacy-era transport has no per-request
+/// AbortController, so its cancel and timeout paths post
+/// `notifications/cancelled` and leave the fetch running. The connection's
+/// close aborts the task, as the reference transport's close aborts its
+/// controller. An aborted task reports `closed_sentence`.
+async fn exchange_in_task(
+    connection: &std::sync::Arc<ConnectionActivity>,
+    exchange: RemoteExchange,
+    id: u64,
+    body: Value,
+    carried_session: bool,
+    closed_sentence: &str,
+) -> HttpExchangeOutcome {
+    let task = tokio::spawn(async move {
+        exchange.exchange(id, "tools/call", body, carried_session, None).await
+    });
+    connection.track_abort_handle(task.abort_handle());
+    match task.await {
+        Ok(outcome) => outcome,
+        Err(_) => HttpExchangeOutcome {
+            reply: HttpReply::Answer(Err(RequestFailure::transport(closed_sentence.to_owned()))),
+            session_expired: false,
+            dial_tunnel: None,
+        },
+    }
+}
+
 impl RemoteClient {
     /// Records one response's status for the connect's auth-required check.
     fn note_challenge(&self, status: reqwest::StatusCode) {
@@ -2775,6 +2805,18 @@ impl RemoteClient {
         enveloped_params(&version, params)
     }
 
+    /// The JSON-RPC request message for `method` with `id`: `params` carries
+    /// the connection's outbound envelope, and an empty params object is
+    /// omitted.
+    fn request_body(&self, method: &str, id: u64, params: Value) -> Value {
+        let params = self.envelope_params(params);
+        let mut body = json!({"method": method, "jsonrpc": "2.0", "id": id});
+        if params.as_object().is_none_or(|params| !params.is_empty()) {
+            body["params"] = params;
+        }
+        body
+    }
+
     /// One JSON-RPC request whose response may arrive in the POST body or on
     /// the stream.
     pub(crate) async fn request(
@@ -2810,12 +2852,8 @@ impl RemoteClient {
     ) -> Result<Value, RequestFailure> {
         let id = self.next_id;
         self.next_id += 1;
-        let params = self.envelope_params(params);
         // A list without a cursor carries no `params` member at all.
-        let mut body = json!({"method": method, "jsonrpc": "2.0", "id": id});
-        if params.as_object().is_none_or(|params| !params.is_empty()) {
-            body["params"] = params;
-        }
+        let body = self.request_body(method, id, params);
         if self.kind == RemoteKind::Sse {
             let _ = RemoteWire::from_client(self).post_with_headers(body, deadline, extra).await?;
             return self.read_response(id, deadline).await.map_err(response_request_failure);
@@ -3551,15 +3589,10 @@ impl RemoteClient {
             activity.set_request_id(id);
             activity.set_cancel_handle(remote_cancel_handle(RemoteWire::from_client(self)));
         }
-        let params =
-            self.envelope_params(call_params_with_replay(tool, arguments, tool_use_id, id, replay));
-        let mut body = json!({"method": "tools/call", "jsonrpc": "2.0", "id": id});
-        if params.as_object().is_none_or(|params| !params.is_empty()) {
-            body["params"] = params;
-        }
+        let params = call_params_with_replay(tool, arguments, tool_use_id, id, replay);
         // The detached future can be dropped before it runs; holding the
         // deep arguments behind `DeepJson` keeps that drop iterative.
-        let body = DeepJson::new(body);
+        let body = DeepJson::new(self.request_body("tools/call", id, params));
         let deadline = activity.as_ref().and_then(|activity| activity.deadline());
         let notice_owner = activity.as_ref().and_then(|activity| activity.notice_owner());
         let watch = activity.map(|activity| self.activity.watch(&id.to_string(), activity));
@@ -3582,13 +3615,27 @@ impl RemoteClient {
             }
             RemoteKind::Http => {
                 let carried_session = self.session_header().is_some();
+                let modern = self.modern();
                 let exchange = RemoteExchange::from_client(self, notice_owner);
+                let closed_sentence = stream_closed_sentence(&self.legacy_state);
                 Some(PendingToolCall::Detached(Box::pin(async move {
                     let _call = activity.call_watchdog();
                     let _watch = watch;
-                    let outcome = exchange
-                        .exchange(id, "tools/call", body.into_value(), carried_session, None)
-                        .await;
+                    let outcome = if modern {
+                        exchange
+                            .exchange(id, "tools/call", body.into_value(), carried_session, None)
+                            .await
+                    } else {
+                        exchange_in_task(
+                            &activity,
+                            exchange,
+                            id,
+                            body.into_value(),
+                            carried_session,
+                            &closed_sentence,
+                        )
+                        .await
+                    };
                     let response = match outcome.reply {
                         HttpReply::Answer(result) => result.map_err(RequestFailure::message),
                         HttpReply::Deferred => router.wait(&id.to_string(), deadline).await,
@@ -3644,6 +3691,36 @@ impl RemoteClient {
         PendingToolCall::Ready(ToolCallOutcome::ready(result))
     }
 
+    /// One streamable-HTTP `tools/call` round whose exchange runs as a
+    /// connection-tracked task (legacy era): dropping the caller's future
+    /// leaves the POST running until the server answers or the connection
+    /// closes, while a cancel or timeout posts its notification.
+    async fn request_tool_call_in_task(
+        &mut self,
+        params: Value,
+        notice_owner: Option<DeferredToolsOwner>,
+    ) -> Result<Value, RequestFailure> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let body = self.request_body("tools/call", id, params);
+        let carried_session = self.session_header().is_some();
+        let exchange = RemoteExchange::from_client(self, notice_owner);
+        let closed_sentence = stream_closed_sentence(&self.legacy_state);
+        let outcome =
+            exchange_in_task(&self.activity, exchange, id, body, carried_session, &closed_sentence)
+                .await;
+        self.dial_tunnel = outcome.dial_tunnel;
+        if outcome.session_expired {
+            self.session_expired = true;
+        }
+        match outcome.reply {
+            HttpReply::Answer(result) => result,
+            HttpReply::Deferred => {
+                self.read_response(id, None).await.map_err(response_request_failure)
+            }
+        }
+    }
+
     pub(crate) async fn call_tool(
         &mut self,
         tool: &str,
@@ -3665,6 +3742,13 @@ impl RemoteClient {
         let notice_owner = activity.as_ref().and_then(|activity| activity.notice_owner());
         // The host's tool timeout and idle watchdog bound the call.
         if !self.modern() {
+            if self.kind == RemoteKind::Http {
+                let response = self
+                    .request_tool_call_in_task(params, notice_owner)
+                    .await
+                    .map_err(|failure| ToolCallError::message(failure.message()))?;
+                return called_tool_result(&response);
+            }
             let response = self
                 .request_classified_with_headers("tools/call", params, None, &[], notice_owner)
                 .await

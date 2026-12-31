@@ -352,3 +352,116 @@ async fn legacy_streamable_http_answer_settles_without_a_cancelled_notification(
         vec!["initialize", "notifications/initialized", "tools/list", "tools/call"]
     );
 }
+
+impl HeldHttpServer {
+    fn is_closed(&self) -> bool {
+        *self.closed.borrow()
+    }
+}
+
+#[tokio::test]
+async fn legacy_streamable_http_cancel_posts_the_notification_and_keeps_the_post_open() {
+    let server = HeldHttpServer::start(Era::Legacy).await;
+    let host = connect_http(Era::Legacy, &server, None).await;
+    let (setter, abort) = AbortHandle::pair();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let arguments = json!({});
+    let call = host.control_call("probe", "slow", &arguments, abort, deadline);
+    let cancel = async {
+        server.wait_posted("tools/call").await;
+        setter.cancel();
+    };
+    let (result, ()) =
+        Box::pin(wait_within("cancelled legacy call", async { tokio::join!(call, cancel) })).await;
+    let error = result.expect_err("the in-flight call is cancelled");
+    assert_eq!(error.message(), "mcp_call cancelled by client: probe");
+    let cancelled = server.wait_posted("notifications/cancelled").await;
+    let call_id = server.posted("tools/call").expect("tools/call body")["id"].clone();
+    assert_eq!(cancelled["params"]["requestId"], call_id);
+    assert_eq!(cancelled["params"]["reason"], json!("AbortError: remote-cancel"));
+    assert_eq!(
+        server.methods(),
+        vec![
+            "initialize",
+            "notifications/initialized",
+            "tools/list",
+            "tools/call",
+            "notifications/cancelled"
+        ]
+    );
+    tokio::time::sleep(SETTLE_WINDOW).await;
+    assert!(!server.is_closed(), "the legacy-era cancel leaves the held tools/call POST open");
+    drop(host);
+    assert!(
+        server.wait_closed(CALL_CLOSE_BOUND).await,
+        "the held POST closes when the client is dropped"
+    );
+}
+
+#[tokio::test]
+async fn legacy_streamable_http_timeout_posts_the_notification_and_keeps_the_post_open() {
+    let server = HeldHttpServer::start(Era::Legacy).await;
+    let host = connect_http(Era::Legacy, &server, Some(1000.0)).await;
+    let (_, abort) = AbortHandle::pair();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let result = Box::pin(wait_within(
+        "timed-out legacy call",
+        host.control_call("probe", "slow", &json!({}), abort, deadline),
+    ))
+    .await;
+    let error = result.expect_err("the held call times out");
+    assert_eq!(error.message(), "MCP server \"probe\" tool \"slow\" timed out after 1s");
+    let cancelled = server.wait_posted("notifications/cancelled").await;
+    let call_id = server.posted("tools/call").expect("tools/call body")["id"].clone();
+    assert_eq!(cancelled["params"]["requestId"], call_id);
+    assert_eq!(cancelled["params"]["reason"], json!("SdkError: Request timed out"));
+    tokio::time::sleep(SETTLE_WINDOW).await;
+    assert!(!server.is_closed(), "the legacy-era timeout leaves the held tools/call POST open");
+    drop(host);
+    assert!(
+        server.wait_closed(CALL_CLOSE_BOUND).await,
+        "the held POST closes when the client is dropped"
+    );
+}
+
+#[tokio::test]
+async fn staged_legacy_http_cancel_posts_the_notification_and_keeps_the_post_open() {
+    let temp = TempDir::new("mcp-staged-legacy-cancel");
+    let server = HeldHttpServer::start(Era::Legacy).await;
+    let test = TestHost::new().temp_root(temp.path()).env("MCP_PROTOCOL_NEGOTIATION", "legacy");
+    let spec = http_spec("probe", "user", &server.url);
+    let host = Box::pin(wait_within(
+        "staged legacy connect",
+        McpHost::connect(test.host(), vec![spec], "ua"),
+    ))
+    .await;
+    assert_eq!(host.status_of("probe"), Some("connected"));
+    let (setter, abort) = AbortHandle::pair();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let request = json!({});
+    let call = host.control_call_staged(&request, "probe", "slow", abort, deadline);
+    let cancel = async {
+        server.wait_posted("tools/call").await;
+        setter.cancel();
+    };
+    let (outcome, ()) =
+        Box::pin(wait_within("cancelled staged legacy call", async { tokio::join!(call, cancel) }))
+            .await;
+    let outcome = outcome.expect("staged outcome");
+    assert_eq!(
+        outcome.staging,
+        json!({"ok": false, "error_code": "tool_error", "detail": "cancelled by client"})
+    );
+    assert!(outcome.tool.is_none());
+    let cancelled = server.wait_posted("notifications/cancelled").await;
+    let call_id = server.posted("tools/call").expect("tools/call body")["id"].clone();
+    assert_eq!(cancelled["params"]["requestId"], call_id);
+    assert_eq!(cancelled["params"]["reason"], json!("AbortError: remote-cancel"));
+    tokio::time::sleep(SETTLE_WINDOW).await;
+    assert!(!server.is_closed(), "the staged legacy cancel leaves the held tools/call POST open");
+    drop(host);
+    assert!(
+        server.wait_closed(CALL_CLOSE_BOUND).await,
+        "the held POST closes when the client is dropped"
+    );
+}
