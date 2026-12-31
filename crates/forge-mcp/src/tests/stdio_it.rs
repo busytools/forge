@@ -1054,19 +1054,7 @@ async fn set_servers_lands_each_row_as_its_dial_settles() {
         .to_string();
     let mut configs = serde_json::Map::new();
     configs.insert(
-        "fast".to_owned(),
-        json!({
-            "type": "stdio",
-            "command": fast_command,
-            "args": fast_args,
-            "env": {
-                "MCP_TEST_TOOLS": tools,
-                "MCP_TEST_CAPABILITIES": "{\"tools\": {}}",
-            },
-        }),
-    );
-    configs.insert(
-        "slow".to_owned(),
+        "a-slow".to_owned(),
         json!({
             "type": "stdio",
             "command": slow_command,
@@ -1077,25 +1065,39 @@ async fn set_servers_lands_each_row_as_its_dial_settles() {
             },
         }),
     );
+    configs.insert(
+        "b-fast".to_owned(),
+        json!({
+            "type": "stdio",
+            "command": fast_command,
+            "args": fast_args,
+            "env": {
+                "MCP_TEST_TOOLS": tools,
+                "MCP_TEST_CAPABILITIES": "{\"tools\": {}}",
+            },
+        }),
+    );
     let test = TestHost::new();
     let host = McpHost::new(test.host());
     let (result, ()) = tokio::join!(host.set_servers(&configs, "ua"), async {
-        wait_until("the fast server row before the slow dial settles", || {
-            host.status_of("fast") == Some("connected")
+        wait_until("the later server row before the earlier slow dial settles", || {
+            host.status_of("b-fast") == Some("connected")
         })
         .await;
-        assert_eq!(host.status_of("slow"), None, "the slow row waits for its dial");
-        assert!(host.has_tool("mcp__fast__echo"), "the fast tools are advertised already");
-        assert!(host.is_connecting("slow"), "the slow dial is still in flight");
-        assert!(!host.is_connecting("fast"), "the fast connect mark drops with its row");
+        assert_eq!(host.status_of("a-slow"), None, "the slow row waits for its dial");
+        assert!(host.has_tool("mcp__b-fast__echo"), "the fast tools are advertised already");
+        assert!(host.is_connecting("a-slow"), "the slow dial is still in flight");
+        assert!(!host.is_connecting("b-fast"), "the fast connect mark drops with its row");
         std::fs::write(&release, "go").expect("release the slow dial");
     },);
     let (added, removed, errors) = result;
-    assert_eq!(added, vec!["fast".to_owned(), "slow".to_owned()]);
+    assert_eq!(added, vec!["a-slow".to_owned(), "b-fast".to_owned()]);
     assert!(removed.is_empty());
     assert!(errors.is_empty(), "{errors:?}");
-    assert_eq!(host.status_of("fast"), Some("connected"));
-    assert_eq!(host.status_of("slow"), Some("connected"));
+    assert_eq!(host.status_of("a-slow"), Some("connected"));
+    assert_eq!(host.status_of("b-fast"), Some("connected"));
+    let names: Vec<String> = host.read_servers().iter().map(|server| server.name.clone()).collect();
+    assert_eq!(names, vec!["a-slow".to_owned(), "b-fast".to_owned()]);
 }
 
 #[tokio::test]
