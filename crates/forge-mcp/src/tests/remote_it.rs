@@ -2132,25 +2132,57 @@ async fn a_ws_request_after_a_deadline_timeout_still_succeeds() {
     server.abort();
 }
 
+/// The first re-initialization `initialize`: the server signals `arrived`,
+/// waits on `release` before refusing, and records every POSTed JSON-RPC
+/// method so a test can prove no cancellation reached the server while the
+/// re-initialization was held.
+struct SessionExpiredHolds {
+    arrived: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+    recorded: Arc<Mutex<Vec<String>>>,
+}
+
+impl SessionExpiredHolds {
+    fn recorded_cancelled(&self) -> bool {
+        self.recorded
+            .lock()
+            .expect("recorded methods")
+            .iter()
+            .any(|method| method == "notifications/cancelled")
+    }
+}
+
 /// A raw streamable-HTTP server for one session-expired `tools/call`: the
 /// first `initialize` answers a session id so the call carries it, `tools/call`
 /// answers 400 naming the missing session, and every later `initialize` answers
-/// a JSON-RPC error so the recovery stops at re-initialization. The
+/// a JSON-RPC error so the recovery stops at re-initialization, with the first
+/// recovery `initialize` held until the test releases it. The
 /// `notifications/initialized` answer picks the call path: `202` opens the GET
 /// stream and gives the connection a response router (detached calls), while
 /// `200` leaves the calls locked under the client.
 async fn spawn_session_expired_server(
     initialized_status: u16,
-) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>, SessionExpiredHolds) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind session-expired server");
     let address = listener.local_addr().expect("session-expired server address");
     let initializes = Arc::new(AtomicUsize::new(0));
+    let holds = SessionExpiredHolds {
+        arrived: Arc::new(tokio::sync::Notify::new()),
+        release: Arc::new(tokio::sync::Notify::new()),
+        recorded: Arc::new(Mutex::new(Vec::new())),
+    };
+    let held_arrived = Arc::clone(&holds.arrived);
+    let held_release = Arc::clone(&holds.release);
+    let held_recorded = Arc::clone(&holds.recorded);
     let task = tokio::spawn(async move {
         loop {
             let Ok((socket, _)) = listener.accept().await else {
                 return;
             };
             let initializes = Arc::clone(&initializes);
+            let arrived = Arc::clone(&held_arrived);
+            let release = Arc::clone(&held_release);
+            let recorded = Arc::clone(&held_recorded);
             tokio::spawn(async move {
                 let Some((mut socket, request)) = read_http_request(socket).await else {
                     return;
@@ -2170,10 +2202,12 @@ async fn spawn_session_expired_server(
                 }
                 let body = request.json().unwrap_or(Value::Null);
                 let method = body.get("method").and_then(Value::as_str).unwrap_or_default();
+                recorded.lock().expect("recorded methods").push(method.to_owned());
                 let id = body.get("id").cloned().unwrap_or(Value::Null);
                 let (status, headers, payload) = match method {
                     "initialize" => {
-                        if initializes.fetch_add(1, Ordering::SeqCst) == 0 {
+                        let count = initializes.fetch_add(1, Ordering::SeqCst);
+                        if count == 0 {
                             (
                                 200,
                                 "mcp-session-id: s1\r\n",
@@ -2189,6 +2223,10 @@ async fn spawn_session_expired_server(
                                 .to_string(),
                             )
                         } else {
+                            if count == 1 {
+                                arrived.notify_one();
+                                release.notified().await;
+                            }
                             (
                                 200,
                                 "",
@@ -2236,64 +2274,81 @@ async fn spawn_session_expired_server(
             });
         }
     });
-    (address, task)
+    (address, task, holds)
 }
 
 async fn run_session_expired_recovery(initialized_status: u16) -> (String, Option<u64>, bool) {
-    use crate::call::CallActivity;
+    use crate::call::{CallActivity, send_cancelled_notification};
     use crate::client::Client;
+    use crate::control::STAGED_TIMEOUT_CANCEL_REASON;
 
-    let (address, server) = spawn_session_expired_server(initialized_status).await;
+    let (address, server, holds) = spawn_session_expired_server(initialized_status).await;
     let test = TestHost::new();
     let (reconnect, _signals) = tokio::sync::mpsc::unbounded_channel::<String>();
     let remote =
         connect_streamable_legacy(&test, &format!("http://{address}/mcp"), reconnect).await;
+    assert_eq!(
+        remote.responses.is_some(),
+        initialized_status == 202,
+        "202 opens the response router for detached calls; 200 leaves the calls locked"
+    );
     let client = Arc::new(tokio::sync::Mutex::new(Client::Remote(remote)));
     let connection = {
         let guard = client.lock().await;
         guard.connection_activity()
     };
     let activity = CallActivity::new(connection);
-    let error = wait_within(
-        "the session-expired call",
-        Client::call_tool_recovering(
-            test.host(),
-            &client,
-            "probe",
-            "echo",
-            &json!({"text": "hi"}),
-            Some("toolu-expired"),
-            Arc::clone(&activity),
-        ),
-    )
-    .await
-    .expect_err("the refused reinitialization fails the call");
+    let call = tokio::spawn(Client::call_tool_recovering(
+        test.host(),
+        &client,
+        "probe",
+        "echo",
+        &json!({"text": "hi"}),
+        Some("toolu-expired"),
+        Arc::clone(&activity),
+    ));
+    wait_within("the re-initialization initialize arrives", holds.arrived.notified()).await;
+    // Fire the stop while the re-initialization is held: an answered call
+    // whose state was cleared posts no cancellation.
+    send_cancelled_notification(&activity, STAGED_TIMEOUT_CANCEL_REASON);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let cancelled_posted = holds.recorded_cancelled();
     let request_id = activity.request_id();
-    let handle_taken = activity.take_cancel_handle().is_none();
+    holds.release.notify_one();
+    let error = wait_within("the session-expired call", call)
+        .await
+        .expect("the call task completes")
+        .expect_err("the refused reinitialization fails the call");
     server.abort();
-    (error.into_message(), request_id, handle_taken)
+    (error.into_message(), request_id, cancelled_posted)
 }
 
 #[tokio::test]
 async fn session_expired_recovery_in_a_detached_call_clears_the_answered_round() {
-    let (message, request_id, handle_taken) = run_session_expired_recovery(202).await;
+    let (message, request_id, cancelled_posted) = run_session_expired_recovery(202).await;
     assert_eq!(message, "reinitialize refused");
     assert_eq!(
         request_id, None,
         "the expired round's request id is cleared before the reinitialization"
     );
-    assert!(handle_taken, "the expired round's cancel handle is taken before the reinitialization");
+    assert!(
+        !cancelled_posted,
+        "no cancellation posts for the answered round before the reinitialization"
+    );
 }
 
 #[tokio::test]
 async fn session_expired_recovery_in_a_locked_call_clears_the_answered_round() {
-    let (message, request_id, handle_taken) = run_session_expired_recovery(200).await;
+    let (message, request_id, cancelled_posted) = run_session_expired_recovery(200).await;
     assert_eq!(message, "reinitialize refused");
     assert_eq!(
         request_id, None,
         "the expired round's request id is cleared before the reinitialization"
     );
-    assert!(handle_taken, "the expired round's cancel handle is taken before the reinitialization");
+    assert!(
+        !cancelled_posted,
+        "no cancellation posts for the answered round before the reinitialization"
+    );
 }
 
 /// A raw streamable-HTTP server for the stale-expiry regression: the first
