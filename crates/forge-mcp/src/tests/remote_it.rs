@@ -2295,3 +2295,172 @@ async fn session_expired_recovery_in_a_locked_call_clears_the_answered_round() {
     );
     assert!(handle_taken, "the expired round's cancel handle is taken before the reinitialization");
 }
+
+/// A raw streamable-HTTP server for the stale-expiry regression: the first
+/// `initialize` answers a session id, `tools/list` answers 404 while the call
+/// carries it, and `tools/call` drops the socket with no response so the call
+/// fails at transport level with no JSON-RPC code. Every later `initialize`
+/// refuses, so a re-initialization the call should not start shows up in the
+/// counters. `notifications/initialized` answers 200, keeping the connection
+/// on the locked path.
+async fn spawn_stale_expiry_server() -> (
+    std::net::SocketAddr,
+    tokio::task::JoinHandle<()>,
+    Arc<AtomicUsize>,
+    Arc<AtomicUsize>,
+    Arc<Mutex<Option<u64>>>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind stale-expiry server");
+    let address = listener.local_addr().expect("stale-expiry server address");
+    let initializes = Arc::new(AtomicUsize::new(0));
+    let tool_calls = Arc::new(AtomicUsize::new(0));
+    let tool_call_id = Arc::new(Mutex::new(None));
+    let initializes_task = Arc::clone(&initializes);
+    let tool_calls_task = Arc::clone(&tool_calls);
+    let tool_call_id_task = Arc::clone(&tool_call_id);
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((socket, _)) = listener.accept().await else {
+                return;
+            };
+            let initializes = Arc::clone(&initializes_task);
+            let tool_calls = Arc::clone(&tool_calls_task);
+            let tool_call_id = Arc::clone(&tool_call_id_task);
+            tokio::spawn(async move {
+                let Some((mut socket, request)) = read_http_request(socket).await else {
+                    return;
+                };
+                if request.method == "GET" {
+                    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\nconnection: close\r\n\r\n";
+                    let _ = socket.write_all(head.as_bytes()).await;
+                    let _ = socket.flush().await;
+                    let mut buffer = [0_u8; 64];
+                    loop {
+                        match socket.read(&mut buffer).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {}
+                        }
+                    }
+                    return;
+                }
+                let body = request.json().unwrap_or(Value::Null);
+                let method = body.get("method").and_then(Value::as_str).unwrap_or_default();
+                let id = body.get("id").cloned().unwrap_or(Value::Null);
+                let (status, headers, payload) = match method {
+                    "initialize" => {
+                        if initializes.fetch_add(1, Ordering::SeqCst) == 0 {
+                            (
+                                200,
+                                "mcp-session-id: s1\r\n",
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {
+                                        "protocolVersion": "2024-11-05",
+                                        "capabilities": {"tools": {}},
+                                        "serverInfo": {"name": "staleexpirymock", "version": "1.0.0"},
+                                    },
+                                })
+                                .to_string(),
+                            )
+                        } else {
+                            (
+                                200,
+                                "",
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "error": {"code": -32603, "message": "reinitialize refused"},
+                                })
+                                .to_string(),
+                            )
+                        }
+                    }
+                    "tools/list" => (404, "", "session not found".to_owned()),
+                    "tools/call" => {
+                        tool_calls.fetch_add(1, Ordering::SeqCst);
+                        if let Some(id) = id.as_u64() {
+                            *tool_call_id.lock().expect("tool call id") = Some(id);
+                        }
+                        // No response and a dropped socket: the call fails at
+                        // transport level with no JSON-RPC code.
+                        return;
+                    }
+                    _ => (200, "", "{}".to_owned()),
+                };
+                let head = format!(
+                    "HTTP/1.1 {status} {}\r\ncontent-type: application/json\r\n{headers}content-length: {}\r\nconnection: close\r\n\r\n",
+                    if status == 200 { "OK" } else { "Status" },
+                    payload.len(),
+                );
+                let _ = socket.write_all(head.as_bytes()).await;
+                let _ = socket.write_all(payload.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+    (address, task, initializes, tool_calls, tool_call_id)
+}
+
+#[tokio::test]
+async fn a_stale_session_expiry_does_not_retry_a_transport_failed_locked_call() {
+    use crate::call::CallActivity;
+    use crate::client::Client;
+
+    let (address, server, initializes, tool_calls, tool_call_id) =
+        spawn_stale_expiry_server().await;
+    let test = TestHost::new();
+    let (reconnect, _signals) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let remote =
+        connect_streamable_legacy(&test, &format!("http://{address}/mcp"), reconnect).await;
+    assert!(remote.responses.is_none(), "a 200 notifications/initialized leaves the calls locked");
+    let client = Arc::new(tokio::sync::Mutex::new(Client::Remote(remote)));
+    let stale = {
+        let mut guard = client.lock().await;
+        guard
+            .request("tools/list", Some(json!({})), None)
+            .await
+            .expect_err("the 404 answers the listing request as an error")
+    };
+    assert_eq!(stale, "Error POSTing to endpoint: session not found");
+    let connection = {
+        let guard = client.lock().await;
+        guard.connection_activity()
+    };
+    let activity = CallActivity::new(connection);
+    let error = wait_within(
+        "the transport-failed locked call",
+        Client::call_tool_recovering(
+            test.host(),
+            &client,
+            "probe",
+            "echo",
+            &json!({"text": "hi"}),
+            Some("toolu-stale"),
+            Arc::clone(&activity),
+        ),
+    )
+    .await
+    .expect_err("the dropped socket fails the call");
+    let message = error.into_message();
+    assert_ne!(
+        message, "reinitialize refused",
+        "the stale expiry starts no re-initialization for the failed round: {message}"
+    );
+    assert_eq!(
+        initializes.load(Ordering::SeqCst),
+        1,
+        "the stale expiry starts no re-initialization"
+    );
+    assert_eq!(tool_calls.load(Ordering::SeqCst), 1, "the failed call is not retried");
+    assert_eq!(
+        activity.request_id(),
+        *tool_call_id.lock().expect("tool call id"),
+        "the transport-failed round's request id stays live"
+    );
+    assert!(
+        activity.take_cancel_handle().is_some(),
+        "the transport-failed round's cancel handle stays live"
+    );
+    server.abort();
+}
