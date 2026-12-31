@@ -511,6 +511,36 @@ describe('what opens without being asked', () => {
       '2000 blank hunk lines reach the bound and open',
     ).toBe(true);
   });
+
+  it('counts a blank line as one drawn row in a two-sided diff bound', () => {
+    const twoSided = (blanks: number) =>
+      leafOf(
+        't1',
+        'Edit',
+        {
+          file_path: '/x/a.rs',
+          old_string: '\n'.repeat(blanks),
+          new_string: `${'\n'.repeat(blanks - 1)}changed`,
+        },
+        answered('The file /x/a.rs has been updated.'),
+      );
+
+    // The line diff leaves `blanks` blank lines beside the one changed line,
+    // and the grid draws a row for every blank line too.
+    const over = twoSided(2000);
+    expect(over.body[0]?.kind, 'precondition: the two-sided fallback parsed').toBe('diff');
+    expect(
+      opensByDefault(over.name, over.body, over.decision),
+      '2000 blank lines plus one changed line is 2001 drawn rows and stays closed',
+    ).toBe(false);
+
+    const at = twoSided(1999);
+    expect(at.body[0]?.kind, 'precondition: the two-sided fallback parsed').toBe('diff');
+    expect(
+      opensByDefault(at.name, at.body, at.decision),
+      '1999 blank lines plus one changed line is 2000 drawn rows and opens',
+    ).toBe(true);
+  });
 });
 
 describe("a Bash call's edit diff", () => {

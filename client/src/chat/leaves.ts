@@ -297,8 +297,11 @@ function drawnDiffLines(body: CallBody[]): number {
   let lines = 0;
   for (const piece of body) {
     if (piece.kind === 'diff') {
-      // The two sides draw as a line diff, so the context rows count too.
-      for (const line of lineDiff(piece.old, piece.new)) lines += wrappedRows(line.text);
+      // The two sides draw as a line diff, so the context rows count too, and
+      // the grid draws one row per blank line like a hunk.
+      for (const line of lineDiff(piece.old, piece.new)) {
+        lines += Math.max(1, wrappedRows(line.text));
+      }
     } else if (piece.kind === 'hunk') {
       // The grid draws one row per hunk line, blank text included.
       for (const line of piece.lines) lines += Math.max(1, wrappedRows(line.text));
