@@ -1522,7 +1522,7 @@ async fn a_closed_activity_stdio_cancel_writes_nothing() {
     let stdin = Arc::new(tokio::sync::Mutex::new(child.stdin.take().expect("stdin")));
     let activity = Arc::new(ConnectionActivity::default());
     activity.close();
-    let handle = stdio_cancel_handle(Arc::clone(&stdin), None, Arc::clone(&activity));
+    let handle = stdio_cancel_handle(Arc::clone(&stdin), None, Arc::clone(&activity), None);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
     let result = tokio::time::timeout(
         Duration::from_secs(2),
@@ -1534,6 +1534,69 @@ async fn a_closed_activity_stdio_cancel_writes_nothing() {
     assert!(stdin.try_lock().is_ok(), "the closed cancel never touches the stdin writer");
     let _ = child.kill().await;
     let _ = child.wait().await;
+}
+
+#[tokio::test]
+async fn a_stalled_stdio_cancel_write_timeout_tears_the_connection_down_and_releases_the_writer() {
+    use std::collections::BTreeMap;
+
+    use crate::config::MCP_TIMEOUT_SENTENCE;
+    use crate::transport::stdio::StdioClient;
+
+    let temp = TempDir::new("stdio-cancel-stall-it");
+    let pid_file = temp.join("pid");
+    let test = TestHost::new();
+    let host = test.host();
+    let mut env = BTreeMap::new();
+    env.insert("MCP_TEST_PID_FILE".to_owned(), pid_file.to_string_lossy().into_owned());
+    let args = vec!["-c".to_owned(), "echo $$ > \"$MCP_TEST_PID_FILE\"; exec sleep 60".to_owned()];
+    let mut client = StdioClient::spawn(&host, "srv", "/bin/sh", &args, &env, None)
+        .await
+        .expect("the stdio client spawns");
+    wait_until("the server pid file", || pid_file.exists()).await;
+    let pid = std::fs::read_to_string(&pid_file)
+        .expect("pid file")
+        .trim()
+        .parse::<u32>()
+        .expect("server pid");
+    let pid = rustix::process::Pid::from_raw(i32::try_from(pid).expect("pid fits in i32"))
+        .expect("valid pid");
+    assert!(
+        rustix::process::test_kill_process(pid).is_ok(),
+        "the server runs before the stalled cancellation write"
+    );
+    let stdin = client.test_stdin();
+    let handle = client.test_cancel_handle();
+    let reason: &'static str = Box::leak("x".repeat(1024 * 1024).into_boxed_str());
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(150);
+    let started = std::time::Instant::now();
+    let result = tokio::time::timeout(Duration::from_secs(2), handle.send(1, reason, deadline))
+        .await
+        .expect("the stalled cancellation write is bounded");
+    assert_eq!(result, Err(MCP_TIMEOUT_SENTENCE.to_owned()));
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "the cancellation write settles at its deadline"
+    );
+    assert!(client.activity.is_closed(), "a stalled cancellation write tears the connection down");
+    let released = tokio::time::Instant::now() + Duration::from_secs(2);
+    while stdin.try_lock().is_err() && tokio::time::Instant::now() < released {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(stdin.try_lock().is_ok(), "the timed-out cancellation write releases the stdin guard");
+    let pending = tokio::time::Instant::now() + Duration::from_secs(1);
+    let response =
+        tokio::time::timeout(Duration::from_secs(1), client.read_response(1, Some(pending)))
+            .await
+            .expect("the closed router answers at once");
+    assert_eq!(
+        response,
+        Err("Connection closed".to_owned()),
+        "the cancellation timeout closes the router"
+    );
+    wait_until("the reader to stop", || client.reader_is_stopped()).await;
+    wait_until("the killed server is reaped", || rustix::process::test_kill_process(pid).is_err())
+        .await;
 }
 
 #[tokio::test]

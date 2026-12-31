@@ -7,7 +7,6 @@ use std::time::Duration;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Map, Value, json};
-use tokio::io::AsyncWriteExt as _;
 use tokio::process::ChildStdin;
 
 use crate::call::{
@@ -27,8 +26,8 @@ use crate::transport::schema::{
     CompiledOutputSchema, HEADER_MISMATCH_ERROR_CODE, enveloped_params, validate_modern_tool_output,
 };
 use crate::transport::stdio::{
-    ResponseRouter, StdioClient, ToolCallError, call_params, called_result, called_tool_result,
-    request_round_within_deadline, write_error_sentence,
+    ResponseRouter, StdioClient, StdioTeardown, ToolCallError, call_params, called_result,
+    called_tool_result, request_round_within_deadline, write_stdin_line,
 };
 use crate::transport::{ConnectionStatus, Transport, WsClient};
 
@@ -143,9 +142,12 @@ impl CancelHandle {
     /// Posts the reference's `notifications/cancelled` for `request_id` on
     /// the transport this handle was registered for; the modern-era
     /// transports carry the outbound envelope on its params as
-    /// `_envelopeOutbound` does. The stdio and ws writes are queued whole on
-    /// `deadline` (which bounds only the wait for the writer, never the
-    /// write itself), so a dropped cancel future cannot tear the frame.
+    /// `_envelopeOutbound` does. The ws write is queued whole on `deadline`
+    /// (which bounds only the wait for the writer, never the write itself).
+    /// The stdio write rides the same deadline-bounded, teardown-aware line
+    /// path as other stdio frames: a stalled cancellation write times out and
+    /// tears its connection down instead of holding the stdin guard, and a
+    /// dropped cancel future only tears down a started, uncompleted write.
     pub(crate) async fn send(
         self,
         request_id: u64,
@@ -156,34 +158,23 @@ impl CancelHandle {
     }
 }
 
-/// The stdio cancellation handle for one connection: its stdin pipe and the
+/// The stdio cancellation handle for one connection: its stdin pipe, the
 /// negotiated modern protocol version, whose envelope rides the
-/// notification's `params`; `None` on the legacy handshake.
+/// notification's `params`; `None` on the legacy handshake, and the
+/// connection's teardown handle so the cancellation line writes through the
+/// deadline-bounded, teardown-aware line path as other stdio frames.
 pub(crate) fn stdio_cancel_handle(
     stdin: std::sync::Arc<tokio::sync::Mutex<ChildStdin>>,
     version: Option<String>,
     activity: std::sync::Arc<ConnectionActivity>,
+    teardown: Option<StdioTeardown>,
 ) -> CancelHandle {
     CancelHandle::new(move |request_id, reason, deadline| async move {
         if activity.is_closed() {
             return Err("Connection closed".to_owned());
         }
-        let mut line = stdio_cancelled_line(request_id, reason, version.as_deref());
-        let tracker = std::sync::Arc::clone(&activity);
-        let open_activity = std::sync::Arc::clone(&activity);
-        send_whole_frame(
-            stdin,
-            deadline,
-            move || !open_activity.is_closed(),
-            move |stdin| async move {
-                let mut stdin = stdin;
-                line.push('\n');
-                stdin.write_all(line.as_bytes()).await.map_err(write_error_sentence)?;
-                stdin.flush().await.map_err(write_error_sentence)
-            },
-            move |abort| tracker.track_abort_handle(abort),
-        )
-        .await
+        let line = stdio_cancelled_line(request_id, reason, version.as_deref());
+        write_stdin_line(&stdin, &line, Some(deadline), &activity, teardown.as_ref()).await
     })
 }
 

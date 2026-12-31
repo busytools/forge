@@ -14,8 +14,9 @@ use tokio::process::{ChildStdin, ChildStdout};
 
 use crate::call::{CallActivity, ConnectionActivity};
 use crate::client::{
-    Client, DecodedModernResult, InputRequiredError, InputRequiredReplay, PendingToolCall,
-    call_params_with_replay, decode_modern_input_required_result, stdio_cancel_handle,
+    CancelHandle, Client, DecodedModernResult, InputRequiredError, InputRequiredReplay,
+    PendingToolCall, call_params_with_replay, decode_modern_input_required_result,
+    stdio_cancel_handle,
 };
 use crate::config::{
     CLIENT_INFO, DISCOVER_PROBE_ID, DISCOVER_VERSION, MCP_TIMEOUT_SENTENCE, PROTOCOL_VERSION,
@@ -482,6 +483,18 @@ impl StdioClient {
     /// Whether the reader task has stopped.
     pub(crate) fn reader_is_stopped(&self) -> bool {
         self.reader.is_finished()
+    }
+
+    /// The cancellation handle for this connection's current protocol state,
+    /// mirroring the handle registered on a call's activity.
+    pub(crate) fn test_cancel_handle(&self) -> CancelHandle {
+        self.cancel_handle_for()
+    }
+
+    /// The connection's shared stdin writer, for asserting a timed-out write
+    /// released its guard.
+    pub(crate) fn test_stdin(&self) -> std::sync::Arc<tokio::sync::Mutex<ChildStdin>> {
+        std::sync::Arc::clone(&self.stdin)
     }
 }
 
@@ -1250,6 +1263,17 @@ impl StdioClient {
         write_stdin_line(&self.stdin, line, deadline, &self.activity, Some(&self.teardown)).await
     }
 
+    /// The cancellation handle for this connection's current protocol state
+    /// and teardown handle, registered when a call allocates its request id.
+    fn cancel_handle_for(&self) -> CancelHandle {
+        stdio_cancel_handle(
+            std::sync::Arc::clone(&self.stdin),
+            self.protocol.get().filter(|_| self.modern()),
+            std::sync::Arc::clone(&self.activity),
+            Some(self.teardown.clone()),
+        )
+    }
+
     /// Waits for the response for `id` from the reader's router. A message
     /// that failed the JSON-RPC union with this id poisons the request, and a
     /// later valid answer for the id does not settle it either (measured
@@ -1281,11 +1305,7 @@ impl StdioClient {
         self.next_id += 1;
         if let Some(activity) = activity.as_ref() {
             activity.set_request_id(id);
-            activity.set_cancel_handle(stdio_cancel_handle(
-                std::sync::Arc::clone(&self.stdin),
-                self.protocol.get().filter(|_| self.modern()),
-                std::sync::Arc::clone(&self.activity),
-            ));
+            activity.set_cancel_handle(self.cancel_handle_for());
         }
         // The request map is built directly: the `json!` macro serialises an
         // expression value through `serde_json::to_value`, which recurses over
