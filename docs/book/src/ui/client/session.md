@@ -539,7 +539,8 @@ of its own.
   row's figure and appends the literal `N more files` when the record carries
   more changed files than it listed - the wording keeps the plural at a count
   of one - and when no file is listed and the `moreFiles` count is above zero,
-  the caption is `N more files` alone and the row states no figure. **The edge
+  the caption is `N more files` - with the `diff unavailable` note beside it
+  when the record sets `unavailable` - and the row states no figure. **The edge
   notes draw rather than staying silent**: `diff skipped (destructive git
   command)` draws alone for a skipped diff, with no panel, figure or
   `moreFiles` caption; `diff unavailable` draws with `changed: <paths>` when
