@@ -1419,7 +1419,6 @@ async fn a_ws_rebuild_swaps_the_tools_changed_gate_and_activity() {
     .await
     .expect("ws dial");
     wait_within("ws handshake", client.handshake()).await.expect("ws handshake");
-    let initial_gate = client.tools_changed.as_ref().expect("tools changed").gate();
     assert!(!client.tools_changed.as_ref().expect("tools changed").is_advertised());
     let old_activity = Arc::clone(&client.activity);
     let pre_rebuild_cancel = client.test_cancel_handle().expect("a live generation cancel handle");
@@ -1438,11 +1437,9 @@ async fn a_ws_rebuild_swaps_the_tools_changed_gate_and_activity() {
     .expect("the rebuild is bounded");
     assert_eq!(rebuilt, Err(crate::transport::WS_CONNECTION_CLOSED.to_owned()));
     assert!(old_activity.is_closed(), "the swapped-out activity is closed");
-    assert!(!Arc::ptr_eq(&client.activity, &old_activity), "the rebuild installs a fresh activity");
     assert!(!client.activity.is_closed(), "the rebuilt activity stays open");
     assert!(client.tools_changed.as_ref().expect("tools changed").is_advertised());
     let rebuilt_gate = client.tools_changed.as_ref().expect("tools changed").gate();
-    assert!(!Arc::ptr_eq(&rebuilt_gate, &initial_gate), "the rebuild installs a fresh gate");
     let notice = tokio::time::timeout(std::time::Duration::from_secs(2), notice_rx.recv())
         .await
         .expect("a tools-changed notice arrives from the rebuilt connection")

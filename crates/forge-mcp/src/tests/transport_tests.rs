@@ -1078,7 +1078,7 @@ async fn a_wedged_probe_worker_bounds_its_pending_queue() {
 
 #[tokio::test]
 async fn probes_past_the_queue_bound_wait_for_a_slot_within_their_budget() {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
     use crate::transport::{PROBE_QUEUE_CAPACITY, ProbeHook, connect_failure_within};
@@ -1111,15 +1111,32 @@ async fn probes_past_the_queue_bound_wait_for_a_slot_within_their_budget() {
     .await;
     assert!(started_wait.is_ok(), "the probe worker reached the hook");
     let remaining = PROBE_QUEUE_CAPACITY + 6;
+    let entered = Arc::new(AtomicUsize::new(0));
     for _ in 0..remaining {
         let results = results_tx.clone();
+        let entered = Arc::clone(&entered);
         tokio::spawn(async move {
+            entered.fetch_add(1, Ordering::SeqCst);
             let outcome = connect_failure_within(server, "http://127.0.0.1:1/", budget).await;
             let _ = results.send(outcome);
         });
     }
     drop(results_tx);
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Wait until every spawned probe has entered and the queue holds all its
+    // permits, so the no-early-timeout assertion below runs against a full
+    // queue rather than a scheduler gap.
+    let synced = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if entered.load(Ordering::SeqCst) == remaining
+                && crate::transport::probe_worker().available_permits() == 0
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await;
+    assert!(synced.is_ok(), "every probe reached the queue or its slot wait");
     assert!(
         results_rx.try_recv().is_err(),
         "probes past the queue bound wait for a slot instead of answering a timeout"

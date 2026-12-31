@@ -168,6 +168,15 @@ pub(crate) fn probe_worker() -> &'static ProbeWorker {
     })
 }
 
+#[cfg(test)]
+impl ProbeWorker {
+    /// The number of free queue slots, for tests proving a full queue waits
+    /// for a slot instead of failing early.
+    pub(crate) fn available_permits(&self) -> usize {
+        self.permits.available_permits()
+    }
+}
+
 fn run_probe(name: &str, url: &str, budget: ConnectBudget) -> Option<String> {
     #[cfg(test)]
     {
@@ -1119,10 +1128,6 @@ pub(crate) struct WsClient {
     /// the handshake end check reads; a close the idle reader sees alone must
     /// not fail a completed connect.
     closed: bool,
-    /// Whether dropping this client closes its connection's shared activity.
-    /// A rebuild candidate shares the live client's activity, so dropping it
-    /// after a failed handshake must leave the live connection's tasks alone.
-    closes_activity: bool,
 }
 
 /// The reference's ws transport close sentence, which an in-flight
@@ -1133,7 +1138,9 @@ pub(crate) const WS_CONNECTION_CLOSED: &str = "Connection closed";
 impl Drop for WsClient {
     /// A dropped client marks its connection closed so no task spawned during
     /// teardown can outlive it; the reader field aborts the socket reader and
-    /// any write task still pending on the generation is aborted with it.
+    /// any write task still pending on the generation is aborted with it. The
+    /// client owns its connection activity (a rebuild candidate carries its
+    /// own), so dropping it closes that activity.
     fn drop(&mut self) {
         self.generation_live.store(false, std::sync::atomic::Ordering::SeqCst);
         if let Ok(mut tasks) = self.write_tasks.lock() {
@@ -1141,9 +1148,7 @@ impl Drop for WsClient {
                 task.abort();
             }
         }
-        if self.closes_activity {
-            self.activity.close();
-        }
+        self.activity.close();
     }
 }
 
@@ -1423,7 +1428,6 @@ impl WsClient {
             activity,
             rebuild_ready: false,
             closed: false,
-            closes_activity: true,
         })
     }
 
@@ -1482,7 +1486,6 @@ impl WsClient {
             activity: candidate_activity,
             rebuild_ready: false,
             closed: false,
-            closes_activity: true,
         };
         #[cfg(test)]
         rebuild_candidate_probe::observe(

@@ -1912,6 +1912,38 @@ async fn an_expired_deadline_on_a_stdio_request_leaves_the_connection_open() {
 }
 
 #[tokio::test]
+async fn an_expired_deadline_on_write_stdin_line_leaves_the_connection_open() {
+    use crate::call::ConnectionActivity;
+    use crate::config::MCP_TIMEOUT_SENTENCE;
+    use crate::transport::stdio::write_stdin_line;
+
+    let mut child = tokio::process::Command::new("/bin/sleep")
+        .arg("60")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("spawn sleep");
+    let stdin = Arc::new(tokio::sync::Mutex::new(child.stdin.take().expect("stdin")));
+    let activity = Arc::new(ConnectionActivity::default());
+    let expired = tokio::time::Instant::now() - Duration::from_secs(1);
+    let result = tokio::time::timeout(
+        Duration::from_secs(2),
+        write_stdin_line(&stdin, "x", Some(expired), &activity, None),
+    )
+    .await
+    .expect("the expired-deadline write answers at once");
+    assert_eq!(result, Err(MCP_TIMEOUT_SENTENCE.to_owned()));
+    assert!(!activity.is_closed(), "an expired deadline leaves the connection open");
+    assert!(stdin.try_lock().is_ok(), "an expired deadline never touches the stdin writer");
+    let later = write_stdin_line(&stdin, "later", None, &activity, None).await;
+    assert_eq!(later, Ok(()), "a later write succeeds on the open connection");
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}
+
+#[tokio::test]
 async fn a_held_stdin_mutex_times_out_without_closing_the_connection() {
     use crate::call::ConnectionActivity;
     use crate::config::MCP_TIMEOUT_SENTENCE;
@@ -2546,8 +2578,10 @@ async fn a_stdio_request_on_a_closed_activity_tears_the_connection_down() {
         rustix::process::test_kill_process(pid).is_ok(),
         "the server runs before the closed-activity request"
     );
-    // A path that closed only the shared activity leaves the rest of the
-    // connection live until a request runs; the request must tear it down.
+    // Pins the defensive closed-activity invariant via a direct activity
+    // close: a path that closed only the shared activity leaves the rest of
+    // the connection live until a request runs, and the request must then
+    // tear the rest of the connection down.
     client.activity.close();
     let result = client.request_full("tools/list", None, None).await;
     assert_eq!(result, Err("Connection closed".to_owned()));
