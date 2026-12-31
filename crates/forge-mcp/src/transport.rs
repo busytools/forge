@@ -1486,6 +1486,7 @@ impl WsClient {
         };
         #[cfg(test)]
         rebuild_candidate_probe::observe(
+            &self.server,
             std::sync::Arc::clone(&candidate.activity),
             std::sync::Arc::clone(&candidate.write_tasks),
         );
@@ -1849,7 +1850,9 @@ impl WsClient {
 /// A test seam that hands a rebuild candidate's own activity and write-task
 /// list to an armed observer before its handshake runs, so a test can plant a
 /// parked tracked write task and assert a failed candidate aborts it and
-/// closes only its own activity.
+/// closes only its own activity. The hook names the ws server whose candidate
+/// it observes so another server's rebuild cannot claim it, and armers are
+/// serialized so concurrent tests cannot overwrite one another's hook.
 #[cfg(test)]
 pub(crate) mod rebuild_candidate_probe {
     use std::sync::{Arc, Mutex, PoisonError};
@@ -1859,21 +1862,28 @@ pub(crate) mod rebuild_candidate_probe {
     type Hook =
         Box<dyn FnOnce(Arc<ConnectionActivity>, Arc<Mutex<Vec<tokio::task::AbortHandle>>>) + Send>;
 
-    static HOOK: Mutex<Option<Hook>> = Mutex::new(None);
+    static HOOK: Mutex<Option<(String, Hook)>> = Mutex::new(None);
+    static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-    /// Arms `hook` to receive the next rebuild candidate's pieces; restores
-    /// the previous hook on drop.
-    pub(crate) fn arm(
+    /// Arms `hook` for rebuild candidates of `server`; restores the previous
+    /// hook on drop.
+    pub(crate) async fn arm(
+        server: &str,
         hook: impl FnOnce(Arc<ConnectionActivity>, Arc<Mutex<Vec<tokio::task::AbortHandle>>>)
         + Send
         + 'static,
     ) -> Armed {
-        let previous = HOOK.lock().unwrap_or_else(PoisonError::into_inner).replace(Box::new(hook));
-        Armed { previous }
+        let serial = SERIAL.lock().await;
+        let previous = HOOK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace((server.to_owned(), Box::new(hook)));
+        Armed { _serial: serial, previous }
     }
 
     pub(crate) struct Armed {
-        previous: Option<Hook>,
+        _serial: tokio::sync::MutexGuard<'static, ()>,
+        previous: Option<(String, Hook)>,
     }
 
     impl Drop for Armed {
@@ -1883,10 +1893,16 @@ pub(crate) mod rebuild_candidate_probe {
     }
 
     pub(crate) fn observe(
+        server: &str,
         activity: Arc<ConnectionActivity>,
         write_tasks: Arc<Mutex<Vec<tokio::task::AbortHandle>>>,
     ) {
-        let hook = HOOK.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let mut slot = HOOK.lock().unwrap_or_else(PoisonError::into_inner);
+        if !slot.as_ref().is_some_and(|(key, _)| key == server) {
+            return;
+        }
+        let hook = slot.take().map(|(_, hook)| hook);
+        drop(slot);
         if let Some(hook) = hook {
             hook(activity, write_tasks);
         }

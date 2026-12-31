@@ -1298,11 +1298,19 @@ async fn failed_ws_rebuild_candidate_aborts_its_writes_and_closes_its_activity()
     let (address, server) = spawn_ws_server_advertising_then_closing_on_reconnect().await;
     let test = TestHost::new();
     let url = format!("ws://{address}/mcp");
+    let server_name = "wsrv-rebuild-candidate";
     let (notice_tx, _notice_rx) = tokio::sync::mpsc::unbounded_channel();
     let tools_changed = ToolsChanged::new(notice_tx);
     let mut client = wait_within(
         "ws connect",
-        WsClient::connect(test.host(), &url, &BTreeMap::new(), "ua", "wsrv", Some(tools_changed)),
+        WsClient::connect(
+            test.host(),
+            &url,
+            &BTreeMap::new(),
+            "ua",
+            server_name,
+            Some(tools_changed),
+        ),
     )
     .await
     .expect("ws dial");
@@ -1313,20 +1321,24 @@ async fn failed_ws_rebuild_candidate_aborts_its_writes_and_closes_its_activity()
     let parked_task_dropped = Arc::new(AtomicBool::new(false));
     let activity_slot = Arc::clone(&candidate_activity);
     let dropped_flag = Arc::clone(&parked_task_dropped);
-    let _probe = crate::transport::rebuild_candidate_probe::arm(move |activity, write_tasks| {
-        let _ = activity_slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .replace(Arc::clone(&activity));
-        let latch = DropLatch(dropped_flag);
-        let task = tokio::spawn(async move {
-            let _latch = latch;
-            std::future::pending::<()>().await;
-        });
-        let abort = task.abort_handle();
-        activity.track_abort_handle(abort.clone());
-        write_tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(abort);
-    });
+    let _probe = crate::transport::rebuild_candidate_probe::arm(
+        server_name,
+        move |activity, write_tasks| {
+            let _ = activity_slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .replace(Arc::clone(&activity));
+            let latch = DropLatch(dropped_flag);
+            let task = tokio::spawn(async move {
+                let _latch = latch;
+                std::future::pending::<()>().await;
+            });
+            let abort = task.abort_handle();
+            activity.track_abort_handle(abort.clone());
+            write_tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(abort);
+        },
+    )
+    .await;
     let closing = wait_within(
         "ws close_now call",
         client.call_tool("close_now", &json!({}), None, None, None),
