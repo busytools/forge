@@ -1753,9 +1753,11 @@ impl RemoteExchange {
 /// AbortController, so its cancel and timeout paths post
 /// `notifications/cancelled` and leave the fetch running. The connection's
 /// close aborts the task, as the reference transport's close aborts its
-/// controller. An aborted task reports `closed_sentence`. The body stays
-/// behind `DeepJson` until the spawned task runs, so an unpolled aborted task
-/// drops its deep arguments iteratively.
+/// controller. A task aborted by the connection's close reports
+/// `closed_sentence`; a panic inside the exchange resumes in the caller, as it
+/// did when the exchange ran inline. The body stays behind `DeepJson` until
+/// the spawned task runs, so an unpolled aborted task drops its deep arguments
+/// iteratively.
 async fn exchange_in_task(
     connection: &std::sync::Arc<ConnectionActivity>,
     exchange: RemoteExchange,
@@ -1770,11 +1772,12 @@ async fn exchange_in_task(
     connection.track_abort_handle(task.abort_handle());
     match task.await {
         Ok(outcome) => outcome,
-        Err(_) => HttpExchangeOutcome {
+        Err(join_error) if join_error.is_cancelled() => HttpExchangeOutcome {
             reply: HttpReply::Answer(Err(RequestFailure::transport(closed_sentence.to_owned()))),
             session_expired: false,
             dial_tunnel: None,
         },
+        Err(join_error) => std::panic::resume_unwind(join_error.into_panic()),
     }
 }
 
