@@ -120,9 +120,10 @@ pub(crate) struct ProbeJob {
     url: String,
     budget: ConnectBudget,
     reply: tokio::sync::oneshot::Sender<Option<String>>,
-    /// The worker's queue slot, released when the worker finishes the job so
-    /// the outstanding work stays bounded while the worker is wedged.
-    _permit: tokio::sync::OwnedSemaphorePermit,
+    /// The worker's queue slot, released when the worker dequeues the job so
+    /// a held permit always guarantees a free channel slot while the
+    /// outstanding work stays bounded to the queue plus the running probe.
+    permit: tokio::sync::OwnedSemaphorePermit,
 }
 
 /// How many connect probes may wait behind the one probe thread, plus the one
@@ -133,11 +134,13 @@ pub(crate) struct ProbeJob {
 /// larger than the bound is not rejected outright.
 pub(crate) const PROBE_QUEUE_CAPACITY: usize = 64;
 
-/// The one thread every connect probe runs on and the bounded outstanding
-/// slots. A resolver that never returns wedges the worker, not the process:
-/// each caller still bounds itself with its own timeout, so probes cannot
-/// multiply threads, and a full queue makes a caller wait for a slot within
-/// its budget instead of growing without bound.
+/// The one thread every connect probe runs on and the bounded queued slots.
+/// A resolver that never returns wedges the worker, not the process: each
+/// caller still bounds itself with its own timeout, so probes cannot multiply
+/// threads. There are [`PROBE_QUEUE_CAPACITY`] permits, one per channel slot;
+/// the worker releases a job's permit when it dequeues it, so a caller holding
+/// a permit always finds room to send and a full queue makes callers wait for
+/// a slot within their own budget instead of growing without bound.
 pub(crate) struct ProbeWorker {
     sender: std::sync::mpsc::SyncSender<ProbeJob>,
     permits: std::sync::Arc<tokio::sync::Semaphore>,
@@ -149,12 +152,18 @@ pub(crate) fn probe_worker() -> &'static ProbeWorker {
         let (sender, receiver) = std::sync::mpsc::sync_channel::<ProbeJob>(PROBE_QUEUE_CAPACITY);
         let _ = std::thread::Builder::new().name("mcp-probe".to_owned()).spawn(move || {
             for job in receiver {
-                let _ = job.reply.send(run_probe(&job.name, &job.url, job.budget));
+                // Release the queue slot as soon as the job is dequeued, so a
+                // held permit always names a free channel slot during send
+                // while the bound still covers the queued jobs plus the one
+                // probe the worker is running.
+                let ProbeJob { name, url, budget, reply, permit } = job;
+                drop(permit);
+                let _ = reply.send(run_probe(&name, &url, budget));
             }
         });
         ProbeWorker {
             sender,
-            permits: std::sync::Arc::new(tokio::sync::Semaphore::new(PROBE_QUEUE_CAPACITY + 1)),
+            permits: std::sync::Arc::new(tokio::sync::Semaphore::new(PROBE_QUEUE_CAPACITY)),
         }
     })
 }
@@ -201,13 +210,11 @@ pub(crate) async fn connect_failure_within(
         return Some(timeout_sentence(name, budget));
     }
     let (sender, receiver) = tokio::sync::oneshot::channel();
-    let job = ProbeJob {
-        name: name.to_owned(),
-        url: url.to_owned(),
-        budget,
-        reply: sender,
-        _permit: permit,
-    };
+    let job =
+        ProbeJob { name: name.to_owned(), url: url.to_owned(), budget, reply: sender, permit };
+    // The held permit owns one queue slot (the worker releases it only as it
+    // dequeues), so the channel cannot be full while this caller holds one; a
+    // failed send means the worker thread is gone.
     if worker.sender.try_send(job).is_err() {
         return Some(timeout_sentence(name, budget));
     }
