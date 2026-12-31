@@ -2027,6 +2027,19 @@ async fn a_closed_connection_aborts_the_legacy_exchange_task_with_the_closed_sen
         if request.method == "GET" {
             return MockResponse::Status(500);
         }
+        let body = request.json().unwrap_or(Value::Null);
+        if body["method"] == json!("tools/call") {
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            return MockResponse::Json {
+                status: 200,
+                body: json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {"content": [{"type": "text", "text": "ok"}]},
+                })
+                .to_string(),
+            };
+        }
         legacy_initialize_response(&request)
     })
     .await;
