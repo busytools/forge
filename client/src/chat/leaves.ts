@@ -297,7 +297,8 @@ function drawnDiffLines(body: CallBody[]): number {
       // The two sides draw as a line diff, so the context rows count too.
       for (const line of lineDiff(piece.old, piece.new)) lines += wrappedRows(line.text);
     } else if (piece.kind === 'hunk') {
-      for (const line of piece.lines) lines += wrappedRows(line.text);
+      // The grid draws one row per hunk line, blank text included.
+      for (const line of piece.lines) lines += Math.max(1, wrappedRows(line.text));
     }
   }
   return lines;
@@ -313,7 +314,8 @@ function drawnBashDiffLines(diff: BashEditDiff): number {
   let lines = 0;
   for (const file of diff.files) {
     for (const hunk of file.hunks) {
-      for (const line of hunk.lines) lines += wrappedRows(line.text);
+      // The grid draws one row per hunk line, blank text included.
+      for (const line of hunk.lines) lines += Math.max(1, wrappedRows(line.text));
     }
   }
   return lines;

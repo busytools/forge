@@ -477,6 +477,40 @@ describe('what opens without being asked', () => {
       'a Bash call with no edit diff never opens itself',
     ).toBe(false);
   });
+
+  it('counts a blank hunk line as one drawn row in an edit bound', () => {
+    const blankEdit = (lines: number) =>
+      leafOf(
+        't1',
+        'Edit',
+        { file_path: '/x/a.rs', old_string: 'x', new_string: 'y' },
+        answered(NOTE),
+        {
+          structuredPatch: [
+            {
+              oldStart: 1,
+              oldLines: lines,
+              newStart: 1,
+              newLines: lines,
+              lines: Array.from({ length: lines }, () => ' '),
+            },
+          ],
+        },
+      );
+    const over = blankEdit(2001);
+    expect(over.body[0]?.kind, 'precondition: the hunk parsed').toBe('hunk');
+    expect(
+      opensByDefault(over.name, over.body, over.decision),
+      '2001 blank hunk lines pass the bound',
+    ).toBe(false);
+
+    const at = blankEdit(2000);
+    expect(at.body[0]?.kind, 'precondition: the hunk parsed').toBe('hunk');
+    expect(
+      opensByDefault(at.name, at.body, at.decision),
+      '2000 blank hunk lines reach the bound and open',
+    ).toBe(true);
+  });
 });
 
 describe("a Bash call's edit diff", () => {
@@ -663,6 +697,54 @@ describe("a Bash call's edit diff", () => {
       ),
       'one output row plus 2000 diff rows passes the bound and stays closed',
     ).toBe(false);
+  });
+
+  it('counts a blank hunk line as one drawn row under the bound', () => {
+    const recordOf = (lines: string[]) => ({
+      bashEditDiff: {
+        files: [
+          {
+            filePath: 'src/blank.ts',
+            hunks: [{ oldStart: 1, oldLines: 0, newStart: 1, newLines: lines.length, lines }],
+          },
+        ],
+      },
+    });
+    const bash = (lines: string[]) =>
+      leafOf(
+        't1',
+        'Bash',
+        { command: 'formatter' },
+        { type: 'tool_result', content: '' },
+        recordOf(lines),
+      );
+    const nonBlank = Array.from({ length: 2000 }, (_, n) => `+line ${n}`);
+
+    const mixed = bash([...nonBlank, ' ']);
+    expect(mixed.bashDiff ?? null, 'precondition: the diff parsed').not.toBeNull();
+    expect(
+      opensByDefault(mixed.name, mixed.body, mixed.decision, mixed.bashDiff ?? null),
+      '2000 non-blank rows plus one blank row passes the bound',
+    ).toBe(false);
+
+    const blanksOver = bash(Array.from({ length: 2001 }, () => ' '));
+    expect(blanksOver.bashDiff ?? null, 'precondition: the diff parsed').not.toBeNull();
+    expect(
+      opensByDefault(
+        blanksOver.name,
+        blanksOver.body,
+        blanksOver.decision,
+        blanksOver.bashDiff ?? null,
+      ),
+      '2001 blank hunk lines pass the bound',
+    ).toBe(false);
+
+    const blanksAt = bash(Array.from({ length: 2000 }, () => ' '));
+    expect(blanksAt.bashDiff ?? null, 'precondition: the diff parsed').not.toBeNull();
+    expect(
+      opensByDefault(blanksAt.name, blanksAt.body, blanksAt.decision, blanksAt.bashDiff ?? null),
+      '2000 blank hunk lines reach the bound and open',
+    ).toBe(true);
   });
 
   it('leaves a malformed record to the output and adds no diff', () => {
