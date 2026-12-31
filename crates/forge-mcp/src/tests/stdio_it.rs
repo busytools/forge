@@ -1250,20 +1250,50 @@ async fn a_control_request_round_times_out_and_releases_the_client_lock() {
         .and_then(|server| server.client.clone())
         .expect("the connected client");
     let started = std::time::Instant::now();
-    let result = request_full_with_input_required(
-        host.host(),
-        &client,
-        "srv",
-        "resources/read",
-        Some(json!({"uri": "file:///silent"})),
-        Duration::from_millis(150),
+    let result = tokio::time::timeout(
+        Duration::from_secs(3),
+        request_full_with_input_required(
+            host.host(),
+            &client,
+            "srv",
+            "resources/read",
+            Some(json!({"uri": "file:///silent"})),
+            Duration::from_millis(150),
+        ),
     )
-    .await;
+    .await
+    .expect("the request round settles within the outer timeout");
     assert!(
         matches!(&result, Err(InputRequiredError::Timeout)),
         "the request round times out: {result:?}"
     );
     assert!(started.elapsed() < Duration::from_secs(2), "the round settles promptly");
+    assert!(client.try_lock().is_ok(), "the client lock is released after the round times out");
+}
+
+#[tokio::test]
+async fn read_resource_value_times_out_and_releases_the_client_lock() {
+    let temp = TempDir::new("resource-value-timeout-it");
+    let script = write_python_server(temp.path(), STDIO_HANG_RESOURCE_SERVER);
+    let test = TestHost::new();
+    let spec = stdio_spec("srv", "user", &script, &[]);
+    let host = McpHost::connect(test.host(), vec![spec], "ua").await;
+    assert_eq!(host.status_of("srv"), Some("connected"));
+    let client = host
+        .read_servers()
+        .iter()
+        .find(|server| server.name == "srv")
+        .and_then(|server| server.client.clone())
+        .expect("the connected client");
+    // The prompt round timeout is 60 s; pause after the real connect so the
+    // silent server's deadline settles deterministically in virtual time.
+    tokio::time::pause();
+    let result = host.read_resource_value("srv", "file:///silent", temp.path(), "sess-1").await;
+    assert_eq!(
+        result,
+        Err("Request timed out".to_owned()),
+        "the resource read maps its round timeout to the reference SDK sentence"
+    );
     assert!(client.try_lock().is_ok(), "the client lock is released after the round times out");
 }
 
