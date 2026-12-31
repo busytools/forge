@@ -65,7 +65,7 @@ impl ControlCallError {
         Self { message: message.into(), code: None, data: None, url_elicitation: false }
     }
 
-    fn from_tool_call(error: ToolCallError) -> Self {
+    pub(crate) fn from_tool_call(error: ToolCallError) -> Self {
         Self { message: error.message, code: error.code, data: error.data, url_elicitation: false }
     }
 

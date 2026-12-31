@@ -240,8 +240,24 @@ async fn staged_control_call_returns_the_control_error_type() {
             Err(error) => error,
         };
     assert_eq!(error.message(), "MCP server not connected: ghost");
-    assert_eq!(error.code(), None);
-    assert!(error.data().is_none());
+    // A refusal before any tool call carries only the message; the error
+    // code and data carriage is covered by the from_tool_call case below.
+    assert!(!error.is_url_elicitation());
+}
+
+#[test]
+fn control_call_error_from_tool_call_keeps_code_and_data() {
+    use crate::control::ControlCallError;
+    use crate::transport::stdio::ToolCallError;
+
+    let error = ControlCallError::from_tool_call(ToolCallError::from_rpc_error(&json!({
+        "code": -32001,
+        "message": "tool exploded",
+        "data": {"detail": "kept"},
+    })));
+    assert_eq!(error.message(), "tool exploded");
+    assert_eq!(error.code(), Some(-32001));
+    assert_eq!(error.data(), Some(&json!({"detail": "kept"})));
     assert!(!error.is_url_elicitation());
 }
 
