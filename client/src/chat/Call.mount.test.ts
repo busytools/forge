@@ -2495,6 +2495,18 @@ describe('a Bash call edit diff, mounted', () => {
         },
       ],
     },
+    {
+      filePath: 'docs/notes.md',
+      hunks: [
+        {
+          oldStart: 1,
+          oldLines: 1,
+          newStart: 1,
+          newLines: 2,
+          lines: [' # Notes', '+## Heading'],
+        },
+      ],
+    },
   ];
 
   const bashLeaf = (): ToolLeaf =>
@@ -2520,13 +2532,13 @@ describe('a Bash call edit diff, mounted', () => {
       expect(
         document.querySelector('summary .fam-fig')?.textContent,
         'the figure rides the summary',
-      ).toBe('3 files \u{b7} +3 \u{2212}3');
+      ).toBe('4 files \u{b7} +4 \u{2212}3');
     } finally {
       void unmount(app);
     }
   });
 
-  it('draws output before the patch panel, one header per file, chips, headers and numbers', async () => {
+  it('draws output before the patch panel, one header per file, chips, headers, numbers and per-file grammar', async () => {
     const app = mount(Call, {
       target: document.body,
       props: { k: 'bash-diff-open', call: bashLeaf(), open: true },
@@ -2550,7 +2562,7 @@ describe('a Bash call edit diff, mounted', () => {
       expect(
         heads.map((head) => head.querySelector('.fh-path')?.textContent),
         'one header per listed file',
-      ).toEqual(['src/theme.ts', 'src/bash-diff.ts', 'src/old-diff.ts']);
+      ).toEqual(['src/theme.ts', 'src/bash-diff.ts', 'src/old-diff.ts', 'docs/notes.md']);
       expect(heads[0]?.querySelector('.fh-chip'), 'a modified file carries no chip').toBeNull();
       expect(heads[1]?.querySelector('.fh-chip.new')?.textContent, 'the created chip').toBe(
         'created',
@@ -2560,7 +2572,7 @@ describe('a Bash call edit diff, mounted', () => {
       );
 
       const grids = [...panel.querySelectorAll('.dif')];
-      expect(grids, 'a grid per file').toHaveLength(3);
+      expect(grids, 'a grid per file').toHaveLength(4);
       expect(grids[0]?.querySelector('.h')?.textContent, 'the modified hunk header').toBe(
         '@@ -52,2 +52,2 @@',
       );
@@ -2569,6 +2581,12 @@ describe('a Bash call edit diff, mounted', () => {
       );
       expect(grids[2]?.querySelector('.h')?.textContent, 'the deleted hunk header').toBe(
         '@@ -1,2 +0,0 @@',
+      );
+      expect(grids[3]?.querySelector('.h')?.textContent, 'the markdown hunk header').toBe(
+        '@@ -1,1 +1,2 @@',
+      );
+      expect(grids[3]?.textContent ?? '', 'the markdown file draws its lines').toContain(
+        '## Heading',
       );
       expect(grids[1]?.classList.contains('added'), 'a created file draws the added layout').toBe(
         true,
@@ -2602,17 +2620,27 @@ describe('a Bash call edit diff, mounted', () => {
 
       const caption = body.querySelector('.patchline');
       expect(caption?.textContent ?? '', 'the caption repeats the figure').toContain(
-        '3 files \u{b7} +3 \u{2212}3',
+        '4 files \u{b7} +4 \u{2212}3',
       );
 
       await vi.waitFor(
         () => {
           flushSync();
-          const coloured = document.querySelector('.dif .ln span[style*="color"]');
-          if (coloured === null) throw new Error('waiting for the highlighter');
+          const coloured = grids[0]?.querySelector('.ln span[style*="color"]');
+          if (coloured === null || coloured === undefined) {
+            throw new Error('waiting for the highlighter');
+          }
         },
         { timeout: 10_000 },
       );
+      expect(
+        grids[0]?.querySelector('.ln span[style*="color"]') ?? null,
+        'the TypeScript grid colours its lines',
+      ).not.toBeNull();
+      expect(
+        grids[3]?.querySelector('.ln span[style*="color"]') ?? null,
+        'the markdown grid draws no syntax colour',
+      ).toBeNull();
     } finally {
       void unmount(app);
     }
