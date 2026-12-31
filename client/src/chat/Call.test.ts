@@ -1574,7 +1574,7 @@ describe("a Bash call's edit diff", () => {
   const open = (call: ToolLeaf): string =>
     render(Call, { props: { k: 'bash-diff', call, open: true } }).body;
 
-  it('opens the diff row by default, and draws the figure with no body once the reader collapses it', () => {
+  it('draws the figure and no body for a Bash diff row given open: false', () => {
     const leaf = bash({ bashEditDiff: PACKED });
     const summary = closed(leaf);
     expect(summary, 'the summary carries the figure').toContain(

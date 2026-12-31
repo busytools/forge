@@ -2520,7 +2520,7 @@ describe('a Bash call edit diff, mounted', () => {
       { bashEditDiff: { files: FILES } },
     );
 
-  it('mounts no diff body for a Bash row the reader collapsed', () => {
+  it('mounts no diff body for a Bash row given open: false', () => {
     const app = mount(Call, {
       target: document.body,
       props: { k: 'bash-diff-closed', call: bashLeaf(), open: false },
