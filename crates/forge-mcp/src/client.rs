@@ -180,8 +180,17 @@ pub(crate) fn stdio_cancel_handle(
 
 /// The remote connection's cancellation handle, posting on the wire snapshot
 /// captured when the call's request id was allocated, bounded by the caller's
-/// cancellation deadline.
+/// cancellation deadline. The reference creates a per-request AbortController
+/// only in the modern era over a transport with a per-request stream
+/// (Streamable HTTP): its cancel and timeout paths abort that POST and post
+/// no `notifications/cancelled`, which the dropped call future already does
+/// here by closing the POST, so the handle posts nothing. Every other remote
+/// connection posts the notification through the transport, as the
+/// reference's abort path does when it has no controller.
 pub(crate) fn remote_cancel_handle(wire: RemoteWire) -> CancelHandle {
+    if wire.modern() && wire.streamable {
+        return CancelHandle::new(|_request_id, _reason, _deadline| async { Ok(()) });
+    }
     CancelHandle::new(move |request_id, reason, deadline| async move {
         let params = wire.envelope_params(cancelled_params(request_id, reason));
         wire.post(cancelled_notification(&params), Some(deadline))

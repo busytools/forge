@@ -28,6 +28,7 @@ mod control_tests;
 mod elicitation_it;
 mod elicitation_tests;
 mod host_seam_it;
+mod http_cancel_it;
 mod it_support;
 mod lifecycle_tests;
 mod list_tests;
