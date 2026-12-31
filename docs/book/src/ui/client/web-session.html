@@ -1080,14 +1080,16 @@
   .patchmark { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
     border: 1px solid var(--line); border-radius: 6px; padding: 1px 7px; margin-right: 2px; }
   /* The figures the marks follow, which are the line's own words rather than a
-     mark. Bare for the same reason `.patchmark` is. */
+     mark. Bare for the same reason `.patchmark` is. The unavailable caption's
+     changed paths are one unbroken word with no space to break at, so the span
+     breaks anywhere rather than overflowing the line at a narrow width. */
   /* The line under a mutation's diff: the change's own figures as a caption
      rather than as output. It carries no frame of its own - the diff above is
      the panel, and this is its caption - and it sits at the label size, the
      one the marks beside it already take. */
   .patchline { display: flex; align-items: center; flex-wrap: wrap; gap: 0 6px; padding: 4px 0 0;
     font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); }
-  .patchsize { margin-right: 2px; }
+  .patchsize { margin-right: 2px; overflow-wrap: anywhere; min-width: 0; }
   /* The header above one file's patch grid, inside the Bash row's panel: the
      path, with a chip only when the file is the exception. */
   .filehead { display: flex; align-items: center; gap: 8px; padding: 5px 10px;
@@ -2751,6 +2753,34 @@ HEAD is now at e3c40afb merge the control dispatch fix</div>
               <div class="panel bodytext"><span class="pfx">$</span> ./scripts/gen-api-table.sh
 wrote docs/api.md</div>
               <div class="patchline"><span class="patchmark">diff unavailable</span><span class="patchsize">changed: docs/api.md, docs/api-index.md</span></div>
+            </div>
+          </details>
+          <details class="leaf" open>
+            <summary><svg class="ic gl ok"><use href="#i-square-terminal"/></svg><span class="tn">regenerate the protocol tables</span><span class="fam-fig">1 file &#183; +2 &#8722;0</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body">
+              <div class="panel bodytext"><span class="pfx">$</span> ./scripts/gen-protocol.sh
+wrote docs/protocol.md and build/schema.bin</div>
+              <div class="code panel">
+                <div class="filehead"><span class="fh-path">/Users/you/Projects/forge/docs/protocol.md</span></div>
+                <div class="dif">
+                  <div class="h">@@ -14,2 +14,4 @@</div>
+                  <div class="ln ctx"><span class="on">14</span><span class="nn">14</span><span class="n"></span><span class="l">| Frame | Kind |</span></div>
+                  <div class="ln a"><span class="on"></span><span class="nn">15</span><span class="n">+</span><span class="l">| BashDiff | result |</span></div>
+                  <div class="ln a"><span class="on"></span><span class="nn">16</span><span class="n">+</span><span class="l">| BashDiffMore | result |</span></div>
+                  <div class="ln ctx"><span class="on">15</span><span class="nn">17</span><span class="n"></span><span class="l">| Omitted | result |</span></div>
+                </div>
+              </div>
+              <div class="patchline"><span class="patchsize">1 file &#183; +2 &#8722;0</span></div>
+              <div class="patchline"><span class="patchmark">diff unavailable</span><span class="patchsize">changed: docs/protocol.md, build/schema.bin</span></div>
+            </div>
+          </details>
+          <details class="leaf" open>
+            <summary><svg class="ic gl ok"><use href="#i-square-terminal"/></svg><span class="tn">remove the generated report</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body">
+              <div class="panel bodytext"><span class="pfx">$</span> ./scripts/clean-report.sh
+removed build/report.json</div>
+              <div class="patchline"><span class="patchmark">1 more files</span></div>
+              <div class="patchline"><span class="patchmark">diff unavailable</span><span class="patchsize">changed: build/report.json</span></div>
             </div>
           </details>
           <details class="leaf" open>
