@@ -116,6 +116,11 @@ pub(crate) fn stdio_cancelled_line(request_id: u64, reason: &str, version: Optio
 pub(crate) type CancelSend =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>;
 
+/// The boxed per-connection send a [`CancelHandle`] carries; `None` marks a
+/// handle that posts nothing.
+type CancelSendFn =
+    Box<dyn FnOnce(u64, &'static str, tokio::time::Instant) -> CancelSend + Send + 'static>;
+
 /// The transport-side sender for a call's `notifications/cancelled`: the
 /// connection's own write path, captured when the transport allocates the
 /// request id. Every handle owns everything the send needs, so the cancel
@@ -123,7 +128,7 @@ pub(crate) type CancelSend =
 /// per-server client lock; its concrete captures stay behind the boxed
 /// closure so the host's future type chain stays shallow.
 pub(crate) struct CancelHandle {
-    send: Box<dyn FnOnce(u64, &'static str, tokio::time::Instant) -> CancelSend + Send + 'static>,
+    send: Option<CancelSendFn>,
 }
 
 impl CancelHandle {
@@ -133,10 +138,23 @@ impl CancelHandle {
         Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
     {
         Self {
-            send: Box::new(move |request_id, reason, deadline| {
+            send: Some(Box::new(move |request_id, reason, deadline| {
                 Box::pin(send(request_id, reason, deadline))
-            }),
+            })),
         }
+    }
+
+    /// A handle for a connection whose cancel and timeout paths post
+    /// nothing: the modern Streamable HTTP POST is aborted by dropping the
+    /// call future, so no `notifications/cancelled` is sent.
+    pub(crate) fn noop() -> Self {
+        Self { send: None }
+    }
+
+    /// Whether this handle has nothing to send, so a cancel skips the
+    /// detached send task.
+    pub(crate) fn is_noop(&self) -> bool {
+        self.send.is_none()
     }
 
     /// Posts the reference's `notifications/cancelled` for `request_id` on
@@ -154,7 +172,10 @@ impl CancelHandle {
         reason: &'static str,
         deadline: tokio::time::Instant,
     ) -> Result<(), String> {
-        (self.send)(request_id, reason, deadline).await
+        match self.send {
+            Some(send) => send(request_id, reason, deadline).await,
+            None => Ok(()),
+        }
     }
 }
 
@@ -189,7 +210,7 @@ pub(crate) fn stdio_cancel_handle(
 /// reference's abort path does when it has no controller.
 pub(crate) fn remote_cancel_handle(wire: RemoteWire) -> CancelHandle {
     if wire.modern() && wire.streamable {
-        return CancelHandle::new(|_request_id, _reason, _deadline| async { Ok(()) });
+        return CancelHandle::noop();
     }
     CancelHandle::new(move |request_id, reason, deadline| async move {
         let params = wire.envelope_params(cancelled_params(request_id, reason));
