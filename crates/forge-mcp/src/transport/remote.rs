@@ -1753,17 +1753,19 @@ impl RemoteExchange {
 /// AbortController, so its cancel and timeout paths post
 /// `notifications/cancelled` and leave the fetch running. The connection's
 /// close aborts the task, as the reference transport's close aborts its
-/// controller. An aborted task reports `closed_sentence`.
+/// controller. An aborted task reports `closed_sentence`. The body stays
+/// behind `DeepJson` until the spawned task runs, so an unpolled aborted task
+/// drops its deep arguments iteratively.
 async fn exchange_in_task(
     connection: &std::sync::Arc<ConnectionActivity>,
     exchange: RemoteExchange,
     id: u64,
-    body: Value,
+    body: DeepJson,
     carried_session: bool,
     closed_sentence: &str,
 ) -> HttpExchangeOutcome {
     let task = tokio::spawn(async move {
-        exchange.exchange(id, "tools/call", body, carried_session, None).await
+        exchange.exchange(id, "tools/call", body.into_value(), carried_session, None).await
     });
     connection.track_abort_handle(task.abort_handle());
     match task.await {
@@ -3630,7 +3632,7 @@ impl RemoteClient {
                             &activity,
                             exchange,
                             id,
-                            body.into_value(),
+                            body,
                             carried_session,
                             &closed_sentence,
                         )
@@ -3702,7 +3704,7 @@ impl RemoteClient {
     ) -> Result<Value, RequestFailure> {
         let id = self.next_id;
         self.next_id += 1;
-        let body = self.request_body("tools/call", id, params);
+        let body = DeepJson::new(self.request_body("tools/call", id, params));
         let carried_session = self.session_header().is_some();
         let exchange = RemoteExchange::from_client(self, notice_owner);
         let closed_sentence = stream_closed_sentence(&self.legacy_state);
