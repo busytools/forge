@@ -708,3 +708,34 @@ async fn staging_cleanup_waits_for_an_in_flight_task_before_removing_the_root() 
         .expect("cleanup task succeeds");
     assert!(!root.exists(), "cleanup removes the root after the task releases its lease");
 }
+
+#[tokio::test]
+async fn staging_cleanup_of_a_held_scope_does_not_block_another_scope() {
+    use std::time::Duration;
+
+    let temp = super::TempDir::new("staged-cleanup-head-of-line");
+    let held_root = temp.join("hp-mcp-staging-held");
+    let other_root = temp.join("hp-mcp-staging-other");
+    std::fs::create_dir_all(held_root.join("in")).expect("held root");
+    std::fs::write(held_root.join("in").join("0.txt"), "held").expect("held input");
+    std::fs::create_dir_all(other_root.join("out")).expect("other root");
+    std::fs::write(other_root.join("out").join("0.txt"), "other").expect("other output");
+    let mut held = StagedDir::new(held_root.clone());
+    let lease = held.begin_task();
+    let mut other = StagedDir::new(other_root.clone());
+    let mut blocked = tokio::spawn(async move {
+        held.cleanup().await;
+    });
+    let early = tokio::time::timeout(Duration::from_millis(200), &mut blocked).await;
+    assert!(early.is_err(), "the held scope's cleanup waits for its lease");
+    let cleared = tokio::time::timeout(Duration::from_secs(2), other.cleanup()).await;
+    assert!(cleared.is_ok(), "another scope's cleanup completes while the held scope's job waits");
+    assert!(!other_root.exists(), "the other staging root is removed");
+    assert!(held_root.exists(), "the held staging root stays while its task is in flight");
+    drop(lease);
+    tokio::time::timeout(Duration::from_secs(5), blocked)
+        .await
+        .expect("the held cleanup finishes after its lease drops")
+        .expect("the held cleanup task succeeds");
+    assert!(!held_root.exists(), "the held root is removed after the lease drops");
+}

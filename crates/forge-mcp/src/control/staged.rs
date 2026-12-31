@@ -1273,6 +1273,10 @@ impl StagingScope {
             active = self.idle.wait(active).unwrap_or_else(std::sync::PoisonError::into_inner);
         }
     }
+
+    fn is_idle(&self) -> bool {
+        *self.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner) == 0
+    }
 }
 
 /// One offloaded staged filesystem task's hold on the staging scope: cleanup
@@ -1301,7 +1305,9 @@ struct CleanupJob {
 
 /// The dedicated staging cleanup thread. Removal runs off the async runtime
 /// on a thread that does not depend on a runtime's blocking pool, which may
-/// be shut down or unable to spawn a worker when cleanup is requested.
+/// be shut down or unable to spawn a worker when cleanup is requested. Jobs
+/// whose scope still has in-flight leases stay pending while every other
+/// ready job runs, so one long task's cleanup never blocks another call's.
 fn cleanup_owner() -> Option<&'static std::sync::mpsc::Sender<CleanupJob>> {
     static OWNER: std::sync::OnceLock<Option<std::sync::mpsc::Sender<CleanupJob>>> =
         std::sync::OnceLock::new();
@@ -1311,11 +1317,34 @@ fn cleanup_owner() -> Option<&'static std::sync::mpsc::Sender<CleanupJob>> {
             std::thread::Builder::new()
                 .name("mcp-staging-cleanup".to_owned())
                 .spawn(move || {
-                    for job in receiver {
-                        job.scope.wait_until_idle();
-                        let _ = std::fs::remove_dir_all(&job.path);
-                        if let Some(done) = job.done {
-                            let _ = done.send(());
+                    let mut pending: Vec<CleanupJob> = Vec::new();
+                    loop {
+                        while let Ok(job) = receiver.try_recv() {
+                            pending.push(job);
+                        }
+                        let mut index = 0;
+                        while index < pending.len() {
+                            if pending[index].scope.is_idle() {
+                                let job = pending.swap_remove(index);
+                                let _ = std::fs::remove_dir_all(&job.path);
+                                if let Some(done) = job.done {
+                                    let _ = done.send(());
+                                }
+                            } else {
+                                index += 1;
+                            }
+                        }
+                        if pending.is_empty() {
+                            match receiver.recv() {
+                                Ok(job) => pending.push(job),
+                                Err(_) => return,
+                            }
+                        } else {
+                            match receiver.recv_timeout(std::time::Duration::from_millis(5)) {
+                                Ok(job) => pending.push(job),
+                                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                            }
                         }
                     }
                 })
