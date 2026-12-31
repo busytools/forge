@@ -3,7 +3,7 @@
 //! and `run_mcp_tool_call`.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,7 +20,7 @@ use crate::host::{AbortHandle, AbortReason, AskCanceller, HookCancel, Host};
 use crate::transport::Transport;
 use crate::transport::stdio::{ToolCallError, response_key};
 
-/// `nr(config)`: the per-call tool timeout. A config `timeout` of at least
+/// The per-call tool timeout. A config `timeout` of at least
 /// 1000 ms wins; else `MCP_TOOL_TIMEOUT` (int min 1); else 1e8 ms; clamped to
 /// [1000, 2147483647] ms.
 pub(crate) fn tool_call_timeout_ms(host: &Host, server_timeout: Option<f64>) -> f64 {
@@ -31,7 +31,7 @@ pub(crate) fn tool_call_timeout_ms(host: &Host, server_timeout: Option<f64>) -> 
     raw.clamp(1000.0, MAX_TOOL_TIMEOUT_MS)
 }
 
-/// `Ms(config)`: the idle watchdog window. Stdio defaults to 1800000 ms and
+/// The idle watchdog window. Stdio defaults to 1800000 ms and
 /// remote transports to 300000 ms; a non-positive
 /// `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT` disables it; the window is clamped to
 /// [max(env-or-default, config timeout when >= 1000, 1000), tool timeout].
@@ -131,12 +131,19 @@ pub(crate) struct CallSettleAbort {
     pub(crate) entry: std::sync::Arc<CallAbortEntry>,
 }
 
+/// The most live connection-owned tasks tracked before the oldest is
+/// aborted, so tail readers and detached server-request handlers cannot grow
+/// the set without bound.
+pub(crate) const MAX_CONNECTION_TASKS: usize = 1024;
+
 /// One connection's call-state shared between its in-flight tool calls, its
 /// reader and its server-request handlers: how many elicitations are open,
 /// when the last one closed (the reference's `transportErrorState`), the
 /// in-flight calls a `notifications/progress` resolves by progress token, the
 /// tool-call watchdog set a response-stream elicitation's abort rides, and the
-/// response-stream tail readers the client drop aborts.
+/// connection-owned tasks (response-stream tail readers, detached server-request
+/// handlers, response-stream elicitations and best-effort notification sends)
+/// the client drop aborts.
 #[derive(Default)]
 pub(crate) struct ConnectionActivity {
     pending_elicitations: AtomicUsize,
@@ -144,7 +151,11 @@ pub(crate) struct ConnectionActivity {
     watches: Mutex<HashMap<String, Arc<CallActivity>>>,
     active_calls: AtomicUsize,
     call_aborts: Mutex<Vec<Arc<CallAbortEntry>>>,
-    tail_readers: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    tasks: Mutex<Vec<tokio::task::AbortHandle>>,
+    /// Set by [`Self::close`]: a task tracked afterwards is aborted at once
+    /// instead of parked, so a task spawned during teardown cannot outlive the
+    /// connection.
+    closed: AtomicBool,
     /// Whether this connection's reader already reported a too-deep JSON
     /// payload: one connection's readers report at most one such line through
     /// the host stderr sink, while per-call paths without this claim report
@@ -170,25 +181,58 @@ impl ConnectionActivity {
         !self.parser_unavailable_reported.swap(true, Ordering::SeqCst)
     }
 
-    /// Records a response-stream tail reader task; finished handles are
-    /// pruned first so the list stays bounded to the live readers.
-    pub(crate) fn track_tail_reader(&self, handle: tokio::task::JoinHandle<()>) {
-        if let Ok(mut tail_readers) = self.tail_readers.lock() {
-            tail_readers.retain(|handle| !handle.is_finished());
-            tail_readers.push(handle);
+    /// Records a task owned by this connection; finished handles are pruned
+    /// first so the list stays bounded to the live tasks, and past
+    /// [`MAX_CONNECTION_TASKS`] the oldest live task is aborted at once. A
+    /// task tracked after the connection closed is aborted at once.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "taking the join handle consumes it so the task stays detached unless the connection aborts it"
+    )]
+    pub(crate) fn track_task<T>(&self, handle: tokio::task::JoinHandle<T>) {
+        self.track_abort_handle(handle.abort_handle());
+    }
+
+    /// [`Self::track_task`] for a caller that keeps the join handle to await
+    /// its result: only the abortable handle needs storing.
+    pub(crate) fn track_abort_handle(&self, handle: tokio::task::AbortHandle) {
+        let mut tasks = match self.tasks.lock() {
+            Ok(tasks) => tasks,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        tasks.retain(|handle| !handle.is_finished());
+        if self.closed.load(Ordering::SeqCst) {
+            handle.abort();
+            return;
+        }
+        tasks.push(handle);
+        if tasks.len() > MAX_CONNECTION_TASKS {
+            let excess = tasks.len() - MAX_CONNECTION_TASKS;
+            for oldest in tasks.drain(..excess) {
+                oldest.abort();
+            }
         }
     }
 
-    /// Aborts every tracked response-stream tail reader. The handles stay in
-    /// the list (finished ones are pruned by the next track) so the drop test
-    /// can observe them finish.
-    pub(crate) fn abort_tail_readers(&self) {
-        if let Ok(mut tail_readers) = self.tail_readers.lock() {
-            tail_readers.retain(|handle| !handle.is_finished());
-            for handle in tail_readers.iter() {
-                handle.abort();
-            }
+    /// Whether [`Self::close`] has run for this connection.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
+    /// Marks the connection closed and aborts every tracked task. The closed
+    /// flag is stored before the tasks lock, so a task tracked concurrently
+    /// observes it under the same lock and aborts itself instead of escaping.
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        let mut tasks = match self.tasks.lock() {
+            Ok(tasks) => tasks,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        tasks.retain(|handle| !handle.is_finished());
+        for handle in tasks.iter() {
+            handle.abort();
         }
+        tasks.clear();
     }
 
     pub(crate) fn begin_elicitation(&self) {
@@ -412,7 +456,7 @@ impl CallActivity {
 /// The idle watchdog's decision at one tick: an open elicitation on the
 /// connection counts as activity now, a close after the baseline counts as
 /// that close time, and a silence longer than `idle_ms` aborts with the
-/// elapsed seconds (`Qn`'s `Ue`/`F` logic).
+/// elapsed seconds (the reference's idle-watchdog logic).
 pub(crate) struct IdleWatch {
     activity: Arc<CallActivity>,
     idle_ms: f64,
@@ -479,7 +523,6 @@ pub(crate) async fn abort_wake(abort: Option<&AbortHandle>) -> AbortReason {
 }
 
 /// The first stop that fired for one request. The reference's staged timer
-/// (`setTimeout(()=>{if(L.signal.aborted)return; F=!0; L.abort(...)}, u)`)
 /// races the client's abort signal, and whoever fires first wins: a timer
 /// that observes an already-aborted signal never sets its timeout flag, and
 /// a timer that fired first stays the timeout even if a cancel lands later.
@@ -544,6 +587,11 @@ impl StagedStopSignal {
     /// The latched stop; unset until the first stop fires.
     pub(crate) fn current(&self) -> Option<StagedStop> {
         *self.stop.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The request's deadline, when it carries one.
+    pub(crate) fn deadline(&self) -> Option<tokio::time::Instant> {
+        self.deadline
     }
 
     /// The abort reason once the request's abort signal is set.
@@ -657,8 +705,8 @@ pub(crate) fn cancelled_message(server: &str) -> String {
     format!("mcp_call cancelled by client: {}", control_sanitize(server))
 }
 
-/// The reference's `cKe`: `Date.parse` of a timestamp matching its ISO-like
-/// pattern, or `None` where JS yields `NaN`. The pattern accepts a `T`, `t` or
+/// The reference's timestamp parser: `Date.parse` of a timestamp matching its
+/// ISO-like pattern, or `None` where JS yields `NaN`. The pattern accepts a `T`, `t` or
 /// space separator, fractional seconds and a `Z`/`z` or `+HH:MM`/`+HHMM` zone;
 /// an out-of-range clock part is `NaN`, while a day past its month overflows
 /// into the following month as JS `MakeDay` does.
@@ -762,9 +810,9 @@ pub(crate) fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// The `mcp_call` connect-wait deadline the reference's `d_` computes:
+/// The `mcp_call` connect-wait deadline the reference computes:
 /// `min(now + 30 s, expires_at)` with an unparseable or past `expires_at`
-/// clamping to now (`cKe` yields `NaN` and `Math.min` picks `now`).
+/// clamping to now (the timestamp parser yields `NaN` and `Math.min` picks `now`).
 pub fn mcp_call_connect_deadline(expires_at: Option<&str>) -> tokio::time::Instant {
     let now = tokio::time::Instant::now();
     let Some(expires_at) = expires_at else {

@@ -20,6 +20,7 @@ use crate::control::{
 use crate::resources::{
     RESOURCE_TOOL_NAMES, refresh_mcp_tools_schema, wait_for_mcp_servers_schema,
 };
+use crate::transport::ConnectionStatus;
 
 use super::it_support::{stdio_spec, wait_within};
 use super::{TempDir, TestHost, test_server, write_python_server};
@@ -552,7 +553,7 @@ fn glue_tool_advertisement_excludes_resource_tools_for_pending_and_failed_server
     let failed = McpHost::new(failed_test.host());
     {
         let mut servers = failed.write_servers();
-        let mut row = test_server("dead", "project", "failed", Vec::new());
+        let mut row = test_server("dead", "project", ConnectionStatus::Failed, Vec::new());
         row.resources = true;
         servers.push(row);
     }
@@ -584,13 +585,18 @@ async fn wait_for_mcp_servers_groups_status_buckets_and_selects_defaults() {
     let host = McpHost::new(test.host());
     {
         let mut servers = host.write_servers();
-        servers.push(test_server("conn", "project", "connected", Vec::new()));
-        servers.push(test_server("cach", "project", "cached", Vec::new()));
-        servers.push(test_server("bad", "project", "failed", Vec::new()));
-        servers.push(test_server("slow", "project", "pending", Vec::new()));
-        servers.push(test_server("auth", "project", "needs-auth", Vec::new()));
-        servers.push(test_server("off", "project", "disabled", Vec::new()));
-        servers.push(test_server("plugin:nested:one", "plugin", "failed", Vec::new()));
+        servers.push(test_server("conn", "project", ConnectionStatus::Connected, Vec::new()));
+        servers.push(test_server("cach", "project", ConnectionStatus::Cached, Vec::new()));
+        servers.push(test_server("bad", "project", ConnectionStatus::Failed, Vec::new()));
+        servers.push(test_server("slow", "project", ConnectionStatus::Pending, Vec::new()));
+        servers.push(test_server("auth", "project", ConnectionStatus::NeedsAuth, Vec::new()));
+        servers.push(test_server("off", "project", ConnectionStatus::Disabled, Vec::new()));
+        servers.push(test_server(
+            "plugin:nested:one",
+            "plugin",
+            ConnectionStatus::Failed,
+            Vec::new(),
+        ));
     }
     let grouped = host
         .wait_for_mcp_servers(&json!({
@@ -637,8 +643,8 @@ async fn wait_for_mcp_servers_groups_status_buckets_and_selects_defaults() {
     let failed = McpHost::new(failed_test.host());
     {
         let mut servers = failed.write_servers();
-        servers.push(test_server("good", "project", "connected", Vec::new()));
-        servers.push(test_server("dead", "project", "failed", Vec::new()));
+        servers.push(test_server("good", "project", ConnectionStatus::Connected, Vec::new()));
+        servers.push(test_server("dead", "project", ConnectionStatus::Failed, Vec::new()));
     }
     let failed_default = failed.wait_for_mcp_servers(&json!({})).await;
     assert_eq!(failed_default["ready"], json!(false));
@@ -654,8 +660,8 @@ async fn refresh_mcp_tools_reports_failed_rows_and_refuses_unknown_names() {
     let host = McpHost::new(test.host());
     {
         let mut servers = host.write_servers();
-        servers.push(test_server("probe", "project", "failed", Vec::new()));
-        servers.push(test_server("my:server", "project", "failed", Vec::new()));
+        servers.push(test_server("probe", "project", ConnectionStatus::Failed, Vec::new()));
+        servers.push(test_server("my:server", "project", ConnectionStatus::Failed, Vec::new()));
     }
     let alias =
         host.refresh_mcp_tools(&json!({"server": "my_server"})).await.expect("alias resolves");
@@ -920,14 +926,24 @@ fn a_tool_hooks_attribution_names_its_registered_server() {
     let host = McpHost::new(test.host());
     {
         let mut servers = host.write_servers();
-        servers.push(test_server("probe", "dynamic", "connected", vec![json!({"name": "echo"})]));
+        servers.push(test_server(
+            "probe",
+            "dynamic",
+            ConnectionStatus::Connected,
+            vec![json!({"name": "echo"})],
+        ));
         servers.push(test_server(
             "plugin:nested:one",
             "plugin",
-            "connected",
+            ConnectionStatus::Connected,
             vec![json!({"name": "echo"})],
         ));
-        servers.push(test_server("down", "project", "failed", vec![json!({"name": "echo"})]));
+        servers.push(test_server(
+            "down",
+            "project",
+            ConnectionStatus::Failed,
+            vec![json!({"name": "echo"})],
+        ));
     }
     assert_eq!(
         host.tool_hook_attribution("mcp__probe__echo"),
@@ -958,7 +974,7 @@ fn tool_display_reads_title_server_name_and_icon() {
         let mut server = test_server(
             "srv",
             "dynamic",
-            "connected",
+            ConnectionStatus::Connected,
             vec![json!({
                 "name": "echo",
                 "description": "d",
@@ -972,7 +988,7 @@ fn tool_display_reads_title_server_name_and_icon() {
         let mut fallback = test_server(
             "fallback",
             "dynamic",
-            "connected",
+            ConnectionStatus::Connected,
             vec![json!({"name": "echo", "description": "d"})],
         );
         fallback.server_info = Some(json!({"name": "Server  Info"}));
@@ -980,7 +996,7 @@ fn tool_display_reads_title_server_name_and_icon() {
         servers.push(test_server(
             "plain",
             "dynamic",
-            "connected",
+            ConnectionStatus::Connected,
             vec![json!({"name": "echo", "description": "d"})],
         ));
     }
@@ -1007,13 +1023,18 @@ fn tool_transport_and_status_helpers_resolve_on_the_registry() {
     let host = McpHost::new(test.host());
     {
         let mut servers = host.write_servers();
-        servers.push(test_server("ready", "dynamic", "connected", vec![json!({"name": "echo"})]));
-        servers.push(test_server("quiet", "project", "pending", Vec::new()));
-        let mut failed = test_server("down", "dynamic", "failed", Vec::new());
+        servers.push(test_server(
+            "ready",
+            "dynamic",
+            ConnectionStatus::Connected,
+            vec![json!({"name": "echo"})],
+        ));
+        servers.push(test_server("quiet", "project", ConnectionStatus::Pending, Vec::new()));
+        let mut failed = test_server("down", "dynamic", ConnectionStatus::Failed, Vec::new());
         failed.error = Some("connection refused".to_owned());
         failed.error_code = Some("ECONNREFUSED".to_owned());
         servers.push(failed);
-        servers.push(test_server("silent", "dynamic", "failed", Vec::new()));
+        servers.push(test_server("silent", "dynamic", ConnectionStatus::Failed, Vec::new()));
     }
     assert_eq!(host.status_of("ready"), Some("connected"));
     assert_eq!(host.pending_tool_search_names(), vec!["quiet".to_owned()]);

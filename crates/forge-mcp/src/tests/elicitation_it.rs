@@ -14,7 +14,7 @@ use crate::elicitation::{
 };
 use crate::host::{AbortHandle, HookEvent, LiveSession, LiveSessionCell};
 
-use super::it_support::{stdio_spec, wait_within};
+use super::it_support::{stdio_spec, wait_until, wait_within};
 use super::{
     RecordingControlChannel, TempDir, TestHost, control_success, hook_run_elicitation,
     write_python_server,
@@ -436,4 +436,48 @@ async fn control_call_reports_a_long_url_without_opening_a_dialog() {
         )
     );
     assert!(channel.asks().is_empty(), "the control path runs no host dialog ask");
+}
+
+#[tokio::test]
+async fn dropping_the_stdio_client_aborts_a_pending_server_request_handler() {
+    let temp = TempDir::new("stdio-handler-drop-it");
+    let script = write_python_server(temp.path(), STDIO_ELICIT_SERVER);
+    let channel = RecordingControlChannel::new().with_ask_pending();
+    let test = TestHost::new().recording_control(channel);
+    let seam_host = test.host();
+    let live_session: LiveSessionCell =
+        Arc::new(Mutex::new(LiveSession::new("sess-it", "/tmp/handler-drop-it.jsonl")));
+    install_elicitation_context(ElicitationContext {
+        host: seam_host.clone(),
+        live_session,
+        live_cwd: Arc::new(Mutex::new(std::path::PathBuf::from("/work"))),
+        prompt_id: Arc::new(Mutex::new(String::new())),
+    });
+    let spec = stdio_spec("srv", "user", &script, &[]);
+    let host = Arc::new(McpHost::connect(seam_host, vec![spec], "ua").await);
+    assert_eq!(host.status_of("srv"), Some("connected"));
+    let activity = {
+        let client = host
+            .read_servers()
+            .iter()
+            .find(|server| server.name == "srv")
+            .and_then(|server| server.client.clone())
+            .expect("the connected client");
+        let guard = client.lock().await;
+        guard.connection_activity()
+    };
+    let call_host = Arc::clone(&host);
+    let call =
+        tokio::spawn(
+            async move { call_host.call("srv", "elicit", &json!({}), "toolu-elicit").await },
+        );
+    wait_until("the stdio handler opens the elicitation", || activity.pending_elicitations() == 1)
+        .await;
+    call.abort();
+    let _ = call.await;
+    drop(host);
+    wait_until("the dropped stdio client aborts the handler", || {
+        activity.pending_elicitations() == 0
+    })
+    .await;
 }

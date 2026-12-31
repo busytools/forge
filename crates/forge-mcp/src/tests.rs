@@ -591,7 +591,7 @@ impl TestHost {
 pub fn test_server(
     name: &str,
     source: &'static str,
-    status: &'static str,
+    status: crate::transport::ConnectionStatus,
     tools: Vec<Value>,
 ) -> crate::transport::McpServer {
     crate::transport::McpServer {

@@ -11,8 +11,8 @@ use tokio::sync::mpsc;
 use crate::call::{CallActivity, ConnectionActivity};
 use crate::client::{Client, InputRequiredReplay, call_params_with_replay, ws_cancel_handle};
 use crate::config::{
-    CLIENT_INFO, ConnectBudget, ConnectFailure, HeadersHelper, McpHost, PROTOCOL_VERSION,
-    REMOTE_CONNECT_RETRY_BACKOFFS_MS, RemoteAuth, connect_budget, connect_spec,
+    CLIENT_INFO, ConnectBudget, ConnectFailure, HeadersHelper, MCP_TIMEOUT_SENTENCE, McpHost,
+    PROTOCOL_VERSION, REMOTE_CONNECT_RETRY_BACKOFFS_MS, RemoteAuth, connect_budget, connect_spec,
     connect_spec_with_hold, js_number_string, pool_each, prompt_commands,
     retryable_remote_connect_failure,
 };
@@ -28,7 +28,7 @@ use crate::support::{
     parse_json_bytes_checked, tool_name_matches,
 };
 use crate::tools::{ToolsChanged, capability_advertised, tools_capability_advertised};
-use crate::transport::remote::{AbortOnDrop, RemoteClient, RemoteKind, until};
+use crate::transport::remote::{AbortOnDrop, RemoteClient, RemoteKind};
 use crate::transport::schema::{apply_tool_schema_gates, initialize_result_failure};
 use crate::transport::stdio::{
     Incoming, ResponseRouter, RouterCloseGuard, StdioClient, ToolCallError, called_result,
@@ -99,50 +99,137 @@ pub(crate) fn timeout_sentence(name: &str, budget: ConnectBudget) -> String {
 /// answers (or is a stdio server with nothing to dial). Only a successful
 /// connect counts as success: a host that does not resolve and a timeout each
 /// report their own cause.
-pub fn connect_failure(host: &Host, name: &str, url: &str) -> Option<String> {
-    connect_failure_within(name, url, connect_budget(host))
+pub async fn connect_failure(host: &Host, name: &str, url: &str) -> Option<String> {
+    connect_failure_within(name, url, connect_budget(host)).await
 }
+
+/// A test hook standing in for the blocking probe on the worker thread: it is
+/// keyed by server name so a test's hook never steps on another server's probe.
+#[cfg(test)]
+pub(crate) type ProbeHook =
+    std::sync::Arc<dyn Fn(&str, &str, ConnectBudget) -> Option<String> + Send + Sync>;
+
+/// The probe replacement a test installed for one server name.
+#[cfg(test)]
+pub(crate) static PROBE_OVERRIDE: std::sync::Mutex<Option<(String, ProbeHook)>> =
+    std::sync::Mutex::new(None);
 
 /// One connect probe waiting on the shared worker.
 pub(crate) struct ProbeJob {
     name: String,
     url: String,
     budget: ConnectBudget,
-    reply: std::sync::mpsc::Sender<Option<String>>,
+    reply: tokio::sync::oneshot::Sender<Option<String>>,
+    /// The worker's queue slot, released when the worker dequeues the job so
+    /// a held permit always guarantees a free channel slot while the
+    /// outstanding work stays bounded to the queue plus the running probe.
+    permit: tokio::sync::OwnedSemaphorePermit,
 }
 
-/// The one thread every connect probe runs on. A resolver that never returns
-/// wedges the worker, not the process: each caller still bounds itself with
-/// its own `recv_timeout`, so probes cannot multiply threads.
-pub(crate) fn probe_worker() -> &'static std::sync::mpsc::Sender<ProbeJob> {
-    static WORKER: std::sync::OnceLock<std::sync::mpsc::Sender<ProbeJob>> =
-        std::sync::OnceLock::new();
+/// How many connect probes may wait behind the one probe thread, plus the one
+/// the worker is running. A wedged resolver holds the worker; the bound stops
+/// later failed connects and reconnects from piling jobs up for the host's
+/// lifetime. A caller past the bound waits for a slot within its own budget
+/// instead of failing immediately, so a configured remote connect batch
+/// larger than the bound is not rejected outright.
+pub(crate) const PROBE_QUEUE_CAPACITY: usize = 64;
+
+/// The one thread every connect probe runs on and the bounded queued slots.
+/// A resolver that never returns wedges the worker, not the process: each
+/// caller still bounds itself with its own timeout, so probes cannot multiply
+/// threads. There are [`PROBE_QUEUE_CAPACITY`] permits, one per channel slot;
+/// the worker releases a job's permit when it dequeues it, so a caller holding
+/// a permit always finds room to send and a full queue makes callers wait for
+/// a slot within their own budget instead of growing without bound.
+pub(crate) struct ProbeWorker {
+    sender: std::sync::mpsc::SyncSender<ProbeJob>,
+    permits: std::sync::Arc<tokio::sync::Semaphore>,
+}
+
+pub(crate) fn probe_worker() -> &'static ProbeWorker {
+    static WORKER: std::sync::OnceLock<ProbeWorker> = std::sync::OnceLock::new();
     WORKER.get_or_init(|| {
-        let (sender, receiver) = std::sync::mpsc::channel::<ProbeJob>();
+        let (sender, receiver) = std::sync::mpsc::sync_channel::<ProbeJob>(PROBE_QUEUE_CAPACITY);
         let _ = std::thread::Builder::new().name("mcp-probe".to_owned()).spawn(move || {
             for job in receiver {
-                let _ = job.reply.send(probe(&job.name, &job.url, job.budget));
+                // Release the queue slot as soon as the job is dequeued, so a
+                // held permit always names a free channel slot during send
+                // while the bound still covers the queued jobs plus the one
+                // probe the worker is running.
+                let ProbeJob { name, url, budget, reply, permit } = job;
+                drop(permit);
+                let _ = reply.send(run_probe(&name, &url, budget));
             }
         });
-        sender
+        ProbeWorker {
+            sender,
+            permits: std::sync::Arc::new(tokio::sync::Semaphore::new(PROBE_QUEUE_CAPACITY)),
+        }
     })
 }
 
-pub(crate) fn connect_failure_within(
+#[cfg(test)]
+impl ProbeWorker {
+    /// The number of free queue slots, for tests proving a full queue waits
+    /// for a slot instead of failing early.
+    pub(crate) fn available_permits(&self) -> usize {
+        self.permits.available_permits()
+    }
+}
+
+fn run_probe(name: &str, url: &str, budget: ConnectBudget) -> Option<String> {
+    #[cfg(test)]
+    {
+        let hook = PROBE_OVERRIDE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|(server, _)| server == name)
+            .map(|(_, hook)| std::sync::Arc::clone(hook));
+        if let Some(hook) = hook {
+            return hook(name, url, budget);
+        }
+    }
+    probe(name, url, budget)
+}
+
+pub(crate) async fn connect_failure_within(
     name: &str,
     url: &str,
     budget: ConnectBudget,
 ) -> Option<String> {
-    // The whole probe - name resolution included - runs behind one deadline;
-    // a stalled resolver must not outlive the reference's budget.
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let job = ProbeJob { name: name.to_owned(), url: url.to_owned(), budget, reply: sender };
-    if probe_worker().send(job).is_err() {
+    // The whole probe - name resolution and the wait for a queue slot
+    // included - runs behind one deadline; a stalled resolver must not
+    // outlive the reference's budget.
+    let deadline = tokio::time::Instant::now() + budget.duration;
+    if tokio::time::Instant::now() >= deadline {
         return Some(timeout_sentence(name, budget));
     }
-    match receiver.recv_timeout(budget.duration) {
-        Ok(result) => result,
-        Err(_) => Some(timeout_sentence(name, budget)),
+    let worker = probe_worker();
+    let Ok(permit) =
+        tokio::time::timeout_at(deadline, std::sync::Arc::clone(&worker.permits).acquire_owned())
+            .await
+    else {
+        return Some(timeout_sentence(name, budget));
+    };
+    let Ok(permit) = permit else {
+        return Some(timeout_sentence(name, budget));
+    };
+    if tokio::time::Instant::now() >= deadline {
+        return Some(timeout_sentence(name, budget));
+    }
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    let job =
+        ProbeJob { name: name.to_owned(), url: url.to_owned(), budget, reply: sender, permit };
+    // The held permit owns one queue slot (the worker releases it only as it
+    // dequeues), so the channel cannot be full while this caller holds one; a
+    // failed send means the worker thread is gone.
+    if worker.sender.try_send(job).is_err() {
+        return Some(timeout_sentence(name, budget));
+    }
+    match tokio::time::timeout_at(deadline, receiver).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) | Err(_) => Some(timeout_sentence(name, budget)),
     }
 }
 
@@ -291,19 +378,46 @@ pub struct McpPromptCommand {
     /// The prompt's declared arguments, in positional order.
     pub arguments: Vec<Value>,
     /// Whether this is an MCP-sourced skill row rendered locally from its
-    /// stored SKILL.md (the reference's `oSt` command) rather than a
+    /// stored SKILL.md (the reference's command) rather than a
     /// `prompts/get` prompt.
     pub is_skill: bool,
+}
+
+/// A server row's connection state. The wire spelling [`Self::as_str`] returns
+/// is the kebab-case status every status surface reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConnectionStatus {
+    Pending,
+    Connected,
+    Failed,
+    NeedsAuth,
+    Disabled,
+    /// The reference's cached group, which the wait surface reports beside
+    /// connected; no connect lands a row in it.
+    Cached,
+}
+
+impl ConnectionStatus {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Connected => "connected",
+            Self::Failed => "failed",
+            Self::NeedsAuth => "needs-auth",
+            Self::Disabled => "disabled",
+            Self::Cached => "cached",
+        }
+    }
 }
 
 /// A connected server.
 pub struct McpServer {
     pub name: String,
     pub source: &'static str,
-    pub(crate) status: &'static str,
+    pub(crate) status: ConnectionStatus,
     /// The server's tools, as `tools/list` returned them.
     pub(crate) tools: Vec<Value>,
-    /// The prompt commands its `prompts/list` rows became (`Ar`): named
+    /// The prompt commands its `prompts/list` rows became: named
     /// `mcp__<server>__<prompt>`, surfaced by `reload_skills` under the
     /// `tengu_mcp_skills` gate.
     pub(crate) commands: Vec<Value>,
@@ -497,9 +611,8 @@ impl LaunchConnector {
         self.host.retain_tools(|name| !tool_name_matches(&self.deny, name));
     }
 
-    /// `nat()`: re-dials remote servers still `failed` transiently after each
-    /// backoff; the row stays `failed` with its connect sentence through the
-    /// retries.
+    /// Re-dials remote servers still `failed` transiently after each backoff;
+    /// the row stays `failed` with its connect sentence through the retries.
     pub(crate) async fn retry_transient_remote(
         &self,
         specs: &[ServerSpec],
@@ -597,9 +710,9 @@ pub(crate) async fn connect_transport_within(
         .await
 }
 
-/// `Nc()`: ONE deadline covers transport, discover and initialize. The whole
-/// connect body is raced against one absolute instant, so a phase cannot
-/// start a fresh budget.
+/// The connect budget: ONE deadline covers transport, discover and initialize.
+/// The whole connect body is raced against one absolute instant, so a phase
+/// cannot start a fresh budget.
 #[cfg(test)]
 pub(crate) async fn within_connect_budget<T, F>(
     budget: ConnectBudget,
@@ -649,8 +762,7 @@ pub(crate) enum Negotiation {
     },
 }
 
-/// What a `server/discover` probe resolves to (`Gc`/`Bc` in the reference,
-/// measured 2026-12-08).
+/// What a `server/discover` probe resolves to (measured 2026-12-08).
 pub(crate) enum NegotiatedEra {
     /// The probe failed its modern checks; the legacy initialize handshake
     /// runs.
@@ -660,8 +772,8 @@ pub(crate) enum NegotiatedEra {
     Modern { version: String, discover: Value },
 }
 
-/// The shared head of the reference's `Wn` (measured 2026-12-08):
-/// `MCP_PROTOCOL_NEGOTIATION` is JS-trimmed and matched exactly as `legacy`
+/// The shared head of the reference's negotiation decision (measured
+/// 2026-12-08): `MCP_PROTOCOL_NEGOTIATION` is JS-trimmed and matched exactly as `legacy`
 /// or `auto`, an invalid value is ignored, and an unset value falls to the
 /// transport's cached GrowthBook gate.
 pub(crate) fn negotiation_env(host: &Host) -> Option<bool> {
@@ -673,17 +785,17 @@ pub(crate) fn negotiation_env(host: &Host) -> Option<bool> {
     }
 }
 
-/// The reference's `Wn` for a plain streamable-HTTP server: the env decision,
-/// else the cached gate `tengu_mcp_protocol_negotiation_http`, whose default
-/// is TRUE (measured 2026-12-08).
+/// The reference's negotiation decision for a plain streamable-HTTP server:
+/// the env decision, else the cached gate `tengu_mcp_protocol_negotiation_http`,
+/// whose default is TRUE (measured 2026-12-08).
 pub(crate) fn http_negotiates(host: &Host) -> bool {
     negotiation_env(host).unwrap_or_else(|| {
         host.settings().feature_gate("tengu_mcp_protocol_negotiation_http", true)
     })
 }
 
-/// The reference's `Wn` for a stdio server: the env decision (the auto set
-/// includes stdio), else the cached gate
+/// The reference's negotiation decision for a stdio server: the env decision
+/// (the auto set includes stdio), else the cached gate
 /// `tengu_mcp_protocol_negotiation_stdio`, whose default is FALSE (measured
 /// 2026-12-08).
 pub(crate) fn stdio_negotiates(host: &Host) -> bool {
@@ -692,7 +804,7 @@ pub(crate) fn stdio_negotiates(host: &Host) -> bool {
     })
 }
 
-/// The reference's era-negotiation denylist (`_r`/`yn`, measured 2026-12-08):
+/// The reference's era-negotiation denylist (measured 2026-12-08):
 /// the cached `tengu_mcp_negotiation_server_denylist` gate is an array of
 /// hostnames (or `*`) matched against the server config url's hostname,
 /// lowercased, exactly or as a dot-suffix. `*` matches every server, a
@@ -707,7 +819,7 @@ pub(crate) fn negotiation_denylisted(host: &Host, url: Option<&str>) -> bool {
     denylist_matches(&entries, url)
 }
 
-/// The reference's listen denylist (`yi`): the cached
+/// The reference's listen denylist: the cached
 /// `tengu_mcp_listen_server_denylist` gate names hostnames (or `*`) matched
 /// against the server config url's hostname with the era denylist's matcher;
 /// a match suppresses the connect-time `subscriptions/listen`.
@@ -719,7 +831,7 @@ pub(crate) fn listen_denylisted(host: &Host, url: Option<&str>) -> bool {
     denylist_matches(&entries, url)
 }
 
-/// The reference's `yn` matcher over the denylist entries.
+/// The reference's matcher over the denylist entries.
 pub(crate) fn denylist_matches(entries: &[String], url: Option<&str>) -> bool {
     if entries.is_empty() {
         return false;
@@ -781,6 +893,9 @@ pub(crate) async fn connect_transport_within_queued(
                 else {
                     return Err(ConnectFailure::Abandoned);
                 };
+                if headers_helper.is_some() {
+                    auth.record_resolved_headers(&headers);
+                }
                 let (client, handshake) = RemoteClient::connect(
                     host,
                     RemoteKind::Sse,
@@ -834,6 +949,9 @@ pub(crate) async fn connect_transport_within_queued(
                 else {
                     return Err(ConnectFailure::Abandoned);
                 };
+                if headers_helper.is_some() {
+                    auth.record_resolved_headers(&headers);
+                }
                 let probe = http_negotiates(host) && !negotiation_denylisted(host, Some(url));
                 let attempt = RemoteClient::connect(
                     host,
@@ -853,7 +971,7 @@ pub(crate) async fn connect_transport_within_queued(
                 let (client, handshake) = match attempt {
                     Ok(pair) => pair,
                     Err(failure) => {
-                        // The reference's `(X || de)` rescue (measured
+                        // The reference's rescue (measured
                         // 2026-12-09): a `server/discover`
                         // probe that exhausts its budget or fails before
                         // answering closes the probe transport and reconnects
@@ -911,7 +1029,7 @@ pub(crate) async fn connect_transport_within_queued(
         Err(failure) => {
             // A remote 401 or 403 the refresh could not answer is the
             // reference's auth-required path (measured 2026-11-26; 403
-            // measured 2026-12-27, F762). The request's own error is the POST
+            // measured 2026-12-27). The request's own error is the POST
             // sentence over the response body, so the status cell is what
             // classifies it.
             let auth_required = matches!(transport, Transport::Http { .. } | Transport::Sse { .. })
@@ -973,8 +1091,18 @@ pub(crate) struct WsClient {
     /// The host seam, for the reader's server-request handlers.
     host: Host,
     /// Shared with the reader (pongs) and the server-request handlers
-    /// (replies), so frames never interleave.
-    writer: std::sync::Arc<tokio::sync::Mutex<crate::websocket::Writer>>,
+    /// (replies), so frames never interleave. Cleared when a stalled write
+    /// abandons the generation, so later requests rebuild.
+    writer: Option<std::sync::Arc<tokio::sync::Mutex<crate::websocket::Writer>>>,
+    /// Abort handles for the whole-frame write tasks spawned on the current
+    /// socket generation (request frames and cancellation frames), so a
+    /// rebuild or abandonment aborts a stalled write and drops the old write
+    /// half instead of leaking the task and socket.
+    write_tasks: std::sync::Arc<std::sync::Mutex<Vec<tokio::task::AbortHandle>>>,
+    /// Whether the current socket generation is still live: cleared when the
+    /// generation is abandoned and swapped out on a rebuild, so a cancellation
+    /// handle captured for an old generation writes nothing.
+    generation_live: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The current socket generation's id-keyed pending responses, replaced
     /// on a rebuild.
     router: std::sync::Arc<ResponseRouter>,
@@ -1006,6 +1134,38 @@ pub(crate) struct WsClient {
 /// request answers while the transport rebuilds behind it (measured
 /// 2026-12-13).
 pub(crate) const WS_CONNECTION_CLOSED: &str = "Connection closed";
+
+impl Drop for WsClient {
+    /// A dropped client marks its connection closed so no task spawned during
+    /// teardown can outlive it; the reader field aborts the socket reader and
+    /// any write task still pending on the generation is aborted with it. The
+    /// client owns its connection activity (a rebuild candidate carries its
+    /// own), so dropping it closes that activity.
+    fn drop(&mut self) {
+        self.generation_live.store(false, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut tasks) = self.write_tasks.lock() {
+            for task in tasks.drain(..) {
+                task.abort();
+            }
+        }
+        self.activity.close();
+    }
+}
+
+#[cfg(test)]
+impl WsClient {
+    /// A cancellation handle for the current live socket generation.
+    pub(crate) fn test_cancel_handle(&self) -> Option<crate::client::CancelHandle> {
+        self.writer.as_ref().map(|writer| {
+            ws_cancel_handle(
+                std::sync::Arc::clone(writer),
+                std::sync::Arc::clone(&self.activity),
+                std::sync::Arc::clone(&self.write_tasks),
+                std::sync::Arc::clone(&self.generation_live),
+            )
+        })
+    }
+}
 
 /// The dial sentence for a WebSocket url that could not be opened: the origin
 /// drops the path, as the measured sentence does.
@@ -1053,8 +1213,11 @@ pub(crate) async fn dial_ws(
     tools_changed: Option<ToolsChanged>,
 ) -> Result<WsGeneration, String> {
     let extra = ws_request_headers(headers, user_agent);
-    let conn =
-        crate::websocket::Connection::dial(url, &extra).await.map_err(|_| ws_dial_failure(url))?;
+    let extra_ca_certs =
+        if url.starts_with("wss://") { host.http().extra_ca_certs(url) } else { Vec::new() };
+    let conn = crate::websocket::Connection::dial_with_extra_ca_certs(url, &extra, &extra_ca_certs)
+        .await
+        .map_err(|_| ws_dial_failure(url))?;
     let (reader, writer) = conn.split(crate::websocket::MAX_MESSAGE_BYTES);
     let writer = std::sync::Arc::new(tokio::sync::Mutex::new(writer));
     let router = std::sync::Arc::new(ResponseRouter::new());
@@ -1251,7 +1414,9 @@ impl WsClient {
         .await?;
         Ok(WsClient {
             host,
-            writer: generation.writer,
+            writer: Some(generation.writer),
+            write_tasks: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            generation_live: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
             router: generation.router,
             _reader: generation.reader,
             next_id: 0,
@@ -1269,50 +1434,206 @@ impl WsClient {
     /// The reference's ws transport rebuild: a fresh dial and handshake
     /// (initialize, notifications/initialized, the capability lists),
     /// restoring the connection behind an in-flight request that already
-    /// answered the close sentence (measured 2026-12-13, close-call).
+    /// answered the close sentence (measured 2026-12-13, close-call). The
+    /// whole dial and handshake are bounded by `deadline` - the caller's
+    /// request deadline or the connection budget (`MCP_TIMEOUT`) - so a
+    /// server that accepts a new socket and never answers the rebuild
+    /// handshake cannot wedge the websocket client.
+    async fn rebuild_by(&mut self, deadline: tokio::time::Instant) -> Result<(), String> {
+        match tokio::time::timeout_at(deadline, self.rebuild_within(deadline)).await {
+            Ok(result) => result,
+            Err(_) => Err(MCP_TIMEOUT_SENTENCE.to_owned()),
+        }
+    }
+
     #[allow(
         clippy::used_underscore_binding,
-        reason = "the reader guard field is only assigned so the old socket reader is aborted on rebuild; it is never read"
+        reason = "the reader guard field is only swapped so the old socket reader is aborted on rebuild; it is never read"
     )]
-    pub(crate) async fn rebuild(&mut self) -> Result<(), String> {
+    async fn rebuild_within(&mut self, deadline: tokio::time::Instant) -> Result<(), String> {
+        // The candidate carries its own tools-changed gate and connection
+        // activity: its handshake advertises and tracks only on those, and a
+        // failed candidate drops them without touching the live connection.
+        let candidate_tools_changed = self.tools_changed.as_ref().map(ToolsChanged::renew_gate);
+        let candidate_activity = std::sync::Arc::new(ConnectionActivity::default());
         let generation = dial_ws(
             &self.host,
             &self.url,
             &self.headers,
             &self.user_agent,
             &self.server,
-            std::sync::Arc::clone(&self.activity),
-            self.tools_changed.clone(),
+            std::sync::Arc::clone(&candidate_activity),
+            candidate_tools_changed.clone(),
         )
         .await?;
-        // Assigning the new generation drops the old reader guard, aborting
-        // the old reader and closing its socket.
-        self.writer = generation.writer;
-        self.router = generation.router;
-        self._reader = generation.reader;
-        self.closed = false;
-        self.next_id = 0;
-        self.rebuild_ready = false;
+        // Handshake the fresh generation before installing it: a failed or
+        // timed-out handshake drops this candidate (aborting its reader and
+        // closing its socket) and leaves the current generation and its
+        // rebuild flag untouched, so a later request can rebuild again.
+        let mut candidate = WsClient {
+            host: self.host.clone(),
+            writer: Some(generation.writer),
+            write_tasks: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            generation_live: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            router: generation.router,
+            _reader: generation.reader,
+            next_id: 0,
+            url: self.url.clone(),
+            headers: self.headers.clone(),
+            user_agent: self.user_agent.clone(),
+            server: self.server.clone(),
+            tools_changed: candidate_tools_changed,
+            activity: candidate_activity,
+            rebuild_ready: false,
+            closed: false,
+        };
+        #[cfg(test)]
+        rebuild_candidate_probe::observe(
+            &self.server,
+            std::sync::Arc::clone(&candidate.activity),
+            std::sync::Arc::clone(&candidate.write_tasks),
+        );
         // The handshake calls back into `request`, which rebuilds on a close;
         // the box ends that cycle in the future's type.
-        Box::pin(self.handshake()).await.map(|_| ())
+        Box::pin(candidate.handshake_within(Some(deadline))).await?;
+        // Install the handshaken generation; the swapped-out reader guard
+        // aborts the old reader and the old generation's stalled writes are
+        // aborted, so the old socket closes when the candidate drops below.
+        if let Ok(mut tasks) = self.write_tasks.lock() {
+            for task in tasks.drain(..) {
+                task.abort();
+            }
+        }
+        std::mem::swap(&mut self.writer, &mut candidate.writer);
+        std::mem::swap(&mut self.write_tasks, &mut candidate.write_tasks);
+        std::mem::swap(&mut self.generation_live, &mut candidate.generation_live);
+        std::mem::swap(&mut self.tools_changed, &mut candidate.tools_changed);
+        std::mem::swap(&mut self.activity, &mut candidate.activity);
+        std::mem::swap(&mut self.router, &mut candidate.router);
+        std::mem::swap(&mut self._reader, &mut candidate._reader);
+        std::mem::swap(&mut self.next_id, &mut candidate.next_id);
+        std::mem::swap(&mut self.closed, &mut candidate.closed);
+        std::mem::swap(&mut self.rebuild_ready, &mut candidate.rebuild_ready);
+        candidate.activity.close();
+        drop(candidate);
+        Ok(())
+    }
+
+    /// Abandons the current socket generation after a stalled write: the
+    /// generation's write tasks are aborted, its reader is aborted and its
+    /// router is closed, and the writer is dropped so the socket closes and
+    /// later requests rebuild a fresh generation.
+    #[allow(
+        clippy::used_underscore_binding,
+        reason = "the reader guard field is only aborted so the socket reader drops with the abandoned generation; it is never read"
+    )]
+    fn abandon_generation(&mut self) {
+        self.generation_live.store(false, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut tasks) = self.write_tasks.lock() {
+            for task in tasks.drain(..) {
+                task.abort();
+            }
+        }
+        self._reader.abort();
+        self.router.close(WS_CONNECTION_CLOSED);
+        self.writer = None;
+        self.closed = true;
     }
 
     /// One masked text frame, as a client must send. The frame is written
     /// whole on a task owning the writer guard, so a dropped caller future
-    /// cannot tear it and a later write queues behind the same mutex.
-    pub(crate) async fn send(&mut self, message: &Value) -> Result<(), String> {
+    /// cannot tear it and a later write queues behind the same mutex. The
+    /// task is tracked on the connection activity and this generation's write
+    /// list; `deadline` bounds both the lock wait and the write. A deadline
+    /// that expires while waiting for the writer mutex abandons the socket
+    /// generation too, since the holder may be a stalled write. Once the
+    /// spawned write task owns the guard, a write that outlives `deadline`,
+    /// or whose caller future is dropped before the task completes, abandons
+    /// the generation when the write had started and had not completed so
+    /// the blocked write unblocks and the old write half closes; a completed
+    /// write keeps its result and leaves the generation live.
+    pub(crate) async fn send(
+        &mut self,
+        message: &Value,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<(), String> {
         let payload = json_bytes(message);
-        let guard = std::sync::Arc::clone(&self.writer).lock_owned().await;
-        tokio::spawn(async move {
+        let Some(writer) = self.writer.as_ref().map(std::sync::Arc::clone) else {
+            return Err(WS_CONNECTION_CLOSED.to_owned());
+        };
+        let guard = match deadline {
+            Some(deadline) => {
+                let Ok(guard) = tokio::time::timeout_at(deadline, writer.lock_owned()).await else {
+                    self.abandon_generation();
+                    return Err(MCP_TIMEOUT_SENTENCE.to_owned());
+                };
+                guard
+            }
+            None => writer.lock_owned().await,
+        };
+        let progress = std::sync::Arc::new(WsWriteProgress::new());
+        let task_progress = std::sync::Arc::clone(&progress);
+        let task = tokio::spawn(async move {
             let mut writer = guard;
-            writer.send(0x1, &payload).await
-        })
-        .await
-        .map_err(|error| error.to_string())?
+            if !task_progress.begin() {
+                return Err(WS_CONNECTION_CLOSED.to_owned());
+            }
+            let result = writer.send(0x1, &payload).await;
+            if result.is_ok() {
+                task_progress.complete();
+            }
+            result
+        });
+        let abort = task.abort_handle();
+        self.activity.track_abort_handle(abort.clone());
+        if let Ok(mut tasks) = self.write_tasks.lock() {
+            tasks.retain(|task| !task.is_finished());
+            tasks.push(abort.clone());
+        }
+        let mut abort_on_drop = WsWriteAbortGuard {
+            abort: Some(abort),
+            progress: std::sync::Arc::clone(&progress),
+            client: self,
+        };
+        let outcome = match deadline {
+            Some(deadline) => tokio::time::timeout_at(deadline, task).await,
+            None => Ok(task.await),
+        };
+        match outcome {
+            Ok(Ok(result)) => {
+                abort_on_drop.disarm();
+                result
+            }
+            Ok(Err(join_error)) => {
+                abort_on_drop.disarm();
+                Err(join_error.to_string())
+            }
+            Err(_) => {
+                if abort_on_drop.abandon() == Some(WsWriteSettlement::Completed) {
+                    Ok(())
+                } else {
+                    Err(MCP_TIMEOUT_SENTENCE.to_owned())
+                }
+            }
+        }
     }
 
     pub(crate) async fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.request_within(method, params, None).await
+    }
+
+    /// One request bounded by `deadline` (default: one connection budget,
+    /// `MCP_TIMEOUT`), covering the frame write and the response wait so a
+    /// server that accepts the frame and never answers settles with the
+    /// timeout sentence instead of wedging the caller.
+    pub(crate) async fn request_within(
+        &mut self,
+        method: &str,
+        params: Value,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<Value, String> {
+        let deadline = deadline
+            .unwrap_or_else(|| tokio::time::Instant::now() + connect_budget(&self.host).duration);
         let id = self.next_id;
         self.next_id += 1;
         let mut body = json!({"jsonrpc": "2.0", "id": id, "method": method});
@@ -1320,33 +1641,39 @@ impl WsClient {
             body["params"] = params;
         }
         let body = DeepJson::new(body);
-        if let Err(error) = self.send(body.value()).await {
-            // A dead socket whose reader has closed the router fails the write
-            // too; the flag keys on the router, not on the error sentence, so
-            // every close shape fails the connect's end check.
-            if self.router.is_closed() {
-                self.closed = true;
+        match self.send(body.value(), Some(deadline)).await {
+            Ok(()) => {}
+            Err(error) if error == MCP_TIMEOUT_SENTENCE => return Err(error),
+            Err(error) => {
+                // A dead socket whose reader has closed the router fails the
+                // write too; the flag keys on the router, not on the error
+                // sentence, so every close shape fails the connect's end check.
+                if self.router.is_closed() {
+                    self.closed = true;
+                }
+                // A write on a socket the server destroyed is the reference's
+                // transport close: rebuild behind the call, which answers the
+                // close sentence (measured 2026-12-13, write-dead).
+                if self.rebuild_ready {
+                    let _ = self.rebuild_by(deadline).await;
+                    return Err(WS_CONNECTION_CLOSED.to_owned());
+                }
+                return Err(error);
             }
-            // A write on a socket the server destroyed is the reference's
-            // transport close: rebuild behind the call, which answers the
-            // close sentence (measured 2026-12-13, write-dead).
-            if self.rebuild_ready {
-                let _ = self.rebuild().await;
-                return Err(WS_CONNECTION_CLOSED.to_owned());
-            }
-            return Err(error);
         }
-        match self.router.wait(&id.to_string(), None).await {
+        match self.router.wait(&id.to_string(), Some(deadline)).await {
             Ok(message) => Ok(message),
             Err(error) => {
-                // This wait has no deadline, so any router error here is the
-                // router closed: the flag does not key on the close sentence.
-                self.closed = true;
+                // A deadline timeout leaves the socket alive; only the router's
+                // own close flags the connection.
+                if self.router.is_closed() {
+                    self.closed = true;
+                }
                 // The reference's transport rebuilds itself on a close while
                 // the in-flight request answers the close sentence (measured
                 // 2026-12-13, close-call).
                 if error == WS_CONNECTION_CLOSED && self.rebuild_ready {
-                    let _ = self.rebuild().await;
+                    let _ = self.rebuild_by(deadline).await;
                 }
                 Err(error)
             }
@@ -1378,13 +1705,12 @@ impl WsClient {
                 "method": "resources/read",
                 "params": {"uri": uri},
             });
-            let sent = until(Some(deadline), self.send(&body)).await;
-            if !matches!(sent, Ok(Ok(()))) {
+            if self.send(&body, Some(deadline)).await.is_err() {
                 if self.router.is_closed() {
                     self.closed = true;
                 }
                 if self.rebuild_ready {
-                    let _ = self.rebuild().await;
+                    let _ = self.rebuild_by(deadline).await;
                 }
                 return vec![None; uris.len()];
             }
@@ -1416,7 +1742,7 @@ impl WsClient {
                         self.closed = true;
                     }
                     if error == WS_CONNECTION_CLOSED && self.rebuild_ready {
-                        let _ = self.rebuild().await;
+                        let _ = self.rebuild_by(deadline).await;
                     }
                     break;
                 }
@@ -1426,22 +1752,31 @@ impl WsClient {
     }
 
     pub(crate) async fn notify(&mut self, method: &str) -> Result<(), String> {
-        self.send(&json!({"jsonrpc": "2.0", "method": method})).await
+        self.send(&json!({"jsonrpc": "2.0", "method": method}), None).await
     }
 
     pub(crate) async fn list_all(&mut self, method: &str) -> Vec<Value> {
-        list_all_walk(self, method, None).await
+        let deadline = Some(tokio::time::Instant::now() + connect_budget(&self.host).duration);
+        list_all_walk(self, method, deadline).await
     }
 
     pub(crate) async fn handshake(&mut self) -> Result<Handshake, String> {
+        self.handshake_within(None).await
+    }
+
+    async fn handshake_within(
+        &mut self,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<Handshake, String> {
         let init = self
-            .request(
+            .request_within(
                 "initialize",
                 json!({
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {"roots": {"listChanged": true}, "elicitation": {}},
                     "clientInfo": serde_json::from_str::<Value>(CLIENT_INFO).unwrap_or(Value::Null),
                 }),
+                deadline,
             )
             .await?;
         let Some(result) = init.get("result") else {
@@ -1462,20 +1797,32 @@ impl WsClient {
         }
         let protocol_version =
             result.get("protocolVersion").and_then(Value::as_str).map(str::to_owned);
-        self.notify("notifications/initialized").await?;
+        let message = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+        match deadline {
+            Some(deadline) => {
+                self.send(&message, Some(deadline)).await?;
+            }
+            None => self.notify("notifications/initialized").await?,
+        }
         let capabilities = result.get("capabilities").cloned().unwrap_or(Value::Null);
         let tools = if tools_capability_advertised(&capabilities) {
-            self.list_all("tools/list").await
+            match deadline {
+                Some(deadline) => list_all_walk(self, "tools/list", Some(deadline)).await,
+                None => self.list_all("tools/list").await,
+            }
         } else {
             Vec::new()
         };
         let resource_rows = if capability_advertised(&capabilities, "resources") {
-            fetch_resource_rows(self, None).await
+            fetch_resource_rows(self, deadline).await
         } else {
             None
         };
         let prompts = if capability_advertised(&capabilities, "prompts") {
-            self.list_all("prompts/list").await
+            match deadline {
+                Some(deadline) => list_all_walk(self, "prompts/list", Some(deadline)).await,
+                None => self.list_all("prompts/list").await,
+            }
         } else {
             Vec::new()
         };
@@ -1507,12 +1854,241 @@ impl WsClient {
         let progress_token = self.next_id;
         if let Some(activity) = activity.as_ref() {
             activity.set_request_id(progress_token);
-            activity.set_cancel_handle(ws_cancel_handle(std::sync::Arc::clone(&self.writer)));
+            if let Some(writer) = &self.writer {
+                activity.set_cancel_handle(ws_cancel_handle(
+                    std::sync::Arc::clone(writer),
+                    std::sync::Arc::clone(&self.activity),
+                    std::sync::Arc::clone(&self.write_tasks),
+                    std::sync::Arc::clone(&self.generation_live),
+                ));
+            }
         }
         let params = call_params_with_replay(tool, arguments, tool_use_id, progress_token, replay);
+        let deadline = activity
+            .as_ref()
+            .and_then(|activity| activity.deadline())
+            .or_else(|| Some(tokio::time::Instant::now() + connect_budget(&self.host).duration));
         let _watch =
             activity.map(|activity| self.activity.watch(&progress_token.to_string(), activity));
-        let response = self.request("tools/call", params).await.map_err(ToolCallError::message)?;
+        let response = self
+            .request_within("tools/call", params, deadline)
+            .await
+            .map_err(ToolCallError::message)?;
         called_tool_result(&response)
+    }
+}
+
+/// Phase of the spawned whole-frame write task. The mutex serializes the
+/// task's `Unstarted -> Started -> Completed` progress against a caller's
+/// abandonment, so a first poll the runtime admitted before an abort still
+/// observes `Abandoned` instead of writing, and a completed write is never
+/// mistaken for a stalled one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WsWritePhase {
+    /// The task has not started writing.
+    Unstarted,
+    /// The task claimed the write and is inside `writer.send`.
+    Started,
+    /// The whole frame was written.
+    Completed,
+    /// A dropping or timed-out caller abandoned the write before completion.
+    Abandoned,
+}
+
+/// The write state a settled abandonment found and the generation action it
+/// requires.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WsWriteSettlement {
+    /// The task had not started: aborting it keeps its admitted first poll
+    /// from writing, and the generation stays live.
+    Unstarted,
+    /// The write had started and had not completed: the generation is
+    /// abandoned so the blocked writer guard drops with the old socket.
+    Started,
+    /// The whole frame was already written: the write keeps its result and
+    /// the generation stays live.
+    Completed,
+}
+
+/// Phase-guarded progress of one spawned ws write task.
+struct WsWriteProgress {
+    phase: std::sync::Mutex<WsWritePhase>,
+}
+
+impl WsWriteProgress {
+    fn new() -> Self {
+        Self { phase: std::sync::Mutex::new(WsWritePhase::Unstarted) }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, WsWritePhase> {
+        self.phase.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Claims the write for the spawned task: false once a caller abandoned it
+    /// before this first poll, so the task exits without writing.
+    fn begin(&self) -> bool {
+        let mut phase = self.lock();
+        if *phase == WsWritePhase::Abandoned {
+            return false;
+        }
+        *phase = WsWritePhase::Started;
+        true
+    }
+
+    /// Records that the whole frame was written; an abandoned write stays
+    /// abandoned so the caller's settlement stands.
+    fn complete(&self) {
+        let mut phase = self.lock();
+        if *phase == WsWritePhase::Started {
+            *phase = WsWritePhase::Completed;
+        }
+    }
+
+    /// Settles an abandonment and reports the state it found: only a started,
+    /// uncompleted write abandons the generation, while an unstarted one wrote
+    /// nothing and a completed one already sent its frame.
+    fn settle_abandonment(&self) -> WsWriteSettlement {
+        let mut phase = self.lock();
+        match *phase {
+            WsWritePhase::Unstarted => {
+                *phase = WsWritePhase::Abandoned;
+                WsWriteSettlement::Unstarted
+            }
+            WsWritePhase::Started => {
+                *phase = WsWritePhase::Abandoned;
+                WsWriteSettlement::Started
+            }
+            WsWritePhase::Completed => WsWriteSettlement::Completed,
+            // An earlier settlement already made the generation decision.
+            WsWritePhase::Abandoned => WsWriteSettlement::Unstarted,
+        }
+    }
+}
+
+/// Aborts the spawned ws write task when the awaiting future is dropped before
+/// the task completes, unless the completion path disarmed it. The phase
+/// settles before the abort so an admitted first poll sees the abandonment,
+/// and the socket generation is abandoned when the write had started and had
+/// not completed.
+struct WsWriteAbortGuard<'a> {
+    abort: Option<tokio::task::AbortHandle>,
+    progress: std::sync::Arc<WsWriteProgress>,
+    client: &'a mut WsClient,
+}
+
+impl WsWriteAbortGuard<'_> {
+    fn disarm(&mut self) {
+        self.abort = None;
+    }
+
+    /// Settles the phase, aborts the task, and abandons the generation when
+    /// the write had started and had not completed; returns the settled
+    /// state, or `None` when already disarmed.
+    fn abandon(&mut self) -> Option<WsWriteSettlement> {
+        let abort = self.abort.take()?;
+        let settlement = self.progress.settle_abandonment();
+        abort.abort();
+        if settlement == WsWriteSettlement::Started {
+            self.client.abandon_generation();
+        }
+        Some(settlement)
+    }
+}
+
+impl Drop for WsWriteAbortGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.abandon();
+    }
+}
+
+/// A test seam that hands a rebuild candidate's own activity and write-task
+/// list to an armed observer before its handshake runs, so a test can plant a
+/// parked tracked write task and assert a failed candidate aborts it and
+/// closes only its own activity. The hook names the ws server whose candidate
+/// it observes so another server's rebuild cannot claim it, and armers are
+/// serialized so concurrent tests cannot overwrite one another's hook.
+#[cfg(test)]
+pub(crate) mod rebuild_candidate_probe {
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use crate::call::ConnectionActivity;
+
+    type Hook =
+        Box<dyn FnOnce(Arc<ConnectionActivity>, Arc<Mutex<Vec<tokio::task::AbortHandle>>>) + Send>;
+
+    static HOOK: Mutex<Option<(String, Hook)>> = Mutex::new(None);
+    static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// Arms `hook` for rebuild candidates of `server`; restores the previous
+    /// hook on drop.
+    pub(crate) async fn arm(
+        server: &str,
+        hook: impl FnOnce(Arc<ConnectionActivity>, Arc<Mutex<Vec<tokio::task::AbortHandle>>>)
+        + Send
+        + 'static,
+    ) -> Armed {
+        let serial = SERIAL.lock().await;
+        let previous = HOOK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace((server.to_owned(), Box::new(hook)));
+        Armed { _serial: serial, previous }
+    }
+
+    pub(crate) struct Armed {
+        _serial: tokio::sync::MutexGuard<'static, ()>,
+        previous: Option<(String, Hook)>,
+    }
+
+    impl Drop for Armed {
+        fn drop(&mut self) {
+            *HOOK.lock().unwrap_or_else(PoisonError::into_inner) = self.previous.take();
+        }
+    }
+
+    pub(crate) fn observe(
+        server: &str,
+        activity: Arc<ConnectionActivity>,
+        write_tasks: Arc<Mutex<Vec<tokio::task::AbortHandle>>>,
+    ) {
+        let mut slot = HOOK.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot.as_ref().is_none_or(|(key, _)| key != server) {
+            return;
+        }
+        let hook = slot.take().map(|(_, hook)| hook);
+        drop(slot);
+        if let Some(hook) = hook {
+            hook(activity, write_tasks);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{WsWriteProgress, WsWriteSettlement};
+
+    #[test]
+    fn a_ws_write_abandoned_before_starting_writes_nothing_and_leaves_the_generation_live() {
+        let progress = WsWriteProgress::new();
+        assert_eq!(progress.settle_abandonment(), WsWriteSettlement::Unstarted);
+        assert!(
+            !progress.begin(),
+            "an admitted first poll sees the abandonment and exits without writing"
+        );
+    }
+
+    #[test]
+    fn a_ws_write_abandoned_after_starting_requires_abandoning_the_generation() {
+        let progress = WsWriteProgress::new();
+        assert!(progress.begin(), "the first poll claims the write");
+        assert_eq!(progress.settle_abandonment(), WsWriteSettlement::Started);
+    }
+
+    #[test]
+    fn a_ws_write_abandoned_after_completing_leaves_the_generation_live() {
+        let progress = WsWriteProgress::new();
+        assert!(progress.begin(), "the first poll claims the write");
+        progress.complete();
+        assert_eq!(progress.settle_abandonment(), WsWriteSettlement::Completed);
     }
 }

@@ -14,12 +14,13 @@ use tokio::process::{ChildStdin, ChildStdout};
 
 use crate::call::{CallActivity, ConnectionActivity};
 use crate::client::{
-    Client, DecodedModernResult, InputRequiredError, InputRequiredReplay, PendingToolCall,
-    call_params_with_replay, decode_modern_input_required_result, stdio_cancel_handle,
+    CancelHandle, Client, DecodedModernResult, InputRequiredError, InputRequiredReplay,
+    PendingToolCall, call_params_with_replay, decode_modern_input_required_result,
+    stdio_cancel_handle,
 };
 use crate::config::{
-    CLIENT_INFO, DISCOVER_PROBE_ID, DISCOVER_VERSION, PROTOCOL_VERSION, connect_budget,
-    modern_protocol,
+    CLIENT_INFO, DISCOVER_PROBE_ID, DISCOVER_VERSION, MCP_TIMEOUT_SENTENCE, PROTOCOL_VERSION,
+    connect_budget, modern_protocol,
 };
 use crate::control::staged::CONTROL_RESOURCE_MAX_CHARS;
 use crate::elicitation::{elicitation_complete, spawn_answer_server_request_stdio};
@@ -39,7 +40,7 @@ use crate::transport::schema::{
 };
 use crate::transport::stream::message_union_dump;
 use crate::transport::{
-    Handshake, NegotiatedEra, Negotiation, report_json_parser_unavailable_for,
+    ConnectionStatus, Handshake, NegotiatedEra, Negotiation, report_json_parser_unavailable_for,
     report_json_too_deep_for,
 };
 
@@ -56,8 +57,10 @@ pub(crate) async fn kill_helper_group(group: &mut GroupGuard) {
     if group.pid != 0 {
         signal_group(group.pid);
     }
-    let _ = group.child.kill().await;
-    let _ = group.child.wait().await;
+    if let Some(child) = group.child.as_mut() {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+    }
     group.mark_reaped();
 }
 
@@ -79,14 +82,27 @@ pub(crate) fn signal_group(pid: u32) {
     }
 }
 
+/// Sends `signal` to the process leader named by `pid`. A zero or out-of-range
+/// pid names no process.
+fn kill_process(pid: u32, signal: rustix::process::Signal) {
+    if pid != 0
+        && let Some(leader) = raw_pid(pid)
+    {
+        let _ = rustix::process::kill_process(leader, signal);
+    }
+}
+
 /// Owns a spawned child that leads its own process group. While armed, Drop
-/// signals the whole group and the child: a future dropped mid-flight (the
-/// whole-connect budget) cannot leak the shell or its subtree, and a dropped
-/// stdio client takes its grandchildren with it. `disarm` keeps a clean
-/// helper exit's group, which the reference leaves alone.
+/// closes the child: a connected MCP server runs the reference's SIGINT-then-
+/// wait close ladder (its first rung signalled synchronously, the remaining
+/// windows on a tracked close thread), and any other child gets the silent
+/// process-group kill: a future dropped mid-flight (the whole-connect budget)
+/// cannot leak the shell or its subtree, and a dropped never-connected stdio
+/// client takes its grandchildren with it. `disarm` keeps a clean helper
+/// exit's group, which the reference leaves alone.
 pub(crate) struct GroupGuard {
     pid: u32,
-    pub(crate) child: tokio::process::Child,
+    pub(crate) child: Option<tokio::process::Child>,
     armed: bool,
     /// The MCP server this guard fronts, when its close follows the
     /// reference's SIGINT-then-wait protocol; the helper guard has none.
@@ -95,7 +111,7 @@ pub(crate) struct GroupGuard {
 
 impl GroupGuard {
     pub(crate) fn new(pid: u32, child: tokio::process::Child) -> Self {
-        Self { pid, child, armed: true, server: None }
+        Self { pid, child: Some(child), armed: true, server: None }
     }
 
     /// Marks a stdio client's guard connected: its drop then runs the
@@ -110,6 +126,13 @@ impl GroupGuard {
         self.armed = false;
     }
 
+    /// Whether this guard fronts a server whose handshake completed, so its
+    /// close runs the reference's signal ladder rather than the silent group
+    /// kill.
+    fn is_connected(&self) -> bool {
+        self.server.is_some()
+    }
+
     /// The leader has been reaped: its pid is free for reuse, so a later
     /// group signal could name a stranger. `kill_helper_group` then skips its
     /// group signal and only reaps the (dead) child; an arm that must still
@@ -118,6 +141,33 @@ impl GroupGuard {
     pub(crate) fn mark_reaped(&mut self) {
         self.pid = 0;
     }
+
+    /// Tears the child down without the reference's close ladder: signals its
+    /// process group, starts the direct kill, retires the pid, and hands the
+    /// killed child to tokio's orphan queue for reaping.
+    pub(crate) fn fail_now(&mut self) {
+        let leader_live = self.child.as_ref().is_some_and(|child| child.id().is_some());
+        if leader_live {
+            signal_group(self.pid);
+        }
+        if let Some(mut child) = self.child.take() {
+            let _ = child.start_kill();
+        }
+        // The child is only handed to tokio's orphan queue here, not reaped,
+        // so retire the pid explicitly: the group was signalled before this
+        // clear, and a later group signal could otherwise name a reused pid.
+        self.pid = 0;
+        self.disarm();
+    }
+
+    /// Waits for the guard's child. A guard whose child was already handed to
+    /// the close thread reports an error instead of panicking.
+    pub(crate) async fn wait_child(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        match self.child.as_mut() {
+            Some(child) => child.wait().await,
+            None => Err(std::io::Error::other("stdio child is not held")),
+        }
+    }
 }
 
 impl Drop for GroupGuard {
@@ -125,59 +175,167 @@ impl Drop for GroupGuard {
         if !self.armed {
             return;
         }
+        // The child id is None once a leader has been polled to completion:
+        // its pid is free for reuse, so nothing may be signalled.
+        let leader_live = self.child.as_ref().is_some_and(|child| child.id().is_some());
         if self.server.take().is_some() {
-            self.close_stdio_server();
+            // A connected stdio server closes through the reference's signal
+            // ladder, whose first rung is SIGINT to the leader only. Send it
+            // here so it is delivered even if the process would exit as soon
+            // as the drop returns, then hand the remaining windows to the
+            // tracked close thread so the drop never blocks.
+            if leader_live {
+                kill_process(self.pid, rustix::process::Signal::INT);
+            }
+            let pid = if leader_live { self.pid } else { 0 };
+            if let Some(child) = self.child.take() {
+                spawn_close_thread(StdioCloseJob { pid, child });
+            }
             return;
         }
-        // `id()` is None once a leader has been polled to completion: its pid
-        // is free for reuse, so its group must not be signalled.
-        if self.child.id().is_some() {
+        // A never-connected guard closes silently: signal the process group
+        // and start the kill synchronously, so a timed-out connect leaves
+        // nothing behind. The group signal reaches the child's descendants.
+        if leader_live {
             signal_group(self.pid);
         }
-        // A plain kill_on_drop only reaches the direct child; this reaches a
-        // still-running leader too. Tokio's orphan queue reaps it.
-        let _ = self.child.start_kill();
+        if let Some(child) = self.child.as_mut() {
+            // A plain kill_on_drop only reaches the direct child; this reaches
+            // a still-running leader too. Tokio's orphan queue reaps it.
+            let _ = child.start_kill();
+        }
     }
 }
 
-impl GroupGuard {
-    /// The reference's stdio close (measured 2026-11-26): SIGINT and a 100 ms
-    /// wait, then SIGTERM with a 400 ms wait, then SIGKILL; ~50 ms later
-    /// unless the process had to be SIGKILLed.
-    pub(crate) fn close_stdio_server(&mut self) {
+/// The close threads spawned by dropped connected stdio guards: a bounded
+/// registry so host teardown can join their wait ladders with a bounded wait.
+const MAX_TRACKED_CLOSE_THREADS: usize = 64;
+
+fn close_threads() -> &'static std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> {
+    static WORKERS: OnceLock<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>> = OnceLock::new();
+    WORKERS.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+fn track_close_thread(thread: std::thread::JoinHandle<()>) {
+    let mut threads = close_threads().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    threads.retain(|thread| !thread.is_finished());
+    if threads.len() >= MAX_TRACKED_CLOSE_THREADS {
+        // The oldest thread was already signalled before its thread started
+        // and finishes its bounded wait on its own; detaching it keeps the
+        // drop path non-blocking and the registry bounded.
+        threads.remove(0);
+    }
+    threads.push(thread);
+}
+
+/// Joins the tracked close threads, waiting at most `wait` for them to
+/// finish. A thread still running at the deadline is left to finish its
+/// bounded wait on its own.
+pub(crate) fn join_close_threads(wait: Duration) {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        let finished: Vec<std::thread::JoinHandle<()>> = {
+            let mut threads =
+                close_threads().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut finished = Vec::new();
+            let mut running = Vec::new();
+            for thread in threads.drain(..) {
+                if thread.is_finished() {
+                    finished.push(thread);
+                } else {
+                    running.push(thread);
+                }
+            }
+            *threads = running;
+            finished
+        };
+        for thread in finished {
+            let _ = thread.join();
+        }
+        let empty = match close_threads().lock() {
+            Ok(threads) => threads.is_empty(),
+            Err(_) => true,
+        };
+        if empty || std::time::Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Runs the reference's stdio close ladder on a tracked close thread so the
+/// drop that starts it never blocks the caller. The connected guard has
+/// already sent SIGINT to the leader; a failed thread spawn must not run the
+/// ladder inline in Drop, so the child and its process group are SIGKILLed
+/// non-blockingly and tokio's orphan queue reaps the child.
+fn spawn_close_thread(job: StdioCloseJob) {
+    let shared = std::sync::Arc::new(std::sync::Mutex::new(Some(job)));
+    let thread = std::sync::Arc::clone(&shared);
+    let spawned = std::thread::Builder::new().name("mcp-stdio-close".to_owned()).spawn(move || {
+        let job = thread.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        if let Some(job) = job {
+            job.run();
+        }
+    });
+    if let Ok(thread) = spawned {
+        track_close_thread(thread);
+    } else {
+        let job = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        if let Some(mut job) = job {
+            job.force_kill();
+        }
+    }
+}
+
+/// The reference's stdio close (measured 2026-11-26): SIGINT and a 100 ms
+/// wait, then SIGTERM with a 400 ms wait, then SIGKILL; ~50 ms later unless
+/// the process had to be SIGKILLed. The connected guard's Drop has already
+/// sent the SIGINT rung synchronously, so this waits out that window and
+/// sends the remaining signals. The pid stays beside the child so the group
+/// SIGKILL can still address the group once the child id is gone.
+struct StdioCloseJob {
+    pid: u32,
+    child: tokio::process::Child,
+}
+
+impl StdioCloseJob {
+    fn run(mut self) {
         const SIGINT_WAIT: Duration = Duration::from_millis(100);
         const SIGTERM_WAIT: Duration = Duration::from_millis(400);
         const SIGKILL_WAIT: Duration = Duration::from_millis(100);
-        let mut clean = self.signal_and_wait(rustix::process::Signal::INT, SIGINT_WAIT);
+        let mut clean = self.wait_exit(SIGINT_WAIT);
         if !clean {
             clean = self.signal_and_wait(rustix::process::Signal::TERM, SIGTERM_WAIT);
             if !clean {
-                if self.pid != 0
-                    && let Some(pid) = raw_pid(self.pid)
-                {
-                    let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
-                    let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-                }
-                let _ = self.child.start_kill();
+                self.force_kill();
                 let _ = self.wait_exit(SIGKILL_WAIT);
             }
         }
         if clean {
             std::thread::sleep(Duration::from_millis(50));
         }
-        self.mark_reaped();
     }
 
-    /// Sends `signal`, then polls the child for `window`; true when it exited.
-    /// `try_wait` reaps the leader, so the caller retires the pid afterwards.
+    /// Sends `signal` to the leader, then polls the child for `window`; true
+    /// when it exited.
     fn signal_and_wait(&mut self, signal: rustix::process::Signal, window: Duration) -> bool {
         if self.pid == 0 {
             return true;
         }
-        if let Some(pid) = raw_pid(self.pid) {
-            let _ = rustix::process::kill_process(pid, signal);
-        }
+        kill_process(self.pid, signal);
         self.wait_exit(window)
+    }
+
+    /// The final rung: SIGKILL the leader and its process group, then start
+    /// the child's own kill. Also the non-blocking fallback when the close
+    /// thread could not start, so a child that already got SIGINT leaves no
+    /// orphan behind.
+    fn force_kill(&mut self) {
+        kill_process(self.pid, rustix::process::Signal::KILL);
+        if let Some(leader) = raw_pid(self.pid) {
+            let _ = rustix::process::kill_process_group(leader, rustix::process::Signal::KILL);
+        }
+        let _ = self.child.start_kill();
     }
 
     fn wait_exit(&mut self, window: Duration) -> bool {
@@ -220,11 +378,13 @@ pub(crate) fn spawn_error(error: &std::io::Error) -> String {
 /// probe wrapper and `_shouldDropInbound`).
 pub(crate) struct StdioClient {
     /// Aborts the reader before the group guard's close protocol runs.
-    _reader: AbortOnDrop<()>,
+    reader: AbortOnDrop<()>,
     /// The server's own process group: dropping the client signals the group,
     /// so a server's grandchildren die with it (a plain kill_on_drop reaches
-    /// only the direct child).
-    group: GroupGuard,
+    /// only the direct child). Shared with the teardown handle, while the
+    /// client's Drop takes the guard out so its own close protocol runs when
+    /// the client drops rather than when the last teardown clone drops.
+    group: std::sync::Arc<std::sync::Mutex<Option<GroupGuard>>>,
     /// Shared with the reader, which answers legacy-era server requests on the
     /// same pipe (a modern-era one is dropped with no reply).
     stdin: std::sync::Arc<tokio::sync::Mutex<ChildStdin>>,
@@ -235,6 +395,8 @@ pub(crate) struct StdioClient {
     /// The connection's shared call state, updated by progress notifications
     /// and elicitation handlers.
     pub(crate) activity: std::sync::Arc<ConnectionActivity>,
+    /// The connection's shared teardown handle.
+    teardown: StdioTeardown,
     pub(crate) next_id: u64,
     /// The negotiated protocol version once the modern era is adopted; unset
     /// on the legacy handshake, whose every request carries no envelope.
@@ -254,6 +416,108 @@ pub(crate) struct StdioClient {
     pub(crate) tools_listing: Vec<Value>,
     /// The host seam the probe budget's settings read arrives through.
     host: Host,
+}
+
+/// A clonable, idempotent teardown of one stdio connection: closing its
+/// router with the transport close sentence, aborting its reader, closing the
+/// child's process group through the reference's close ladder for a connected
+/// server or the silent group kill for a never-connected one, and closing the
+/// shared activity. The client's write path and the reader's server-request
+/// reply path share it so any failure that leaves the pipe in an unknown
+/// state tears the whole connection down and the connection state matches
+/// reality.
+#[derive(Clone)]
+pub(crate) struct StdioTeardown {
+    router: std::sync::Arc<ResponseRouter>,
+    /// Filled once the reader task is spawned; the reader waits for that
+    /// registration before it starts reading, so every teardown after the
+    /// client is built aborts it.
+    reader: std::sync::Arc<std::sync::OnceLock<tokio::task::AbortHandle>>,
+    group: std::sync::Arc<std::sync::Mutex<Option<GroupGuard>>>,
+    activity: std::sync::Arc<ConnectionActivity>,
+}
+
+impl StdioTeardown {
+    pub(crate) fn tear_down(&self) {
+        self.router.close("Connection closed");
+        if let Some(reader) = self.reader.get() {
+            reader.abort();
+        }
+        let group = self.group.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        if let Some(mut group) = group {
+            if group.is_connected() {
+                // Dropping a connected guard sends SIGINT to the leader and
+                // hands the wait ladder to the close thread, the same close
+                // protocol a client drop runs.
+                drop(group);
+            } else {
+                group.fail_now();
+            }
+        }
+        self.activity.close();
+    }
+}
+
+/// Tears down a connection through its teardown handle when it has one, and
+/// closes only the shared activity for a raw write test with no client-owned
+/// transport pieces.
+fn tear_down_connection(
+    activity: &std::sync::Arc<ConnectionActivity>,
+    teardown: Option<&StdioTeardown>,
+) {
+    match teardown {
+        Some(teardown) => teardown.tear_down(),
+        None => activity.close(),
+    }
+}
+
+/// Whether `deadline` has already passed: a request that arrives at an expired
+/// deadline times out without touching the connection, since nothing of it
+/// was ever written.
+fn deadline_expired(deadline: Option<tokio::time::Instant>) -> bool {
+    deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
+}
+
+impl Drop for StdioClient {
+    /// A dropped client ends its connection: the group guard is taken first,
+    /// before the shared activity is closed (which aborts tracked tasks) and
+    /// before a concurrent teardown can claim it, so the guard's own Drop
+    /// runs in the client's drop - the reference close ladder for a connected
+    /// server, the silent group kill for a never-connected one. The reader is
+    /// then aborted, and the guard dropped last.
+    fn drop(&mut self) {
+        // Take the group guard out first, before closing the activity and
+        // before a concurrent handler or write-task teardown could claim it,
+        // so its own Drop runs now, not when the last teardown clone is
+        // dropped: the close ladder for a connected guard, the silent group
+        // kill for a never-connected one. A teardown that claims the guard
+        // first runs the same Drop for a connected guard, or fail_now for a
+        // never-connected one.
+        let group = self.group.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        self.activity.close();
+        self.reader.abort();
+        drop(group);
+    }
+}
+
+#[cfg(test)]
+impl StdioClient {
+    /// Whether the reader task has stopped.
+    pub(crate) fn reader_is_stopped(&self) -> bool {
+        self.reader.is_finished()
+    }
+
+    /// The cancellation handle for this connection's current protocol state,
+    /// mirroring the handle registered on a call's activity.
+    pub(crate) fn test_cancel_handle(&self) -> CancelHandle {
+        self.cancel_handle_for()
+    }
+
+    /// The connection's shared stdin writer, for asserting a timed-out write
+    /// released its guard.
+    pub(crate) fn test_stdin(&self) -> std::sync::Arc<tokio::sync::Mutex<ChildStdin>> {
+        std::sync::Arc::clone(&self.stdin)
+    }
 }
 
 /// One line the stdio reader forwards to the request path.
@@ -284,6 +548,9 @@ pub(crate) struct ResponseRouter {
 struct ResponseRouterState {
     events: VecDeque<RouterEvent>,
     poisoned: HashSet<String>,
+    /// The poisoned ids in insertion order, so the oldest can be evicted once
+    /// the set reaches [`MAX_POISONED_IDS`].
+    poisoned_order: VecDeque<String>,
     closed: Option<String>,
 }
 
@@ -296,12 +563,17 @@ enum RouterEvent {
 /// flooding answers nobody awaits cannot grow the buffer without bound.
 pub(crate) const MAX_ROUTER_EVENTS: usize = 4096;
 
+/// The most poisoned ids remembered; past this the oldest id is forgotten so
+/// a long-lived connection cannot grow the set without bound.
+pub(crate) const MAX_POISONED_IDS: usize = MAX_ROUTER_EVENTS;
+
 impl ResponseRouter {
     pub(crate) fn new() -> Self {
         Self {
             state: std::sync::Mutex::new(ResponseRouterState {
                 events: VecDeque::new(),
                 poisoned: HashSet::new(),
+                poisoned_order: VecDeque::new(),
                 closed: None,
             }),
             notify: tokio::sync::Notify::new(),
@@ -356,6 +628,8 @@ impl ResponseRouter {
         if state.closed.is_none() {
             state.closed = Some(error.into());
         }
+        state.poisoned.clear();
+        state.poisoned_order.clear();
         drop(state);
         self.notify.notify_waiters();
     }
@@ -439,12 +713,26 @@ impl ResponseRouterState {
                 }
                 Some(RouterEvent::Poison(_)) => {
                     poisoned = true;
-                    self.poisoned.insert(key.to_owned());
+                    self.mark_poisoned(key);
                 }
                 None => {}
             }
         }
         None
+    }
+
+    /// Remembers `key` as poisoned, evicting the oldest remembered id once
+    /// the set passes [`MAX_POISONED_IDS`].
+    fn mark_poisoned(&mut self, key: &str) {
+        if !self.poisoned.insert(key.to_owned()) {
+            return;
+        }
+        self.poisoned_order.push_back(key.to_owned());
+        while self.poisoned_order.len() > MAX_POISONED_IDS {
+            if let Some(oldest) = self.poisoned_order.pop_front() {
+                self.poisoned.remove(&oldest);
+            }
+        }
     }
 }
 
@@ -505,7 +793,7 @@ impl StdioClient {
         // child environment, which this crate does not. Here the child
         // inherits the session map minus CLAUDE_CODE_CHILD_SESSION and
         // CLAUDE_CODE_CHROME_MCP_ORG_DENIED, plus CLAUDE_PROJECT_DIR, then
-        // the server's own env. No `dNe` scrub runs on this spawn.
+        // the server's own env. No scrub runs on this spawn.
         host.child_env().apply_inherited_env(&mut child_command).await;
         child_command.env_remove("CLAUDE_CODE_CHILD_SESSION");
         child_command.env_remove("CLAUDE_CODE_CHROME_MCP_ORG_DENIED");
@@ -522,23 +810,28 @@ impl StdioClient {
             .map_err(|error| spawn_error(&error))?;
         let pid = child.id().unwrap_or_default();
         let mut group = GroupGuard::new(pid, child);
-        let stdin = group.child.stdin.take().ok_or("no stdin")?;
-        let stdout = group.child.stdout.take().ok_or("no stdout")?;
-        if let Some(stderr) = group.child.stderr.take() {
-            // Drain stderr so a chatty server cannot block on a full pipe.
-            tokio::spawn(async move {
-                let mut reader = BufReader::new(stderr);
-                let mut line = String::new();
-                while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
-                    line.clear();
-                }
-            });
+        let stdin = group.child.as_mut().and_then(|child| child.stdin.take()).ok_or("no stdin")?;
+        let stdout =
+            group.child.as_mut().and_then(|child| child.stdout.take()).ok_or("no stdout")?;
+        if let Some(stderr) = group.child.as_mut().and_then(|child| child.stderr.take()) {
+            // Drain stderr so a chatty server cannot block on a full pipe; the
+            // bounded drain discards an over-long line while still reading.
+            tokio::spawn(drain_stderr(BufReader::new(stderr)));
         }
         let stdin = std::sync::Arc::new(tokio::sync::Mutex::new(stdin));
         let router = std::sync::Arc::new(ResponseRouter::new());
         let activity = std::sync::Arc::new(ConnectionActivity::default());
         let protocol = SharedCell::new(None);
         let probing = SharedCell::new(false);
+        let group = std::sync::Arc::new(std::sync::Mutex::new(Some(group)));
+        let reader_abort = std::sync::Arc::new(std::sync::OnceLock::new());
+        let teardown = StdioTeardown {
+            router: std::sync::Arc::clone(&router),
+            reader: std::sync::Arc::clone(&reader_abort),
+            group: std::sync::Arc::clone(&group),
+            activity: std::sync::Arc::clone(&activity),
+        };
+        let (start_tx, start_rx) = tokio::sync::oneshot::channel::<()>();
         let reader = tokio::spawn(stdio_reader(
             host.clone(),
             server.to_owned(),
@@ -549,13 +842,18 @@ impl StdioClient {
             protocol.clone(),
             probing.clone(),
             tools_changed.clone(),
+            teardown.clone(),
+            start_rx,
         ));
+        let _ = reader_abort.set(reader.abort_handle());
+        let _ = start_tx.send(());
         Ok(Self {
-            _reader: AbortOnDrop::new(reader),
+            reader: AbortOnDrop::new(reader),
             group,
             stdin,
             router,
             activity,
+            teardown,
             next_id: 1,
             protocol,
             probing,
@@ -564,6 +862,16 @@ impl StdioClient {
             tools_listing: Vec::new(),
             host: host.clone(),
         })
+    }
+
+    /// Marks the connection's process-group guard connected so its drop runs
+    /// the reference's SIGINT-then-wait close protocol.
+    fn mark_group_connected(&self, server: &str) {
+        if let Some(group) =
+            self.group.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut()
+        {
+            group.mark_connected(server);
+        }
     }
 
     /// `initialize`, `notifications/initialized`, then the capability lists.
@@ -627,7 +935,7 @@ impl StdioClient {
         // The reference closes a connected server with its SIGINT protocol and
         // kills a never-connected one silently.
         let server = self.server.clone();
-        self.group.mark_connected(&server);
+        self.mark_group_connected(&server);
         Ok(Handshake {
             tools,
             prompts,
@@ -664,7 +972,7 @@ impl StdioClient {
         let mut resource_rows = None;
         if capability_advertised(capabilities, "resources") {
             // A failed listing leaves no memo, so the tool re-lists later (the
-            // reference's `mn` drops the cache entry on any error).
+            // reference drops the cache entry on any error).
             resource_rows = fetch_resource_rows(self, deadline).await;
         }
         (prompts, resource_rows)
@@ -675,8 +983,9 @@ impl StdioClient {
         &mut self,
         method: &str,
         params: Option<Value>,
+        deadline: Option<tokio::time::Instant>,
     ) -> Result<Value, String> {
-        let response = self.request_full(method, params).await?;
+        let response = self.request_full(method, params, deadline).await?;
         if let Some(result) = response.get("result") {
             return Ok(result.clone());
         }
@@ -695,7 +1004,11 @@ impl StdioClient {
         &mut self,
         method: &str,
         params: Option<Value>,
+        deadline: Option<tokio::time::Instant>,
     ) -> Result<Value, String> {
+        if deadline_expired(deadline) {
+            return Err(MCP_TIMEOUT_SENTENCE.to_owned());
+        }
         let id = self.next_id;
         self.next_id += 1;
         let mut message = json!({"method": method, "jsonrpc": "2.0", "id": id});
@@ -708,8 +1021,8 @@ impl StdioClient {
         if let Some(params) = params {
             message["params"] = params;
         }
-        self.write_line(&json_text(&message), None).await?;
-        self.read_response(id, None).await
+        self.write_line(&json_text(&message), deadline).await?;
+        self.read_response(id, deadline).await
     }
 
     /// The skills extension's concurrent `resources/read` batch: every
@@ -723,6 +1036,9 @@ impl StdioClient {
     ) -> Vec<Option<String>> {
         if uris.is_empty() {
             return Vec::new();
+        }
+        if deadline_expired(Some(deadline)) {
+            return vec![None; uris.len()];
         }
         let ids: Vec<u64> = (0..uris.len())
             .map(|_| {
@@ -776,7 +1092,7 @@ impl StdioClient {
     }
 
     /// The paginated listing behind `list_all`, reporting the failing page so
-    /// the modern cycle can classify it (the reference's shared `gn`).
+    /// the modern cycle can classify it (the reference's shared list walk).
     pub(crate) async fn list_all_checked(
         &mut self,
         method: &str,
@@ -797,7 +1113,7 @@ impl StdioClient {
     /// leaves no entries (measured 2026-12-08). Modern `tools/list` rides the
     /// reference SDK's `_listAllPages` walk
     /// (`list_modern_tools_checked`), while `prompts/list` and
-    /// `resources/list` keep the shared `gn` walk.
+    /// `resources/list` keep the shared list walk.
     pub(crate) async fn list_modern(
         &mut self,
         tools: bool,
@@ -860,8 +1176,8 @@ impl StdioClient {
         listings
     }
 
-    /// The stdio version-negotiation probe (`Gc` with `transportKind: stdio`,
-    /// measured 2026-12-08): one `server/discover` over the pipe with the
+    /// The stdio version-negotiation probe (`transportKind: stdio`, measured
+    /// 2026-12-08): one `server/discover` over the pipe with the
     /// 3 s budget. A timeout, a closed pipe, an id mismatch, a malformed body
     /// or an error answer falls back to the legacy handshake (it never fails
     /// the connect); a DiscoverResult listing `2026-07-28` selects the modern
@@ -923,7 +1239,7 @@ impl StdioClient {
         // A modern stdio connect completes the reference's connect: its close
         // protocol applies from here on.
         let server = self.server.clone();
-        self.group.mark_connected(&server);
+        self.mark_group_connected(&server);
         let has_tools = tools_capability_advertised(&capabilities);
         let has_resources = capability_advertised(&capabilities, "resources");
         if let Some(tools_changed) = &self.tools_changed {
@@ -962,11 +1278,22 @@ impl StdioClient {
     }
 
     pub(crate) async fn write_line(
-        &self,
+        &mut self,
         line: &str,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<(), String> {
-        until(deadline, write_stdin_line(&self.stdin, line)).await?
+        write_stdin_line(&self.stdin, line, deadline, &self.activity, Some(&self.teardown)).await
+    }
+
+    /// The cancellation handle for this connection's current protocol state
+    /// and teardown handle, registered when a call allocates its request id.
+    fn cancel_handle_for(&self) -> CancelHandle {
+        stdio_cancel_handle(
+            std::sync::Arc::clone(&self.stdin),
+            self.protocol.get().filter(|_| self.modern()),
+            std::sync::Arc::clone(&self.activity),
+            Some(self.teardown.clone()),
+        )
     }
 
     /// Waits for the response for `id` from the reader's router. A message
@@ -992,14 +1319,15 @@ impl StdioClient {
         activity: Option<std::sync::Arc<CallActivity>>,
         replay: Option<&InputRequiredReplay>,
     ) -> Result<PendingToolCall, String> {
+        let deadline = activity.as_ref().and_then(|activity| activity.deadline());
+        if deadline_expired(deadline) {
+            return Err(MCP_TIMEOUT_SENTENCE.to_owned());
+        }
         let id = self.next_id;
         self.next_id += 1;
         if let Some(activity) = activity.as_ref() {
             activity.set_request_id(id);
-            activity.set_cancel_handle(stdio_cancel_handle(
-                std::sync::Arc::clone(&self.stdin),
-                self.protocol.get().filter(|_| self.modern()),
-            ));
+            activity.set_cancel_handle(self.cancel_handle_for());
         }
         // The request map is built directly: the `json!` macro serialises an
         // expression value through `serde_json::to_value`, which recurses over
@@ -1020,8 +1348,7 @@ impl StdioClient {
         let request = DeepJson::new(Value::Object(request));
         // The host's tool timeout and idle watchdog bound the call; the
         // transport itself imposes none.
-        self.write_line(&json_text(request.value()), None).await?;
-        let deadline = activity.as_ref().and_then(|activity| activity.deadline());
+        self.write_line(&json_text(request.value()), deadline).await?;
         let watch = activity.map(|activity| self.activity.watch(&id.to_string(), activity));
         Ok(PendingToolCall::Response { router: self.router.clone(), id, deadline, watch })
     }
@@ -1034,6 +1361,64 @@ impl StdioClient {
         tool: &str,
     ) -> Result<Option<CompiledOutputSchema>, String> {
         output_validator_for_tool(&self.tools_listing, tool)
+    }
+}
+
+/// The largest stderr line the drain buffers before discarding the rest of
+/// the line while continuing to drain the pipe.
+pub(crate) const STDERR_LINE_CAP: usize = 64 * 1024;
+
+/// Reads one line from stderr into `kept`, keeping at most `cap` bytes and
+/// consuming (and counting as discarded) the rest of an over-long line so the
+/// pipe keeps draining. Returns the discarded byte count, or `None` at EOF
+/// with no bytes read.
+pub(crate) async fn read_stderr_line<R>(
+    reader: &mut R,
+    kept: &mut Vec<u8>,
+    cap: usize,
+) -> std::io::Result<Option<usize>>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+{
+    kept.clear();
+    let mut discarded = 0;
+    let mut read_any = false;
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return Ok(read_any.then_some(discarded));
+        }
+        read_any = true;
+        let end = available.iter().position(|byte| *byte == b'\n');
+        let take = end.map_or(available.len(), |at| at + 1);
+        for byte in &available[..take] {
+            if kept.len() < cap {
+                kept.push(*byte);
+            } else {
+                discarded += 1;
+            }
+        }
+        reader.consume(take);
+        if end.is_some() {
+            return Ok(Some(discarded));
+        }
+    }
+}
+
+/// Drains a child's stderr to EOF without retaining more than
+/// [`STDERR_LINE_CAP`] bytes of any line: an over-long line is skipped to its
+/// newline as it is read, so a chatty server cannot block on a full pipe and a
+/// huge stderr line cannot grow memory.
+pub(crate) async fn drain_stderr<R>(mut reader: R)
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+{
+    let mut kept = Vec::new();
+    loop {
+        match read_stderr_line(&mut reader, &mut kept, STDERR_LINE_CAP).await {
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => return,
+        }
     }
 }
 
@@ -1066,23 +1451,238 @@ where
 
 /// Writes one newline-terminated line to the server's stdin. The reader and
 /// the request path share the pipe, so a reply and a request never interleave
-/// inside a line. The line is written whole on a task owning the writer guard,
-/// so a dropped caller future cannot leave a partial line for a later write
-/// (such as a cancellation notification) to append onto.
+/// inside a line. The line is written whole on a tracked task owning the
+/// writer guard, whose guarded phase records whether the write claimed
+/// (`Started`), fully flushed (`Completed`), or was abandoned before its first
+/// poll (`Abandoned`). A deadline expiry or a dropped awaiting future settles
+/// an unstarted write as abandoned without teardown, aborts a started one and
+/// tears the connection down synchronously through `teardown` (router closed,
+/// reader aborted, child's process group closed, activity closed), and leaves
+/// a completed one open. A write that never started writes nothing, and one
+/// that already completed has flushed its whole frame, so neither leaves a
+/// partial line for a later frame to append onto. A deadline already expired
+/// before the write task starts answers the timeout sentence without touching
+/// the connection, since nothing was written. An aborted write task answers
+/// the transport close sentence `Connection closed`.
+///
+/// A caller whose deadline expires waiting for the stdin mutex writes nothing
+/// and does not tear the connection down by itself: every write holder is
+/// itself bounded, and a holder whose own write stalls tears the connection
+/// down at its deadline.
 pub(crate) async fn write_stdin_line(
     stdin: &std::sync::Arc<tokio::sync::Mutex<ChildStdin>>,
     line: &str,
+    deadline: Option<tokio::time::Instant>,
+    activity: &std::sync::Arc<ConnectionActivity>,
+    teardown: Option<&StdioTeardown>,
 ) -> Result<(), String> {
+    if activity.is_closed() {
+        tear_down_connection(activity, teardown);
+        return Err("Connection closed".to_owned());
+    }
+    if deadline_expired(deadline) {
+        return Err(MCP_TIMEOUT_SENTENCE.to_owned());
+    }
     let mut framed = line.to_owned();
     framed.push('\n');
-    let guard = std::sync::Arc::clone(stdin).lock_owned().await;
-    tokio::spawn(async move {
+    let guard = match deadline {
+        Some(deadline) => {
+            let Ok(guard) =
+                tokio::time::timeout_at(deadline, std::sync::Arc::clone(stdin).lock_owned()).await
+            else {
+                return Err(MCP_TIMEOUT_SENTENCE.to_owned());
+            };
+            guard
+        }
+        None => std::sync::Arc::clone(stdin).lock_owned().await,
+    };
+    if deadline_expired(deadline) {
+        return Err(MCP_TIMEOUT_SENTENCE.to_owned());
+    }
+    let progress = std::sync::Arc::new(WriteProgress::new());
+    let task_progress = std::sync::Arc::clone(&progress);
+    let task_activity = std::sync::Arc::clone(activity);
+    let task = tokio::spawn(async move {
+        if task_activity.is_closed() {
+            return Err("Connection closed".to_owned());
+        }
         let mut stdin = guard;
+        if !task_progress.begin() {
+            return Err("Connection closed".to_owned());
+        }
         stdin.write_all(framed.as_bytes()).await.map_err(write_error_sentence)?;
-        stdin.flush().await.map_err(write_error_sentence)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+        stdin.flush().await.map_err(write_error_sentence)?;
+        task_progress.complete();
+        Ok(())
+    });
+    let abort = task.abort_handle();
+    activity.track_abort_handle(abort.clone());
+    let mut abort_on_drop = WriteTaskAbortGuard {
+        abort: Some(abort),
+        activity: std::sync::Arc::clone(activity),
+        teardown: teardown.cloned(),
+        progress: std::sync::Arc::clone(&progress),
+    };
+    match deadline {
+        Some(deadline) => match tokio::time::timeout_at(deadline, task).await {
+            Ok(Ok(result)) => {
+                abort_on_drop.disarm();
+                if result.is_err() {
+                    tear_down_connection(activity, teardown);
+                }
+                result
+            }
+            Ok(Err(join_error)) => {
+                abort_on_drop.disarm();
+                if progress.abandon() == AbandonOutcome::TearDown {
+                    tear_down_connection(activity, teardown);
+                }
+                if join_error.is_cancelled() {
+                    Err("Connection closed".to_owned())
+                } else {
+                    Err(join_error.to_string())
+                }
+            }
+            Err(_) => {
+                // Settle the phase and abort the task, tearing the connection
+                // down only if the write had started and had not completed.
+                abort_on_drop.abandon();
+                Err(MCP_TIMEOUT_SENTENCE.to_owned())
+            }
+        },
+        None => match task.await {
+            Ok(result) => {
+                abort_on_drop.disarm();
+                if result.is_err() {
+                    tear_down_connection(activity, teardown);
+                }
+                result
+            }
+            Err(join_error) => {
+                abort_on_drop.disarm();
+                if progress.abandon() == AbandonOutcome::TearDown {
+                    tear_down_connection(activity, teardown);
+                }
+                if join_error.is_cancelled() {
+                    Err("Connection closed".to_owned())
+                } else {
+                    Err(join_error.to_string())
+                }
+            }
+        },
+    }
+}
+
+/// Phase of the spawned line-write task. The mutex serializes the task's
+/// `Unstarted -> Started -> Completed` progress against a caller's
+/// abandonment, so a first poll the runtime admitted before an abort still
+/// observes `Abandoned` instead of writing, and a completed flush is never
+/// mistaken for a partial one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WritePhase {
+    /// The task has not started writing.
+    Unstarted,
+    /// The task claimed the write and is inside `write_all` or `flush`.
+    Started,
+    /// The whole frame was written and flushed.
+    Completed,
+    /// A dropping or timed-out caller abandoned the write before completion.
+    Abandoned,
+}
+
+/// The connection action a settled abandonment requires.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AbandonOutcome {
+    /// The write may have left a partial frame on the pipe.
+    TearDown,
+    /// Nothing was written, or the whole frame already flushed.
+    LeaveOpen,
+}
+
+struct WriteProgress {
+    phase: std::sync::Mutex<WritePhase>,
+}
+
+impl WriteProgress {
+    fn new() -> Self {
+        Self { phase: std::sync::Mutex::new(WritePhase::Unstarted) }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, WritePhase> {
+        self.phase.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Claims the write for the spawned task: false once a caller abandoned it
+    /// before this first poll, so the task exits without writing.
+    fn begin(&self) -> bool {
+        let mut phase = self.lock();
+        if *phase == WritePhase::Abandoned {
+            return false;
+        }
+        *phase = WritePhase::Started;
+        true
+    }
+
+    /// Records that the whole frame flushed; an abandoned write stays
+    /// abandoned so the caller's teardown stands.
+    fn complete(&self) {
+        let mut phase = self.lock();
+        if *phase == WritePhase::Started {
+            *phase = WritePhase::Completed;
+        }
+    }
+
+    /// Settles an abandonment and reports whether the connection must be torn
+    /// down: a started write may have left a partial line, while an unstarted
+    /// one wrote nothing and a completed one already flushed its frame.
+    fn abandon(&self) -> AbandonOutcome {
+        let mut phase = self.lock();
+        match *phase {
+            WritePhase::Unstarted => {
+                *phase = WritePhase::Abandoned;
+                AbandonOutcome::LeaveOpen
+            }
+            WritePhase::Started => {
+                *phase = WritePhase::Abandoned;
+                AbandonOutcome::TearDown
+            }
+            WritePhase::Completed | WritePhase::Abandoned => AbandonOutcome::LeaveOpen,
+        }
+    }
+}
+
+/// Aborts the spawned line-write task when the awaiting future is dropped
+/// before the task completes, unless the completion path disarmed it. The
+/// abandonment phase settles before the abort so an admitted first poll sees
+/// it, and the connection is torn down synchronously when the write had
+/// started and had not completed.
+struct WriteTaskAbortGuard {
+    abort: Option<tokio::task::AbortHandle>,
+    activity: std::sync::Arc<ConnectionActivity>,
+    teardown: Option<StdioTeardown>,
+    progress: std::sync::Arc<WriteProgress>,
+}
+
+impl WriteTaskAbortGuard {
+    fn disarm(&mut self) {
+        self.abort = None;
+    }
+
+    fn abandon(&mut self) {
+        if let Some(abort) = self.abort.take() {
+            let outcome = self.progress.abandon();
+            abort.abort();
+            if outcome == AbandonOutcome::TearDown {
+                tear_down_connection(&self.activity, self.teardown.as_ref());
+            }
+        }
+    }
+}
+
+impl Drop for WriteTaskAbortGuard {
+    fn drop(&mut self) {
+        self.abandon();
+    }
 }
 
 /// A write that fails because the pipe is closed is the transport's close:
@@ -1121,7 +1721,13 @@ pub(crate) async fn stdio_reader(
     protocol: SharedCell<Option<String>>,
     probing: SharedCell<bool>,
     tools_changed: Option<ToolsChanged>,
+    teardown: StdioTeardown,
+    start: tokio::sync::oneshot::Receiver<()>,
 ) {
+    // The client registers the reader's abort handle in the teardown before
+    // releasing this gate, so a teardown triggered at startup still aborts the
+    // reader.
+    let _ = start.await;
     let _close = RouterCloseGuard(std::sync::Arc::clone(&router));
     let mut line: Vec<u8> = Vec::new();
     loop {
@@ -1199,6 +1805,7 @@ pub(crate) async fn stdio_reader(
                     method,
                     params,
                     request_id,
+                    teardown.clone(),
                 );
                 continue;
             }
@@ -1390,31 +1997,32 @@ pub(crate) enum Schema {
     String,
     Boolean,
     Number,
-    /// `z.number().int()`: a finite integral value within the safe integer
-    /// range, with zod's non-aborting `too_big`/`too_small` range issues.
+    /// A safe integer: a finite integral value within the safe integer range,
+    /// with zod's non-aborting `too_big`/`too_small` range issues.
     SafeInt,
-    /// `z.number().int().min(0)`: a safe integer at least zero.
+    /// A safe integer at least zero.
     NonNegativeInt,
-    /// `z.number().min(0).max(1)`.
+    /// A number between 0 and 1 inclusive.
     UnitInterval,
     Literal(&'static str),
     Base64,
-    /// `ZodISODateTime` with `{offset: true}`: the `Gr` calendar date, an
-    /// optional seconds/fraction time and a required `Z` or `+/-HH:MM` suffix.
+    /// `ZodISODateTime` with `{offset: true}`: the reference's calendar date,
+    /// an optional seconds/fraction time and a required `Z` or `+/-HH:MM`
+    /// suffix.
     IsoDateTime,
     Enum(&'static [&'static str]),
     Optional(Box<Self>),
     Array(Box<Self>),
     Object(Vec<(&'static str, Self)>),
     Record,
-    /// `z.record(z.string(), inner)`: the container must be a JSON object and
-    /// every value validates against `inner`.
+    /// A record schema: the container must be a JSON object and every value
+    /// validates against `inner`.
     RecordOf(Box<Self>),
     Union(Vec<Self>),
 }
 
-/// zod's `.int()` safe-integer bound rejection: the issue keeps `continue`
-/// true, so a union whose sibling branch aborts collapses to this one.
+/// zod's safe-integer bound rejection: the issue keeps `continue` true, so a
+/// union whose sibling branch aborts collapses to this one.
 pub(crate) fn safe_int_range_issue(code: &str, bound_key: &str, limit: i64) -> SchemaIssue {
     let mut object = serde_json::Map::new();
     object.insert("code".to_owned(), json!(code));
@@ -1663,7 +2271,7 @@ pub(crate) fn annotations_schema() -> Schema {
     ])
 }
 
-/// The reference's `Gr` date table plus its optional-seconds time, in the
+/// The reference's date table plus its optional-seconds time, in the
 /// `ZodISODateTime({offset: true})` form the annotations schema uses: a `Z` or
 /// `+/-HH:MM` suffix is required and the local (offset-less) form is not
 /// accepted. Zod compiles `\d` in JS as ASCII digits, so the classes spell
@@ -1679,9 +2287,8 @@ pub(crate) const ISO_DATETIME_WITH_OFFSET_PATTERN: &str = concat!(
 );
 
 /// The reference's `ZodISODateTime({offset: true})` regex source as zod
-/// reports it in an `invalid_format` issue (`Hr` in the reference bundle):
-/// the bundle's `\d` spelling, wrapped in slashes, with the default
-/// `Invalid input` message.
+/// reports it in an `invalid_format` issue: the `\d` spelling, wrapped in
+/// slashes, with the default `Invalid input` message.
 pub(crate) const ZOD_ISO_DATETIME_WITH_OFFSET_PATTERN: &str = r"/^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|([+-](?:[01]\d|2[0-3]):[0-5]\d)))$/";
 
 pub(crate) fn iso_datetime_with_offset_valid(text: &str) -> bool {
@@ -1804,7 +2411,7 @@ pub(crate) fn call_tool_result_schema() -> Schema {
     ])
 }
 
-/// The reference's `aM` schema for an `mcp_read_resource` result:
+/// The reference's schema for an `mcp_read_resource` result:
 /// `{contents: [{uri, mimeType?, text?, blob?, _meta?}]}`.
 pub(crate) fn read_resource_result_schema() -> Schema {
     Schema::Object(vec![(
@@ -1819,11 +2426,10 @@ pub(crate) fn read_resource_result_schema() -> Schema {
     )])
 }
 
-/// The validated and projected `mcp_read_resource` result: the `aM` schema
-/// check, each content projected in reference order `uri`, `mimeType`,
-/// `text`, `blob`, `_meta` with unknown fields dropped and absent keys
-/// omitted, then the `it` 10,485,760 UTF-16-unit cap over the projected
-/// `contents` array.
+/// The validated and projected `mcp_read_resource` result: the schema check,
+/// each content projected in reference order `uri`, `mimeType`, `text`,
+/// `blob`, `_meta` with unknown fields dropped and absent keys omitted, then
+/// the 10,485,760 UTF-16-unit cap over the projected `contents` array.
 pub(crate) fn read_control_resource_result(result: &Value) -> Result<Value, String> {
     let issues = schema_issues(&read_resource_result_schema(), Some(result));
     if !issues.is_empty() {
@@ -1876,8 +2482,8 @@ pub(crate) fn get_prompt_result_schema() -> Schema {
     ])
 }
 
-/// The 2026-07-28 era's `GetPromptResultSchema` (`yt` in chunk-x6331nnc.js):
-/// the legacy shape plus a loose object `_meta` and the string `resultType`.
+/// The 2026-07-28 era's `GetPromptResultSchema`: the legacy shape plus a loose
+/// object `_meta` and the string `resultType`.
 pub(crate) fn modern_get_prompt_result_schema() -> Schema {
     Schema::Object(vec![
         ("_meta", Schema::Optional(Box::new(Schema::Object(Vec::new())))),
@@ -1908,9 +2514,9 @@ pub(crate) fn legacy_read_resource_result_schema() -> Schema {
     ])
 }
 
-/// The 2026-07-28 era's `ReadResourceResultSchema` (`wt` in
-/// chunk-x6331nnc.js): the cacheability pair is required beside `contents`,
-/// and `_meta` is a loose object with the string `resultType`.
+/// The 2026-07-28 era's `ReadResourceResultSchema`: the cacheability pair is
+/// required beside `contents`, and `_meta` is a loose object with the string
+/// `resultType`.
 pub(crate) fn modern_read_resource_result_schema() -> Schema {
     Schema::Object(vec![
         ("_meta", Schema::Optional(Box::new(Schema::Object(Vec::new())))),
@@ -1921,8 +2527,8 @@ pub(crate) fn modern_read_resource_result_schema() -> Schema {
     ])
 }
 
-/// The reference's modern `decodeResult` envelope check (chunk-x6331nnc.js):
-/// a modern result is a plain object carrying a string `resultType`.
+/// The reference's modern `decodeResult` envelope check: a modern result is a
+/// plain object carrying a string `resultType`.
 /// `complete` passes this gate. A modern request driver already fulfils a
 /// conformant `input_required` before this validator runs; a body reaching
 /// this gate directly decodes through the shared `input_required` decode
@@ -2030,34 +2636,41 @@ pub(crate) fn prompt_request_failure_sentence(transport: PromptTransport, error:
     }
 }
 
-/// The reference's `Zn` sentence for a prompt command whose server is not
-/// connected when its expansion runs: it resolves the connection first and
-/// throws a TelemetrySafeError.
-pub(crate) fn prompt_connection_sentence(server: &str, status: Option<&str>) -> String {
+/// The reference's sentence for a prompt command whose server is not connected
+/// when its expansion runs: it resolves the connection first and throws a
+/// TelemetrySafeError.
+pub(crate) fn prompt_connection_sentence(server: &str, status: Option<ConnectionStatus>) -> String {
     match status {
-        Some("needs-auth") => {
+        Some(ConnectionStatus::NeedsAuth) => {
             format!("TelemetrySafeError: MCP server \"{server}\" needs authentication")
         }
-        Some("disabled") => format!(
+        Some(ConnectionStatus::Disabled) => format!(
             "TelemetrySafeError: MCP server \"{server}\" is disabled \u{2014} re-enable it via /mcp to use its tools"
         ),
         _ => format!("TelemetrySafeError: MCP server \"{server}\" is not connected"),
     }
 }
 
-/// The reference SDK's default per-request timeout (`Pr = 60000` ms in the
-/// reference bundle), bounding each `prompts/get` request round.
+/// The reference SDK's default per-request timeout (60000 ms in the
+/// reference), bounding each control request round (`prompts/get`,
+/// `resources/read`).
 pub(crate) const PROMPT_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// One request round bounded by the reference SDK's per-request timeout: a
-/// round that outlives it fails as `InputRequiredError::Timeout`, which the
+/// One request round bounded by a caller-computed deadline, so a wait for the
+/// per-server client lock and the request round share one bound. A round that
+/// outlives the deadline fails as `InputRequiredError::Timeout`, which the
 /// lane renders as its reference SDK timeout sentence.
-pub(crate) async fn request_round_within<T>(
-    limit: std::time::Duration,
+pub(crate) async fn request_round_within_deadline<T>(
+    deadline: tokio::time::Instant,
     request: impl std::future::Future<Output = Result<T, String>>,
 ) -> Result<T, InputRequiredError> {
-    match tokio::time::timeout(limit, request).await {
-        Ok(result) => result.map_err(InputRequiredError::Request),
+    match tokio::time::timeout_at(deadline, request).await {
+        Ok(Ok(value)) => Ok(value),
+        // A transport that enforces the round deadline itself answers the
+        // same timeout sentence `until` uses; keep it in the timeout class
+        // the lane renders as its SDK timeout sentence.
+        Ok(Err(message)) if message == MCP_TIMEOUT_SENTENCE => Err(InputRequiredError::Timeout),
+        Ok(Err(message)) => Err(InputRequiredError::Request(message)),
         Err(_) => Err(InputRequiredError::Timeout),
     }
 }
@@ -2121,7 +2734,7 @@ pub(crate) fn schema_error(server: &str, issues: Vec<SchemaIssue>) -> String {
 
 /// Validate one `tools/call` result the way the reference SDK does,
 /// returning the bridged result or the schema-error sentence (measured
-/// 2026-12-21, F239).
+/// 2026-12-21).
 #[allow(
     clippy::needless_pass_by_value,
     reason = "callers hand the decode's owned result to validate; borrowing would touch call sites outside this module"
@@ -2133,4 +2746,174 @@ pub(crate) fn validate_tool_call_result(server: &str, result: Value) -> Result<V
     };
     let issues = schema_issues(&call_tool_result_schema(), Some(&bridged));
     if issues.is_empty() { Ok(bridged) } else { Err(schema_error(server, issues)) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        AbandonOutcome, Incoming, MAX_POISONED_IDS, ResponseRouter, STDERR_LINE_CAP, WriteProgress,
+        drain_stderr, read_stderr_line,
+    };
+
+    #[test]
+    fn a_write_abandoned_before_its_first_poll_writes_nothing_and_leaves_the_connection_open() {
+        let progress = WriteProgress::new();
+        assert_eq!(progress.abandon(), AbandonOutcome::LeaveOpen);
+        assert!(
+            !progress.begin(),
+            "an admitted first poll sees the abandonment and exits without writing"
+        );
+    }
+
+    #[test]
+    fn a_write_abandoned_after_starting_requires_teardown() {
+        let progress = WriteProgress::new();
+        assert!(progress.begin(), "the first poll claims the write");
+        assert_eq!(progress.abandon(), AbandonOutcome::TearDown);
+    }
+
+    #[test]
+    fn a_write_abandoned_after_completing_leaves_the_connection_open() {
+        let progress = WriteProgress::new();
+        assert!(progress.begin(), "the first poll claims the write");
+        progress.complete();
+        assert_eq!(progress.abandon(), AbandonOutcome::LeaveOpen);
+    }
+
+    #[test]
+    fn the_poisoned_set_evicts_the_oldest_id_at_the_bound() {
+        let router = ResponseRouter::new();
+        let newest = u64::try_from(MAX_POISONED_IDS).expect("the bound fits u64") + 10;
+        for id in 0..=newest {
+            router.route(Incoming::Poison(id));
+            let key = id.to_string();
+            assert!(router.lock().take(&key).is_none(), "a poisoned id never settles");
+        }
+        {
+            let state = router.lock();
+            assert_eq!(state.poisoned.len(), MAX_POISONED_IDS);
+            assert!(!state.poisoned.contains("0"), "the oldest id is evicted at the bound");
+            assert!(state.poisoned.contains(&newest.to_string()), "the newest id stays remembered");
+        }
+        let blocked = serde_json::json!({"jsonrpc": "2.0", "id": newest, "result": {}});
+        router.route(Incoming::Message(blocked));
+        assert!(
+            router.lock().take(&newest.to_string()).is_none(),
+            "a later answer for a remembered poisoned id is dropped"
+        );
+        router.close("Connection closed");
+        assert!(router.lock().poisoned.is_empty(), "close clears the remembered poisons");
+    }
+
+    #[tokio::test]
+    async fn a_stderr_line_longer_than_the_cap_is_discarded_while_the_drain_keeps_reading() {
+        use tokio::io::{AsyncWriteExt, BufReader, duplex};
+
+        let (client, mut server) = duplex(256);
+        let writer = tokio::spawn(async move {
+            let mut data = vec![b'a'; 100];
+            data.push(b'\n');
+            data.extend_from_slice(b"short\n");
+            server.write_all(&data).await.expect("write stderr");
+            server.shutdown().await.expect("close stderr");
+        });
+        let mut reader = BufReader::new(client);
+        let mut kept = Vec::new();
+        let discarded = read_stderr_line(&mut reader, &mut kept, 8)
+            .await
+            .expect("the long line reads")
+            .expect("a line was read");
+        assert_eq!(kept.len(), 8, "only the cap is kept");
+        assert_eq!(discarded, 93, "the rest of the long line is discarded");
+        let discarded = read_stderr_line(&mut reader, &mut kept, 8)
+            .await
+            .expect("the next line reads")
+            .expect("a line was read");
+        assert_eq!(kept.as_slice(), b"short\n");
+        assert_eq!(discarded, 0);
+        assert_eq!(read_stderr_line(&mut reader, &mut kept, 8).await.expect("eof"), None);
+        writer.await.expect("writer task");
+    }
+
+    #[tokio::test]
+    async fn draining_a_huge_stderr_line_reads_to_eof() {
+        use tokio::io::{AsyncWriteExt, BufReader, duplex};
+
+        let (client, mut server) = duplex(256);
+        let writer = tokio::spawn(async move {
+            server
+                .write_all(&vec![b'x'; STDERR_LINE_CAP + 1024])
+                .await
+                .expect("write the huge line");
+            server.write_all(b"\n").await.expect("end the line");
+            server.shutdown().await.expect("close stderr");
+        });
+        drain_stderr(BufReader::new(client)).await;
+        writer.await.expect("the drain reads the huge line to eof");
+    }
+
+    #[tokio::test]
+    async fn drain_stderr_discards_an_over_cap_line_and_still_drains_later_lines() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::task::{Context, Poll};
+
+        use tokio::io::{AsyncBufRead, AsyncRead, AsyncWriteExt, BufReader, ReadBuf, duplex};
+
+        struct Counting {
+            inner: BufReader<tokio::io::DuplexStream>,
+            newlines: Arc<AtomicUsize>,
+        }
+
+        impl AsyncRead for Counting {
+            fn poll_read(
+                mut self: std::pin::Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                buf: &mut ReadBuf<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+            }
+        }
+
+        impl AsyncBufRead for Counting {
+            fn poll_fill_buf(
+                self: std::pin::Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<std::io::Result<&[u8]>> {
+                std::pin::Pin::new(&mut self.get_mut().inner).poll_fill_buf(cx)
+            }
+
+            fn consume(self: std::pin::Pin<&mut Self>, amt: usize) {
+                let this = self.get_mut();
+                let mut newlines = 0_usize;
+                let end = amt.min(this.inner.buffer().len());
+                for byte in &this.inner.buffer()[..end] {
+                    if *byte == b'\n' {
+                        newlines += 1;
+                    }
+                }
+                this.newlines.fetch_add(newlines, Ordering::SeqCst);
+                std::pin::Pin::new(&mut this.inner).consume(amt);
+            }
+        }
+
+        let (client, mut server) = duplex(256);
+        let writer = tokio::spawn(async move {
+            let mut data = vec![b'x'; STDERR_LINE_CAP + 1024];
+            data.push(b'\n');
+            data.extend_from_slice(b"short\n");
+            data.extend_from_slice(b"tail\n");
+            server.write_all(&data).await.expect("write stderr");
+            server.shutdown().await.expect("close stderr");
+        });
+        let newlines = Arc::new(AtomicUsize::new(0));
+        let reader = Counting { inner: BufReader::new(client), newlines: Arc::clone(&newlines) };
+        drain_stderr(reader).await;
+        writer.await.expect("the drain writes the whole stream");
+        assert_eq!(
+            newlines.load(Ordering::SeqCst),
+            3,
+            "the over-cap line is discarded while both later lines drain"
+        );
+    }
 }

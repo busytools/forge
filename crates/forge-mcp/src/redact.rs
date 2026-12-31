@@ -1,4 +1,4 @@
-//! The reference's status-error sanitizer (`Zl`, backed by `kqr`): a failed
+//! The reference's status-error sanitizer: a failed
 //! server's sentence is redacted against the server config's secret-bearing
 //! values before it reaches the status row.
 //!
@@ -15,7 +15,7 @@
 //! - values shorter than four characters are skipped;
 //! - matches are case-insensitive and applied longest first (an overlapping
 //!   shorter match never overrides the longer one's replacement);
-//! - the reference does NOT apply the neighbouring `nh`/`ma` scrub here: a
+//! - the reference does NOT apply its other scrub surfaces here: a
 //!   measured sentence carrying `token=abc12345`, `password: hunter2xyz`,
 //!   `Authorization: Bearer abcdefgh12345678` and `x-api-key=key12345678`
 //!   keeps every one of them, and a header value `probe` redacts inside
@@ -34,7 +34,7 @@ use fancy_regex::Regex;
 /// The replacement the reference writes over a matched value.
 const REDACTED: &str = "[redacted]";
 
-/// Values shorter than this are skipped (`Le`: `mn.length < 4`).
+/// Values shorter than this are skipped (`length < 4`).
 const MIN_VALUE_LEN: usize = 4;
 
 /// The server-config values a status-error sentence is redacted against.
@@ -59,7 +59,8 @@ struct Entry {
     replacement: String,
 }
 
-/// `Zl(name, config, text)`: redact `text` against the server's config.
+/// The reference's status-error sanitizer: redact `text` against the server's
+/// config.
 pub fn sanitize_status_error(source: &RedactionSource<'_>, text: &str) -> String {
     let mut entries = Vec::new();
     collect(source, &mut entries);
@@ -69,7 +70,7 @@ pub fn sanitize_status_error(source: &RedactionSource<'_>, text: &str) -> String
 fn collect(source: &RedactionSource<'_>, entries: &mut Vec<Entry>) {
     let replacement = base_replacement(source);
     if let Some(url) = source.url {
-        // `Be`: the raw string first, then each parsed URL part. The guard in
+        // The raw string first, then each parsed URL part. The guard in
         // `push_entry` drops the origin/host/hostname entries, whose
         // replacement contains them.
         push_entry(url, &replacement, entries);
@@ -122,7 +123,7 @@ fn collect(source: &RedactionSource<'_>, entries: &mut Vec<Entry>) {
 }
 
 /// The replacement for the whole URL: its origin, else the config's transport
-/// type (`Men` falling back to `w9`).
+/// type.
 fn base_replacement(source: &RedactionSource<'_>) -> String {
     if let Some(url) = source.url
         && let Ok(parsed) = reqwest::Url::parse(url)
@@ -135,7 +136,7 @@ fn base_replacement(source: &RedactionSource<'_>) -> String {
     source.kind.unwrap_or("unknown").to_owned()
 }
 
-/// `Le`: add a value with its replacement, skipping short values and a value
+/// Add a value with its replacement, skipping short values and a value
 /// the replacement already contains.
 fn push_entry(value: &str, replacement: &str, entries: &mut Vec<Entry>) {
     if value.chars().count() < MIN_VALUE_LEN {
@@ -147,7 +148,7 @@ fn push_entry(value: &str, replacement: &str, entries: &mut Vec<Entry>) {
     entries.push(Entry { value: value.to_owned(), replacement: replacement.to_owned() });
 }
 
-/// `He`: add a value as `[redacted]` unless the base URL already contains it.
+/// Add a value as `[redacted]` unless the base URL already contains it.
 fn push_guarded(value: &str, guard: &str, entries: &mut Vec<Entry>) {
     if value.is_empty() || guard.contains(value) {
         return;
@@ -155,7 +156,7 @@ fn push_guarded(value: &str, guard: &str, entries: &mut Vec<Entry>) {
     push_entry(value, REDACTED, entries);
 }
 
-/// `Ue`: the value, its `+`/space spellings, and each whitespace token.
+/// The value, its `+`/space spellings, and each whitespace token.
 fn push_value(value: &str, guard: &str, entries: &mut Vec<Entry>) {
     if value.is_empty() {
         return;

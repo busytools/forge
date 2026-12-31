@@ -10,12 +10,16 @@
 //! the lane-root test keeps its input and output files inside a temp dir.
 
 use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::client::Client;
 use crate::config::McpHost;
 use crate::control::staged::{
-    STAGED_OUTPUT_CAP, StagedOutcome, content_sha256, run_staged_call_in,
+    STAGED_CANCELLED_DETAIL, STAGED_COLLECT_HOOK, STAGED_INPUT_CAP, STAGED_OUTPUT_CAP,
+    StagedCollectHook, StagedOutcome, content_sha256, run_staged_call_in,
 };
 use crate::host::AbortHandle;
 
@@ -148,6 +152,97 @@ async fn staged_call(host: &McpHost, request: &Value) -> StagedOutcome {
         .expect("the staged call settles")
 }
 
+fn fixture_client(fixture: &StagedFixture) -> Arc<tokio::sync::Mutex<Client>> {
+    fixture
+        .host
+        .servers
+        .read()
+        .expect("servers")
+        .iter()
+        .find(|server| server.name == "srv")
+        .and_then(|server| server.client.clone())
+        .expect("the fixture client")
+}
+
+async fn staged_lane_call(
+    fixture: &StagedFixture,
+    request: &Value,
+    lane_root: &Path,
+) -> StagedOutcome {
+    let client = fixture_client(fixture);
+    let (_, abort) = AbortHandle::pair();
+    wait_within(
+        "staged lane-root call",
+        run_staged_call_in(
+            request,
+            "srv",
+            "produce",
+            &client,
+            &fixture.host.host,
+            abort,
+            fixture.temp.path(),
+            lane_root,
+        ),
+    )
+    .await
+}
+
+/// Serializes the tests that install the staged collect hook, since the
+/// hook slot is process-wide; the hook itself is keyed by output name.
+static STAGED_HOOK_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct StagedCollectHookGuard {
+    _serial: tokio::sync::MutexGuard<'static, ()>,
+    previous: Option<(String, StagedCollectHook)>,
+}
+
+impl StagedCollectHookGuard {
+    async fn install(name: &str, hook: StagedCollectHook) -> Self {
+        let serial = STAGED_HOOK_SERIAL.lock().await;
+        let previous = STAGED_COLLECT_HOOK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .replace((name.to_owned(), hook));
+        Self { _serial: serial, previous }
+    }
+}
+
+impl Drop for StagedCollectHookGuard {
+    fn drop(&mut self) {
+        *STAGED_COLLECT_HOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            self.previous.take();
+    }
+}
+
+struct HookReleaseGuard(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for HookReleaseGuard {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+async fn wait_for_hook_entry(entered_rx: std::sync::mpsc::Receiver<()>) {
+    use std::time::Duration;
+
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::task::spawn_blocking(move || entered_rx.recv_timeout(Duration::from_secs(5))),
+    )
+    .await
+    .expect("the collection hook wait completes")
+    .expect("the hook waiter joins")
+    .expect("collection reaches the hook");
+}
+
+async fn wait_staging_dirs_empty(root: &Path) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !staging_dirs(root).is_empty() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert!(staging_dirs(root).is_empty(), "staging dirs remain under {}", root.display());
+}
+
 fn recorded_arguments(record: &Path) -> Vec<Value> {
     match std::fs::read_to_string(record) {
         Ok(text) => text
@@ -259,30 +354,7 @@ async fn staged_lane_reads_and_writes_under_a_supplied_lane_root() {
         "input_files": [{"name": "i", "lane_path": input_lane}],
         "output_files": [{"name": "o", "lane_path": output_lane}],
     });
-    let client = fixture
-        .host
-        .servers
-        .read()
-        .expect("servers")
-        .iter()
-        .find(|server| server.name == "srv")
-        .and_then(|server| server.client.clone())
-        .expect("the fixture client");
-    let (_, abort) = AbortHandle::pair();
-    let outcome = wait_within(
-        "staged lane-root call",
-        run_staged_call_in(
-            &request,
-            "srv",
-            "produce",
-            &client,
-            &fixture.host.host,
-            abort,
-            fixture.temp.path(),
-            &lane_root,
-        ),
-    )
-    .await;
+    let outcome = staged_lane_call(&fixture, &request, &lane_root).await;
     assert_eq!(
         outcome.staging,
         json!({
@@ -342,4 +414,376 @@ async fn staged_lane_paths_must_sit_under_the_fixed_working_root() {
     assert!(outcome.tool.is_none());
     assert!(recorded_arguments(&fixture.record).is_empty());
     assert!(staging_dirs(fixture.temp.path()).is_empty(), "the staging dir is removed on exit");
+}
+
+#[tokio::test]
+async fn staged_input_symlink_escaping_the_lane_root_is_refused() {
+    let fixture = staged_fixture("staged-input-symlink-it", "write").await;
+    let lane_root = fixture.temp.join("lane");
+    std::fs::create_dir_all(&lane_root).expect("lane root");
+    let outside = fixture.temp.join("outside-secret.txt");
+    std::fs::write(&outside, "secret").expect("write outside file");
+    let link = lane_root.join("escape.txt");
+    std::os::unix::fs::symlink(&outside, &link).expect("escaping input symlink");
+    let input_lane = link.to_string_lossy().into_owned();
+    let request = json!({
+        "arguments": {"input": "{{in:i}}"},
+        "input_files": [{"name": "i", "lane_path": input_lane}],
+    });
+    let outcome = staged_lane_call(&fixture, &request, &lane_root).await;
+    assert_eq!(
+        outcome.staging,
+        json!({
+            "ok": false,
+            "error_code": "tool_error",
+            "detail": format!("input path escapes the lane root: {input_lane}"),
+        })
+    );
+    assert!(outcome.tool.is_none());
+    assert!(recorded_arguments(&fixture.record).is_empty(), "the tool is never called");
+    assert!(staging_dirs(fixture.temp.path()).is_empty(), "the staging dir is removed on exit");
+}
+
+#[tokio::test]
+async fn staged_input_symlink_inside_the_lane_root_is_read_safely() {
+    let fixture = staged_fixture("staged-input-inroot-symlink-it", "write").await;
+    let lane_root = fixture.temp.join("lane");
+    std::fs::create_dir_all(&lane_root).expect("lane root");
+    let real = lane_root.join("real.txt");
+    std::fs::write(&real, "secret").expect("write real input");
+    let alias = lane_root.join("alias.txt");
+    std::os::unix::fs::symlink(&real, &alias).expect("in-root input symlink");
+    let input_lane = alias.to_string_lossy().into_owned();
+    let request = json!({
+        "arguments": {"input": "{{in:i}}"},
+        "input_files": [{"name": "i", "lane_path": input_lane}],
+    });
+    let outcome = staged_lane_call(&fixture, &request, &lane_root).await;
+    assert_eq!(
+        outcome.staging,
+        json!({
+            "ok": true,
+            "outputs": [],
+            "inputs_used": [{
+                "lane_path": input_lane,
+                "etag": content_sha256(b"secret"),
+            }],
+        })
+    );
+    assert!(outcome.tool.is_some());
+    let recorded = recorded_arguments(&fixture.record);
+    assert_eq!(recorded.len(), 1, "the tool is called once");
+    let staged_input = recorded[0]["input"].as_str().expect("the substituted input path");
+    assert!(staged_input.contains("hp-mcp-staging-"), "{staged_input}");
+    assert!(staged_input.ends_with("/in/0.txt"), "{staged_input}");
+    assert!(staging_dirs(fixture.temp.path()).is_empty(), "the staging dir is removed on exit");
+}
+
+#[tokio::test]
+async fn staged_output_symlink_target_is_refused() {
+    let fixture = staged_fixture("staged-output-symlink-target-it", "write").await;
+    let lane_root = fixture.temp.join("lane");
+    std::fs::create_dir_all(&lane_root).expect("lane root");
+    let victim = fixture.temp.join("victim.txt");
+    std::fs::write(&victim, "keep").expect("write outside target");
+    let link = lane_root.join("out.txt");
+    std::os::unix::fs::symlink(&victim, &link).expect("output symlink");
+    let output_lane = link.to_string_lossy().into_owned();
+    let request = json!({
+        "arguments": {"path": "{{out:o}}"},
+        "expires_at": "2099-01-01T00:00:00Z",
+        "output_files": [{"name": "o", "lane_path": output_lane}],
+    });
+    let outcome = staged_lane_call(&fixture, &request, &lane_root).await;
+    assert_eq!(
+        outcome.staging,
+        json!({
+            "ok": false,
+            "error_code": "tool_error",
+            "detail": format!("output target is a symlink: {output_lane}"),
+        })
+    );
+    assert!(outcome.tool.is_none());
+    assert_eq!(std::fs::read_to_string(&victim).expect("victim untouched"), "keep");
+    assert_eq!(recorded_arguments(&fixture.record).len(), 1, "the tool produced staged output");
+    assert!(staging_dirs(fixture.temp.path()).is_empty(), "the staging dir is removed on exit");
+}
+
+#[tokio::test]
+async fn staged_output_symlink_parent_escaping_the_lane_root_is_refused() {
+    let fixture = staged_fixture("staged-output-symlink-parent-it", "write").await;
+    let lane_root = fixture.temp.join("lane");
+    std::fs::create_dir_all(&lane_root).expect("lane root");
+    let outside_dir = fixture.temp.join("outside-dir");
+    std::fs::create_dir_all(&outside_dir).expect("outside dir");
+    let link_dir = lane_root.join("escape");
+    std::os::unix::fs::symlink(&outside_dir, &link_dir).expect("escaping output parent symlink");
+    let output_path = link_dir.join("out.txt");
+    let output_lane = output_path.to_string_lossy().into_owned();
+    let request = json!({
+        "arguments": {"path": "{{out:o}}"},
+        "expires_at": "2099-01-01T00:00:00Z",
+        "output_files": [{"name": "o", "lane_path": output_lane}],
+    });
+    let outcome = staged_lane_call(&fixture, &request, &lane_root).await;
+    assert_eq!(
+        outcome.staging,
+        json!({
+            "ok": false,
+            "error_code": "tool_error",
+            "detail": format!("output path escapes the lane root: {output_lane}"),
+        })
+    );
+    assert!(outcome.tool.is_none());
+    assert!(!outside_dir.join("out.txt").exists(), "nothing is written outside the lane root");
+    assert!(staging_dirs(fixture.temp.path()).is_empty(), "the staging dir is removed on exit");
+}
+
+#[tokio::test]
+async fn staged_oversized_input_is_refused_without_reading_it_all() {
+    let fixture = staged_fixture("staged-oversized-input-it", "write").await;
+    let lane_root = fixture.temp.join("lane");
+    std::fs::create_dir_all(&lane_root).expect("lane root");
+    let input_path = lane_root.join("big.bin");
+    let file = std::fs::File::create(&input_path).expect("create sparse input");
+    file.set_len(STAGED_INPUT_CAP + 1).expect("size sparse input");
+    drop(file);
+    let input_lane = input_path.to_string_lossy().into_owned();
+    let request = json!({
+        "arguments": {"input": "{{in:i}}"},
+        "input_files": [{"name": "i", "lane_path": input_lane}],
+    });
+    let outcome = staged_lane_call(&fixture, &request, &lane_root).await;
+    assert_eq!(
+        outcome.staging,
+        json!({
+            "ok": false,
+            "error_code": "input_too_large",
+            "detail": format!("input i is {} bytes (cap {STAGED_INPUT_CAP})", STAGED_INPUT_CAP + 1),
+        })
+    );
+    assert!(outcome.tool.is_none());
+    assert!(recorded_arguments(&fixture.record).is_empty(), "the tool is never called");
+    assert!(staging_dirs(fixture.temp.path()).is_empty(), "the staging dir is removed on exit");
+}
+
+#[tokio::test]
+async fn a_cancelled_staged_call_does_not_write_the_lane_output() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+
+    const OUTPUT_NAME: &str = "gated_abort";
+    let fixture = staged_fixture("staged-cancel-lane-it", "write").await;
+    let lane_root = fixture.temp.join("lane");
+    std::fs::create_dir_all(&lane_root).expect("lane root");
+    let output_path = lane_root.join("out.txt");
+    let output_lane = output_path.to_string_lossy().into_owned();
+    let request = json!({
+        "arguments": {"path": "{{out:gated_abort}}"},
+        "expires_at": "2099-01-01T00:00:00Z",
+        "output_files": [{"name": OUTPUT_NAME, "lane_path": output_lane}],
+    });
+    let (entered_tx, entered_rx) = mpsc::channel::<()>();
+    let release = Arc::new(AtomicBool::new(false));
+    let release_hook = Arc::clone(&release);
+    let hook: StagedCollectHook = Arc::new(move |_| {
+        let _ = entered_tx.send(());
+        while !release_hook.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    });
+    let _release_guard = HookReleaseGuard(Arc::clone(&release));
+    let _hook = StagedCollectHookGuard::install(OUTPUT_NAME, hook).await;
+    let client = fixture_client(&fixture);
+    let host = fixture.host.host.clone();
+    let staging_base = fixture.temp.path().to_path_buf();
+    let lane_root_for_call = lane_root.clone();
+    let (setter, abort) = AbortHandle::pair();
+    let call = tokio::spawn(async move {
+        run_staged_call_in(
+            &request,
+            "srv",
+            "produce",
+            &client,
+            &host,
+            abort,
+            &staging_base,
+            &lane_root_for_call,
+        )
+        .await
+    });
+    wait_for_hook_entry(entered_rx).await;
+    setter.cancel();
+    release.store(true, Ordering::SeqCst);
+    let outcome =
+        wait_within("the cancelled staged call", call).await.expect("the staged call task joins");
+    assert_eq!(
+        outcome.staging,
+        json!({
+            "ok": false,
+            "error_code": "tool_error",
+            "detail": STAGED_CANCELLED_DETAIL,
+        })
+    );
+    assert!(!output_path.exists(), "a cancelled call must not write the lane output");
+    wait_staging_dirs_empty(fixture.temp.path()).await;
+}
+
+#[tokio::test]
+async fn a_dropped_staged_call_does_not_write_the_lane_output_and_waits_to_clean_up() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+
+    const OUTPUT_NAME: &str = "gated_drop";
+    let fixture = staged_fixture("staged-drop-lane-it", "write").await;
+    let lane_root = fixture.temp.join("lane");
+    std::fs::create_dir_all(&lane_root).expect("lane root");
+    let output_path = lane_root.join("out.txt");
+    let output_lane = output_path.to_string_lossy().into_owned();
+    let request = json!({
+        "arguments": {"path": "{{out:gated_drop}}"},
+        "expires_at": "2099-01-01T00:00:00Z",
+        "output_files": [{"name": OUTPUT_NAME, "lane_path": output_lane}],
+    });
+    let (entered_tx, entered_rx) = mpsc::channel::<()>();
+    let release = Arc::new(AtomicBool::new(false));
+    let release_hook = Arc::clone(&release);
+    let hook: StagedCollectHook = Arc::new(move |_| {
+        let _ = entered_tx.send(());
+        while !release_hook.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    });
+    let _release_guard = HookReleaseGuard(Arc::clone(&release));
+    let _hook = StagedCollectHookGuard::install(OUTPUT_NAME, hook).await;
+    let client = fixture_client(&fixture);
+    let host = fixture.host.host.clone();
+    let staging_base = fixture.temp.path().to_path_buf();
+    let lane_root_for_call = lane_root.clone();
+    let (_, abort) = AbortHandle::pair();
+    let call = tokio::spawn(async move {
+        run_staged_call_in(
+            &request,
+            "srv",
+            "produce",
+            &client,
+            &host,
+            abort,
+            &staging_base,
+            &lane_root_for_call,
+        )
+        .await
+    });
+    wait_for_hook_entry(entered_rx).await;
+    call.abort();
+    assert!(call.await.is_err(), "the staged call task is cancelled");
+    release.store(true, Ordering::SeqCst);
+    wait_staging_dirs_empty(fixture.temp.path()).await;
+    assert!(!output_path.exists(), "a dropped call must not write the lane output");
+}
+
+#[tokio::test]
+async fn a_staged_call_sweeps_a_stale_staging_dir_under_its_base() {
+    use std::time::{Duration, SystemTime};
+
+    let fixture = staged_fixture("staged-sweep-call-it", "write").await;
+    let lane_root = fixture.temp.join("lane");
+    std::fs::create_dir_all(&lane_root).expect("lane root");
+    let stale = fixture.temp.join("hp-mcp-staging-stale");
+    std::fs::create_dir_all(&stale).expect("stale staging dir");
+    std::fs::write(stale.join("old.txt"), "old").expect("stale staging file");
+    let old_time = SystemTime::now()
+        .checked_sub(Duration::from_secs(3 * 24 * 60 * 60))
+        .expect("three days ago");
+    let stale_dir = std::fs::File::open(&stale).expect("open stale staging dir");
+    stale_dir.set_modified(old_time).expect("age the stale staging dir");
+    let fresh = fixture.temp.join("hp-mcp-staging-fresh");
+    std::fs::create_dir_all(&fresh).expect("fresh staging dir");
+    let output_path = lane_root.join("out.txt");
+    let output_lane = output_path.to_string_lossy().into_owned();
+    let request = json!({
+        "arguments": {"path": "{{out:o}}"},
+        "expires_at": "2099-01-01T00:00:00Z",
+        "output_files": [{"name": "o", "lane_path": output_lane}],
+    });
+    let outcome = staged_lane_call(&fixture, &request, &lane_root).await;
+    assert_eq!(outcome.staging["ok"], json!(true));
+    assert!(!stale.exists(), "the stale staging dir is swept at staging start");
+    assert!(fresh.exists(), "a fresh staging dir is kept");
+    assert_eq!(staging_dirs(fixture.temp.path()), vec!["hp-mcp-staging-fresh".to_owned()]);
+}
+
+/// Runs `work` with the offload probe armed for `key` and asserts that an
+/// async watcher made progress and released the filesystem task's gate while
+/// the task was held: a task that ran inline on the async worker would block
+/// the watcher until the gate wait expired and leave the release flag unset.
+pub(super) async fn assert_offloaded_while_gated<F: std::future::Future>(
+    key: &str,
+    work: F,
+) -> F::Output {
+    use crate::control::staged::offload_probe;
+    use std::sync::atomic::Ordering;
+
+    let armed = offload_probe::arm(key).await;
+    let mut entered = armed.entered;
+    let gate = armed.gate;
+    let released = armed.released_while_gated;
+    let watcher = tokio::spawn(async move {
+        let signal = tokio::time::timeout(Duration::from_secs(5), entered.recv())
+            .await
+            .expect("the filesystem task signalled the offload probe");
+        assert!(signal.is_some(), "the offload probe stayed armed");
+        let _ = gate.send(());
+    });
+    let outcome = work.await;
+    watcher.await.expect("the offload watcher task");
+    assert!(
+        released.load(Ordering::SeqCst),
+        "the filesystem work ran on the async worker: the async watcher could not release its gate"
+    );
+    outcome
+}
+
+#[tokio::test]
+async fn the_staged_input_read_runs_off_the_async_worker() {
+    let fixture = staged_fixture("staged-input-offload-it", "write").await;
+    let lane_root = fixture.temp.join("lane");
+    std::fs::create_dir_all(&lane_root).expect("lane root");
+    let input = lane_root.join("input.txt");
+    std::fs::write(&input, "offload payload").expect("write input");
+    let input_lane = input.to_string_lossy().into_owned();
+    let request = json!({
+        "arguments": {"path": "{{in:offload_in}}"},
+        "input_files": [{"name": "offload_in", "lane_path": input_lane}],
+    });
+    let outcome = assert_offloaded_while_gated(
+        "offload_in",
+        staged_lane_call(&fixture, &request, &lane_root),
+    )
+    .await;
+    assert_eq!(outcome.staging["ok"], json!(true));
+    assert_eq!(outcome.staging["inputs_used"][0]["lane_path"], json!(input_lane));
+    assert_eq!(staging_dirs(fixture.temp.path()).len(), 0, "the staging dir is removed on exit");
+}
+
+#[tokio::test]
+async fn the_staged_output_collection_runs_off_the_async_worker() {
+    let fixture = staged_fixture("staged-output-offload-it", "write").await;
+    let lane_root = fixture.temp.join("lane");
+    std::fs::create_dir_all(&lane_root).expect("lane root");
+    let output_path = lane_root.join("out.txt");
+    let output_lane = output_path.to_string_lossy().into_owned();
+    let request = json!({
+        "arguments": {"path": "{{out:offload_out}}"},
+        "expires_at": "2099-01-01T00:00:00Z",
+        "output_files": [{"name": "offload_out", "lane_path": output_lane}],
+    });
+    let outcome = assert_offloaded_while_gated(
+        "offload_out",
+        staged_lane_call(&fixture, &request, &lane_root),
+    )
+    .await;
+    assert_eq!(outcome.staging["ok"], json!(true));
+    assert_eq!(std::fs::read_to_string(&output_path).expect("the lane output"), "staged output");
+    assert_eq!(staging_dirs(fixture.temp.path()).len(), 0, "the staging dir is removed on exit");
 }

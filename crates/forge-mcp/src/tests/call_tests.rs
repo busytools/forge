@@ -237,6 +237,49 @@ fn a_progress_notification_touches_only_its_own_calls_activity() {
     assert_eq!(first.last(), old, "a settled call's token no longer touches it");
 }
 
+#[tokio::test]
+async fn closing_a_connection_aborts_tracked_tasks_and_refuses_later_ones() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct SetOnDrop(Arc<AtomicBool>);
+    impl Drop for SetOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    async fn wait_for(flag: &AtomicBool) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while !flag.load(Ordering::SeqCst) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(flag.load(Ordering::SeqCst), "the tracked task was not aborted");
+    }
+
+    let connection = Arc::new(ConnectionActivity::default());
+    let early = Arc::new(AtomicBool::new(false));
+    let early_guard = SetOnDrop(Arc::clone(&early));
+    let early_handle = tokio::spawn(async move {
+        let _guard = early_guard;
+        std::future::pending::<()>().await;
+    });
+    connection.track_task(early_handle);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(!early.load(Ordering::SeqCst), "the tracked task parks before close");
+
+    connection.close();
+    assert!(connection.is_closed());
+    wait_for(&early).await;
+
+    let late = Arc::new(AtomicBool::new(false));
+    let late_guard = SetOnDrop(Arc::clone(&late));
+    let late_handle = tokio::spawn(async move {
+        let _guard = late_guard;
+        std::future::pending::<()>().await;
+    });
+    connection.track_task(late_handle);
+    wait_for(&late).await;
+}
+
 #[test]
 fn call_activity_tracks_request_state() {
     let connection = Arc::new(ConnectionActivity::default());
