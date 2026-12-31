@@ -780,6 +780,22 @@ describe("a Bash call's edit diff", () => {
     ).toBe(true);
   });
 
+  it('opens caption-only Bash diff records by default', () => {
+    const cases = [
+      { name: 'skipped only', record: { bashEditDiff: { skipped: true } } },
+      { name: 'unavailable only', record: { bashEditDiff: { unavailable: true } } },
+      { name: 'moreFiles only', record: { bashEditDiff: { files: [], moreFiles: 3 } } },
+    ];
+    for (const { name, record } of cases) {
+      const leaf = leafOf('t1', 'Bash', { command: 'formatter' }, answered('formatted'), record);
+      expect(leaf.bashDiff ?? null, `${name}: the diff parsed`).not.toBeNull();
+      expect(
+        opensByDefault(leaf.name, leaf.body, leaf.decision, leaf.bashDiff ?? null),
+        `${name}: opens by default`,
+      ).toBe(true);
+    }
+  });
+
   it('leaves a malformed record to the output and adds no diff', () => {
     const leaf = leafOf('t1', 'Bash', { command: 'echo ok' }, answered('ok'), {
       bashEditDiff: { files: 'not an array', moreFiles: 0 },
