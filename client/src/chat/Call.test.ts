@@ -1602,6 +1602,10 @@ describe("a Bash call's edit diff", () => {
     expect(body.indexOf('class="filehead"'), 'the caption follows the panel').toBeLessThan(
       body.indexOf('class="patchline"'),
     );
+    expect(
+      body,
+      'changed paths draw only for an unavailable diff, even when the record lists them',
+    ).not.toContain('changed:');
   });
 
   it('draws a deleted chip and both chips when both marks are true', () => {
