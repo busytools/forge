@@ -1777,7 +1777,7 @@ describe("a Bash call's edit diff", () => {
 
   it('draws only the moreFiles caption when no files are listed', () => {
     const three = bash({ bashEditDiff: { files: [], moreFiles: 3 } }, 'RENAMED-OUTPUT-TEXT');
-    expect(three.bashDiff, 'the diff exists to carry moreFiles').not.toBeNull();
+    expect(three.bashDiff ?? null, 'the diff exists to carry moreFiles').not.toBeNull();
     expect(closed(three), 'no figure draws').not.toContain('fam-fig');
     const body = open(three);
     expect(body, 'the caption is the only patch content').toContain('3 more files');

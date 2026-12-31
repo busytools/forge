@@ -6640,7 +6640,7 @@ describe("a Bash call's edit diff, live and replayed", () => {
     expect(live, 'precondition: the live fold drew the Bash call').toBeDefined();
     expect(replay, 'precondition: the replayed fold drew the Bash call').toBeDefined();
     expect(live?.bashDiff, 'both paths carry the parsed diff').toEqual(replay?.bashDiff);
-    expect(live?.bashDiff, 'the record parsed into a diff').not.toBeNull();
+    expect(live?.bashDiff ?? null, 'the record parsed into a diff').not.toBeNull();
     expect(live?.body, 'the output body matches').toEqual(replay?.body);
     expect(bashDiffFigure(live?.bashDiff ?? null), 'the live figure').toBe(
       '2 files \u{b7} +2 \u{2212}1',

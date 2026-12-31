@@ -507,7 +507,7 @@ describe("a Bash call's edit diff", () => {
 
   it('attaches the parsed diff to a Bash leaf and keeps the row closed by default', () => {
     const leaf = leafOf('t1', 'Bash', { command: 'formatter' }, answered('formatted'), RECORD);
-    expect(leaf.bashDiff, 'the record parsed onto the leaf').not.toBeNull();
+    expect(leaf.bashDiff ?? null, 'the record parsed onto the leaf').not.toBeNull();
     expect(
       leaf.bashDiff?.files.map((file) => file.path),
       'the listed files',
@@ -530,7 +530,7 @@ describe("a Bash call's edit diff", () => {
       { type: 'tool_result', content: '' },
       RECORD,
     );
-    expect(leaf.bashDiff, 'the diff parsed').not.toBeNull();
+    expect(leaf.bashDiff ?? null, 'the diff parsed').not.toBeNull();
     expect(leaf.body, 'no synthetic no-result piece beside a diff').toEqual([]);
     expect(leaf.status, 'the call completed').toBe('completed');
     expect(
@@ -554,7 +554,9 @@ describe("a Bash call's edit diff", () => {
       { bashEditDiff: { skipped: 'yes', unavailable: 1 } },
     );
     expect(empty.bashDiff, 'truthy flags that are not true yield no diff').toBeNull();
-    expect(JSON.stringify(empty.body), 'the empty result still says so').toContain('no result');
+    expect(empty.body, 'the empty result still says so').toEqual([
+      { kind: 'text', text: 'no result' },
+    ]);
   });
 
   it('reads the edit diff only for a Bash call', () => {
