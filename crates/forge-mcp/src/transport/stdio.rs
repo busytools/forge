@@ -2465,4 +2465,66 @@ mod tests {
         drain_stderr(BufReader::new(client)).await;
         writer.await.expect("the drain reads the huge line to eof");
     }
+
+    #[tokio::test]
+    async fn drain_stderr_discards_an_over_cap_line_and_still_drains_later_lines() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::task::{Context, Poll};
+
+        use tokio::io::{AsyncBufRead, AsyncRead, AsyncWriteExt, BufReader, ReadBuf, duplex};
+
+        struct Counting {
+            inner: BufReader<tokio::io::DuplexStream>,
+            newlines: Arc<AtomicUsize>,
+        }
+
+        impl AsyncRead for Counting {
+            fn poll_read(
+                mut self: std::pin::Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                buf: &mut ReadBuf<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+            }
+        }
+
+        impl AsyncBufRead for Counting {
+            fn poll_fill_buf(
+                self: std::pin::Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<std::io::Result<&[u8]>> {
+                std::pin::Pin::new(&mut self.get_mut().inner).poll_fill_buf(cx)
+            }
+
+            fn consume(self: std::pin::Pin<&mut Self>, amt: usize) {
+                let this = self.get_mut();
+                let newlines = this.inner.buffer()[..amt.min(this.inner.buffer().len())]
+                    .iter()
+                    .filter(|byte| **byte == b'\n')
+                    .count();
+                this.newlines.fetch_add(newlines, Ordering::SeqCst);
+                std::pin::Pin::new(&mut this.inner).consume(amt);
+            }
+        }
+
+        let (client, mut server) = duplex(256);
+        let writer = tokio::spawn(async move {
+            let mut data = vec![b'x'; STDERR_LINE_CAP + 1024];
+            data.push(b'\n');
+            data.extend_from_slice(b"short\n");
+            data.extend_from_slice(b"tail\n");
+            server.write_all(&data).await.expect("write stderr");
+            server.shutdown().await.expect("close stderr");
+        });
+        let newlines = Arc::new(AtomicUsize::new(0));
+        let reader = Counting { inner: BufReader::new(client), newlines: Arc::clone(&newlines) };
+        drain_stderr(reader).await;
+        writer.await.expect("the drain writes the whole stream");
+        assert_eq!(
+            newlines.load(Ordering::SeqCst),
+            3,
+            "the over-cap line is discarded while both later lines drain"
+        );
+    }
 }
