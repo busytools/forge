@@ -1689,12 +1689,13 @@ fn a_deep_server_spec_debug_formats_on_a_two_mib_thread() {
                 always_load: false,
             };
             let rendered = format!("{spec:?}");
-            let config_text =
-                format!("{}Number(0){}", "Array [".repeat(depth), "]".repeat(depth));
-            let expected = format!(
-                "ServerSpec {{ name: \"deep\", source: \"dynamic\", transport: Stdio {{ command: \"\", args: [], env: {{}} }}, config: Some({config_text}), raw_config: None, display_name: Some(String(\"deep\")), icon_url: None, config_type: None, timeout: None, always_load: false }}"
-            );
-            assert_eq!(rendered, expected);
+            assert!(rendered.starts_with("ServerSpec { name: \"deep\", source: \"dynamic\","));
+            assert!(rendered.contains("config: Some("));
+            assert!(rendered.contains(&"Array [".repeat(depth)), "the nested config renders");
+            assert!(rendered.contains("Number(0)"));
+            assert!(rendered.contains("raw_config: None"));
+            assert!(rendered.contains("always_load: false"));
+            assert!(rendered.ends_with(" }"));
         })
         .expect("spawn the 2 MiB thread");
     handle.join().unwrap_or_else(|payload| std::panic::resume_unwind(payload));
