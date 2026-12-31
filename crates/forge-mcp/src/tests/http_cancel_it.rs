@@ -31,6 +31,7 @@ const SETTLE_WINDOW: Duration = Duration::from_millis(300);
 enum Era {
     Modern,
     Legacy,
+    LegacyModern,
 }
 
 /// A streamable-HTTP MCP server in either era: answers the handshake and
@@ -161,6 +162,17 @@ async fn serve_held(
             "serverInfo": {"name": "probe", "version": "1"},
         })),
         (Era::Legacy, "tools/list") => Some(json!({"tools": tools()})),
+        (Era::LegacyModern, "initialize") => Some(json!({
+            "protocolVersion": "2026-07-28",
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "probe", "version": "1"},
+        })),
+        (Era::LegacyModern, "tools/list") => Some(json!({
+            "resultType": "complete",
+            "ttlMs": 0,
+            "cacheScope": "private",
+            "tools": tools(),
+        })),
         (Era::Modern, "tools/call") if name == "echo" => Some(json!({
             "resultType": "complete",
             "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "probe", "version": "1"}},
@@ -225,7 +237,9 @@ async fn write_json(socket: &mut TcpStream, body: &str) {
 async fn connect_http(era: Era, server: &HeldHttpServer, timeout_ms: Option<f64>) -> McpHost {
     let test = match era {
         Era::Modern => TestHost::new(),
-        Era::Legacy => TestHost::new().env("MCP_PROTOCOL_NEGOTIATION", "legacy"),
+        Era::Legacy | Era::LegacyModern => {
+            TestHost::new().env("MCP_PROTOCOL_NEGOTIATION", "legacy")
+        }
     };
     let mut spec = http_spec("probe", "user", &server.url);
     spec.timeout = timeout_ms;
@@ -492,6 +506,35 @@ async fn staged_legacy_http_answer_returns_the_tool_result() {
     assert_eq!(outcome.staging, json!({"ok": true, "outputs": [], "inputs_used": []}));
     let tool = outcome.tool.expect("mapped tool result");
     assert_eq!(tool["content"], json!([{"type": "text", "text": "mapped content"}]));
+    assert_eq!(
+        server.methods(),
+        vec!["initialize", "notifications/initialized", "tools/list", "tools/call"]
+    );
+}
+
+#[tokio::test]
+async fn modern_protocol_http_with_a_router_aborts_the_post_and_posts_no_cancelled_notification() {
+    let server = HeldHttpServer::start(Era::LegacyModern).await;
+    let host = connect_http(Era::LegacyModern, &server, None).await;
+    let (setter, abort) = AbortHandle::pair();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let arguments = json!({});
+    let call = host.control_call("probe", "slow", &arguments, abort, deadline);
+    let cancel = async {
+        server.wait_posted("tools/call").await;
+        setter.cancel();
+    };
+    let (result, ()) = Box::pin(wait_within("cancelled router-backed modern call", async {
+        tokio::join!(call, cancel)
+    }))
+    .await;
+    let error = result.expect_err("the in-flight call is cancelled");
+    assert_eq!(error.message(), "mcp_call cancelled by client: probe");
+    assert!(
+        server.wait_closed(CALL_CLOSE_BOUND).await,
+        "the router-backed modern cancel aborts the held tools/call POST"
+    );
+    tokio::time::sleep(SETTLE_WINDOW).await;
     assert_eq!(
         server.methods(),
         vec!["initialize", "notifications/initialized", "tools/list", "tools/call"]
