@@ -522,8 +522,12 @@ of its own.
   drawable diff opens by default like an Edit row**, staying closed when the
   row draws more than the 2000-row open bound - the command's output rows and
   the diff's rows together, a blank hunk line counting one - and a reader can
-  collapse it. A skipped, unavailable or moreFiles-only record draws only its
-  caption line and opens too. The row's summary states `N files · +A −m`
+  collapse it. A skipped record draws only its caption line, even when it lists
+  files, and counts no diff rows; a record that lists no files draws only its
+  caption line (with its `diff unavailable` note where set) after the command's
+  output. Either way the output still draws above the caption and counts against
+  the bound, so the row opens while its output stays within the 2000-row open
+  bound. The row's summary states `N files · +A −m`
   beside its title when the record lists files - the listed file count and the
   displayed hunks' additions and removals, with `1 file` for a single file -
   whether the row is open or collapsed, and states no figure when the record
