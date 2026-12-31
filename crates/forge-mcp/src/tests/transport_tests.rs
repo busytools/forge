@@ -972,14 +972,26 @@ async fn a_connect_probe_waits_without_blocking_the_runtime() {
     assert_eq!(result.as_deref(), Some("ran concurrently"));
 }
 
+#[test]
+fn the_probe_queue_capacity_covers_the_default_remote_connect_batch() {
+    use crate::transport::PROBE_QUEUE_CAPACITY;
+
+    let test = TestHost::new();
+    let host = test.host();
+    let batch = crate::config::remote_connection_batch_size(&host);
+    assert!(
+        PROBE_QUEUE_CAPACITY > batch,
+        "the probe queue covers a whole remote connect batch with margin: {PROBE_QUEUE_CAPACITY} vs {batch}"
+    );
+}
+
 #[tokio::test]
 async fn a_wedged_probe_worker_bounds_its_pending_queue() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use crate::transport::{ProbeHook, connect_failure_within};
+    use crate::transport::{PROBE_QUEUE_CAPACITY, ProbeHook, connect_failure_within};
 
-    const CAPACITY: usize = 16;
     let server = "bounded-probe-test";
     let calls = Arc::new(AtomicUsize::new(0));
     let release = Arc::new(AtomicBool::new(false));
@@ -1013,7 +1025,7 @@ async fn a_wedged_probe_worker_bounds_its_pending_queue() {
     })
     .await;
     assert!(started_wait.is_ok(), "the probe worker reached the hook");
-    let remaining = CAPACITY + 6;
+    let remaining = PROBE_QUEUE_CAPACITY + 6;
     for _ in 0..remaining {
         let results = results_tx.clone();
         tokio::spawn(async move {
@@ -1038,7 +1050,11 @@ async fn a_wedged_probe_worker_bounds_its_pending_queue() {
     }
     assert_eq!(results.len(), 1 + remaining);
     let accepted = results.iter().filter(|result| result.is_none()).count();
-    assert_eq!(accepted, CAPACITY + 1, "the worker plus the bounded queue accepted the probes");
+    assert_eq!(
+        accepted,
+        PROBE_QUEUE_CAPACITY + 1,
+        "the worker plus the bounded queue accepted the probes"
+    );
     assert_eq!(calls.load(Ordering::SeqCst), accepted, "dropped probes never reach the worker");
 }
 

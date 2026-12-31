@@ -124,8 +124,9 @@ pub(crate) struct ProbeJob {
 
 /// How many connect probes may wait behind the one probe thread. A wedged
 /// resolver holds the worker; a bounded queue stops later failed connects and
-/// reconnects from piling jobs up for the host's lifetime.
-const PROBE_QUEUE_CAPACITY: usize = 16;
+/// reconnects from piling jobs up for the host's lifetime. It covers a whole
+/// default remote connect batch with margin.
+pub(crate) const PROBE_QUEUE_CAPACITY: usize = 64;
 
 /// The one thread every connect probe runs on. A resolver that never returns
 /// wedges the worker, not the process: each caller still bounds itself with
