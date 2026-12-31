@@ -279,7 +279,10 @@ export function opensByDefault(
   );
 }
 
-/** The most diff rows a mutation's row draws without being asked. */
+/**
+ * The most rows a mutation's diff, or a Bash call's open body with an edit
+ * diff, draws without being asked.
+ */
 const OPEN_DIFF_LINES = 2000;
 
 /**
