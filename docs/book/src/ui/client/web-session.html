@@ -2657,15 +2657,24 @@ Set `service_key` per environment in the bot's own config.</pre>
           </details>
 
           <!-- A Bash edit diff draws inside the Bash row when the call's
-               record carries a drawable bashEditDiff: a closed row states
-               `N files · +A −m` beside its title - the listed files and the
-               displayed hunks' additions and removals, with `1 file` for a
-               single file - and stays closed until opened. Opening it draws
-               the command's output first, then one patch panel with a file
-               header per listed file and the Edit row's diff grid under each
-               header; the caption repeats the row's figure, appends N more
-               files when the record carries more, and draws the skipped,
-               unavailable and omitted captions in place of a patch. -->
+               record carries a drawable bashEditDiff - one that lists files,
+               sets skipped or unavailable, or reports moreFiles: a closed row
+               states `N files · +A −m` beside its title when the record lists
+               files - the displayed hunks' additions and removals, with
+               `1 file` for a single file - and states no figure when the
+               record lists no files, is skipped, or could not be carried.
+               Opening it draws the command's output first, then one patch
+               panel when the record lists files, with a file header per listed
+               file and the Edit row's diff grid under each header; the caption
+               repeats the row's figure and appends the literal `N more files`
+               when the record carries more, and runs `N more files` alone when
+               no file is listed. Skipped draws its caption alone, with no
+               panel, figure or moreFiles caption; the unavailable note -
+               `diff unavailable`, with `changed: <paths>` when the record
+               named them - rides beside the listed files and their captions,
+               or beside `N more files`, and stands alone only when no file is
+               listed and no moreFiles count is present; the omitted record
+               marker draws for a record the served page could not carry. -->
           <details class="leaf">
             <summary><svg class="ic gl ok"><use href="#i-square-terminal"/></svg><span class="tn">tighten the chat type scale and add the bash diff parser</span><span class="fam-fig">3 files &#183; +11 &#8722;1</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
           </details>
@@ -2723,10 +2732,11 @@ retuned 3 files</div>
               <div class="patchline"><span class="patchsize">1 file &#183; +0 &#8722;3</span></div>
             </div>
           </details>
-          <!-- A Bash diff with edge states draws its caption rather than a
-               patch: skipped, unavailable with any changed paths, moreFiles
-               alone or beside the listed files' totals, and the omitted record
-               marker. -->
+          <!-- A Bash diff with edge states keeps the patch it has: skipped
+               draws its caption alone; the unavailable note with any changed
+               paths rides beside listed files, beside moreFiles, or alone;
+               moreFiles runs alone or beside the listed files' totals; and an
+               omitted record draws the omitted marker. -->
           <details class="leaf" open>
             <summary><svg class="ic gl ok"><use href="#i-square-terminal"/></svg><span class="tn">reset the last commit</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
             <div class="body">

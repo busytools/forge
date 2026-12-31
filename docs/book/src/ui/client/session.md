@@ -514,21 +514,28 @@ of its own.
   edit names it on the marks line, and a question draws as its own row,
   its question glyph and the question it asked, opening on the omission.
 - **A Bash edit diff** draws inside the Bash row when the call's record carries
-  a drawable `bashEditDiff`: a closed row states `N files · +A −m` beside its
-  title - the listed files and the displayed hunks' additions and removals,
-  with `1 file` for a single file - and stays closed until opened. **Opening
-  it draws the command's output first, then one patch panel** with a file
-  header per listed file - the path, and a `created` chip for a file the
-  command made or a `deleted` chip for one it removed, a created file drawn
-  as additions alone - and the Edit row's diff grid under each header. The
-  caption under the panel repeats the row's figure and appends `N more files`
-  when the record carries more changed files than it listed; when no file is
-  listed and only that count is present, the caption is `N more files` alone
-  and the row states no figure. **The edge captions draw rather than staying
-  silent**: `diff skipped (destructive git command)` for a skipped snapshot,
-  `diff unavailable` with `changed: <paths>` when the record named the
-  changed files, and the same `omitted` marker an edit draws, with its size
-  (`omitted, 5.0 MB`), for a record the served page could not carry.
+  a drawable `bashEditDiff` - one that lists files, sets `skipped` or
+  `unavailable`, or reports `moreFiles`: a closed row states `N files · +A −m`
+  beside its title when the record lists files - the listed file count and the
+  displayed hunks' additions and removals, with `1 file` for a single file - and
+  states no figure when the record lists no files, is skipped, or could not be
+  carried. **Opening it draws the command's output first, then one patch
+  panel** when the record lists files, with a file header per listed file - the
+  path, and a `created` chip for a file the command made or a `deleted` chip
+  for one it removed, a created file drawn as additions alone - and the Edit
+  row's diff grid under each header. The caption under the panel repeats the
+  row's figure and appends the literal `N more files` when the record carries
+  more changed files than it listed - the wording keeps the plural at a count
+  of one - and when no file is listed and only that count is present, the
+  caption is `N more files` alone and the row states no figure. **The edge
+  notes draw rather than staying silent**: `diff skipped (destructive git
+  command)` draws alone for a skipped snapshot, with no panel, figure or
+  `moreFiles` caption; `diff unavailable` draws with `changed: <paths>` when
+  the record named the changed files, and rides beside the listed files and
+  their captions, or beside the `N more files` caption when no file is listed,
+  standing alone only when no file is listed and no `moreFiles` count is
+  present; and the same `omitted` marker an edit draws, with its size
+  (`omitted, 5.0 MB`), draws for a record the served page could not carry.
 - **A backgrounded call** is held open by its task fact, its result
   saying the command started, and the ending landing later as a frame of
   its own. **Its output box follows a call that is still out**: while the
