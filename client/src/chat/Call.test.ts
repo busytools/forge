@@ -1732,9 +1732,7 @@ describe("a Bash call's edit diff", () => {
       '<span class="patchmark">2 more files</span>',
     );
     expect(body, 'the unavailable note draws').toContain('diff unavailable');
-    expect(body, 'the changed paths draw').toContain(
-      'changed: src/a.ts, src/b.ts, build/huge.bin',
-    );
+    expect(body, 'the changed paths draw').toContain('changed: src/a.ts, src/b.ts, build/huge.bin');
     expect(body.indexOf('WROTE-FILES-TEXT'), 'output precedes the panel').toBeLessThan(
       body.indexOf('class="code panel"'),
     );
@@ -1807,6 +1805,39 @@ describe("a Bash call's edit diff", () => {
     expect(open(one), 'the caption keeps the fixed wording at one').toContain(
       '<span class="patchmark">1 more files</span>',
     );
+  });
+
+  it('draws the image and its Bash diff together in the open row', () => {
+    const leaf = leafOf(
+      'toolu_bash_shot',
+      'Bash',
+      { command: 'screenshot.sh' },
+      {
+        type: 'tool_result',
+        content: [
+          {
+            type: 'image',
+            source: { type: 'base64', media_type: 'image/png', data: 'AAAA' },
+          },
+        ],
+      },
+      { bashEditDiff: PACKED },
+    );
+    expect(leaf.image, 'precondition: the result carries an image').not.toBeNull();
+    expect(closed(leaf), 'the closed row carries the figure').toContain(
+      '<span class="fam-fig">2 files \u{b7} +2 \u{2212}1</span>',
+    );
+    const body = open(leaf);
+    expect(body, 'the picture draws').toContain('data:image/png;base64,AAAA');
+    expect(body, 'the patch panel draws').toContain('class="code panel"');
+    expect(body, 'a header per listed file').toContain('class="filehead"');
+    expect(body, 'the caption repeats the figure').toContain(
+      '<span class="patchsize">2 files \u{b7} +2 \u{2212}1</span>',
+    );
+    expect(
+      body.indexOf('data:image/png;base64,AAAA'),
+      'the picture precedes the patch panel',
+    ).toBeLessThan(body.indexOf('class="code panel"'));
   });
 
   it('draws the omitted marker after the output for a capped Bash record', () => {

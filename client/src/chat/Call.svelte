@@ -930,7 +930,8 @@
          a screenshot is real work, and a column of closed rows must not pay
          it. The harness's own line about it rides under as the caption, and
          the result's text rides under that: the picture is one block of the
-         result, not the whole of it. -->
+         result, not the whole of it. A Bash result's edit diff rides under
+         the aside the same way so the closed figure and open body agree. -->
     <div class="body">
       <div class="shot">
         <img src={`data:${call.image.mime};base64,${call.image.data}`} alt={call.title} />
@@ -939,6 +940,9 @@
         {/if}
       </div>
       {@render pieces(aside)}
+      {#if bashDiff !== null}
+        <BashDiff diff={bashDiff} />
+      {/if}
     </div>
   {:else if opened && call.skill !== null}
     <!-- A `Skill` call's own result is the CLI's launching line; the row opens
