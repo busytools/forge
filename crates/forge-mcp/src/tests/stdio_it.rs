@@ -1288,7 +1288,12 @@ async fn read_resource_value_times_out_and_releases_the_client_lock() {
     // The prompt round timeout is 60 s; pause after the real connect so the
     // silent server's deadline settles deterministically in virtual time.
     tokio::time::pause();
-    let result = host.read_resource_value("srv", "file:///silent", temp.path(), "sess-1").await;
+    let result = tokio::time::timeout(
+        Duration::from_secs(90),
+        host.read_resource_value("srv", "file:///silent", temp.path(), "sess-1"),
+    )
+    .await
+    .expect("the resource read round settles within the outer timeout");
     assert_eq!(
         result,
         Err("Request timed out".to_owned()),
