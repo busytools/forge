@@ -25,8 +25,9 @@ pub struct CronCaller {
 }
 
 /// What the facade needs from the workspace it is registered on: the
-/// caller's project and thread label, resolved from `forge.toml` and the
-/// thread registry.
+/// caller's project and thread label. The label is taken from the caller's
+/// slot - a thread slot carries its own label and the orchestrator slot
+/// has none - independent of the live thread registry.
 pub trait CronFacadeHost: Send + Sync {
     fn caller(&self, caller: &SessionSlot) -> Option<CronCaller>;
 }

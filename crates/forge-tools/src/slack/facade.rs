@@ -7,9 +7,10 @@
 //! handling and error surfacing without a real subsystem.
 //!
 //! The facade owns no state. What it needs from its host arrives through
-//! [`SlackFacadeHost`] - a caller's binding, project and subscription
-//! identity, the parts that live in `forge.toml` and the thread registry -
-//! and everything else is a [`Slack`] method.
+//! [`SlackFacadeHost`] - a caller's `forge.toml` binding and the project,
+//! thread and subscription identity its slot names, with the durable/
+//! ephemeral split read from the session store's persisted thread rows, not
+//! the live thread registry - and everything else is a [`Slack`] method.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
@@ -29,7 +30,9 @@ use crate::slack::{
 };
 
 /// The caller's project identity, as the facade scopes records by it: the
-/// project its slot names and, when it is a live thread, that thread's label.
+/// project its slot names and, when its slot names a thread, that thread's
+/// label (the orchestrator slot carries none); derived from the slot, not
+/// the live thread registry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlackCaller {
     pub project_name: String,
@@ -68,9 +71,11 @@ fn join_posted_thread(
 /// What the facade needs from the workspace it is registered on.
 ///
 /// Everything here is a resolution the workspace owns: `forge.toml`'s
-/// bindings, the project catalogue, the thread registry and the durable/
-/// ephemeral split of a subscription's owner. The Slack subsystem holds the
-/// records themselves.
+/// bindings, the project catalogue, a caller's identity from its slot (the
+/// orchestrator slot carries none) and the durable/ephemeral split of a
+/// subscription's owner from the session store's persisted thread rows, not
+/// the live thread registry. The Slack subsystem holds the records
+/// themselves.
 ///
 /// **The host must be bound before any tool call.** `subscribe` and
 /// `unsubscribe` start and stop pumps directly, and a pump's announcements
