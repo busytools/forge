@@ -485,8 +485,11 @@ of its own.
   draws - the panel's border and ground, with the format on the head when the
   file names one: the hunks with both line numbers, the file's syntax colours on every line,
   the row tinted for a removal or an addition, and the changed words of a
-  paired removal and addition tinted darker. **A change the call's own input
-  carries as two sides** draws the same way without positions: the lines the
+  paired removal and addition tinted darker. **An edit row whose diff draws
+  at most 2000 wrapped rows starts open** and stays open until the reader
+  collapses it, while a larger diff starts closed and one click still opens
+  it. **A change the call's own input carries as two sides** draws the same
+  way without positions: the lines the
   two sides share stay as context, and only the lines that differ are
   removals and additions - save a change too large to compare, which draws as
   one removed block and one added block.
