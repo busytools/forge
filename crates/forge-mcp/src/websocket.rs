@@ -207,8 +207,10 @@ fn header_name_is_valid(name: &str) -> bool {
 /// accepted, while controls and non-ASCII bytes are rejected. The predicate
 /// matches `http::HeaderValue::from_str` (`is_valid_ascii` accepts bytes
 /// `>= 0x20 && < 0x7f` and HTAB); the obs-text range `0x80..=0xFF` is
-/// admitted only by `HeaderValue::from_bytes` and `from_maybe_shared`, so a
-/// configured value cannot end the header line or inject another.
+/// rejected by `from_str` and admitted only through http 1.6.0's
+/// byte-oriented constructors (`HeaderValue::from_bytes`, `from_maybe_shared`
+/// and the `TryFrom<&[u8]>` / `TryFrom<Vec<u8>>` impls), so a configured
+/// value cannot end the header line or inject another.
 fn header_value_is_valid(value: &str) -> bool {
     value.bytes().all(|byte| byte == b'\t' || (0x20..0x7f).contains(&byte))
 }
