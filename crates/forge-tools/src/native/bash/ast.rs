@@ -4352,6 +4352,37 @@ static QXT_SET: LazyLock<std::collections::HashSet<&'static str>> = LazyLock::ne
         "BASH_ARGC",
         "BASH_SUBSHELL",
         "BASH_LINENO",
+        "BASH_REMATCH",
+        "MATCH",
+        "match",
+        "MBEGIN",
+        "MEND",
+        "mbegin",
+        "mend",
+        "OPTARG",
+        "OPTIND",
+        "argv",
+        "FIGNORE",
+        "fignore",
+        "PSVAR",
+        "psvar",
+        "WATCH",
+        "watch",
+        "HISTCHARS",
+        "histchars",
+        "PS1",
+        "PROMPT",
+        "prompt",
+        "PS2",
+        "PROMPT2",
+        "PS3",
+        "PROMPT3",
+        "PS4",
+        "PROMPT4",
+        "RPS1",
+        "RPROMPT",
+        "RPS2",
+        "RPROMPT2",
     ]
     .into_iter()
     .collect()
@@ -4758,6 +4789,90 @@ mod tests {
                     panic!("{command}: {other:?} (expected refusal {expected:?})")
                 }
             }
+        }
+    }
+
+    #[test]
+    fn for_loop_refuses_every_reference_qxt_variable() {
+        for name in [
+            "_",
+            "RANDOM",
+            "SECONDS",
+            "LINENO",
+            "BASH_COMMAND",
+            "FUNCNAME",
+            "EPOCHSECONDS",
+            "EPOCHREALTIME",
+            "SRANDOM",
+            "BASHPID",
+            "BASH_MONOSECONDS",
+            "BASH_TRAPSIG",
+            "HISTCMD",
+            "ERRNO",
+            "REPLY",
+            "reply",
+            "PIPESTATUS",
+            "pipestatus",
+            "BASH_SOURCE",
+            "DIRSTACK",
+            "GROUPS",
+            "BASH_ARGV",
+            "BASH_ARGC",
+            "BASH_SUBSHELL",
+            "BASH_LINENO",
+            "BASH_REMATCH",
+            "MATCH",
+            "match",
+            "MBEGIN",
+            "MEND",
+            "mbegin",
+            "mend",
+            "OPTARG",
+            "OPTIND",
+            "argv",
+            "FIGNORE",
+            "fignore",
+            "PSVAR",
+            "psvar",
+            "WATCH",
+            "watch",
+            "HISTCHARS",
+            "histchars",
+            "PS1",
+            "PROMPT",
+            "prompt",
+            "PS2",
+            "PROMPT2",
+            "PS3",
+            "PROMPT3",
+            "PS4",
+            "PROMPT4",
+            "RPS1",
+            "RPROMPT",
+            "RPS2",
+            "RPROMPT2",
+        ] {
+            let command = format!("for {name} in x; do true; done");
+            let (classification, tree) = classify(&command);
+            assert!(tree.is_some(), "the parse tree for {command:?}");
+            match classification {
+                Complexity::TooComplex { reason, .. } => assert!(
+                    reason.contains(&format!(
+                        "{name} as loop variable bypasses assignment validation"
+                    )),
+                    "{command}: {reason}"
+                ),
+                other => panic!("{command} was not refused: {other:?}"),
+            }
+        }
+        for name in ["FOO", "BAR", "ITEMS", "my_var"] {
+            let command = format!("for {name} in x; do true; done");
+            let (classification, tree) = classify(&command);
+            assert!(tree.is_some(), "the parse tree for {command:?}");
+            assert!(
+                matches!(classification, Complexity::Simple { .. }),
+                "{command}: {classification:?}"
+            );
         }
     }
 }
