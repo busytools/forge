@@ -1008,15 +1008,105 @@ async fn a_wedged_probe_worker_bounds_its_pending_queue() {
         None
     });
     let _override = ProbeOverrideGuard::install(server, hook).await;
-    let budget = ConnectBudget { duration: Duration::from_secs(5), millis: 5000.0 };
+    let seed_budget = ConnectBudget { duration: Duration::from_secs(5), millis: 5000.0 };
+    let waiting_budget = ConnectBudget { duration: Duration::from_millis(500), millis: 500.0 };
     let (results_tx, mut results_rx) = tokio::sync::mpsc::unbounded_channel::<Option<String>>();
     // Seed the worker with one probe and wait until it is inside the hook, so
     // the first job is dequeued and every queue slot is free before the
     // remaining probes race for capacity.
     let first_results = results_tx.clone();
     tokio::spawn(async move {
-        let outcome = connect_failure_within(server, "http://127.0.0.1:1/", budget).await;
+        let outcome = connect_failure_within(server, "http://127.0.0.1:1/", seed_budget).await;
         let _ = first_results.send(outcome);
+    });
+    let started_wait = tokio::time::timeout(Duration::from_secs(5), async {
+        while !started.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await;
+    assert!(started_wait.is_ok(), "the probe worker reached the hook");
+    let remaining = PROBE_QUEUE_CAPACITY + 6;
+    for _ in 0..remaining {
+        let results = results_tx.clone();
+        tokio::spawn(async move {
+            let outcome =
+                connect_failure_within(server, "http://127.0.0.1:1/", waiting_budget).await;
+            let _ = results.send(outcome);
+        });
+    }
+    drop(results_tx);
+    // Every probe spawned while the worker is wedged answers the timeout
+    // sentence at its own budget: the queued slots wait for the worker, and
+    // the callers past the bound wait for a slot.
+    for _ in 0..remaining {
+        let result = tokio::time::timeout(Duration::from_secs(2), results_rx.recv())
+            .await
+            .expect("a probe behind the wedged worker answers at its budget")
+            .expect("a probe result");
+        assert_eq!(
+            result,
+            Some(format!("MCP server \"{server}\" connection timed out after 500ms")),
+            "a probe behind the wedged worker answers the timeout sentence"
+        );
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "the wedged worker ran only the seed probe");
+    release.store(true, Ordering::SeqCst);
+    let first = tokio::time::timeout(Duration::from_secs(2), results_rx.recv())
+        .await
+        .expect("the seed probe settles after release")
+        .expect("the seed probe result");
+    assert_eq!(first, None, "the seed probe finishes after the worker is released");
+    let drained = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if calls.load(Ordering::SeqCst) > 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await;
+    assert!(drained.is_ok(), "queued probes drain into the released worker");
+    assert!(
+        calls.load(Ordering::SeqCst) <= PROBE_QUEUE_CAPACITY + 1,
+        "the worker plus the bounded queue ran at most the accepted probes: {}",
+        calls.load(Ordering::SeqCst)
+    );
+    let after = tokio::time::timeout(
+        Duration::from_secs(2),
+        connect_failure_within(server, "http://127.0.0.1:1/", waiting_budget),
+    )
+    .await
+    .expect("a probe after the queue drains is bounded");
+    assert_eq!(after, None, "the probe queue serves again after draining");
+}
+
+#[tokio::test]
+async fn probes_past_the_queue_bound_wait_for_a_slot_within_their_budget() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use crate::transport::{PROBE_QUEUE_CAPACITY, ProbeHook, connect_failure_within};
+
+    let server = "waiting-probe-test";
+    let release = Arc::new(AtomicBool::new(false));
+    let started = Arc::new(AtomicBool::new(false));
+    let release_hook = Arc::clone(&release);
+    let started_hook = Arc::clone(&started);
+    let hook: ProbeHook = Arc::new(move |_, _, _| {
+        started_hook.store(true, Ordering::SeqCst);
+        while !release_hook.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        None
+    });
+    let _override = ProbeOverrideGuard::install(server, hook).await;
+    let budget = ConnectBudget { duration: Duration::from_secs(5), millis: 5000.0 };
+    let (results_tx, mut results_rx) = tokio::sync::mpsc::unbounded_channel::<Option<String>>();
+    let seeded = results_tx.clone();
+    tokio::spawn(async move {
+        let outcome = connect_failure_within(server, "http://127.0.0.1:1/", budget).await;
+        let _ = seeded.send(outcome);
     });
     let started_wait = tokio::time::timeout(Duration::from_secs(5), async {
         while !started.load(Ordering::SeqCst) {
@@ -1034,28 +1124,24 @@ async fn a_wedged_probe_worker_bounds_its_pending_queue() {
         });
     }
     drop(results_tx);
-    let first = tokio::time::timeout(Duration::from_millis(500), results_rx.recv())
-        .await
-        .expect("a probe rejected by the full queue answers immediately")
-        .expect("a probe result");
-    assert_eq!(
-        first,
-        Some(format!("MCP server \"{server}\" connection timed out after 5000ms")),
-        "the full queue answers the timeout sentence"
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        results_rx.try_recv().is_err(),
+        "probes past the queue bound wait for a slot instead of answering a timeout"
     );
     release.store(true, Ordering::SeqCst);
-    let mut results = vec![first];
-    while let Some(result) = results_rx.recv().await {
+    let mut results = Vec::new();
+    for _ in 0..=remaining {
+        let result = tokio::time::timeout(Duration::from_secs(5), results_rx.recv())
+            .await
+            .expect("every probe settles after the worker is released")
+            .expect("a probe result");
         results.push(result);
     }
-    assert_eq!(results.len(), 1 + remaining);
-    let accepted = results.iter().filter(|result| result.is_none()).count();
-    assert_eq!(
-        accepted,
-        PROBE_QUEUE_CAPACITY + 1,
-        "the worker plus the bounded queue accepted the probes"
+    assert!(
+        results.iter().all(Option::is_none),
+        "every probe waits for a slot and completes after the worker drains: {results:?}"
     );
-    assert_eq!(calls.load(Ordering::SeqCst), accepted, "dropped probes never reach the worker");
 }
 
 #[tokio::test]

@@ -120,21 +120,31 @@ pub(crate) struct ProbeJob {
     url: String,
     budget: ConnectBudget,
     reply: tokio::sync::oneshot::Sender<Option<String>>,
+    /// The worker's queue slot, released when the worker finishes the job so
+    /// the outstanding work stays bounded while the worker is wedged.
+    _permit: tokio::sync::OwnedSemaphorePermit,
 }
 
-/// How many connect probes may wait behind the one probe thread. A wedged
-/// resolver holds the worker; a bounded queue stops later failed connects and
-/// reconnects from piling jobs up for the host's lifetime. It covers a whole
-/// default remote connect batch with margin.
+/// How many connect probes may wait behind the one probe thread, plus the one
+/// the worker is running. A wedged resolver holds the worker; the bound stops
+/// later failed connects and reconnects from piling jobs up for the host's
+/// lifetime. A caller past the bound waits for a slot within its own budget
+/// instead of failing immediately, so a configured remote connect batch
+/// larger than the bound is not rejected outright.
 pub(crate) const PROBE_QUEUE_CAPACITY: usize = 64;
 
-/// The one thread every connect probe runs on. A resolver that never returns
-/// wedges the worker, not the process: each caller still bounds itself with
-/// its own timeout, so probes cannot multiply threads, and a full queue
-/// answers the timeout sentence instead of growing without bound.
-pub(crate) fn probe_worker() -> &'static std::sync::mpsc::SyncSender<ProbeJob> {
-    static WORKER: std::sync::OnceLock<std::sync::mpsc::SyncSender<ProbeJob>> =
-        std::sync::OnceLock::new();
+/// The one thread every connect probe runs on and the bounded outstanding
+/// slots. A resolver that never returns wedges the worker, not the process:
+/// each caller still bounds itself with its own timeout, so probes cannot
+/// multiply threads, and a full queue makes a caller wait for a slot within
+/// its budget instead of growing without bound.
+pub(crate) struct ProbeWorker {
+    sender: std::sync::mpsc::SyncSender<ProbeJob>,
+    permits: std::sync::Arc<tokio::sync::Semaphore>,
+}
+
+pub(crate) fn probe_worker() -> &'static ProbeWorker {
+    static WORKER: std::sync::OnceLock<ProbeWorker> = std::sync::OnceLock::new();
     WORKER.get_or_init(|| {
         let (sender, receiver) = std::sync::mpsc::sync_channel::<ProbeJob>(PROBE_QUEUE_CAPACITY);
         let _ = std::thread::Builder::new().name("mcp-probe".to_owned()).spawn(move || {
@@ -142,7 +152,10 @@ pub(crate) fn probe_worker() -> &'static std::sync::mpsc::SyncSender<ProbeJob> {
                 let _ = job.reply.send(run_probe(&job.name, &job.url, job.budget));
             }
         });
-        sender
+        ProbeWorker {
+            sender,
+            permits: std::sync::Arc::new(tokio::sync::Semaphore::new(PROBE_QUEUE_CAPACITY + 1)),
+        }
     })
 }
 
@@ -167,14 +180,38 @@ pub(crate) async fn connect_failure_within(
     url: &str,
     budget: ConnectBudget,
 ) -> Option<String> {
-    // The whole probe - name resolution included - runs behind one deadline;
-    // a stalled resolver must not outlive the reference's budget.
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    let job = ProbeJob { name: name.to_owned(), url: url.to_owned(), budget, reply: sender };
-    if probe_worker().try_send(job).is_err() {
+    // The whole probe - name resolution and the wait for a queue slot
+    // included - runs behind one deadline; a stalled resolver must not
+    // outlive the reference's budget.
+    let deadline = tokio::time::Instant::now() + budget.duration;
+    if tokio::time::Instant::now() >= deadline {
         return Some(timeout_sentence(name, budget));
     }
-    match tokio::time::timeout(budget.duration, receiver).await {
+    let worker = probe_worker();
+    let Ok(permit) =
+        tokio::time::timeout_at(deadline, std::sync::Arc::clone(&worker.permits).acquire_owned())
+            .await
+    else {
+        return Some(timeout_sentence(name, budget));
+    };
+    let Ok(permit) = permit else {
+        return Some(timeout_sentence(name, budget));
+    };
+    if tokio::time::Instant::now() >= deadline {
+        return Some(timeout_sentence(name, budget));
+    }
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    let job = ProbeJob {
+        name: name.to_owned(),
+        url: url.to_owned(),
+        budget,
+        reply: sender,
+        _permit: permit,
+    };
+    if worker.sender.try_send(job).is_err() {
+        return Some(timeout_sentence(name, budget));
+    }
+    match tokio::time::timeout_at(deadline, receiver).await {
         Ok(Ok(result)) => result,
         Ok(Err(_)) | Err(_) => Some(timeout_sentence(name, budget)),
     }
