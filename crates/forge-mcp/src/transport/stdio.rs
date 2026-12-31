@@ -836,8 +836,9 @@ impl StdioClient {
         &mut self,
         method: &str,
         params: Option<Value>,
+        deadline: Option<tokio::time::Instant>,
     ) -> Result<Value, String> {
-        let response = self.request_full(method, params).await?;
+        let response = self.request_full(method, params, deadline).await?;
         if let Some(result) = response.get("result") {
             return Ok(result.clone());
         }
@@ -856,6 +857,7 @@ impl StdioClient {
         &mut self,
         method: &str,
         params: Option<Value>,
+        deadline: Option<tokio::time::Instant>,
     ) -> Result<Value, String> {
         let id = self.next_id;
         self.next_id += 1;
@@ -869,8 +871,8 @@ impl StdioClient {
         if let Some(params) = params {
             message["params"] = params;
         }
-        self.write_line(&json_text(&message), None).await?;
-        self.read_response(id, None).await
+        self.write_line(&json_text(&message), deadline).await?;
+        self.read_response(id, deadline).await
     }
 
     /// The skills extension's concurrent `resources/read` batch: every
@@ -1182,8 +1184,8 @@ impl StdioClient {
         let request = DeepJson::new(Value::Object(request));
         // The host's tool timeout and idle watchdog bound the call; the
         // transport itself imposes none.
-        self.write_line(&json_text(request.value()), None).await?;
         let deadline = activity.as_ref().and_then(|activity| activity.deadline());
+        self.write_line(&json_text(request.value()), deadline).await?;
         let watch = activity.map(|activity| self.activity.watch(&id.to_string(), activity));
         Ok(PendingToolCall::Response { router: self.router.clone(), id, deadline, watch })
     }
@@ -1305,30 +1307,71 @@ pub(crate) async fn write_stdin_line(
     framed.push('\n');
     let guard = match deadline {
         Some(deadline) => {
-            match tokio::time::timeout_at(deadline, std::sync::Arc::clone(stdin).lock_owned()).await
-            {
-                Ok(guard) => guard,
-                Err(_) => return Err(MCP_TIMEOUT_SENTENCE.to_owned()),
-            }
+            let Ok(guard) =
+                tokio::time::timeout_at(deadline, std::sync::Arc::clone(stdin).lock_owned()).await
+            else {
+                activity.close();
+                return Err(MCP_TIMEOUT_SENTENCE.to_owned());
+            };
+            guard
         }
         None => std::sync::Arc::clone(stdin).lock_owned().await,
     };
+    let task_activity = std::sync::Arc::clone(activity);
     let task = tokio::spawn(async move {
+        if task_activity.is_closed() {
+            return Err("Connection closed".to_owned());
+        }
         let mut stdin = guard;
         stdin.write_all(framed.as_bytes()).await.map_err(write_error_sentence)?;
         stdin.flush().await.map_err(write_error_sentence)
     });
-    activity.track_abort_handle(task.abort_handle());
+    let abort = task.abort_handle();
+    activity.track_abort_handle(abort.clone());
+    let mut abort_on_drop = WriteTaskAbortGuard(Some(abort));
     match deadline {
         Some(deadline) => match tokio::time::timeout_at(deadline, task).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(join_error)) => Err(join_error.to_string()),
+            Ok(Ok(result)) => {
+                abort_on_drop.disarm();
+                result
+            }
+            Ok(Err(join_error)) => {
+                abort_on_drop.disarm();
+                Err(join_error.to_string())
+            }
             Err(_) => {
                 activity.close();
                 Err(MCP_TIMEOUT_SENTENCE.to_owned())
             }
         },
-        None => task.await.map_err(|error| error.to_string())?,
+        None => match task.await {
+            Ok(result) => {
+                abort_on_drop.disarm();
+                result
+            }
+            Err(join_error) => {
+                abort_on_drop.disarm();
+                Err(join_error.to_string())
+            }
+        },
+    }
+}
+
+/// Aborts the spawned line-write task when the awaiting future is dropped
+/// before the task completes, unless the completion path disarmed it.
+struct WriteTaskAbortGuard(Option<tokio::task::AbortHandle>);
+
+impl WriteTaskAbortGuard {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for WriteTaskAbortGuard {
+    fn drop(&mut self) {
+        if let Some(abort) = self.0.take() {
+            abort.abort();
+        }
     }
 }
 

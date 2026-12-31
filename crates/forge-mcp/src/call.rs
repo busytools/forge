@@ -589,6 +589,11 @@ impl StagedStopSignal {
         *self.stop.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// The request's deadline, when it carries one.
+    pub(crate) fn deadline(&self) -> Option<tokio::time::Instant> {
+        self.deadline
+    }
+
     /// The abort reason once the request's abort signal is set.
     pub(crate) fn abort_reason(&self) -> Option<AbortReason> {
         self.abort.as_ref().and_then(AbortHandle::reason)

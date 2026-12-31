@@ -11,8 +11,9 @@ use tokio::process::ChildStdin;
 use crate::call::{
     CallActivity, ConnectionActivity, StagedStop, StagedStopSignal, WatchGuard,
     abort_cancel_reason, cancelled_message, send_cancelled_notification, staged_stop_error,
+    tool_call_timeout_ms,
 };
-use crate::config::{MCP_TIMEOUT_SENTENCE, connect_budget};
+use crate::config::{MCP_TIMEOUT_SENTENCE, connect_budget, millis_duration};
 use crate::control::STAGED_TIMEOUT_CANCEL_REASON;
 use crate::elicitation::{ElicitationOpenGuard, elicitation_reply, roots_list};
 use crate::host::{AbortHandle, Host};
@@ -529,9 +530,14 @@ where
             }
         };
         activity.clear_call();
-        if !client.lock().await.modern_protocol() {
+        let lock_deadline = tool_lock_deadline(host, activity.deadline());
+        let Ok(guard) = tokio::time::timeout_at(lock_deadline, client.lock()).await else {
+            return Err(ToolCallError::message(MCP_TIMEOUT_SENTENCE.to_owned()));
+        };
+        if !guard.modern_protocol() {
             return Ok(result);
         }
+        drop(guard);
         match decode_modern_input_required_result(method, result) {
             DecodedModernResult::Complete(result) => return Ok(result),
             DecodedModernResult::Invalid(message) => {
@@ -584,6 +590,14 @@ pub(crate) async fn lock_client_until(
     deadline: tokio::time::Instant,
 ) -> Result<tokio::sync::MutexGuard<'_, Client>, InputRequiredError> {
     tokio::time::timeout_at(deadline, client.lock()).await.map_err(|_| InputRequiredError::Timeout)
+}
+
+/// The deadline bounding a tool-call path's lock wait: the caller's deadline
+/// when it has one, else the tool timeout.
+fn tool_lock_deadline(host: &Host, deadline: Option<tokio::time::Instant>) -> tokio::time::Instant {
+    deadline.unwrap_or_else(|| {
+        tokio::time::Instant::now() + millis_duration(tool_call_timeout_ms(host, None))
+    })
 }
 
 /// Runs one modern-era JSON-RPC request under the reference's
@@ -668,14 +682,18 @@ pub(crate) async fn run_modern_tool_call<F, Fut>(
     host: &Host,
     client: &std::sync::Arc<tokio::sync::Mutex<Client>>,
     tool: &str,
+    deadline: Option<tokio::time::Instant>,
     mut drive: F,
 ) -> Result<Value, ToolCallError>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<Value, ToolCallError>> + Send,
 {
+    let lock_deadline = tool_lock_deadline(host, deadline);
     let mut modern = {
-        let guard = client.lock().await;
+        let Ok(guard) = tokio::time::timeout_at(lock_deadline, client.lock()).await else {
+            return Err(ToolCallError::message(MCP_TIMEOUT_SENTENCE.to_owned()));
+        };
         guard.modern_tool_output_pre(tool).map_err(ToolCallError::message)?
     };
     let mut result = drive().await;
@@ -685,10 +703,10 @@ where
         // The refresh runs under one connect-budget deadline covering both
         // the client lock wait and the `tools/list` refetch, so a server that
         // ignores the refetch cannot hold the per-server client lock.
-        let deadline = tokio::time::Instant::now() + connect_budget(host).duration;
-        let refreshed = match tokio::time::timeout_at(deadline, async {
+        let refresh_deadline = tokio::time::Instant::now() + connect_budget(host).duration;
+        let refreshed = match tokio::time::timeout_at(refresh_deadline, async {
             let mut guard = client.lock().await;
-            guard.modern_tool_output_refresh(tool, Some(deadline)).await
+            guard.modern_tool_output_refresh(tool, Some(refresh_deadline)).await
         })
         .await
         {
@@ -951,7 +969,7 @@ impl Client {
         // caller's composed state machine stays within the engine's `Send`
         // recursion limit.
         Box::pin(async move {
-            run_modern_tool_call(&host, &client, &tool, || {
+            run_modern_tool_call(&host, &client, &tool, activity.deadline(), || {
                 let host = host.clone();
                 let client = std::sync::Arc::clone(&client);
                 let server = server.clone();
@@ -967,12 +985,14 @@ impl Client {
                         &client,
                         &activity,
                         |replay| {
+                            let host = host.clone();
                             let client = std::sync::Arc::clone(&client);
                             let tool = tool.clone();
                             let arguments = arguments.clone();
                             let tool_use_id = tool_use_id.clone();
                             let activity = std::sync::Arc::clone(&activity);
                             async move {
+                                let lock_deadline = tool_lock_deadline(&host, activity.deadline());
                                 Client::call_tool_recovering_round(
                                     &client,
                                     &tool,
@@ -980,6 +1000,7 @@ impl Client {
                                     tool_use_id.as_deref(),
                                     activity,
                                     replay,
+                                    lock_deadline,
                                 )
                                 .await
                             }
@@ -1003,9 +1024,12 @@ impl Client {
         tool_use_id: Option<&str>,
         activity: std::sync::Arc<CallActivity>,
         replay: Option<InputRequiredReplay>,
+        lock_deadline: tokio::time::Instant,
     ) -> Result<Value, ToolCallError> {
         let started = {
-            let mut guard = client.lock().await;
+            let Ok(mut guard) = tokio::time::timeout_at(lock_deadline, client.lock()).await else {
+                return Err(ToolCallError::message(MCP_TIMEOUT_SENTENCE.to_owned()));
+            };
             guard
                 .start_tool_call_recovering(
                     tool,
@@ -1018,7 +1042,9 @@ impl Client {
         };
         let outcome = started.finish().await;
         if outcome.session_expired && outcome.result.is_err() {
-            let mut guard = client.lock().await;
+            let Ok(mut guard) = tokio::time::timeout_at(lock_deadline, client.lock()).await else {
+                return Err(ToolCallError::message(MCP_TIMEOUT_SENTENCE.to_owned()));
+            };
             guard.reinitialize_session().await.map_err(ToolCallError::message)?;
             let retry = guard
                 .start_tool_call_recovering(tool, arguments, tool_use_id, activity, replay.as_ref())
@@ -1045,7 +1071,7 @@ impl Client {
         let tool = tool.to_owned();
         let arguments = DeepJson::new(clone_deep(arguments));
         Box::pin(async move {
-            run_modern_tool_call(&host, &client, &tool, || {
+            run_modern_tool_call(&host, &client, &tool, activity.deadline(), || {
                 let host = host.clone();
                 let client = std::sync::Arc::clone(&client);
                 let server = server.clone();
@@ -1060,13 +1086,21 @@ impl Client {
                         &client,
                         &activity,
                         |replay| {
+                            let host = host.clone();
                             let client = std::sync::Arc::clone(&client);
                             let tool = tool.clone();
                             let arguments = arguments.clone();
                             let activity = std::sync::Arc::clone(&activity);
                             async move {
+                                let lock_deadline = tool_lock_deadline(&host, activity.deadline());
                                 let started = {
-                                    let mut guard = client.lock().await;
+                                    let Ok(mut guard) =
+                                        tokio::time::timeout_at(lock_deadline, client.lock()).await
+                                    else {
+                                        return Err(ToolCallError::message(
+                                            MCP_TIMEOUT_SENTENCE.to_owned(),
+                                        ));
+                                    };
                                     guard
                                         .start_tool_call_round(
                                             &tool,
@@ -1109,16 +1143,19 @@ impl Client {
         let stop = stop.cloned();
         Box::pin(async move {
             let activity = {
-                let guard = match &stop {
-                    Some(stop) => {
-                        let mut stopped = std::pin::pin!(stop.stopped());
-                        tokio::select! {
-                            biased;
-                            kind = &mut stopped => return Err(staged_stop_error(kind, &server)),
-                            guard = client.lock() => guard,
-                        }
+                let guard = if let Some(stop) = &stop {
+                    let mut stopped = std::pin::pin!(stop.stopped());
+                    tokio::select! {
+                        biased;
+                        kind = &mut stopped => return Err(staged_stop_error(kind, &server)),
+                        guard = client.lock() => guard,
                     }
-                    None => client.lock().await,
+                } else {
+                    let deadline = tool_lock_deadline(&host, None);
+                    let Ok(guard) = tokio::time::timeout_at(deadline, client.lock()).await else {
+                        return Err(ToolCallError::message(MCP_TIMEOUT_SENTENCE.to_owned()));
+                    };
+                    guard
                 };
                 CallActivity::new(guard.connection_activity())
             };
@@ -1128,59 +1165,87 @@ impl Client {
                 return Err(staged_stop_error(kind, &server));
             }
             let round_abort = stop.as_ref().and_then(|stop| stop.abort.clone());
-            let mut call = Box::pin(run_modern_tool_call(&host, &client, &tool, || {
-                let host = host.clone();
-                let client = std::sync::Arc::clone(&client);
-                let server = server.clone();
-                let tool = tool.clone();
-                let arguments = arguments.clone();
-                let tool_use_id = tool_use_id.clone();
-                let activity = std::sync::Arc::clone(&activity);
-                let abort = round_abort.clone();
-                async move {
-                    run_input_required_loop(
-                        &host,
-                        &server,
-                        "tools/call",
-                        &client,
-                        &activity,
-                        |replay| {
-                            let client = std::sync::Arc::clone(&client);
-                            let tool = tool.clone();
-                            let arguments = arguments.clone();
-                            let tool_use_id = tool_use_id.clone();
-                            let activity = std::sync::Arc::clone(&activity);
-                            let abort = abort.clone();
-                            let cancelled = cancelled_message(&server);
-                            async move {
-                                let mut guard = match abort.as_ref() {
-                                    Some(handle) => tokio::select! {
-                                        biased;
-                                        _ = handle.aborted() => {
-                                            return Err(ToolCallError::aborted(cancelled));
+            let round_deadline = stop.as_ref().and_then(StagedStopSignal::deadline);
+            let mut call =
+                Box::pin(run_modern_tool_call(&host, &client, &tool, activity.deadline(), || {
+                    let host = host.clone();
+                    let client = std::sync::Arc::clone(&client);
+                    let server = server.clone();
+                    let tool = tool.clone();
+                    let arguments = arguments.clone();
+                    let tool_use_id = tool_use_id.clone();
+                    let activity = std::sync::Arc::clone(&activity);
+                    let abort = round_abort.clone();
+                    async move {
+                        run_input_required_loop(
+                            &host,
+                            &server,
+                            "tools/call",
+                            &client,
+                            &activity,
+                            |replay| {
+                                let host = host.clone();
+                                let client = std::sync::Arc::clone(&client);
+                                let tool = tool.clone();
+                                let arguments = arguments.clone();
+                                let tool_use_id = tool_use_id.clone();
+                                let activity = std::sync::Arc::clone(&activity);
+                                let abort = abort.clone();
+                                let cancelled = cancelled_message(&server);
+                                async move {
+                                    let mut guard = match abort.as_ref() {
+                                        Some(handle) => tokio::select! {
+                                            biased;
+                                            _ = handle.aborted() => {
+                                                return Err(ToolCallError::aborted(cancelled));
+                                            }
+                                            guard = client.lock() => guard,
+                                        },
+                                        None => {
+                                            if let Some(deadline) = round_deadline {
+                                                let Ok(guard) = tokio::time::timeout_at(
+                                                    deadline,
+                                                    client.lock(),
+                                                )
+                                                .await
+                                                else {
+                                                    return Err(ToolCallError::staged_timeout());
+                                                };
+                                                guard
+                                            } else {
+                                                let deadline = tool_lock_deadline(&host, None);
+                                                let Ok(guard) = tokio::time::timeout_at(
+                                                    deadline,
+                                                    client.lock(),
+                                                )
+                                                .await
+                                                else {
+                                                    return Err(ToolCallError::message(
+                                                        MCP_TIMEOUT_SENTENCE.to_owned(),
+                                                    ));
+                                                };
+                                                guard
+                                            }
                                         }
-                                        guard = client.lock() => guard,
-                                    },
-                                    None => client.lock().await,
-                                };
-                                if abort.as_ref().is_some_and(AbortHandle::is_aborted) {
-                                    return Err(ToolCallError::aborted(cancelled));
+                                    };
+                                    if abort.as_ref().is_some_and(AbortHandle::is_aborted) {
+                                        return Err(ToolCallError::aborted(cancelled));
+                                    }
+                                    guard
+                                        .call_tool_structured(
+                                            &tool,
+                                            arguments.value(),
+                                            tool_use_id.as_deref(),
+                                            Some(activity),
+                                            replay.as_ref(),
+                                        )
+                                        .await
                                 }
-                                guard
-                                    .call_tool_structured(
-                                        &tool,
-                                        arguments.value(),
-                                        tool_use_id.as_deref(),
-                                        Some(activity),
-                                        replay.as_ref(),
-                                    )
-                                    .await
-                            }
-                        },
-                    )
-                    .await
-                }
-            }));
+                            },
+                        )
+                        .await
+                    }
+                }));
             let Some(stop) = &stop else {
                 let result = (&mut call).await;
                 activity.clear_call();
@@ -1290,8 +1355,7 @@ impl Client {
 
     /// One JSON-RPC request, for the tools that read server state
     /// (`resources/list`, `resources/read`). `deadline` is the caller's round
-    /// deadline; the ws and remote transports honour it, while stdio is
-    /// bounded by the caller's own round wrapper.
+    /// deadline, which every transport honours.
     pub(crate) async fn request(
         &mut self,
         method: &str,
@@ -1299,7 +1363,7 @@ impl Client {
         deadline: Option<tokio::time::Instant>,
     ) -> Result<Value, String> {
         match self {
-            Client::Stdio(client) => client.request(method, params).await,
+            Client::Stdio(client) => client.request(method, params, deadline).await,
             Client::Remote(client) => {
                 let response =
                     client.request(method, params.unwrap_or_else(|| json!({})), deadline).await?;
@@ -1331,7 +1395,7 @@ impl Client {
         deadline: Option<tokio::time::Instant>,
     ) -> Result<Value, String> {
         match self {
-            Client::Stdio(client) => client.request_full(method, params).await,
+            Client::Stdio(client) => client.request_full(method, params, deadline).await,
             Client::Remote(client) => {
                 client.request(method, params.unwrap_or_else(|| json!({})), deadline).await
             }

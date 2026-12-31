@@ -1418,6 +1418,175 @@ async fn a_held_client_lock_bounds_a_control_call_by_the_tool_timeout() {
 }
 
 #[tokio::test]
+async fn a_held_stdin_mutex_times_out_and_closes_the_connection() {
+    use crate::call::ConnectionActivity;
+    use crate::config::MCP_TIMEOUT_SENTENCE;
+    use crate::transport::stdio::write_stdin_line;
+
+    let mut child = tokio::process::Command::new("/bin/sleep")
+        .arg("60")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("spawn sleep");
+    let stdin = Arc::new(tokio::sync::Mutex::new(child.stdin.take().expect("stdin")));
+    let activity = Arc::new(ConnectionActivity::default());
+    let huge = "x".repeat(1024 * 1024);
+    let first = {
+        let stdin = Arc::clone(&stdin);
+        let activity = Arc::clone(&activity);
+        let huge = huge.clone();
+        tokio::spawn(async move { write_stdin_line(&stdin, &huge, None, &activity).await })
+    };
+    let held = tokio::time::Instant::now() + Duration::from_secs(2);
+    while stdin.try_lock().is_ok() && tokio::time::Instant::now() < held {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(stdin.try_lock().is_err(), "the stalled write holds the stdin guard");
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(150);
+    let started = std::time::Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(2),
+        write_stdin_line(&stdin, "x", Some(deadline), &activity),
+    )
+    .await
+    .expect("the lock wait is bounded");
+    assert_eq!(result, Err(MCP_TIMEOUT_SENTENCE.to_owned()));
+    assert!(started.elapsed() < Duration::from_secs(1), "the lock wait settles at its deadline");
+    assert!(activity.is_closed(), "a lock-wait timeout closes the connection");
+    let released = tokio::time::Instant::now() + Duration::from_secs(2);
+    while stdin.try_lock().is_err() && tokio::time::Instant::now() < released {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(stdin.try_lock().is_ok(), "closing the activity releases the held write's guard");
+    let first_outcome = tokio::time::timeout(Duration::from_secs(2), first)
+        .await
+        .expect("the held write task settles");
+    assert!(
+        first_outcome.expect("the held write task joins").is_err(),
+        "the held write task was aborted by the close"
+    );
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}
+
+#[tokio::test]
+async fn dropping_a_bounded_stdin_write_aborts_its_task_and_releases_the_writer() {
+    use crate::call::ConnectionActivity;
+    use crate::transport::stdio::write_stdin_line;
+
+    let mut child = tokio::process::Command::new("/bin/sleep")
+        .arg("60")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("spawn sleep");
+    let stdin = Arc::new(tokio::sync::Mutex::new(child.stdin.take().expect("stdin")));
+    let activity = Arc::new(ConnectionActivity::default());
+    let huge = "x".repeat(1024 * 1024);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let result = tokio::time::timeout(
+        Duration::from_millis(150),
+        write_stdin_line(&stdin, &huge, Some(deadline), &activity),
+    )
+    .await;
+    assert!(result.is_err(), "the caller times out and drops the write future");
+    let released = tokio::time::Instant::now() + Duration::from_secs(2);
+    while stdin.try_lock().is_err() && tokio::time::Instant::now() < released {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(stdin.try_lock().is_ok(), "the dropped write aborts its task and releases the guard");
+    assert!(
+        !activity.is_closed(),
+        "the connection stays open because its deadline had not expired"
+    );
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}
+
+#[tokio::test]
+async fn a_held_client_lock_bounds_a_control_call_round() {
+    use crate::call::CallActivity;
+    use crate::client::Client;
+    use crate::config::MCP_TIMEOUT_SENTENCE;
+
+    let test = TestHost::new();
+    let (_temp, host) = connected_stdio_fixture("held-lock-control-round-it", &test).await;
+    let client = host
+        .read_servers()
+        .iter()
+        .find(|server| server.name == "srv")
+        .and_then(|server| server.client.clone())
+        .expect("the connected client");
+    let connection = {
+        let guard = client.lock().await;
+        guard.connection_activity()
+    };
+    let activity = CallActivity::new(connection);
+    activity.set_deadline(tokio::time::Instant::now() + Duration::from_millis(150));
+    let guard = client.lock().await;
+    let started = std::time::Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(2),
+        Client::call_tool_control(
+            host.host().clone(),
+            &client,
+            "srv",
+            "echo",
+            &json!({}),
+            activity,
+        ),
+    )
+    .await
+    .expect("the control round lock wait is bounded");
+    drop(guard);
+    let error = result.expect_err("the activity deadline expires the lock wait");
+    assert_eq!(error.into_message(), MCP_TIMEOUT_SENTENCE);
+    assert!(started.elapsed() < Duration::from_secs(1), "the lock wait settles at its deadline");
+}
+
+#[tokio::test]
+async fn a_held_client_lock_bounds_a_stopless_staged_call() {
+    use crate::client::Client;
+    use crate::config::MCP_TIMEOUT_SENTENCE;
+
+    let test = TestHost::new();
+    let (_temp, host) = connected_stdio_fixture("held-lock-staged-stopless-it", &test).await;
+    let client = host
+        .read_servers()
+        .iter()
+        .find(|server| server.name == "srv")
+        .and_then(|server| server.client.clone())
+        .expect("the connected client");
+    test.env("MCP_TOOL_TIMEOUT", "1000");
+    let arguments = json!({"text": "hi"});
+    let guard = client.lock().await;
+    let started = std::time::Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(4),
+        Client::call_tool_staged(
+            host.host().clone(),
+            &client,
+            "srv",
+            "echo",
+            &arguments,
+            None,
+            None,
+        ),
+    )
+    .await
+    .expect("the stopless staged lock wait is bounded");
+    drop(guard);
+    let error = result.expect_err("the held lock expires the tool timeout");
+    assert_eq!(error.into_message(), MCP_TIMEOUT_SENTENCE);
+    assert!(started.elapsed() < Duration::from_secs(2), "the stopless lock wait settles promptly");
+}
+
+#[tokio::test]
 async fn write_stdin_line_stalled_pipe_closes_the_connection_and_releases_the_writer() {
     use crate::call::ConnectionActivity;
     use crate::config::MCP_TIMEOUT_SENTENCE;
