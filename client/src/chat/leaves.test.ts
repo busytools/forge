@@ -473,8 +473,8 @@ describe('what opens without being asked', () => {
 
     const bash = leafOf('t2', 'Bash', { command: 'ls' }, answered('a.rs\nb.rs'));
     expect(
-      opensByDefault(bash.name, bash.body, null),
-      'a call with no diff never opens itself',
+      opensByDefault(bash.name, bash.body, null, bash.bashDiff ?? null),
+      'a Bash call with no edit diff never opens itself',
     ).toBe(false);
   });
 });
@@ -505,7 +505,7 @@ describe("a Bash call's edit diff", () => {
     },
   };
 
-  it('attaches the parsed diff to a Bash leaf and keeps the row closed by default', () => {
+  it('attaches the parsed diff to a Bash leaf and opens the row by default', () => {
     const leaf = leafOf('t1', 'Bash', { command: 'formatter' }, answered('formatted'), RECORD);
     expect(leaf.bashDiff ?? null, 'the record parsed onto the leaf').not.toBeNull();
     expect(
@@ -516,9 +516,9 @@ describe("a Bash call's edit diff", () => {
       '2 files \u{b7} +2 \u{2212}1',
     );
     expect(
-      opensByDefault(leaf.name, leaf.body, leaf.decision),
-      'a Bash diff does not auto-open',
-    ).toBe(false);
+      opensByDefault(leaf.name, leaf.body, leaf.decision, leaf.bashDiff ?? null),
+      'a Bash diff opens like an edit diff',
+    ).toBe(true);
     expect(leaf.body, 'the output stays the body').toEqual([{ kind: 'text', text: 'formatted' }]);
   });
 
@@ -534,8 +534,58 @@ describe("a Bash call's edit diff", () => {
     expect(leaf.body, 'no synthetic no-result piece beside a diff').toEqual([]);
     expect(leaf.status, 'the call completed').toBe('completed');
     expect(
-      opensByDefault(leaf.name, leaf.body, leaf.decision),
-      'and the diff still does not auto-open',
+      opensByDefault(leaf.name, leaf.body, leaf.decision, leaf.bashDiff ?? null),
+      'and the diff still opens by default',
+    ).toBe(true);
+  });
+
+  it('keeps a Bash diff over the drawn-row bound closed by default', () => {
+    const recordOf = (lines: string[]) => ({
+      bashEditDiff: {
+        files: [
+          {
+            filePath: 'src/huge.ts',
+            hunks: [{ oldStart: 1, oldLines: 0, newStart: 1, newLines: lines.length, lines }],
+          },
+        ],
+      },
+    });
+    const within = leafOf(
+      't1',
+      'Bash',
+      { command: 'formatter' },
+      answered('formatted'),
+      recordOf(Array.from({ length: 2000 }, (_, n) => `+line ${n}`)),
+    );
+    expect(
+      opensByDefault(within.name, within.body, within.decision, within.bashDiff ?? null),
+      'a Bash diff within the bound opens',
+    ).toBe(true);
+
+    const over = leafOf(
+      't2',
+      'Bash',
+      { command: 'formatter' },
+      answered('formatted'),
+      recordOf(Array.from({ length: 2001 }, (_, n) => `+line ${n}`)),
+    );
+    expect(
+      opensByDefault(over.name, over.body, over.decision, over.bashDiff ?? null),
+      'a Bash diff over the bound starts closed, and one click still opens it',
+    ).toBe(false);
+
+    // The unit is rows, not newlines, the same as an edit's diff: one enormous
+    // line wraps past the bound although the hunk holds a single line.
+    const longLine = leafOf(
+      't3',
+      'Bash',
+      { command: 'formatter' },
+      answered('formatted'),
+      recordOf([`+${'x'.repeat(2001 * 76)}`]),
+    );
+    expect(
+      opensByDefault(longLine.name, longLine.body, longLine.decision, longLine.bashDiff ?? null),
+      'a Bash diff whose lines wrap past the bound stays closed',
     ).toBe(false);
   });
 

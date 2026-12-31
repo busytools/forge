@@ -37,9 +37,9 @@
    * below it shifts - which remounts the row and closes what the reader had
    * open in it.
    *
-   * `open` is what the row's own kind decides - a mutation's diff is drawn
-   * without being asked, while it is small enough to draw - and the reader's
-   * own toggling takes it from there.
+   * `open` is what the row's own kind decides - a mutation's diff, or a Bash
+   * call's edit diff, is drawn without being asked while it is small enough
+   * to draw - and the reader's own toggling takes it from there.
    */
   let {
     call,
@@ -105,18 +105,19 @@
   /**
    * Whether the row is open, held HERE rather than drawn from the prop.
    *
-   * The prop says where the row starts - a mutation's diff is open without
-   * being asked, while it is small enough to draw - and the element owns the
-   * state from then on: a row is re-rendered whenever the turn is, and an
-   * `open` attribute written from a prop on every update closes a row the
-   * reader has just opened.
+   * The prop says where the row starts - a mutation's diff, or a Bash call's
+   * edit diff, is open without being asked while it is small enough to draw -
+   * and the element owns the state from then on: a row is re-rendered
+   * whenever the turn is, and an `open` attribute written from a prop on
+   * every update closes a row the reader has just opened.
    *
    * **A late opener is the one exception, and only its edge.** A decision's
    * block arrives with the result, after the row has mounted closed, so a
    * snapshot alone would draw the live and re-read paths differently; the row
    * opens on the false -> true edge of the prop and never again, so a reader
    * who closed it stays closed. An edit's diff is in the call at mount, so
-   * that edge only ever fires for a block that arrived late.
+   * that edge only ever fires for content that arrived late, like a decision
+   * block or a Bash call's edit diff.
    */
   let opened = $state(untrack(() => open));
   /** The provider block's raw control is closed until asked, like the notice's. */
@@ -844,7 +845,12 @@
               <Call
                 call={line.leaf}
                 k={line.leaf.id}
-                open={opensByDefault(line.leaf.name, line.leaf.body, line.leaf.decision)}
+                open={opensByDefault(
+                  line.leaf.name,
+                  line.leaf.body,
+                  line.leaf.decision,
+                  line.leaf.bashDiff ?? null,
+                )}
                 {vaultAskPending}
               />
               {#if line.leaf.status !== 'completed' && line.leaf.status !== 'failed' && line.leaf.status !== 'killed' && sub.beats.has(line.leaf.id)}

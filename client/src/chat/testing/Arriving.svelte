@@ -20,4 +20,8 @@
   const call = $derived($arrived ? after : before);
 </script>
 
-<Call {call} k="arriving" open={opensByDefault(call.name, call.body, call.decision)} />
+<Call
+  {call}
+  k="arriving"
+  open={opensByDefault(call.name, call.body, call.decision, call.bashDiff ?? null)}
+/>

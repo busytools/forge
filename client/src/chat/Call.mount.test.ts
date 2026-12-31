@@ -3,9 +3,11 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import Call from './Call.svelte';
+import Leaves from './Leaves.svelte';
 import { dispatches, type DispatchAccess } from './dispatches.svelte';
 import type { ToolLeaf } from './leaves';
 import { leafOf } from './leaves';
+import type { WorkRow } from './units';
 import { outputs } from './outputs.svelte';
 import { subagents } from './subagents.svelte';
 import { chatStub, type ChatStubOptions } from './testing/chat-stub';
@@ -2518,10 +2520,10 @@ describe('a Bash call edit diff, mounted', () => {
       { bashEditDiff: { files: FILES } },
     );
 
-  it('mounts no diff body while the Bash row is closed', () => {
+  it('mounts no diff body for a Bash row the reader collapsed', () => {
     const app = mount(Call, {
       target: document.body,
-      props: { k: 'bash-diff-closed', call: bashLeaf() },
+      props: { k: 'bash-diff-closed', call: bashLeaf(), open: false },
     });
     try {
       flushSync();
@@ -2533,6 +2535,47 @@ describe('a Bash call edit diff, mounted', () => {
         document.querySelector('summary .fam-fig')?.textContent,
         'the figure rides the summary',
       ).toBe('4 files \u{b7} +4 \u{2212}3');
+    } finally {
+      void unmount(app);
+    }
+  });
+
+  it('opens a Bash diff row by default on mount, and keeps a Bash row without a diff closed', () => {
+    const rows: WorkRow[] = [
+      { tag: 'call', key: 'c-bash-diff', leaf: bashLeaf() },
+      {
+        tag: 'call',
+        key: 'c-bash-plain',
+        leaf: leafOf(
+          'toolu_bash_plain',
+          'Bash',
+          { command: 'echo ok' },
+          { type: 'tool_result', content: 'ok' },
+        ),
+      },
+    ];
+    const app = mount(Leaves, { target: document.body, props: { rows } });
+    try {
+      flushSync();
+      const drawn = [...document.querySelectorAll('details.leaf')].filter(
+        (row): row is HTMLDetailsElement => row instanceof HTMLDetailsElement,
+      );
+      expect(drawn, 'both rows drew').toHaveLength(2);
+      const diffRow = drawn[0];
+      expect(diffRow?.open, 'the Bash diff row opens on mount').toBe(true);
+      const body = diffRow?.querySelector('.body');
+      if (body === null || body === undefined) throw new Error('the default-open row drew no body');
+      const output = body.querySelector('.panel.bodytext');
+      const panel = body.querySelector('.code.panel');
+      if (output === null || panel === null) {
+        throw new Error('the output panel or the patch panel did not draw');
+      }
+      expect(output.textContent ?? '', 'the output draws').toContain('retuned 3 files');
+      expect(
+        output.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING,
+        'the output precedes the patch panel',
+      ).toBeTruthy();
+      expect(drawn[1]?.open, 'a Bash row with no diff stays closed').toBe(false);
     } finally {
       void unmount(app);
     }

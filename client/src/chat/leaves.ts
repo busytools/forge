@@ -244,7 +244,8 @@ export interface Denial {
 
 /**
  * Whether a call's body is drawn without being asked for: a decision's block,
- * or a mutation's diff while it is small enough to draw.
+ * a mutation's diff, or a Bash call's edit diff while it is small enough to
+ * draw.
  *
  * **A very large diff is not drawn open.** Laying one out costs WebKit a full
  * pass over it on every dirty, which pins the renderer on the seat holding it
@@ -252,17 +253,26 @@ export interface Denial {
  * included. A row over the bound starts closed; one click still opens it, and
  * nothing is dropped.
  */
-export function opensByDefault(name: string, body: CallBody[], decision: Decision | null): boolean {
+export function opensByDefault(
+  name: string,
+  body: CallBody[],
+  decision: Decision | null,
+  bashDiff: BashEditDiff | null = null,
+): boolean {
   // A decision opens for the same reason a small edit does: the answer is the
   // point of the call, and a closed row would say only that something was
   // asked. The distribution's own bound keeps it safe - a choice tops out at
   // 255 options, far under the diff bound above.
   // A capped record opens for the same reason: the omission is the body, and
   // a closed row would hide the one fact the row exists to say (#2374).
+  // A Bash call that changed files through the shell opens like the mutation
+  // it is - the diff is the point of the row - under the same bound, so a
+  // huge one starts closed like a huge Edit.
   return (
     decision !== null ||
     body.some((piece) => piece.kind === 'omitted') ||
-    (isEdit(name) && drawnDiffLines(body) <= OPEN_DIFF_LINES)
+    (isEdit(name) && drawnDiffLines(body) <= OPEN_DIFF_LINES) ||
+    (name === 'Bash' && bashDiff !== null && drawnBashDiffLines(bashDiff) <= OPEN_DIFF_LINES)
   );
 }
 
@@ -285,6 +295,22 @@ function drawnDiffLines(body: CallBody[]): number {
       for (const line of lineDiff(piece.old, piece.new)) lines += wrappedRows(line.text);
     } else if (piece.kind === 'hunk') {
       for (const line of piece.lines) lines += wrappedRows(line.text);
+    }
+  }
+  return lines;
+}
+
+/**
+ * The rows a Bash call's edit diff would draw, counted as the patch panel
+ * draws them: every hunk line of every listed file, wrapped at the diff's own
+ * column. The headers are chrome rather than rows of the change, the same way
+ * a mutation's hunk count leaves them out of `drawnDiffLines`.
+ */
+function drawnBashDiffLines(diff: BashEditDiff): number {
+  let lines = 0;
+  for (const file of diff.files) {
+    for (const hunk of file.hunks) {
+      for (const line of hunk.lines) lines += wrappedRows(line.text);
     }
   }
   return lines;
