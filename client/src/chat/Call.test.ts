@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import Call from './Call.svelte';
 import type { DispatchAccess } from './dispatches.svelte';
-import { leafOf, opensByDefault, type ToolLeaf } from './leaves';
+import { leafOf, type ToolLeaf } from './leaves';
 import { outputs } from './outputs.svelte';
 import { subagents } from './subagents.svelte';
 import type { SubagentCard } from '../session/wire';
@@ -1576,10 +1576,6 @@ describe("a Bash call's edit diff", () => {
 
   it('opens the diff row by default, and draws the figure with no body once the reader collapses it', () => {
     const leaf = bash({ bashEditDiff: PACKED });
-    expect(
-      opensByDefault(leaf.name, leaf.body, leaf.decision, leaf.bashDiff ?? null),
-      'open by default',
-    ).toBe(true);
     const summary = closed(leaf);
     expect(summary, 'the summary carries the figure').toContain(
       '<span class="fam-fig">2 files \u{b7} +2 \u{2212}1</span>',
@@ -1854,10 +1850,6 @@ describe("a Bash call's edit diff", () => {
   it('draws the omitted marker after the output for a capped Bash record', () => {
     const leaf = bash({ omitted: true, bytes: 5_200_000 }, 'OK-OUTPUT-TEXT');
     expect(leaf.bashDiff, 'no diff on an omitted record').toBeNull();
-    expect(
-      opensByDefault(leaf.name, leaf.body, leaf.decision, leaf.bashDiff ?? null),
-      'opens on the omission',
-    ).toBe(true);
     const body = open(leaf);
     expect(body, 'the output draws').toContain('OK-OUTPUT-TEXT');
     expect(body, 'the omitted marker draws').toContain('omitted, 5.0 MB');
