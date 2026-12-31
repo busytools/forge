@@ -1596,6 +1596,7 @@ describe("a Bash call's edit diff", () => {
     expect(body, 'the caption repeats the figure').toContain(
       '<span class="patchsize">2 files \u{b7} +2 \u{2212}1</span>',
     );
+    expect(body, 'no moreFiles caption at zero').not.toContain('more files');
     expect(body.indexOf('formatted'), 'output precedes the patch panel').toBeLessThan(
       body.indexOf('class="filehead"'),
     );
