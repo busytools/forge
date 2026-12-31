@@ -121,7 +121,8 @@ pub(crate) fn frame(buffer: &[u8]) -> Option<(u8, bool, Vec<u8>, usize)> {
 }
 
 /// `ws://host[:port]/path[?query]` or `wss://...` split for a raw dial.
-/// Returns `(tls, host, port, path_and_query)`.
+/// Returns `(tls, host, port, path_and_query)`; a host or path carrying a
+/// control character or a space is rejected.
 pub(crate) fn endpoint(url: &str) -> Result<(bool, String, u16, String), ()> {
     let (tls, rest) = match url.split_once("://") {
         Some(("ws", rest)) => (false, rest),
@@ -141,22 +142,77 @@ pub(crate) fn endpoint(url: &str) -> Result<(bool, String, u16, String), ()> {
         }
         _ => (authority.to_owned(), if tls { 443 } else { 80 }),
     };
+    if has_control_or_space(&host) || has_control_or_space(&path) {
+        return Err(());
+    }
     Ok((tls, host, port, path))
 }
 
+/// Whether `text` carries a control character or a space, which could alter
+/// a request line or host header if interpolated into one.
+fn has_control_or_space(text: &str) -> bool {
+    text.chars().any(|c| c.is_control() || c == ' ')
+}
+
 /// The TLS client config for a `wss://` dial, the same roots the raw API
-/// client trusts. The provider is named rather than taken from the process
+/// client trusts plus any host extra DER roots (`NODE_EXTRA_CA_CERTS` /
+/// `SSL_CERT_FILE`). The provider is named rather than taken from the process
 /// default: the workspace builds with more than one rustls provider feature,
 /// so the process default can be unset when no TLS client has run yet.
-pub(crate) fn tls_config() -> Result<rustls::ClientConfig, String> {
+pub(crate) fn tls_config(extra_ca_certs: &[Vec<u8>]) -> Result<rustls::ClientConfig, String> {
     let mut store = rustls::RootCertStore::empty();
     store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    for certificate in extra_ca_certs {
+        store
+            .add(rustls::pki_types::CertificateDer::from(certificate.clone()))
+            .map_err(|error| error.to_string())?;
+    }
     rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .map_err(|error| error.to_string())
     .map(|builder| builder.with_root_certificates(store).with_no_client_auth())
+}
+
+/// Whether `name` is a non-empty HTTP token (`tchar`, RFC 7230): a configured
+/// header name cannot inject a new header line.
+fn header_name_is_valid(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|byte| {
+            matches!(
+                byte,
+                b'!' | b'#'
+                    | b'$'
+                    | b'%'
+                    | b'&'
+                    | b'\''
+                    | b'*'
+                    | b'+'
+                    | b'-'
+                    | b'.'
+                    | b'^'
+                    | b'_'
+                    | b'`'
+                    | b'|'
+                    | b'~'
+                    | b'0'..=b'9'
+                    | b'A'..=b'Z'
+                    | b'a'..=b'z'
+            )
+        })
+}
+
+/// Whether `value` is a safe HTTP field value: printable ASCII and HTAB are
+/// accepted, while controls and non-ASCII bytes are rejected. The predicate
+/// matches `http::HeaderValue::from_str` (`is_valid_ascii` accepts bytes
+/// `>= 0x20 && < 0x7f` and HTAB); the obs-text range `0x80..=0xFF` is
+/// rejected by `from_str` and admitted only through http 1.6.0's
+/// byte-oriented constructors (`HeaderValue::from_bytes`, `from_maybe_shared`
+/// and the `TryFrom<&[u8]>` / `TryFrom<Vec<u8>>` impls), so a configured
+/// value cannot end the header line or inject another.
+fn header_value_is_valid(value: &str) -> bool {
+    value.bytes().all(|byte| byte == b'\t' || (0x20..0x7f).contains(&byte))
 }
 
 /// Why a dial failed.
@@ -298,23 +354,28 @@ async fn next_frame<R: tokio::io::AsyncRead + Unpin>(
 impl Connection {
     /// Dials the WebSocket and completes the upgrade. `extra` are the request
     /// headers beyond the standard upgrade set, in order; a `Host` there
-    /// replaces the derived one.
+    /// replaces the derived one. An invalid header name or value, a url host
+    /// or path with controls or spaces, or a `Host` header with controls or
+    /// spaces fails the dial with [`DialError::Connect`] before any request
+    /// is written.
     pub async fn dial(url: &str, extra: &[(String, String)]) -> Result<Connection, DialError> {
+        Self::dial_with_extra_ca_certs(url, extra, &[]).await
+    }
+
+    /// [`Self::dial`] with extra DER trust anchors trusted for a `wss://`
+    /// dial, beside the bundled webpki roots.
+    pub async fn dial_with_extra_ca_certs(
+        url: &str,
+        extra: &[(String, String)],
+        extra_ca_certs: &[Vec<u8>],
+    ) -> Result<Connection, DialError> {
+        if extra
+            .iter()
+            .any(|(name, value)| !header_name_is_valid(name) || !header_value_is_valid(value))
+        {
+            return Err(DialError::Connect);
+        }
         let (tls, host, port, path) = endpoint(url).map_err(|()| DialError::Connect)?;
-        let tcp = tokio::net::TcpStream::connect((host.as_str(), port))
-            .await
-            .map_err(|_| DialError::Connect)?;
-        let mut stream: Box<dyn Stream> = if tls {
-            let config = tls_config().map_err(|_| DialError::Connect)?;
-            let name = rustls::pki_types::ServerName::try_from(host.clone())
-                .map_err(|_| DialError::Connect)?;
-            let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
-            Box::new(connector.connect(name, tcp).await.map_err(|_| DialError::Tls)?)
-        } else {
-            Box::new(tcp)
-        };
-        let key_bytes = uuid::Uuid::new_v4();
-        let key = base64_encode(&key_bytes.as_bytes()[..16]);
         let host_header =
             extra.iter().find(|(name, _)| name.eq_ignore_ascii_case("host")).map_or_else(
                 || {
@@ -326,6 +387,23 @@ impl Connection {
                 },
                 |(_, value)| value.clone(),
             );
+        if has_control_or_space(&host_header) {
+            return Err(DialError::Connect);
+        }
+        let tcp = tokio::net::TcpStream::connect((host.as_str(), port))
+            .await
+            .map_err(|_| DialError::Connect)?;
+        let mut stream: Box<dyn Stream> = if tls {
+            let config = tls_config(extra_ca_certs).map_err(|_| DialError::Connect)?;
+            let name = rustls::pki_types::ServerName::try_from(host.clone())
+                .map_err(|_| DialError::Connect)?;
+            let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+            Box::new(connector.connect(name, tcp).await.map_err(|_| DialError::Tls)?)
+        } else {
+            Box::new(tcp)
+        };
+        let key_bytes = uuid::Uuid::new_v4();
+        let key = base64_encode(&key_bytes.as_bytes()[..16]);
         let mut request = format!(
             "GET {path} HTTP/1.1\r\nHost: {host_header}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
         );
@@ -444,6 +522,14 @@ mod tests {
         assert!(!protocol_mismatch(&["v1", "v2"], Some("v2")));
         assert!(!protocol_mismatch(&["v1"], None));
         assert!(!protocol_mismatch(&[], None));
+    }
+
+    #[test]
+    fn endpoint_rejects_control_characters_and_spaces_in_host_and_path() {
+        assert!(super::endpoint("ws://example.test/mcp\r\nEvil: 1").is_err());
+        assert!(super::endpoint("ws://exa mple.test/mcp").is_err());
+        assert!(super::endpoint("ws://example.test/mcp?q=a b").is_err());
+        assert!(super::endpoint("ws://example.test/mcp?q=1").is_ok());
     }
 
     /// A declared payload length over the cap is an error, not an overflow

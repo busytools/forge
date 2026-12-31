@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use crate::config::{DeferredToolsOwner, McpHost};
 use crate::host::Mode;
 use crate::support::{js_truthy, locale_compare};
-use crate::transport::McpServer;
+use crate::transport::{ConnectionStatus, McpServer};
 
 impl McpHost {
     pub fn is_empty(&self) -> bool {
@@ -65,20 +65,20 @@ impl McpHost {
                 // `pending`.
                 json!({
                     "name": server.name,
-                    "status": server.status,
+                    "status": server.status.as_str(),
                     "source": server.source,
                 })
             })
             .collect()
     }
 
-    /// The reference `_Ut` collector's view - every connected server's name
-    /// paired with its truthy instructions (`instructions: ""` is skipped,
-    /// matching the reference's falsy check).
+    /// The reference collector's view - every connected server's name paired
+    /// with its truthy instructions (`instructions: ""` is skipped, matching
+    /// the reference's falsy check).
     pub fn instructions_state(&self) -> Vec<(String, Option<String>)> {
         self.read_servers()
             .iter()
-            .filter(|server| server.status == "connected")
+            .filter(|server| server.status == ConnectionStatus::Connected)
             .map(|server| {
                 (
                     server.name.clone(),
@@ -102,8 +102,8 @@ impl McpHost {
     }
 }
 
-/// The reference's `hn`: every UTF-16 unit outside `[A-Za-z0-9_-]` becomes
-/// `_`. Both parts of an `mcp__<server>__<tool>` name go through it
+/// The reference's wire-name rule: every UTF-16 unit outside `[A-Za-z0-9_-]`
+/// becomes `_`. Both parts of an `mcp__<server>__<tool>` name go through it
 /// (measured 2026-12-02: a tool named `dot.tool` is advertised as
 /// `mcp__...__dot_tool`).
 pub(crate) fn wire_name(name: &str) -> String {
@@ -117,9 +117,9 @@ pub(crate) fn wire_name(name: &str) -> String {
     out
 }
 
-/// The reference's `l1e`: the servers a name resolves to - the exact
-/// registered name first, else every server whose wire-name form matches
-/// the requested name's (both sides through `wire_name`). `RefreshMcpTools`
+/// The servers a name resolves to - the exact registered name first, else
+/// every server whose wire-name form matches the requested name's (both sides
+/// through `wire_name`). `RefreshMcpTools`
 /// and the resource tools share this lookup.
 pub(crate) fn matching_servers<'a>(servers: &'a [McpServer], name: &str) -> Vec<&'a McpServer> {
     let exact: Vec<&McpServer> = servers.iter().filter(|entry| entry.name == name).collect();
@@ -142,8 +142,8 @@ pub(crate) fn server_declares_directory_read(capabilities: &Value) -> bool {
 }
 
 /// Whether the server's handshake advertises a named capability: the
-/// reference's `!e.capabilities?.tools` / `?.resources` / `?.prompts` gates
-/// use JS truthiness, so an object or array (even empty) advertises the
+/// reference's `!capabilities?.tools` / `?.resources` / `?.prompts` gates use
+/// JS truthiness, so an object or array (even empty) advertises the
 /// capability while a missing, null, false, zero or empty-string member does
 /// not.
 pub(crate) fn capability_advertised(capabilities: &Value, key: &str) -> bool {
@@ -152,29 +152,29 @@ pub(crate) fn capability_advertised(capabilities: &Value, key: &str) -> bool {
 
 /// Whether the server's initialize result advertises `capabilities.tools`:
 /// the reference's `fetchToolsForClient` returns no tools without a wire call
-/// when `!e.capabilities?.tools` is JS-falsy.
+/// when `!capabilities?.tools` is JS-falsy.
 pub(crate) fn tools_capability_advertised(capabilities: &Value) -> bool {
     capability_advertised(capabilities, "tools")
 }
 
 /// Whether `capabilities[section].listChanged` is JS-truthy: the reference's
-/// `listChanged` conditions are truthy (`capabilities?.tools?.listChanged &&`,
-/// `if(!D.capabilities?.tools?.listChanged) continue`), so a non-boolean
-/// truthy value advertises the section.
+/// `listChanged` conditions are truthy (`capabilities?.tools?.listChanged &&`
+/// and its inverse `continue` guard), so a non-boolean truthy value
+/// advertises the section.
 pub(crate) fn list_changed_advertised(capabilities: &Value, section: &str) -> bool {
     capabilities.get(section).and_then(|section| section.get("listChanged")).is_some_and(js_truthy)
 }
 
 /// Whether `capabilities.tools.listChanged` is JS-truthy: the reference
 /// registers its `notifications/tools/list_changed` refetch handler only for
-/// a truthy value (`Yo`, measured 2026-12-27).
+/// a truthy value (measured 2026-12-27).
 pub(crate) fn tools_list_changed_advertised(capabilities: &Value) -> bool {
     list_changed_advertised(capabilities, "tools")
 }
 
-/// The reference's `tr`: the filter the connect-time `subscriptions/listen`
-/// asks for, built from the server's discovered capabilities - one
-/// `*ListChanged` key per advertised `listChanged` flag (JS truthiness),
+/// The filter the connect-time `subscriptions/listen` asks for, built from
+/// the server's discovered capabilities - one `*ListChanged` key per
+/// advertised `listChanged` flag (JS truthiness),
 /// `None` when no flag is advertised so no listen is sent.
 pub(crate) fn modern_listen_filter(capabilities: &Value) -> Option<Value> {
     let mut filter = Map::new();
@@ -191,8 +191,8 @@ pub(crate) fn modern_listen_filter(capabilities: &Value) -> Option<Value> {
 }
 
 /// One MCP connection's `notifications/tools/list_changed` gate: whether the
-/// connection's handshake advertised a truthy `capabilities.tools.listChanged`
-/// (`Yo`), plus the unique connection id that keys its refetch pacing state.
+/// connection's handshake advertised a truthy `capabilities.tools.listChanged`,
+/// plus the unique connection id that keys its refetch pacing state.
 pub(crate) struct ToolsChangedGate {
     pub(crate) advertised: std::sync::atomic::AtomicBool,
     pub(crate) connection: u64,
@@ -205,8 +205,8 @@ pub(crate) static NEXT_TOOLS_CHANGED_CONNECTION: std::sync::atomic::AtomicU64 =
 
 /// One connection's `notifications/tools/list_changed` forwarding state: the
 /// handler is registered per connection from that connection's own handshake
-/// capabilities (`Yo` / `onMcpToolListChanged`), so a gate is bound to the
-/// connection that advertised it rather than read off the mutable row.
+/// capabilities (`onMcpToolListChanged`), so a gate is bound to the connection
+/// that advertised it rather than read off the mutable row.
 #[derive(Clone)]
 pub(crate) struct ToolsChanged {
     sender: mpsc::UnboundedSender<ToolsChangedNotice>,
@@ -226,6 +226,37 @@ pub(crate) struct ToolsChangedNotice {
     /// The turn whose tool call's POST response stream queued this notice;
     /// `None` for a notice queued outside a turn's tool call.
     pub(crate) owner: Option<DeferredToolsOwner>,
+}
+
+/// Upper bound on notices a POST response stream defers until their owning
+/// turn releases them. A turn that never releases (aborted or crashed) would
+/// otherwise grow the queue for the host's lifetime, so the oldest entry is
+/// dropped once the bound is reached.
+pub(crate) const DEFERRED_TOOLS_CHANGED_MAX: usize = 64;
+
+/// Queues a deferred tools-changed notice: an existing notice for the same
+/// connection and owner is replaced by this latest one, and the oldest entry
+/// is dropped when the queue is at [`DEFERRED_TOOLS_CHANGED_MAX`].
+pub(crate) fn enqueue_deferred_tools_changed(
+    queue: &std::sync::Mutex<Vec<ToolsChangedNotice>>,
+    notice: ToolsChangedNotice,
+) {
+    let Ok(mut queue) = queue.lock() else {
+        return;
+    };
+    if let Some(existing) = queue.iter_mut().find(|queued| {
+        queued.gate.connection == notice.gate.connection
+            && queued.server == notice.server
+            && queued.owner == notice.owner
+    }) {
+        *existing = notice;
+        return;
+    }
+    if queue.len() >= DEFERRED_TOOLS_CHANGED_MAX {
+        let overflow = queue.len() + 1 - DEFERRED_TOOLS_CHANGED_MAX;
+        queue.drain(..overflow);
+    }
+    queue.push(notice);
 }
 
 impl ToolsChanged {
@@ -276,11 +307,7 @@ impl ToolsChanged {
         }
         let notice = ToolsChangedNotice { server: server.to_owned(), gate: self.gate(), owner };
         match &self.deferred {
-            Some(queue) => {
-                if let Ok(mut queue) = queue.lock() {
-                    queue.push(notice);
-                }
-            }
+            Some(queue) => enqueue_deferred_tools_changed(queue, notice),
             None => {
                 let _ = self.sender.send(notice);
             }
@@ -311,11 +338,12 @@ impl ToolsChanged {
 pub(crate) const TOOLS_LIST_CHANGED_REFETCH_DELAY: Duration = Duration::from_millis(1000);
 pub(crate) const TOOLS_LIST_CHANGED_REFETCH_MAX_DELAY: Duration = Duration::from_secs(30);
 
-/// The reference `FAe` pacer for `notifications/tools/list_changed` refetches
-/// (k=1000 ms, F=30000 ms). Per connection: the last settle `n` (`None` is
-/// the reference's `-Infinity`), the delay `c`, one coalesced pending entry
-/// `a` holding the latest cause, the idle flag `s` (`d()` in the reference
-/// resets `c=1000` and `s=true`), and the armed timer's deadline.
+/// The reference pacer for `notifications/tools/list_changed` refetches
+/// (1000 ms initial delay, 30000 ms cap). Per connection: the last settle
+/// time (`None` is the reference's `-Infinity`), the delay, one coalesced
+/// pending entry holding the latest cause, the idle flag (the reference's
+/// reset restores the 1000 ms delay and sets idle true), and the armed timer's
+/// deadline.
 pub(crate) struct ToolsListChangedPacer {
     last_settle: Option<tokio::time::Instant>,
     delay: Duration,
@@ -383,7 +411,7 @@ impl ToolsListChangedPacer {
         self.start_pending()
     }
 
-    /// Reference `v`'s closed-client branch: drop the pending run and reset the
+    /// The reference's closed-client branch: drop the pending run and reset the
     /// delay without running again.
     pub(crate) fn cancel(&mut self) {
         self.pending = None;
@@ -391,8 +419,9 @@ impl ToolsListChangedPacer {
     }
 
     /// The in-flight run settled (reference `.finally`): a pending run arms at
-    /// `now + delay` (the settle instant is `n`, so `n + c - now` is `c`) and the
-    /// delay doubles; a run with nothing pending resets the delay to 1000 ms.
+    /// `now + delay` (the settle instant plus the delay, less now, is the
+    /// delay) and the delay doubles; a run with nothing pending resets the
+    /// delay to 1000 ms.
     pub(crate) fn settled(&mut self, now: tokio::time::Instant) {
         self.last_settle = Some(now);
         if self.pending.is_none() {
@@ -438,8 +467,8 @@ impl ToolsChangedPacing {
 }
 
 /// The tools supervisor: paces each connection's
-/// `notifications/tools/list_changed` refetches with the reference `FAe`
-/// policy (k=1000 ms, F=30000 ms). Each run reports its connection and
+/// `notifications/tools/list_changed` refetches with the reference policy
+/// (1000 ms initial delay, 30000 ms cap). Each run reports its connection and
 /// whether the row's live client was its own gate (`matched`) back on the
 /// settled channel.
 pub(crate) async fn run_tools_changed_supervisor(
@@ -459,24 +488,55 @@ pub(crate) async fn run_tools_changed_supervisor(
             let _ = settled.send((connection, matched));
         });
     };
+    let superseded_weak = std::sync::Weak::clone(&weak);
     let superseded = move |server: &str, gate: &std::sync::Arc<ToolsChangedGate>| {
-        weak.upgrade().is_some_and(|host| host.tools_changed_gate_superseded(server, gate))
+        superseded_weak
+            .upgrade()
+            .is_some_and(|host| host.tools_changed_gate_superseded(server, gate))
     };
-    run_tools_changed_pacer(requests, settled_rx, run, superseded).await;
+    let alive = move |server: &str| weak.upgrade().is_some_and(|host| host.server_present(server));
+    run_tools_changed_pacer(requests, settled_rx, run, superseded, alive).await;
 }
 
-pub(crate) async fn run_tools_changed_pacer<Run, Superseded>(
+/// Drops pacing entries that can no longer refetch anything: a superseded
+/// connection once idle, and an idle connection whose server no longer exists
+/// in the host (removed, failed or disabled rows keep their row, so only a
+/// removed server fails this). A run still in flight stays tracked until its
+/// settle arrives.
+fn prune_connections<Alive>(
+    connections: &mut std::collections::HashMap<u64, ToolsChangedPacing>,
+    alive: &Alive,
+) where
+    Alive: Fn(&str) -> bool,
+{
+    connections.retain(|_, entry| {
+        if entry.superseded && entry.is_idle() {
+            return false;
+        }
+        let keep = !entry.is_idle() || alive(&entry.server);
+        #[cfg(test)]
+        if entry.is_idle() {
+            prune_probe::observe(&entry.server, keep);
+        }
+        keep
+    });
+}
+
+pub(crate) async fn run_tools_changed_pacer<Run, Superseded, Alive>(
     mut requests: mpsc::UnboundedReceiver<ToolsChangedNotice>,
     mut settled: mpsc::UnboundedReceiver<(u64, bool)>,
     run: Run,
     superseded: Superseded,
+    alive: Alive,
 ) where
     Run: Fn(u64, ToolsChangedNotice),
     Superseded: Fn(&str, &std::sync::Arc<ToolsChangedGate>) -> bool,
+    Alive: Fn(&str) -> bool,
 {
     let mut connections: std::collections::HashMap<u64, ToolsChangedPacing> =
         std::collections::HashMap::new();
     loop {
+        prune_connections(&mut connections, &alive);
         let deadline = connections.values().filter_map(|entry| entry.pacer.next_deadline()).min();
         tokio::select! {
             // Settled first under `biased;`: the reference's promise `finally`
@@ -506,7 +566,7 @@ pub(crate) async fn run_tools_changed_pacer<Run, Superseded>(
                         }
                     }
                 }
-                connections.retain(|_, entry| !(entry.superseded && entry.is_idle()));
+                prune_connections(&mut connections, &alive);
             }
             () = wait_until(deadline), if deadline.is_some() => {
                 let now = tokio::time::Instant::now();
@@ -529,7 +589,7 @@ pub(crate) async fn run_tools_changed_pacer<Run, Superseded>(
                         run(connection, notice);
                     }
                 }
-                connections.retain(|_, entry| !(entry.superseded && entry.is_idle()));
+                prune_connections(&mut connections, &alive);
             }
             received = requests.recv() => {
                 let Some(notice) = received else {
@@ -542,7 +602,7 @@ pub(crate) async fn run_tools_changed_pacer<Run, Superseded>(
                 {
                     // A superseded connection's late notice: its run would
                     // drop at the gate check; do not respawn it.
-                    connections.retain(|_, entry| !(entry.superseded && entry.is_idle()));
+                    prune_connections(&mut connections, &alive);
                     continue;
                 }
                 let server = notice.server.clone();
@@ -567,7 +627,7 @@ pub(crate) async fn run_tools_changed_pacer<Run, Superseded>(
                     entry.in_flight = true;
                     run(connection, notice);
                 }
-                connections.retain(|_, entry| !(entry.superseded && entry.is_idle()));
+                prune_connections(&mut connections, &alive);
             }
         }
     }
@@ -579,5 +639,34 @@ pub(crate) async fn wait_until(deadline: Option<tokio::time::Instant>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
         None => std::future::pending::<()>().await,
+    }
+}
+
+/// A test seam observing each idle pacing entry's keep/drop decision from the
+/// production prune path, so a test can wait on the supervisor's own alive
+/// check by a channel latch.
+#[cfg(test)]
+pub(crate) mod prune_probe {
+    use std::sync::{Mutex, PoisonError};
+
+    static OBSERVER: Mutex<Option<tokio::sync::mpsc::UnboundedSender<(String, bool)>>> =
+        Mutex::new(None);
+
+    pub(crate) fn arm() -> tokio::sync::mpsc::UnboundedReceiver<(String, bool)> {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        *OBSERVER.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
+        receiver
+    }
+
+    pub(crate) fn disarm() {
+        *OBSERVER.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    pub(crate) fn observe(server: &str, kept: bool) {
+        let sender =
+            OBSERVER.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(Clone::clone);
+        if let Some(sender) = sender {
+            let _ = sender.send((server.to_owned(), kept));
+        }
     }
 }

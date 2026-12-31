@@ -28,9 +28,9 @@ use crate::config::{
     valid_ui_meta,
 };
 use crate::tools::wire_name;
-use crate::transport::{ServerSpec, Transport};
+use crate::transport::{ConnectionStatus, ServerSpec, Transport};
 
-use super::{TempDir, TestHost};
+use super::{TempDir, TestHost, test_server};
 
 fn remote(url: &str) -> Value {
     json!({"type": "http", "url": url})
@@ -76,6 +76,37 @@ fn a_settings_disabled_server_reports_disabled() {
         vec!["alpha", "beta"],
         "the rows are sorted by name"
     );
+}
+
+#[test]
+fn connection_statuses_keep_their_wire_spellings_on_the_status_surfaces() {
+    let test = TestHost::new();
+    let host = McpHost::new(test.host());
+    let cases = [
+        ("pending-row", ConnectionStatus::Pending, "pending"),
+        ("connected-row", ConnectionStatus::Connected, "connected"),
+        ("failed-row", ConnectionStatus::Failed, "failed"),
+        ("needs-auth-row", ConnectionStatus::NeedsAuth, "needs-auth"),
+        ("disabled-row", ConnectionStatus::Disabled, "disabled"),
+    ];
+    {
+        let mut servers = host.write_servers();
+        for (name, status, _) in cases {
+            servers.push(test_server(name, "user", status, Vec::new()));
+        }
+    }
+    let rows = host.status_rows_live();
+    let init = host.init_servers();
+    for (name, status, wire) in cases {
+        assert_eq!(host.status_of(name), Some(wire), "{name}");
+        let row =
+            rows.iter().find(|row| row["name"] == json!(name)).expect("the status row is present");
+        assert_eq!(row["status"], json!(wire), "{name}");
+        let init_row =
+            init.iter().find(|row| row["name"] == json!(name)).expect("the init row is present");
+        assert_eq!(init_row["status"], json!(wire), "{name}");
+        assert_eq!(status.as_str(), wire, "{name}");
+    }
 }
 
 #[test]
@@ -222,6 +253,42 @@ fn load_applies_the_project_gates() {
         disabled: Vec::new(),
     };
     assert!(load(&host, &cwd, &cwd, None, &[], false, &gated).expect("load").is_empty());
+}
+
+#[test]
+fn load_skips_project_servers_until_the_project_is_approved() {
+    let temp = TempDir::new("load-project-approval");
+    let cwd = temp.path().join("project");
+    let config_dir = temp.path().join("config");
+    let project_text = json!({"mcpServers": {"proj": {"command": "/bin/cat"}}}).to_string();
+    let user_text = json!({"mcpServers": {"user": {"command": "/bin/cat"}}}).to_string();
+    let test = TestHost::new()
+        .project_approved(false)
+        .config_text(&cwd.join(".mcp.json"), &project_text)
+        .config_text(&config_dir.join(".claude.json"), &user_text);
+    let host = test.host();
+    let filters = empty_filters();
+    let names = |host: &crate::host::Host| -> Vec<String> {
+        let mut names: Vec<String> =
+            load(host, &cwd, &cwd, Some(&config_dir), &[], false, &filters)
+                .expect("load")
+                .into_iter()
+                .map(|spec| spec.name)
+                .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(
+        names(&host),
+        vec!["user".to_owned()],
+        "an unapproved project server is not loaded while the user server still is"
+    );
+    test.project_approved(true);
+    assert_eq!(
+        names(&host),
+        vec!["proj".to_owned(), "user".to_owned()],
+        "an approved project loads its `.mcp.json` server"
+    );
 }
 
 #[test]
@@ -1348,13 +1415,19 @@ fn a_policy_load_failure_runs_its_retries_and_falls_back_to_the_surviving_layer(
     let unrecoverable = TestHost::new().fail_load_settings("all layers unreadable");
     let policy = McpPolicy::from_settings(&unrecoverable.host(), Path::new("/"));
     assert!(
-        !policy.blocks("ok", &remote("http://any.example.com/mcp")),
-        "every retry failing leaves the default policy rather than a stale restriction"
+        policy.blocks("ok", &remote("http://any.example.com/mcp")),
+        "every load attempt failing blocks every server instead of failing open"
     );
     assert_eq!(
         unrecoverable.stderr_lines(),
         vec!["MCP policy: settings load failed: all layers unreadable".to_owned()],
         "the load failure is reported once, not once per retry"
+    );
+    let normal = TestHost::new();
+    let policy = McpPolicy::from_settings(&normal.host(), Path::new("/"));
+    assert!(
+        !policy.blocks("ok", &remote("http://any.example.com/mcp")),
+        "a normal settings load with no policy admits the server"
     );
 }
 
@@ -1583,6 +1656,49 @@ async fn a_deep_stored_config_is_released_iteratively_on_replace_remove_and_host
     let copy = spec.clone();
     drop(copy);
     drop(spec);
+}
+
+#[test]
+fn a_deep_server_spec_debug_formats_on_a_two_mib_thread() {
+    fn nested(depth: usize, leaf: Value) -> Value {
+        let mut value = leaf;
+        for _ in 0..depth {
+            value = Value::Array(vec![value]);
+        }
+        value
+    }
+    let handle = std::thread::Builder::new()
+        .name("deep-server-spec-debug".to_owned())
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            let depth = 50_000;
+            let spec = ServerSpec {
+                name: "deep".to_owned(),
+                source: "dynamic",
+                transport: Transport::Stdio {
+                    command: String::new(),
+                    args: Vec::new(),
+                    env: BTreeMap::new(),
+                },
+                config: Some(crate::support::DeepJson::new(nested(depth, json!(0)))),
+                raw_config: None,
+                display_name: Some(crate::support::DeepJson::new(json!("deep"))),
+                icon_url: None,
+                config_type: None,
+                timeout: None,
+                always_load: false,
+            };
+            let rendered = format!("{spec:?}");
+            assert!(rendered.starts_with("ServerSpec { name: \"deep\", source: \"dynamic\","));
+            assert!(rendered.contains("config: Some("));
+            assert!(rendered.contains(&"Array [".repeat(depth)), "the nested config renders");
+            assert!(rendered.contains("Number(0)"));
+            assert!(rendered.contains("raw_config: None"));
+            assert!(rendered.contains("always_load: false"));
+            assert!(rendered.ends_with(" }"));
+        })
+        .expect("spawn the 2 MiB thread");
+    handle.join().unwrap_or_else(|payload| std::panic::resume_unwind(payload));
 }
 
 #[test]
@@ -2154,21 +2270,24 @@ fn retryable_remote_connect_failures_follow_the_reference_sets() {
     assert_eq!(retryable_codes.len(), 20);
     for code in retryable_codes {
         assert!(
-            retryable_remote_connect_failure(&http, "failed", Some(code)),
+            retryable_remote_connect_failure(&http, ConnectionStatus::Failed, Some(code)),
             "http {code} retries"
         );
-        assert!(retryable_remote_connect_failure(&sse, "failed", Some(code)), "sse {code} retries");
+        assert!(
+            retryable_remote_connect_failure(&sse, ConnectionStatus::Failed, Some(code)),
+            "sse {code} retries"
+        );
     }
     for code in ["404", "ENDPOINT_NOT_FOUND", "ENOENT", "401", "ERANGE"] {
         assert!(
-            !retryable_remote_connect_failure(&http, "failed", Some(code)),
+            !retryable_remote_connect_failure(&http, ConnectionStatus::Failed, Some(code)),
             "http {code} is permanent"
         );
     }
-    assert!(retryable_remote_connect_failure(&sse, "failed", None));
-    assert!(!retryable_remote_connect_failure(&http, "failed", None));
-    assert!(!retryable_remote_connect_failure(&http, "pending", Some("500")));
-    assert!(!retryable_remote_connect_failure(&stdio, "failed", Some("500")));
+    assert!(retryable_remote_connect_failure(&sse, ConnectionStatus::Failed, None));
+    assert!(!retryable_remote_connect_failure(&http, ConnectionStatus::Failed, None));
+    assert!(!retryable_remote_connect_failure(&http, ConnectionStatus::Pending, Some("500")));
+    assert!(!retryable_remote_connect_failure(&stdio, ConnectionStatus::Failed, Some("500")));
 }
 
 #[test]

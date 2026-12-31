@@ -102,9 +102,9 @@ pub(crate) fn parse_tools_page(list: &[Value]) -> Result<Vec<Value>, String> {
     Ok(tools)
 }
 
-/// The reference's property-key rule (`TTn`): the normalizer keeps only
-/// property names matching this, and the API validator rejects a schema whose
-/// top-level `properties` carries any other key.
+/// The reference's property-key rule: the normalizer keeps only property names
+/// matching this, and the API validator rejects a schema whose top-level
+/// `properties` carries any other key.
 pub(crate) fn tool_property_key_ok(key: &str) -> bool {
     static PATTERN: OnceLock<Option<regex::Regex>> = OnceLock::new();
     PATTERN
@@ -113,11 +113,11 @@ pub(crate) fn tool_property_key_ok(key: &str) -> bool {
         .is_some_and(|pattern| pattern.is_match(key))
 }
 
-/// The reference's `yn`: a cached MCP gate is an array of server hostnames
-/// (`"*"` matches every server) matched against the SERVER CONFIG's URL
-/// hostname - exact or dot-suffix. A stdio server has no URL, so only
-/// `"*"` fires there, and a gate naming the server's own config name matches
-/// nothing (measured 2026-12-09).
+/// A cached MCP gate is an array of server hostnames (`"*"` matches every
+/// server) matched against the SERVER CONFIG's URL hostname - exact or
+/// dot-suffix. A stdio server has no URL, so only `"*"` fires there, and a
+/// gate naming the server's own config name matches nothing (measured
+/// 2026-12-09).
 pub(crate) fn tool_schema_gate_matches(host: &Host, gate: &str, transport: &Transport) -> bool {
     let Some(value) = host.settings().cached_growth_book_value(gate) else {
         return false;
@@ -128,7 +128,7 @@ pub(crate) fn tool_schema_gate_matches(host: &Host, gate: &str, transport: &Tran
     gate_hostnames_match(hostnames, transport)
 }
 
-/// The matching half of `yn`, over a cached hostname array.
+/// The matching half, over a cached hostname array.
 pub(crate) fn gate_hostnames_match(hostnames: &[Value], transport: &Transport) -> bool {
     if hostnames.is_empty() {
         return false;
@@ -166,7 +166,7 @@ pub(crate) fn transport_config_url(transport: &Transport) -> Option<&str> {
     }
 }
 
-/// The reference's top-level-combinator analysis (`HJr`).
+/// The reference's top-level-combinator analysis.
 pub(crate) enum RootCombinators {
     /// No `anyOf`/`oneOf`/`allOf` at the schema root.
     Unchanged,
@@ -177,7 +177,7 @@ pub(crate) enum RootCombinators {
     Normalized { schema: Value, note: String },
 }
 
-/// The reference's normalizer (`HJr`): a root `anyOf`, `oneOf` or `allOf` is
+/// The reference's normalizer: a root `anyOf`, `oneOf` or `allOf` is
 /// flattened into one object schema - every branch's `properties` merged into
 /// the root's (root properties first, then branch order, first key wins, only
 /// `[a-zA-Z0-9_.-]{1,64}` names whose value is an object), `required` rebuilt
@@ -246,8 +246,8 @@ pub(crate) fn analyze_root_combinators(schema: &Value) -> RootCombinators {
     }
 }
 
-/// The reference's `za`: a `#/$defs/<name>` or `#/definitions/<name>` branch
-/// reference resolves against the schema root, one level deep.
+/// A `#/$defs/<name>` or `#/definitions/<name>` branch reference resolves
+/// against the schema root, one level deep.
 pub(crate) fn resolve_schema_ref<'a>(branch: &'a Value, root: &'a Map<String, Value>) -> &'a Value {
     let Some(reference) = branch.get("$ref").and_then(Value::as_str) else {
         return branch;
@@ -274,8 +274,8 @@ pub(crate) fn resolve_schema_ref<'a>(branch: &'a Value, root: &'a Map<String, Va
     container.get(name).filter(|value| value.is_object()).unwrap_or(branch)
 }
 
-/// The reference's `h`: a schema's `required` names that exist among the
-/// merged properties, deduped in first-seen order.
+/// A schema's `required` names that exist among the merged properties, deduped
+/// in first-seen order.
 pub(crate) fn collect_required(
     source: &Value,
     properties: &Map<String, Value>,
@@ -294,8 +294,8 @@ pub(crate) fn collect_required(
     }
 }
 
-/// The reference's `vU`: the constraint sentence the normalizer prefixes to a
-/// kept tool's description (measured 2026-12-09 on the reference).
+/// The constraint sentence the normalizer prefixes to a kept tool's description
+/// (measured 2026-12-09 on the reference).
 pub(crate) fn constraint_note(combinators: &[String], root: &Map<String, Value>) -> String {
     let any_or_one = combinators.iter().any(|keyword| keyword == "anyOf" || keyword == "oneOf");
     if !any_or_one {
@@ -329,8 +329,7 @@ pub(crate) fn constraint_note(combinators: &[String], root: &Map<String, Value>)
     format!("Input constraint: {lead}: {listed}.")
 }
 
-/// The reference's `RU`: a branch's `required` names, else its property
-/// names, else nothing.
+/// A branch's `required` names, else its property names, else nothing.
 pub(crate) fn branch_group_summary(branch: &Value) -> Option<String> {
     if !branch.is_object() {
         return None;
@@ -348,24 +347,24 @@ pub(crate) fn branch_group_summary(branch: &Value) -> Option<String> {
     Some(properties.keys().cloned().collect::<Vec<_>>().join(", "))
 }
 
-/// The reference's API schema rejection (`m`): the property-key check first,
-/// then the draft 2020-12 meta-schema check. A schema declaring another
-/// `$schema` is accepted unvalidated, and top-level null keyword values are
-/// treated as absent (measured 2026-12-09).
+/// The reference's API schema rejection: the property-key check first, then
+/// the draft 2020-12 meta-schema check. A schema declaring another `$schema`
+/// is accepted unvalidated, and top-level null keyword values are treated as
+/// absent (measured 2026-12-09).
 pub(crate) enum ApiRejection {
     PropertyKey,
     Meta,
 }
 
-/// The reference's `s`: the only `$schema` the validator actually checks.
+/// The only `$schema` the validator actually checks.
 pub(crate) const DRAFT_2020_12_SCHEMA: &str = "https://json-schema.org/draft/2020-12/schema";
 pub(crate) const DRAFT_2020_12_SCHEMA_HASH: &str = "https://json-schema.org/draft/2020-12/schema#";
 
-/// The reference's API validator (`m`): a schema whose top-level `properties`
-/// carries a key outside `TTn` is rejected on the property-key check; a schema
-/// declaring another draft is accepted; otherwise the schema must satisfy the
-/// draft 2020-12 meta-schema (measured boundary in the probe's api-shapes
-/// matrix, 2026-12-09).
+/// The reference's API validator: a schema whose top-level `properties`
+/// carries a key outside the property-key rule is rejected on the property-key
+/// check; a schema declaring another draft is accepted; otherwise the schema
+/// must satisfy the draft 2020-12 meta-schema (measured boundary in the
+/// probe's api-shapes matrix, 2026-12-09).
 pub(crate) fn api_schema_rejection(schema: &Value) -> Option<ApiRejection> {
     if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
         for key in properties.keys() {
@@ -640,8 +639,8 @@ pub(crate) fn expect_string_array(
     None
 }
 
-/// The reference's per-server tool verdicts (`Ppt`) over a connected server's
-/// parsed tools: a tool with a top-level combinator is DROPPED by default
+/// The reference's per-server tool verdicts over a connected server's parsed
+/// tools: a tool with a top-level combinator is DROPPED by default
 /// (`normalize_gated`) and kept with its flattened schema under the cached
 /// `tengu_mcp_normalize_root_combinators` gate, its description prefixed with
 /// the constraint note (measured 2026-12-09).
@@ -694,8 +693,8 @@ pub(crate) fn apply_tool_schema_gates(
         .collect()
 }
 
-/// A list page's failure kind, which carries the reference's `an` retry
-/// verdict for the listing ladders.
+/// A list page's failure kind, which carries the reference's retry verdict for
+/// the listing ladders.
 #[derive(Debug)]
 pub(crate) struct ListPageFailure {
     pub(crate) kind: ListFailureKind,
@@ -705,8 +704,8 @@ pub(crate) struct ListPageFailure {
     pub(crate) message: Option<String>,
 }
 
-/// The reference v2 runtime's `an` for a JSON-RPC error: retryable unless the
-/// code is one the client treats as terminal (RequestTimeout, MethodNotFound,
+/// The reference v2 runtime's verdict for a JSON-RPC error: retryable unless
+/// the code is one the client treats as terminal (RequestTimeout, MethodNotFound,
 /// InvalidRequest, InvalidParams, UnsupportedProtocolVersion,
 /// MissingRequiredClientCapability). `-32020` is not in that set (measured
 /// 2026-12-23: the reference retries it on the 250/500/1000 ladder).
@@ -727,8 +726,8 @@ impl ListPageFailure {
 /// A modern connect's three listings: `None` while a list is still being
 /// attempted, and the entries once it settled (empty when it gave up);
 /// `resources_ok` is false when the resources listing gave up, so no memo is
-/// kept and a later tool call refetches (the reference's `mn` deletes the
-/// entry on any error).
+/// kept and a later tool call refetches (the reference deletes the entry on
+/// any error).
 pub(crate) struct ModernListings {
     pub(crate) tools: Option<Vec<Value>>,
     pub(crate) resources: Option<Vec<Value>>,
@@ -742,9 +741,9 @@ impl ModernListings {
     }
 }
 
-/// The reference's JSON-RPC message union (`gP = [Request, Notification,
-/// Result, Error]`, each branch a `.strict()` zod object), rendered as zod
-/// renders it: when a received message matches none of the four shapes, the
+/// The reference's JSON-RPC message union ([Request, Notification, Result,
+/// Error], each branch a `.strict()` zod object), rendered as zod renders it:
+/// when a received message matches none of the four shapes, the
 /// reference SDK's `ZodError.message` is `JSON.stringify(issues, null, 2)` and becomes
 /// the transport's failure sentence (measured 2026-11-25 and 2026-11-26
 /// against remote stubs: `{error:{code:-32603}}`, a numeric `message`, a
@@ -762,7 +761,7 @@ pub(crate) fn invalid_type(expected: &str, path: &[&str]) -> Value {
     })
 }
 
-/// zod's `.int()` rejection: a number that is not a safe integer.
+/// zod's integer rejection: a number that is not a safe integer.
 pub(crate) fn safe_int_issue(path: &[&str]) -> Value {
     json!({
         "expected": "int",
@@ -947,9 +946,9 @@ pub(crate) fn discover_result_valid(result: &Value) -> bool {
         && result.get("_meta").is_none_or(Value::is_object)
 }
 
-/// One icon the reference's `IconSchema` accepts (`h` in
-/// chunk-x6331nnc.js): `src` required, `mimeType`, `sizes` and `theme`
-/// optional in their declared shapes, unknown keys stripped.
+/// One icon the reference's `IconSchema` accepts: `src` required, `mimeType`,
+/// `sizes` and `theme` optional in their declared shapes, unknown keys
+/// stripped.
 pub(crate) fn resource_icon_valid(icon: &Value) -> bool {
     let Some(object) = icon.as_object() else {
         return false;
@@ -974,8 +973,8 @@ pub(crate) fn icons_valid(value: Option<&Value>) -> bool {
     }
 }
 
-/// One tool `annotations` member (`Ffn`/`D` in the reference): optional
-/// `title` string and the four boolean hints; unknown keys are stripped.
+/// One tool `annotations` member: optional `title` string and the four boolean
+/// hints; unknown keys are stripped.
 pub(crate) fn tool_annotations_valid(value: &Value) -> bool {
     let Some(object) = value.as_object() else {
         return false;
@@ -988,8 +987,8 @@ pub(crate) fn tool_annotations_valid(value: &Value) -> bool {
         .all(|key| object.get(*key).is_none_or(Value::is_boolean))
 }
 
-/// One `outputSchema` member (`ct({$schema: o().optional()})`): an object
-/// whose optional `$schema` is a string; unknown keys are kept.
+/// One `outputSchema` member: an object whose optional `$schema` is a string;
+/// unknown keys are kept.
 pub(crate) fn output_schema_valid(value: &Value) -> bool {
     let Some(object) = value.as_object() else {
         return false;
@@ -997,7 +996,7 @@ pub(crate) fn output_schema_valid(value: &Value) -> bool {
     object.get("$schema").is_none_or(Value::is_string)
 }
 
-/// One legacy tool's `execution` member (`$fn`): optional `taskSupport` enum.
+/// One legacy tool's `execution` member: optional `taskSupport` enum.
 pub(crate) fn tool_execution_valid(value: &Value) -> bool {
     let Some(object) = value.as_object() else {
         return false;
@@ -1007,9 +1006,9 @@ pub(crate) fn tool_execution_valid(value: &Value) -> bool {
     })
 }
 
-/// One prompt entry the reference's `PromptSchema` (`y5e`/`O`) accepts:
-/// `name` required; `title`, `icons`, `description`, `arguments` and `_meta`
-/// optional in their declared shapes; unknown keys are stripped.
+/// One prompt entry the reference's `PromptSchema` accepts: `name` required;
+/// `title`, `icons`, `description`, `arguments` and `_meta` optional in their
+/// declared shapes; unknown keys are stripped.
 pub(crate) fn prompt_entry_valid(entry: &Value) -> bool {
     let Some(object) = entry.as_object() else {
         return false;
@@ -1040,9 +1039,9 @@ pub(crate) fn prompt_entry_valid(entry: &Value) -> bool {
     object.get("_meta").is_none_or(Value::is_object)
 }
 
-/// One `annotations` object the reference's `AnnotationsSchema` accepts
-/// (`Y` in chunk-x6331nnc.js): an optional audience of `user`/`assistant`, a
-/// priority in [0, 1] and a `lastModified` ISO datetime with offset.
+/// One `annotations` object the reference's `AnnotationsSchema` accepts: an
+/// optional audience of `user`/`assistant`, a priority in [0, 1] and a
+/// `lastModified` ISO datetime with offset.
 pub(crate) fn resource_annotations_valid(annotations: &Value) -> bool {
     let Some(object) = annotations.as_object() else {
         return false;
@@ -1065,11 +1064,10 @@ pub(crate) fn resource_annotations_valid(annotations: &Value) -> bool {
         .is_none_or(|value| value.as_str().is_some_and(iso_datetime_with_offset_valid))
 }
 
-/// One `resources` entry the reference's `ResourceSchema` accepts (`re` in
-/// chunk-x6331nnc.js): `uri` and `name` required strings, optional
-/// `title`/`description`/`mimeType` strings, `size` a number, optional
-/// `icons`/`annotations` in their declared shapes and `_meta` an object.
-/// Unknown keys are stripped, not rejected.
+/// One `resources` entry the reference's `ResourceSchema` accepts: `uri` and
+/// `name` required strings, optional `title`/`description`/`mimeType` strings,
+/// `size` a number, optional `icons`/`annotations` in their declared shapes
+/// and `_meta` an object. Unknown keys are stripped, not rejected.
 pub(crate) fn resource_entry_valid(entry: &Value) -> bool {
     let Some(object) = entry.as_object() else {
         return false;
@@ -1102,13 +1100,12 @@ pub(crate) fn resource_entry_valid(entry: &Value) -> bool {
     true
 }
 
-/// The reference's `ListResourcesResultSchema` (`be`/`bt` in
-/// chunk-x6331nnc.js): a loose result object carrying a `resources` array of
-/// entries and an optional string `nextCursor`, with an optional object
-/// `_meta`. A page that fails it is the reference SDK's `InvalidResult` (a retryable
-/// `Xo`), which the reference retries on the 250/500/1000 ladder (measured
-/// 2026-12-23: missing `name`, a numeric `nextCursor`, a bad `size` or
-/// `mimeType` each retried four times and left no resources).
+/// The reference's `ListResourcesResultSchema`: a loose result object carrying
+/// a `resources` array of entries and an optional string `nextCursor`, with an
+/// optional object `_meta`. A page that fails it is the reference SDK's
+/// `InvalidResult` (retryable), which the reference retries on the 250/500/1000
+/// ladder (measured 2026-12-23: missing `name`, a numeric `nextCursor`, a bad
+/// `size` or `mimeType` each retried four times and left no resources).
 pub(crate) fn resource_list_result_failure(result: &Value) -> Option<String> {
     let Some(object) = result.as_object() else {
         return Some("Invalid result for resources/list: Invalid input".to_owned());
@@ -1132,12 +1129,11 @@ pub(crate) fn resource_list_result_failure(result: &Value) -> Option<String> {
     None
 }
 
-/// One modern-era tool entry (`Ge` in chunk-x6331nnc.js): `name` required,
-/// `title`/`icons`/`description` optional, a loose `inputSchema` requiring
-/// the literal `type: "object"` and an optional `$schema` string (its
-/// `properties` and `required` members are not validated), an optional loose
-/// `outputSchema`, `annotations` and `_meta` in their declared shapes.
-/// Unknown fields, `execution` included, are ignored.
+/// One modern-era tool entry: `name` required, `title`/`icons`/`description`
+/// optional, a loose `inputSchema` requiring the literal `type: "object"` and
+/// an optional `$schema` string (its `properties` and `required` members are
+/// not validated), an optional loose `outputSchema`, `annotations` and `_meta`
+/// in their declared shapes. Unknown fields, `execution` included, are ignored.
 pub(crate) fn modern_tool_schema() -> Schema {
     Schema::Object(vec![
         ("name", Schema::String),
@@ -1172,9 +1168,9 @@ pub(crate) fn modern_tool_schema() -> Schema {
     ])
 }
 
-/// One modern-era prompt entry (`O` in chunk-x6331nnc.js): `name` required;
-/// `title`, `icons`, `description`, `arguments` (of `{name, description?,
-/// required?}`) and `_meta` optional.
+/// One modern-era prompt entry: `name` required; `title`, `icons`,
+/// `description`, `arguments` (of `{name, description?, required?}`) and
+/// `_meta` optional.
 pub(crate) fn modern_prompt_schema() -> Schema {
     Schema::Object(vec![
         ("name", Schema::String),
@@ -1193,9 +1189,8 @@ pub(crate) fn modern_prompt_schema() -> Schema {
     ])
 }
 
-/// One modern-era resource entry (`me` in chunk-x6331nnc.js): `name` and
-/// `uri` required; `title`, `icons`, `description`, `mimeType`, `size`,
-/// `annotations` and `_meta` optional.
+/// One modern-era resource entry: `name` and `uri` required; `title`, `icons`,
+/// `description`, `mimeType`, `size`, `annotations` and `_meta` optional.
 pub(crate) fn modern_resource_schema() -> Schema {
     Schema::Object(vec![
         ("name", Schema::String),
@@ -1210,8 +1205,8 @@ pub(crate) fn modern_resource_schema() -> Schema {
     ])
 }
 
-/// The 2026-07-28 era's list result schemas (`_t`/`vt`/`bt` in the reference,
-/// measured 2026-12-08): beside its array every list result REQUIRES `ttlMs`
+/// The 2026-07-28 era's list result schemas (measured 2026-12-08): beside its
+/// array every list result REQUIRES `ttlMs`
 /// (an integer >= 0) and `cacheScope` ("public" or "private"); `resultType`
 /// is a string defaulting to `complete`, `_meta` an optional object and
 /// `nextCursor` an optional string. A result the schema rejects is the
@@ -1246,8 +1241,8 @@ pub(crate) fn modern_list_result_failure(method: &str, result: &Value) -> Option
 }
 
 /// The JSON-RPC error code a modern `tools/call` answers when its declared
-/// tool header declarations are stale (`HeaderMismatch`, the reference's
-/// `mt`): the client evicts and refetches `tools/list` and retries once.
+/// tool header declarations are stale (`HeaderMismatch`): the client evicts and
+/// refetches `tools/list` and retries once.
 pub(crate) const HEADER_MISMATCH_ERROR_CODE: i64 = -32020;
 
 /// The modern `tools/call` output validator: the newest `tools/list` entry
@@ -1413,15 +1408,15 @@ pub(crate) const SCHEMA_RULE_KEYWORDS: [&str; 53] = [
     "unevaluatedProperties",
 ];
 
-/// The dialects the reference's default validator accepts (`Xpt.getValidator`
-/// strips one trailing `#` before comparing).
+/// The dialects the reference's default validator accepts (it strips one
+/// trailing `#` before comparing).
 pub(crate) const JSON_SCHEMA_2020_12_SCHEMA: &str = "https://json-schema.org/draft/2020-12/schema";
 pub(crate) const JSON_SCHEMA_2020_12_SCHEMA_HTTP: &str =
     "http://json-schema.org/draft/2020-12/schema";
 
 /// The legacy dialects the reference's MCP validator wrapper accepts by
-/// dropping `$schema` before delegating to the 2020-12 validator (`Kn`'s
-/// `getValidator(e)` strips one trailing `#` before comparing).
+/// dropping `$schema` before delegating to the 2020-12 validator (its validator
+/// strips one trailing `#` before comparing).
 pub(crate) const LEGACY_JSON_SCHEMA_DIALECTS: [&str; 10] = [
     "http://json-schema.org/draft-04/schema",
     "https://json-schema.org/draft-04/schema",
@@ -1761,10 +1756,10 @@ pub(crate) fn compile_object_keywords(
             let Some(value) = entries.get(key) else {
                 continue;
             };
-            // The reference's Ajv `validatePropertyDeps` reads `y.length`
-            // (skipping an empty list or string) and then `y.join(", ")`
-            // while compiling dependentRequired, leaking the bundled JSC
-            // TypeError sentences for values that are not lists.
+            // The reference's Ajv `validatePropertyDeps` reads the value's
+            // `length` (skipping an empty list or string) and then joins it
+            // with ", " while compiling dependentRequired, leaking the bundled
+            // JSC TypeError sentences for values that are not lists.
             match value {
                 Value::Array(_) => {}
                 Value::String(text) if text.is_empty() => {}
@@ -2786,8 +2781,8 @@ pub(crate) fn modern_server_info(discover: &Value) -> Option<Value> {
         .cloned()
 }
 
-/// Classifies one probe reply message (`Gc`/`Bc`, measured 2026-12-08): the id
-/// must echo the probe's, a JSON-RPC error answer falls back to legacy, an
+/// Classifies one probe reply message (measured 2026-12-08): the id must echo
+/// the probe's, a JSON-RPC error answer falls back to legacy, an
 /// invalid DiscoverResult falls back to legacy, and a valid one selects the
 /// modern era when it lists `DISCOVER_VERSION`.
 pub(crate) fn classify_probe_message(message: &Value) -> NegotiatedEra {
@@ -2805,7 +2800,7 @@ pub(crate) fn classify_probe_message(message: &Value) -> NegotiatedEra {
         return NegotiatedEra::Legacy;
     }
     let Some(result) = result else {
-        // A JSON-RPC error answer (`fo`): the measured -32000 falls back.
+        // A JSON-RPC error answer: the measured -32000 falls back.
         return NegotiatedEra::Legacy;
     };
     if !discover_result_valid(result) {

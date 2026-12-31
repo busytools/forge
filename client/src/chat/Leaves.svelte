@@ -55,7 +55,7 @@
 
   /** Whether a call's body is drawn without being asked for: the leaf's own rule. */
   function opens(call: ToolLeaf): boolean {
-    return opensByDefault(call.name, call.body, call.decision);
+    return opensByDefault(call.name, call.body, call.decision, call.bashDiff ?? null);
   }
 </script>
 

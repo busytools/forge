@@ -24,11 +24,12 @@ pub struct ServerConfig {
     ///
     /// **A record over it is reduced first**, keeping only the keys a client
     /// draws (a mutation's patch and outside-edit mark, a question's answers
-    /// and notes); it becomes an `omitted` marker only when that reduction is
-    /// still over the cap. Every path to a client is bounded - a page, a
-    /// `more`, the live stream, the pushed `settled_turns` turn-end delta and
-    /// both repairs - while the transcript keeps the record whole and the
-    /// visible tool-result block draws as always.
+    /// and notes, and a Bash call's edit diff); it becomes an `omitted` marker
+    /// only when that reduction is still over the cap. Every path to a client
+    /// is bounded - a page, a `more`, the live stream, the pushed
+    /// `settled_turns` turn-end delta and both repairs - while the transcript
+    /// keeps the record whole and the visible tool-result block draws as
+    /// always.
     /// `0` serves the records whole, for a reader whose changes carry patches
     /// beyond the default.
     pub tool_record_cap_kb: u64,

@@ -723,3 +723,626 @@ fn a_too_deep_response_frame_is_refused_and_reported_once() {
         )]
     );
 }
+
+#[tokio::test]
+async fn dropping_a_connected_stdio_guard_closes_off_the_dropping_thread() {
+    use super::it_support::wait_until;
+    let temp = super::TempDir::new("guard-close");
+    let marker = temp.join("ready");
+    let mut command = tokio::process::Command::new("/bin/sh");
+    command
+        .arg("-c")
+        .arg("trap '' INT TERM; printf ready > \"$MCP_GUARD_MARKER\"; while :; do sleep 1; done")
+        .env("MCP_GUARD_MARKER", &marker)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0);
+    let child = command.spawn().expect("spawn the trapped shell");
+    let raw_pid = child.id().expect("the child pid");
+    let pid = rustix::process::Pid::from_raw(i32::try_from(raw_pid).expect("the pid fits in i32"))
+        .expect("a valid pid");
+    wait_until("the shell to install its signal traps", || marker.exists()).await;
+    let mut guard = crate::transport::stdio::GroupGuard::new(raw_pid, child);
+    guard.mark_connected("srv");
+    let started = std::time::Instant::now();
+    drop(guard);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_millis(200),
+        "the close protocol must not run on the dropping thread, took {elapsed:?}"
+    );
+    wait_until("the closed guard's process to exit", || {
+        rustix::process::test_kill_process(pid).is_err()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn dropping_a_connected_stdio_guard_sends_sigint_to_the_leader_first() {
+    use super::it_support::wait_until;
+    let temp = super::TempDir::new("guard-sigint-close");
+    let marker = temp.join("ready");
+    let signals = temp.join("signals");
+    let mut command = tokio::process::Command::new("/bin/sh");
+    command
+        .arg("-c")
+        .arg(
+            "trap 'printf INT > \"$MCP_GUARD_SIGNALS\"; exit 0' INT; \
+             trap 'printf TERM > \"$MCP_GUARD_SIGNALS\"; exit 0' TERM; \
+             printf ready > \"$MCP_GUARD_MARKER\"; while :; do :; done",
+        )
+        .env("MCP_GUARD_MARKER", &marker)
+        .env("MCP_GUARD_SIGNALS", &signals)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0);
+    let child = command.spawn().expect("spawn the trapped shell");
+    let raw_pid = child.id().expect("the child pid");
+    let pid = rustix::process::Pid::from_raw(i32::try_from(raw_pid).expect("the pid fits in i32"))
+        .expect("a valid pid");
+    wait_until("the shell to install its signal traps", || marker.exists()).await;
+    let mut guard = crate::transport::stdio::GroupGuard::new(raw_pid, child);
+    guard.mark_connected("srv");
+    let started = std::time::Instant::now();
+    drop(guard);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_millis(200),
+        "the close ladder must not run on the dropping thread, took {elapsed:?}"
+    );
+    crate::transport::stdio::join_close_threads(std::time::Duration::from_secs(2));
+    assert_eq!(
+        std::fs::read_to_string(&signals).expect("the signal record"),
+        "INT",
+        "the connected guard's first rung is SIGINT to the leader"
+    );
+    assert!(
+        rustix::process::test_kill_process(pid).is_err(),
+        "the child exited cleanly on SIGINT and was reaped"
+    );
+}
+
+#[tokio::test]
+async fn dropping_a_connected_stdio_guard_runs_the_signal_ladder() {
+    use super::it_support::wait_until;
+    const LADDER_SERVER: &str = r#"import os
+import signal
+import subprocess
+import time
+
+signals = os.environ["MCP_GUARD_SIGNALS"]
+
+
+def record(name):
+    with open(signals, "a") as handle:
+        handle.write(f"{name} {time.monotonic()}\n")
+        handle.flush()
+
+
+signal.signal(signal.SIGINT, lambda signum, frame: record("INT"))
+signal.signal(signal.SIGTERM, lambda signum, frame: record("TERM"))
+grandchild = subprocess.Popen(["/bin/sleep", "60"])
+with open(os.environ["MCP_GUARD_GRANDCHILD"], "w") as handle:
+    handle.write(str(grandchild.pid))
+with open(os.environ["MCP_GUARD_MARKER"], "w") as handle:
+    handle.write("ready")
+while True:
+    time.sleep(1)
+"#;
+    let temp = super::TempDir::new("guard-ladder-close");
+    let marker = temp.join("ready");
+    let signals = temp.join("signals");
+    let grandchild_file = temp.join("grandchild");
+    let script = super::write_python_server(temp.path(), LADDER_SERVER);
+    let mut command = tokio::process::Command::new(super::python_program());
+    command
+        .arg("-u")
+        .arg(&script)
+        .env("MCP_GUARD_MARKER", &marker)
+        .env("MCP_GUARD_SIGNALS", &signals)
+        .env("MCP_GUARD_GRANDCHILD", &grandchild_file)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0);
+    let child = command.spawn().expect("spawn the recording server");
+    let raw_pid = child.id().expect("the child pid");
+    wait_until("the server to install its handlers and spawn its grandchild", || {
+        marker.exists()
+            && std::fs::read_to_string(&grandchild_file).is_ok_and(|text| !text.trim().is_empty())
+    })
+    .await;
+    let grandchild_pid = std::fs::read_to_string(&grandchild_file)
+        .expect("grandchild pid file")
+        .trim()
+        .parse::<u32>()
+        .expect("grandchild pid");
+    let grandchild =
+        rustix::process::Pid::from_raw(i32::try_from(grandchild_pid).expect("the pid fits in i32"))
+            .expect("a valid pid");
+    let leader =
+        rustix::process::Pid::from_raw(i32::try_from(raw_pid).expect("the pid fits in i32"))
+            .expect("a valid pid");
+    let mut guard = crate::transport::stdio::GroupGuard::new(raw_pid, child);
+    guard.mark_connected("srv");
+    let started = std::time::Instant::now();
+    drop(guard);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_millis(200),
+        "the close ladder must not run on the dropping thread, took {elapsed:?}"
+    );
+    let mut gone_at = None;
+    while started.elapsed() < std::time::Duration::from_secs(3) {
+        if rustix::process::test_kill_process(leader).is_err() {
+            gone_at = Some(started.elapsed());
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let gone_at = gone_at.expect("the ignored signals end at SIGKILL");
+    assert!(
+        gone_at >= std::time::Duration::from_millis(450),
+        "SIGKILL must wait out the 100 ms SIGINT and 400 ms SIGTERM windows, died at {gone_at:?}"
+    );
+    crate::transport::stdio::join_close_threads(std::time::Duration::from_secs(2));
+    let records = std::fs::read_to_string(&signals).expect("the signal records");
+    let mut lines = records.lines();
+    let int_line = lines.next().expect("the SIGINT record");
+    let term_line = lines.next().expect("the SIGTERM record");
+    assert!(int_line.starts_with("INT "), "{records}");
+    assert!(term_line.starts_with("TERM "), "{records}");
+    assert!(lines.next().is_none(), "only INT and TERM arrive before SIGKILL: {records}");
+    let int_at: f64 =
+        int_line.strip_prefix("INT ").expect("the INT prefix").parse().expect("INT timestamp");
+    let term_at: f64 =
+        term_line.strip_prefix("TERM ").expect("the TERM prefix").parse().expect("TERM timestamp");
+    // The handler's own recording can be delayed by a saturated runner, so
+    // only the record ordering is asserted here; the SIGKILL wait below is the
+    // timing bound.
+    assert!(term_at >= int_at, "SIGTERM is recorded after SIGINT, INT {int_at}, TERM {term_at}");
+    wait_until("the process-group SIGKILL to take the grandchild", || {
+        rustix::process::test_kill_process(grandchild).is_err()
+    })
+    .await;
+}
+
+/// Serializes the tests that install a process-wide `PROBE_OVERRIDE` hook so
+/// concurrent tests cannot overwrite each other's hook.
+static PROBE_OVERRIDE_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Installs a `PROBE_OVERRIDE` hook for one server name and restores the
+/// previous slot when dropped, so a panicking test leaves the slot clean.
+struct ProbeOverrideGuard {
+    _serial: tokio::sync::MutexGuard<'static, ()>,
+    previous: Option<(String, crate::transport::ProbeHook)>,
+}
+
+impl ProbeOverrideGuard {
+    async fn install(server: &str, hook: crate::transport::ProbeHook) -> Self {
+        let serial = PROBE_OVERRIDE_SERIAL.lock().await;
+        let previous = crate::transport::PROBE_OVERRIDE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .replace((server.to_owned(), hook));
+        Self { _serial: serial, previous }
+    }
+}
+
+impl Drop for ProbeOverrideGuard {
+    fn drop(&mut self) {
+        *crate::transport::PROBE_OVERRIDE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = self.previous.take();
+    }
+}
+
+#[tokio::test]
+async fn a_connect_probe_waits_without_blocking_the_runtime() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use crate::transport::{ProbeHook, connect_failure_within};
+
+    let server = "slow-probe-test";
+    let flag = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&flag);
+    let hook: ProbeHook = Arc::new(move |_, _, _| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while !seen.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        Some(
+            if seen.load(Ordering::SeqCst) { "ran concurrently" } else { "blocked the runtime" }
+                .to_owned(),
+        )
+    });
+    let _override = ProbeOverrideGuard::install(server, hook).await;
+    let watcher = tokio::spawn({
+        let flag = Arc::clone(&flag);
+        async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            flag.store(true, Ordering::SeqCst);
+        }
+    });
+    let budget = ConnectBudget { duration: std::time::Duration::from_secs(5), millis: 5000.0 };
+    let result = connect_failure_within(server, "http://127.0.0.1:1/", budget).await;
+    let _ = watcher.await;
+    assert_eq!(result.as_deref(), Some("ran concurrently"));
+}
+
+#[test]
+fn the_probe_queue_capacity_covers_the_default_remote_connect_batch() {
+    use crate::transport::PROBE_QUEUE_CAPACITY;
+
+    let test = TestHost::new();
+    let host = test.host();
+    let batch = crate::config::remote_connection_batch_size(&host);
+    assert!(
+        PROBE_QUEUE_CAPACITY > batch,
+        "the probe queue covers a whole remote connect batch with margin: {PROBE_QUEUE_CAPACITY} vs {batch}"
+    );
+}
+
+#[tokio::test]
+async fn a_wedged_probe_worker_bounds_its_pending_queue() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use crate::transport::{PROBE_QUEUE_CAPACITY, ProbeHook, connect_failure_within};
+
+    let server = "bounded-probe-test";
+    let calls = Arc::new(AtomicUsize::new(0));
+    let release = Arc::new(AtomicBool::new(false));
+    let started = Arc::new(AtomicBool::new(false));
+    let calls_hook = Arc::clone(&calls);
+    let release_hook = Arc::clone(&release);
+    let started_hook = Arc::clone(&started);
+    let hook: ProbeHook = Arc::new(move |_, _, _| {
+        calls_hook.fetch_add(1, Ordering::SeqCst);
+        started_hook.store(true, Ordering::SeqCst);
+        while !release_hook.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        None
+    });
+    let _override = ProbeOverrideGuard::install(server, hook).await;
+    let seed_budget = ConnectBudget { duration: Duration::from_secs(5), millis: 5000.0 };
+    let waiting_budget = ConnectBudget { duration: Duration::from_millis(500), millis: 500.0 };
+    let (results_tx, mut results_rx) = tokio::sync::mpsc::unbounded_channel::<Option<String>>();
+    // Seed the worker with one probe and wait until it is inside the hook, so
+    // the first job is dequeued and every queue slot is free before the
+    // remaining probes race for capacity.
+    let first_results = results_tx.clone();
+    tokio::spawn(async move {
+        let outcome = connect_failure_within(server, "http://127.0.0.1:1/", seed_budget).await;
+        let _ = first_results.send(outcome);
+    });
+    let started_wait = tokio::time::timeout(Duration::from_secs(5), async {
+        while !started.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await;
+    assert!(started_wait.is_ok(), "the probe worker reached the hook");
+    let remaining = PROBE_QUEUE_CAPACITY + 6;
+    for _ in 0..remaining {
+        let results = results_tx.clone();
+        tokio::spawn(async move {
+            let outcome =
+                connect_failure_within(server, "http://127.0.0.1:1/", waiting_budget).await;
+            let _ = results.send(outcome);
+        });
+    }
+    drop(results_tx);
+    // Every probe spawned while the worker is wedged answers the timeout
+    // sentence at its own budget: the queued slots wait for the worker, and
+    // the callers past the bound wait for a slot.
+    for _ in 0..remaining {
+        let result = tokio::time::timeout(Duration::from_secs(2), results_rx.recv())
+            .await
+            .expect("a probe behind the wedged worker answers at its budget")
+            .expect("a probe result");
+        assert_eq!(
+            result,
+            Some(format!("MCP server \"{server}\" connection timed out after 500ms")),
+            "a probe behind the wedged worker answers the timeout sentence"
+        );
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "the wedged worker ran only the seed probe");
+    release.store(true, Ordering::SeqCst);
+    let first = tokio::time::timeout(Duration::from_secs(2), results_rx.recv())
+        .await
+        .expect("the seed probe settles after release")
+        .expect("the seed probe result");
+    assert_eq!(first, None, "the seed probe finishes after the worker is released");
+    // The trailing probe is sent while the queue drains and runs only after
+    // every accepted queued job: the channel is FIFO and the permit it
+    // acquires is released only when the worker dequeues a queued job. Its
+    // completion is therefore a deterministic drain point for counting the
+    // exact accepted bound.
+    let after = tokio::time::timeout(
+        Duration::from_secs(5),
+        connect_failure_within(server, "http://127.0.0.1:1/", seed_budget),
+    )
+    .await
+    .expect("a probe after the queue drains is bounded");
+    assert_eq!(after, None, "the probe queue serves again after draining");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        PROBE_QUEUE_CAPACITY + 2,
+        "the wedged worker ran the seed probe, the bounded queue and the trailing probe only"
+    );
+}
+
+#[tokio::test]
+async fn probes_past_the_queue_bound_wait_for_a_slot_within_their_budget() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use crate::transport::{PROBE_QUEUE_CAPACITY, ProbeHook, connect_failure_within};
+
+    let server = "waiting-probe-test";
+    let release = Arc::new(AtomicBool::new(false));
+    let started = Arc::new(AtomicBool::new(false));
+    let release_hook = Arc::clone(&release);
+    let started_hook = Arc::clone(&started);
+    let hook: ProbeHook = Arc::new(move |_, _, _| {
+        started_hook.store(true, Ordering::SeqCst);
+        while !release_hook.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        None
+    });
+    let _override = ProbeOverrideGuard::install(server, hook).await;
+    let budget = ConnectBudget { duration: Duration::from_secs(5), millis: 5000.0 };
+    let (results_tx, mut results_rx) = tokio::sync::mpsc::unbounded_channel::<Option<String>>();
+    let seeded = results_tx.clone();
+    tokio::spawn(async move {
+        let outcome = connect_failure_within(server, "http://127.0.0.1:1/", budget).await;
+        let _ = seeded.send(outcome);
+    });
+    let started_wait = tokio::time::timeout(Duration::from_secs(5), async {
+        while !started.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await;
+    assert!(started_wait.is_ok(), "the probe worker reached the hook");
+    let remaining = PROBE_QUEUE_CAPACITY + 6;
+    let entered = Arc::new(AtomicUsize::new(0));
+    for _ in 0..remaining {
+        let results = results_tx.clone();
+        let entered = Arc::clone(&entered);
+        tokio::spawn(async move {
+            entered.fetch_add(1, Ordering::SeqCst);
+            let outcome = connect_failure_within(server, "http://127.0.0.1:1/", budget).await;
+            let _ = results.send(outcome);
+        });
+    }
+    drop(results_tx);
+    // Wait until every spawned probe has entered and the queue holds all its
+    // permits, so the no-early-timeout assertion below runs against a full
+    // queue rather than a scheduler gap.
+    let synced = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if entered.load(Ordering::SeqCst) == remaining
+                && crate::transport::probe_worker().available_permits() == 0
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await;
+    assert!(synced.is_ok(), "every probe reached the queue or its slot wait");
+    assert!(
+        results_rx.try_recv().is_err(),
+        "probes past the queue bound wait for a slot instead of answering a timeout"
+    );
+    release.store(true, Ordering::SeqCst);
+    let mut results = Vec::new();
+    for _ in 0..=remaining {
+        let result = tokio::time::timeout(Duration::from_secs(5), results_rx.recv())
+            .await
+            .expect("every probe settles after the worker is released")
+            .expect("a probe result");
+        results.push(result);
+    }
+    assert!(
+        results.iter().all(Option::is_none),
+        "every probe waits for a slot and completes after the worker drains: {results:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_response_tail_reader_spawned_after_close_is_aborted() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Context, Poll};
+
+    use futures_util::Stream;
+
+    use crate::transport::stream::{ResponseStreamDispatch, spawn_response_tail_reader};
+
+    struct PendingStream(Arc<AtomicBool>);
+    impl Drop for PendingStream {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    impl Stream for PendingStream {
+        type Item = Result<Vec<u8>, reqwest::Error>;
+
+        fn poll_next(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Option<Self::Item>> {
+            Poll::Pending
+        }
+    }
+
+    let test = TestHost::new();
+    let host = test.host();
+    let wire = test_remote_wire(host.clone(), "http://127.0.0.1:1/mcp", RemoteKind::Http);
+    let activity = Arc::clone(&wire.activity);
+    activity.close();
+    let dropped = Arc::new(AtomicBool::new(false));
+    spawn_response_tail_reader(
+        host,
+        PendingStream(Arc::clone(&dropped)),
+        Vec::new(),
+        SseFrameScanner::new(),
+        true,
+        ResponseStreamDispatch { wire, tools_changed: None, notice_owner: None },
+        1,
+        &activity,
+    );
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !dropped.load(Ordering::SeqCst) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "the late tail reader is aborted and its stream dropped"
+    );
+}
+
+#[tokio::test]
+async fn closing_a_connection_aborts_a_pending_server_request_handler() {
+    use crate::elicitation::{
+        ElicitationContext, install_elicitation_context, spawn_answer_server_request_later,
+    };
+    use crate::host::{LiveSession, LiveSessionCell};
+
+    use super::RecordingControlChannel;
+
+    let test = TestHost::new().recording_control(RecordingControlChannel::new().with_ask_pending());
+    let seam_host = test.host();
+    let live_session: LiveSessionCell =
+        Arc::new(Mutex::new(LiveSession::new("sess-it", "/tmp/transcript-it.jsonl")));
+    install_elicitation_context(ElicitationContext {
+        host: seam_host.clone(),
+        live_session,
+        live_cwd: Arc::new(Mutex::new(std::path::PathBuf::from("/work"))),
+        prompt_id: Arc::new(Mutex::new(String::new())),
+    });
+    let wire = test_remote_wire(seam_host.clone(), "http://127.0.0.1:1/mcp", RemoteKind::Http);
+    spawn_answer_server_request_later(
+        &seam_host,
+        wire.clone(),
+        "elicitation/create".to_owned(),
+        json!({"message": "Proceed?", "requestedSchema": {"type": "object"}}),
+        json!(7),
+    );
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    while wire.activity.pending_elicitations() == 0 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert_eq!(wire.activity.pending_elicitations(), 1, "the handler opened the elicitation");
+
+    wire.activity.close();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    while wire.activity.pending_elicitations() != 0 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        wire.activity.pending_elicitations(),
+        0,
+        "closing the connection aborts the detached handler"
+    );
+}
+
+#[tokio::test]
+async fn response_tail_readers_beyond_the_cap_abort_the_oldest() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Context, Poll};
+
+    use futures_util::Stream;
+
+    use crate::call::MAX_CONNECTION_TASKS;
+    use crate::transport::stream::{ResponseStreamDispatch, spawn_response_tail_reader};
+
+    struct PendingStream(Arc<AtomicBool>);
+    impl Drop for PendingStream {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    impl Stream for PendingStream {
+        type Item = Result<Vec<u8>, reqwest::Error>;
+
+        fn poll_next(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Option<Self::Item>> {
+            Poll::Pending
+        }
+    }
+
+    let test = TestHost::new();
+    let host = test.host();
+    let wire = test_remote_wire(host.clone(), "http://127.0.0.1:1/mcp", RemoteKind::Http);
+    let activity = Arc::clone(&wire.activity);
+    let flags: Vec<Arc<AtomicBool>> =
+        (0..=MAX_CONNECTION_TASKS).map(|_| Arc::new(AtomicBool::new(false))).collect();
+    for flag in &flags {
+        spawn_response_tail_reader(
+            host.clone(),
+            PendingStream(Arc::clone(flag)),
+            Vec::new(),
+            SseFrameScanner::new(),
+            true,
+            ResponseStreamDispatch { wire: wire.clone(), tools_changed: None, notice_owner: None },
+            1,
+            &activity,
+        );
+    }
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !flags[0].load(Ordering::SeqCst) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert!(flags[0].load(Ordering::SeqCst), "the oldest tail reader is aborted at the cap");
+    assert!(
+        !flags[MAX_CONNECTION_TASKS].load(Ordering::SeqCst),
+        "the newest tail reader stays live"
+    );
+    activity.close();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !flags[MAX_CONNECTION_TASKS].load(Ordering::SeqCst)
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert!(
+        flags[MAX_CONNECTION_TASKS].load(Ordering::SeqCst),
+        "closing the connection aborts the remaining tail reader"
+    );
+}
+
+#[tokio::test]
+async fn a_server_reply_post_is_bounded_by_the_connection_timeout() {
+    use crate::elicitation::post_server_reply;
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind silent reply server");
+    let address = listener.local_addr().expect("silent server address");
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((socket, _)) = listener.accept().await else {
+                return;
+            };
+            tokio::spawn(async move {
+                let _socket = socket;
+                std::future::pending::<()>().await;
+            });
+        }
+    });
+    let test = TestHost::new().env("MCP_TIMEOUT", "100");
+    let wire = test_remote_wire(test.host(), &format!("http://{address}/mcp"), RemoteKind::Http);
+    let reply = json!({"jsonrpc": "2.0", "id": 7, "result": {}});
+    tokio::time::timeout(std::time::Duration::from_secs(2), post_server_reply(&wire, reply))
+        .await
+        .expect("the reply POST settles inside the connection timeout");
+    server.abort();
+}

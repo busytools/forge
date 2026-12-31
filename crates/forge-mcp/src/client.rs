@@ -4,18 +4,21 @@
 
 use std::time::Duration;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde_json::{Map, Value, json};
-use tokio::io::AsyncWriteExt as _;
 use tokio::process::ChildStdin;
 
 use crate::call::{
     CallActivity, ConnectionActivity, StagedStop, StagedStopSignal, WatchGuard,
     abort_cancel_reason, cancelled_message, send_cancelled_notification, staged_stop_error,
+    tool_call_timeout_ms,
 };
+use crate::config::{MCP_TIMEOUT_SENTENCE, connect_budget, millis_duration};
 use crate::control::STAGED_TIMEOUT_CANCEL_REASON;
 use crate::elicitation::{ElicitationOpenGuard, elicitation_reply, roots_list};
 use crate::host::{AbortHandle, Host};
-use crate::list::{RequestFailure, list_modern_tools_checked, list_walk_checked};
+use crate::list::{ListSource, RequestFailure, list_modern_tools_checked, list_walk_checked};
 use crate::support::{DeepJson, clone_deep, json_text, value_depth};
 use crate::tools::ToolsChangedGate;
 use crate::transport::remote::{RemoteClient, RemoteWire, TOOL_LIST_RETRY_DELAYS_MS};
@@ -23,10 +26,10 @@ use crate::transport::schema::{
     CompiledOutputSchema, HEADER_MISMATCH_ERROR_CODE, enveloped_params, validate_modern_tool_output,
 };
 use crate::transport::stdio::{
-    ResponseRouter, StdioClient, ToolCallError, call_params, called_result, called_tool_result,
-    request_round_within, write_error_sentence,
+    ResponseRouter, StdioClient, StdioTeardown, ToolCallError, call_params, called_result,
+    called_tool_result, request_round_within_deadline, write_stdin_line,
 };
-use crate::transport::{Transport, WsClient};
+use crate::transport::{ConnectionStatus, Transport, WsClient};
 
 /// A detached tool call's future: it owns its transport snapshot and router,
 /// so it can outlive the client lock guard.
@@ -139,9 +142,12 @@ impl CancelHandle {
     /// Posts the reference's `notifications/cancelled` for `request_id` on
     /// the transport this handle was registered for; the modern-era
     /// transports carry the outbound envelope on its params as
-    /// `_envelopeOutbound` does. The stdio and ws writes are queued whole on
-    /// `deadline` (which bounds only the wait for the writer, never the
-    /// write itself), so a dropped cancel future cannot tear the frame.
+    /// `_envelopeOutbound` does. The ws write is queued whole on `deadline`
+    /// (which bounds only the wait for the writer, never the write itself).
+    /// The stdio write rides the same deadline-bounded, teardown-aware line
+    /// path as other stdio frames: a stalled cancellation write times out and
+    /// tears its connection down instead of holding the stdin guard, and a
+    /// dropped cancel future only tears down a started, uncompleted write.
     pub(crate) async fn send(
         self,
         request_id: u64,
@@ -152,31 +158,33 @@ impl CancelHandle {
     }
 }
 
-/// The stdio cancellation handle for one connection: its stdin pipe and the
+/// The stdio cancellation handle for one connection: its stdin pipe, the
 /// negotiated modern protocol version, whose envelope rides the
-/// notification's `params`; `None` on the legacy handshake.
+/// notification's `params`; `None` on the legacy handshake, and the
+/// connection's teardown handle so the cancellation line writes through the
+/// deadline-bounded, teardown-aware line path as other stdio frames.
 pub(crate) fn stdio_cancel_handle(
     stdin: std::sync::Arc<tokio::sync::Mutex<ChildStdin>>,
     version: Option<String>,
+    activity: std::sync::Arc<ConnectionActivity>,
+    teardown: Option<StdioTeardown>,
 ) -> CancelHandle {
     CancelHandle::new(move |request_id, reason, deadline| async move {
-        let mut line = stdio_cancelled_line(request_id, reason, version.as_deref());
-        send_whole_frame(stdin, deadline, move |stdin| async move {
-            let mut stdin = stdin;
-            line.push('\n');
-            stdin.write_all(line.as_bytes()).await.map_err(write_error_sentence)?;
-            stdin.flush().await.map_err(write_error_sentence)
-        })
-        .await
+        if activity.is_closed() {
+            return Err("Connection closed".to_owned());
+        }
+        let line = stdio_cancelled_line(request_id, reason, version.as_deref());
+        write_stdin_line(&stdin, &line, Some(deadline), &activity, teardown.as_ref()).await
     })
 }
 
 /// The remote connection's cancellation handle, posting on the wire snapshot
-/// captured when the call's request id was allocated.
+/// captured when the call's request id was allocated, bounded by the caller's
+/// cancellation deadline.
 pub(crate) fn remote_cancel_handle(wire: RemoteWire) -> CancelHandle {
-    CancelHandle::new(move |request_id, reason, _deadline| async move {
+    CancelHandle::new(move |request_id, reason, deadline| async move {
         let params = wire.envelope_params(cancelled_params(request_id, reason));
-        wire.post(cancelled_notification(&params), None)
+        wire.post(cancelled_notification(&params), Some(deadline))
             .await
             .map(|_| ())
             .map_err(RequestFailure::message)
@@ -184,17 +192,41 @@ pub(crate) fn remote_cancel_handle(wire: RemoteWire) -> CancelHandle {
 }
 
 /// The ws connection's cancellation handle: its writer, shared with the
-/// connection's own sends.
+/// connection's own sends, and the generation's write-task list so a rebuild
+/// or abandonment aborts a stalled cancellation frame with the socket. The
+/// generation liveness flag and the connection activity are checked before
+/// the writer is acquired and again inside the spawned task, so a handle
+/// captured for an abandoned generation writes nothing.
 pub(crate) fn ws_cancel_handle(
     writer: std::sync::Arc<tokio::sync::Mutex<crate::websocket::Writer>>,
+    activity: std::sync::Arc<ConnectionActivity>,
+    write_tasks: std::sync::Arc<std::sync::Mutex<Vec<tokio::task::AbortHandle>>>,
+    generation_live: std::sync::Arc<AtomicBool>,
 ) -> CancelHandle {
     CancelHandle::new(move |request_id, reason, deadline| async move {
+        if !generation_live.load(Ordering::SeqCst) || activity.is_closed() {
+            return Err("Connection closed".to_owned());
+        }
         let message = cancelled_notification(&cancelled_params(request_id, reason));
         let payload = serde_json::to_vec(&message).map_err(|error| error.to_string())?;
-        send_whole_frame(writer, deadline, move |writer| async move {
-            let mut writer = writer;
-            writer.send(0x1, &payload).await
-        })
+        let open_activity = std::sync::Arc::clone(&activity);
+        let open_generation = std::sync::Arc::clone(&generation_live);
+        send_whole_frame(
+            writer,
+            deadline,
+            move || open_generation.load(Ordering::SeqCst) && !open_activity.is_closed(),
+            move |writer| async move {
+                let mut writer = writer;
+                writer.send(0x1, &payload).await
+            },
+            move |abort| {
+                activity.track_abort_handle(abort.clone());
+                if let Ok(mut tasks) = write_tasks.lock() {
+                    tasks.retain(|task| !task.is_finished());
+                    tasks.push(abort);
+                }
+            },
+        )
         .await
     })
 }
@@ -204,32 +236,51 @@ pub(crate) fn ws_cancel_handle(
 /// send), and once the lock is held it moves into the task so the frame is
 /// always written whole. A stalled socket or pipe therefore cannot leave a
 /// partial frame for a later write to concatenate onto, and later writes wait
-/// on the same lock until this frame finishes.
-pub(crate) async fn send_whole_frame<W, F, Fut>(
+/// on the same lock until this frame finishes. `open` is checked before the
+/// writer is acquired and again at task entry before writing, so a connection
+/// that closed while the frame queued never writes it. Every spawned task is
+/// reported to `track`, which registers its abort handle on the connection's
+/// activity (and any generation-scoped write list), so closing the connection
+/// aborts a write that stays blocked.
+pub(crate) async fn send_whole_frame<W, F, Fut, T, O>(
     writer: std::sync::Arc<tokio::sync::Mutex<W>>,
     deadline: tokio::time::Instant,
+    open: O,
     write: F,
+    track: T,
 ) -> Result<(), String>
 where
     W: Send + 'static,
     F: FnOnce(tokio::sync::OwnedMutexGuard<W>) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
+    T: FnOnce(tokio::task::AbortHandle),
+    O: Fn() -> bool + Send + 'static,
 {
+    if !open() {
+        return Err("Connection closed".to_owned());
+    }
     let guard = tokio::time::timeout_at(deadline, writer.lock_owned())
         .await
         .map_err(|_| "the cancellation writer stayed busy".to_owned())?;
-    tokio::spawn(async move {
+    if !open() {
+        return Err("Connection closed".to_owned());
+    }
+    let task = tokio::spawn(async move {
+        if !open() {
+            return;
+        }
         let _ = write(guard).await;
     });
+    track(task.abort_handle());
     Ok(())
 }
 
-/// The reference's `inputRequired` driver cap (`Un = 10` in 2.1.280): a
+/// The reference's `inputRequired` driver cap (10 in 2.1.280): a
 /// request still answering `input_required` after 10 re-sends fails.
 pub(crate) const INPUT_REQUIRED_MAX_ROUNDS: usize = 10;
 
 /// The reference's pause before re-sending a `requestState`-only
-/// `input_required` result (`Dn = 250` ms in 2.1.280).
+/// `input_required` result (250 ms in 2.1.280).
 pub(crate) const INPUT_REQUIRED_STATE_DELAY: Duration = Duration::from_millis(250);
 
 /// One modern-era `input_required` result's continuation onto the re-sent
@@ -243,7 +294,7 @@ pub(crate) struct InputRequiredReplay {
 }
 
 /// Applies one continuation's `inputResponses`/`requestState` onto a request's
-/// params object, the reference's `Vn` spread.
+/// params object, matching the reference's object spread.
 pub(crate) fn apply_input_required_params(
     params: &mut Map<String, Value>,
     replay: Option<&InputRequiredReplay>,
@@ -495,14 +546,26 @@ where
         let result = match round(replay).await {
             Ok(result) => result,
             Err(error) => {
-                activity.clear_call();
+                // A round answered with a JSON-RPC error (every error response
+                // carries a code) has settled: clear its id and cancel handle
+                // so a stop landing before a retry posts no cancellation for
+                // it. A transport timeout or abort carries no code and stays
+                // live so the stop result can post `notifications/cancelled`.
+                if error.code.is_some() {
+                    activity.clear_call();
+                }
                 return Err(error);
             }
         };
         activity.clear_call();
-        if !client.lock().await.modern_protocol() {
+        let lock_deadline = tool_lock_deadline(host, activity.deadline());
+        let Ok(guard) = tokio::time::timeout_at(lock_deadline, client.lock()).await else {
+            return Err(ToolCallError::message(MCP_TIMEOUT_SENTENCE.to_owned()));
+        };
+        if !guard.modern_protocol() {
             return Ok(result);
         }
+        drop(guard);
         match decode_modern_input_required_result(method, result) {
             DecodedModernResult::Complete(result) => return Ok(result),
             DecodedModernResult::Invalid(message) => {
@@ -548,23 +611,44 @@ pub(crate) fn params_with_replay(
     Some(Value::Object(object))
 }
 
+/// Acquires one server's client lock under `deadline`, answering
+/// `InputRequiredError::Timeout` when another holder blocks past it.
+pub(crate) async fn lock_client_until(
+    client: &std::sync::Arc<tokio::sync::Mutex<Client>>,
+    deadline: tokio::time::Instant,
+) -> Result<tokio::sync::MutexGuard<'_, Client>, InputRequiredError> {
+    tokio::time::timeout_at(deadline, client.lock()).await.map_err(|_| InputRequiredError::Timeout)
+}
+
+/// The deadline bounding a tool-call path's lock wait: the caller's deadline
+/// when it has one, else the tool timeout.
+fn tool_lock_deadline(host: &Host, deadline: Option<tokio::time::Instant>) -> tokio::time::Instant {
+    deadline.unwrap_or_else(|| {
+        tokio::time::Instant::now() + millis_duration(tool_call_timeout_ms(host, None))
+    })
+}
+
 /// Runs one modern-era JSON-RPC request under the reference's
 /// `input_required` driver: the request message is sent, an `input_required`
 /// result is fulfilled and the request re-sent with its continuation until a
 /// complete response message arrives. `round_timeout` bounds each request
 /// round alone, as the reference's per-request timeout does; handler
-/// waits and the 250 ms state pause are outside it. A JSON-RPC error message
-/// and a non-modern connection pass through unchanged.
+/// waits and the 250 ms state pause are outside it. Every caller supplies a
+/// finite timeout, so the per-server client lock - including its acquisition
+/// wait - is held for at most one bounded round; an expired round drops the
+/// lock guard with its future. A JSON-RPC error message and a non-modern
+/// connection pass through unchanged.
 pub(crate) async fn request_full_with_input_required(
     host: &Host,
     client: &std::sync::Arc<tokio::sync::Mutex<Client>>,
     server: &str,
     method: &str,
     params: Option<Value>,
-    round_timeout: Option<std::time::Duration>,
+    round_timeout: std::time::Duration,
 ) -> Result<Value, InputRequiredError> {
     let activity = {
-        let guard = client.lock().await;
+        let deadline = tokio::time::Instant::now() + round_timeout;
+        let guard = lock_client_until(client, deadline).await?;
         CallActivity::new(guard.connection_activity())
     };
     let mut replay: Option<InputRequiredReplay> = None;
@@ -572,14 +656,17 @@ pub(crate) async fn request_full_with_input_required(
     loop {
         let round_params = params_with_replay(params.as_ref(), replay.as_ref());
         let response = {
-            let mut guard = client.lock().await;
-            let request = guard.request_full(method, round_params);
-            match round_timeout {
-                Some(limit) => request_round_within(limit, request).await?,
-                None => request.await.map_err(InputRequiredError::Request)?,
-            }
+            let deadline = tokio::time::Instant::now() + round_timeout;
+            let mut guard = lock_client_until(client, deadline).await?;
+            let request = guard.request_full(method, round_params, Some(deadline));
+            request_round_within_deadline(deadline, request).await?
         };
-        if !client.lock().await.modern_protocol() {
+        let modern = {
+            let deadline = tokio::time::Instant::now() + round_timeout;
+            let guard = lock_client_until(client, deadline).await?;
+            guard.modern_protocol()
+        };
+        if !modern {
             return Ok(response);
         }
         let result_is_input_required = response
@@ -620,25 +707,39 @@ pub(crate) async fn request_full_with_input_required(
 /// HeaderMismatch refreshes `tools/list`, and validates the final complete
 /// result's structuredContent.
 pub(crate) async fn run_modern_tool_call<F, Fut>(
+    host: &Host,
     client: &std::sync::Arc<tokio::sync::Mutex<Client>>,
     tool: &str,
+    deadline: Option<tokio::time::Instant>,
     mut drive: F,
 ) -> Result<Value, ToolCallError>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<Value, ToolCallError>> + Send,
 {
+    let lock_deadline = tool_lock_deadline(host, deadline);
     let mut modern = {
-        let guard = client.lock().await;
+        let Ok(guard) = tokio::time::timeout_at(lock_deadline, client.lock()).await else {
+            return Err(ToolCallError::message(MCP_TIMEOUT_SENTENCE.to_owned()));
+        };
         guard.modern_tool_output_pre(tool).map_err(ToolCallError::message)?
     };
     let mut result = drive().await;
     if modern.is_some()
         && result.as_ref().err().and_then(|error| error.code) == Some(HEADER_MISMATCH_ERROR_CODE)
     {
-        let refreshed = {
+        // The refresh runs under one connect-budget deadline covering both
+        // the client lock wait and the `tools/list` refetch, so a server that
+        // ignores the refetch cannot hold the per-server client lock.
+        let refresh_deadline = tokio::time::Instant::now() + connect_budget(host).duration;
+        let refreshed = match tokio::time::timeout_at(refresh_deadline, async {
             let mut guard = client.lock().await;
-            guard.modern_tool_output_refresh(tool).await.map_err(ToolCallError::message)?
+            guard.modern_tool_output_refresh(tool, Some(refresh_deadline)).await
+        })
+        .await
+        {
+            Ok(result) => result.map_err(ToolCallError::message)?,
+            Err(_) => return Err(ToolCallError::message(MCP_TIMEOUT_SENTENCE.to_owned())),
         };
         if refreshed.is_some() {
             modern = refreshed;
@@ -661,27 +762,46 @@ pub(crate) enum Client {
 
 /// One registry row `RefreshMcpTools` refreshes: its name, status, live
 /// client, transport and advertised capabilities.
-pub(crate) type RefreshRow =
-    (String, &'static str, Option<std::sync::Arc<tokio::sync::Mutex<Client>>>, Transport, DeepJson);
+pub(crate) type RefreshRow = (
+    String,
+    ConnectionStatus,
+    Option<std::sync::Arc<tokio::sync::Mutex<Client>>>,
+    Transport,
+    DeepJson,
+);
 
 /// One server's whole `tools/list`: the era picks the walk, so a modern
 /// connection rides the reference SDK's `_listAllPages` walk
 /// (`list_modern_tools_checked`, 64 pages, a repeated cursor ends the walk
-/// silently) while the legacy era and every other caller ride the shared `gn`
+/// silently) while the legacy era and every other caller ride the shared list
 /// walk (`list_walk_checked`, twenty pages). Both validate every page and
 /// element against the era, and this wrapper retries a retryable failure by
 /// re-running the WHOLE walk on the 250/500/1000 ms ladder (four walks). The
 /// final failure keeps the reference's error sentence, so a schema failure
 /// reads `Invalid result for tools/list: <path>: Invalid input` and the
 /// modern cap reads `tools/list: exceeded listMaxPages (64); server pagination
-/// did not terminate`.
-pub(crate) async fn list_all_tools(client: &mut Client) -> Result<Vec<Value>, String> {
+/// did not terminate`. `deadline` bounds every page and the retry waits
+/// together, so a server that accepts `tools/list` and never answers ends the
+/// walk with the timeout sentence instead of blocking its caller forever.
+pub(crate) async fn list_all_tools(
+    client: &mut Client,
+    deadline: Option<tokio::time::Instant>,
+) -> Result<Vec<Value>, String> {
+    list_all_tools_walk(client, deadline).await
+}
+
+/// [`list_all_tools`] over any [`ListSource`], so the retry ladder and its
+/// deadline can be driven over a scripted source.
+pub(crate) async fn list_all_tools_walk<S: ListSource>(
+    client: &mut S,
+    deadline: Option<tokio::time::Instant>,
+) -> Result<Vec<Value>, String> {
     let mut attempt = 0;
     loop {
-        let walked = if client.modern_protocol() {
-            list_modern_tools_checked(client, None).await
+        let walked = if client.modern_era() {
+            list_modern_tools_checked(client, deadline).await
         } else {
-            list_walk_checked(client, "tools/list", None).await
+            list_walk_checked(client, "tools/list", deadline).await
         };
         match walked {
             Ok(tools) => return Ok(tools),
@@ -689,7 +809,16 @@ pub(crate) async fn list_all_tools(client: &mut Client) -> Result<Vec<Value>, St
                 let Some(delay) = TOOL_LIST_RETRY_DELAYS_MS.get(attempt) else {
                     return Err(failure.sentence());
                 };
-                tokio::time::sleep(Duration::from_millis(*delay)).await;
+                let wait = Duration::from_millis(*delay);
+                if let Some(deadline) = deadline {
+                    let wake = (tokio::time::Instant::now() + wait).min(deadline);
+                    tokio::time::sleep_until(wake).await;
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(MCP_TIMEOUT_SENTENCE.to_owned());
+                    }
+                } else {
+                    tokio::time::sleep(wait).await;
+                }
                 attempt += 1;
             }
             Err(failure) => return Err(failure.sentence()),
@@ -785,16 +914,17 @@ impl Client {
     async fn modern_tool_output_refresh(
         &mut self,
         tool: &str,
+        deadline: Option<tokio::time::Instant>,
     ) -> Result<Option<Option<CompiledOutputSchema>>, String> {
         match self {
             Client::Stdio(client) if client.modern() => {
                 client.tools_listing.clear();
-                let _ = list_modern_tools_checked(client, None).await;
+                let _ = list_modern_tools_checked(client, deadline).await;
                 client.modern_output_validator(tool).map(Some)
             }
             Client::Remote(client) if client.modern() => {
                 client.tools_listing.clear();
-                let _ = list_modern_tools_checked(client, None).await;
+                let _ = list_modern_tools_checked(client, deadline).await;
                 client.modern_output_validator(tool).map(Some)
             }
             _ => Ok(None),
@@ -867,7 +997,7 @@ impl Client {
         // caller's composed state machine stays within the engine's `Send`
         // recursion limit.
         Box::pin(async move {
-            run_modern_tool_call(&client, &tool, || {
+            run_modern_tool_call(&host, &client, &tool, activity.deadline(), || {
                 let host = host.clone();
                 let client = std::sync::Arc::clone(&client);
                 let server = server.clone();
@@ -883,12 +1013,14 @@ impl Client {
                         &client,
                         &activity,
                         |replay| {
+                            let host = host.clone();
                             let client = std::sync::Arc::clone(&client);
                             let tool = tool.clone();
                             let arguments = arguments.clone();
                             let tool_use_id = tool_use_id.clone();
                             let activity = std::sync::Arc::clone(&activity);
                             async move {
+                                let lock_deadline = tool_lock_deadline(&host, activity.deadline());
                                 Client::call_tool_recovering_round(
                                     &client,
                                     &tool,
@@ -896,6 +1028,7 @@ impl Client {
                                     tool_use_id.as_deref(),
                                     activity,
                                     replay,
+                                    lock_deadline,
                                 )
                                 .await
                             }
@@ -919,9 +1052,12 @@ impl Client {
         tool_use_id: Option<&str>,
         activity: std::sync::Arc<CallActivity>,
         replay: Option<InputRequiredReplay>,
+        lock_deadline: tokio::time::Instant,
     ) -> Result<Value, ToolCallError> {
         let started = {
-            let mut guard = client.lock().await;
+            let Ok(mut guard) = tokio::time::timeout_at(lock_deadline, client.lock()).await else {
+                return Err(ToolCallError::message(MCP_TIMEOUT_SENTENCE.to_owned()));
+            };
             guard
                 .start_tool_call_recovering(
                     tool,
@@ -934,7 +1070,14 @@ impl Client {
         };
         let outcome = started.finish().await;
         if outcome.session_expired && outcome.result.is_err() {
-            let mut guard = client.lock().await;
+            // The expired round was answered (the 400/404 response settled it
+            // with no JSON-RPC code): clear its id and cancel handle so a stop
+            // landing during the re-initialization or the retry's lock wait
+            // posts no cancellation for it.
+            activity.clear_call();
+            let Ok(mut guard) = tokio::time::timeout_at(lock_deadline, client.lock()).await else {
+                return Err(ToolCallError::message(MCP_TIMEOUT_SENTENCE.to_owned()));
+            };
             guard.reinitialize_session().await.map_err(ToolCallError::message)?;
             let retry = guard
                 .start_tool_call_recovering(tool, arguments, tool_use_id, activity, replay.as_ref())
@@ -961,7 +1104,7 @@ impl Client {
         let tool = tool.to_owned();
         let arguments = DeepJson::new(clone_deep(arguments));
         Box::pin(async move {
-            run_modern_tool_call(&client, &tool, || {
+            run_modern_tool_call(&host, &client, &tool, activity.deadline(), || {
                 let host = host.clone();
                 let client = std::sync::Arc::clone(&client);
                 let server = server.clone();
@@ -976,13 +1119,21 @@ impl Client {
                         &client,
                         &activity,
                         |replay| {
+                            let host = host.clone();
                             let client = std::sync::Arc::clone(&client);
                             let tool = tool.clone();
                             let arguments = arguments.clone();
                             let activity = std::sync::Arc::clone(&activity);
                             async move {
+                                let lock_deadline = tool_lock_deadline(&host, activity.deadline());
                                 let started = {
-                                    let mut guard = client.lock().await;
+                                    let Ok(mut guard) =
+                                        tokio::time::timeout_at(lock_deadline, client.lock()).await
+                                    else {
+                                        return Err(ToolCallError::message(
+                                            MCP_TIMEOUT_SENTENCE.to_owned(),
+                                        ));
+                                    };
                                     guard
                                         .start_tool_call_round(
                                             &tool,
@@ -1007,7 +1158,11 @@ impl Client {
     /// each round keeps the locked whole-round-trip start the staged lane
     /// uses, releasing the client lock between rounds. A client abort or an
     /// expired deadline drops the call, posts `notifications/cancelled`
-    /// through the call's activity handle and answers the matching error.
+    /// through the call's activity handle and answers the matching error. The
+    /// call activity carries the staged deadline so transports and lock waits
+    /// use it, and the final select polls the stop signal before the result so
+    /// a round expiring at that shared deadline reaches the stop branch with
+    /// the cancel handle still live.
     pub(crate) fn call_tool_staged(
         host: Host,
         client: &std::sync::Arc<tokio::sync::Mutex<Client>>,
@@ -1024,88 +1179,154 @@ impl Client {
         let tool_use_id = tool_use_id.map(str::to_owned);
         let stop = stop.cloned();
         Box::pin(async move {
+            let round_abort = stop.as_ref().and_then(|stop| stop.abort.clone());
+            let round_deadline = stop.as_ref().and_then(StagedStopSignal::deadline);
             let activity = {
-                let guard = match &stop {
-                    Some(stop) => {
-                        let mut stopped = std::pin::pin!(stop.stopped());
-                        tokio::select! {
-                            biased;
-                            kind = &mut stopped => return Err(staged_stop_error(kind, &server)),
-                            guard = client.lock() => guard,
-                        }
+                let guard = if let Some(stop) = &stop {
+                    let mut stopped = std::pin::pin!(stop.stopped());
+                    tokio::select! {
+                        biased;
+                        kind = &mut stopped => return Err(staged_stop_error(kind, &server)),
+                        guard = client.lock() => guard,
                     }
-                    None => client.lock().await,
+                } else {
+                    let deadline = tool_lock_deadline(&host, None);
+                    let Ok(guard) = tokio::time::timeout_at(deadline, client.lock()).await else {
+                        return Err(ToolCallError::message(MCP_TIMEOUT_SENTENCE.to_owned()));
+                    };
+                    guard
                 };
-                CallActivity::new(guard.connection_activity())
+                let activity = CallActivity::new(guard.connection_activity());
+                // The staged deadline bounds the input_required rounds' lock
+                // waits and the transports that read the activity deadline
+                // (stdio and ws), so a ws call uses the staged budget rather
+                // than the connect budget and a held client lock waits for
+                // the staged deadline rather than the tool timeout. A locked
+                // remote round passes no deadline and is bounded by the stop
+                // select below. The final select polls the stop signal
+                // first, so a round that expires at this same deadline still
+                // reaches the stop branch with the cancel handle live.
+                if let Some(deadline) = round_deadline {
+                    activity.set_deadline(deadline);
+                }
+                activity
             };
             if let Some(stop) = &stop
                 && let Some(kind) = stop.poll_stop()
             {
                 return Err(staged_stop_error(kind, &server));
             }
-            let round_abort = stop.as_ref().and_then(|stop| stop.abort.clone());
-            let mut call = Box::pin(run_modern_tool_call(&client, &tool, || {
-                let host = host.clone();
-                let client = std::sync::Arc::clone(&client);
-                let server = server.clone();
-                let tool = tool.clone();
-                let arguments = arguments.clone();
-                let tool_use_id = tool_use_id.clone();
-                let activity = std::sync::Arc::clone(&activity);
-                let abort = round_abort.clone();
-                async move {
-                    run_input_required_loop(
-                        &host,
-                        &server,
-                        "tools/call",
-                        &client,
-                        &activity,
-                        |replay| {
-                            let client = std::sync::Arc::clone(&client);
-                            let tool = tool.clone();
-                            let arguments = arguments.clone();
-                            let tool_use_id = tool_use_id.clone();
-                            let activity = std::sync::Arc::clone(&activity);
-                            let abort = abort.clone();
-                            let cancelled = cancelled_message(&server);
-                            async move {
-                                let mut guard = match abort.as_ref() {
-                                    Some(handle) => tokio::select! {
-                                        biased;
-                                        _ = handle.aborted() => {
-                                            return Err(ToolCallError::aborted(cancelled));
+            let mut call =
+                Box::pin(run_modern_tool_call(&host, &client, &tool, activity.deadline(), || {
+                    let host = host.clone();
+                    let client = std::sync::Arc::clone(&client);
+                    let server = server.clone();
+                    let tool = tool.clone();
+                    let arguments = arguments.clone();
+                    let tool_use_id = tool_use_id.clone();
+                    let activity = std::sync::Arc::clone(&activity);
+                    let abort = round_abort.clone();
+                    async move {
+                        run_input_required_loop(
+                            &host,
+                            &server,
+                            "tools/call",
+                            &client,
+                            &activity,
+                            |replay| {
+                                let host = host.clone();
+                                let client = std::sync::Arc::clone(&client);
+                                let tool = tool.clone();
+                                let arguments = arguments.clone();
+                                let tool_use_id = tool_use_id.clone();
+                                let activity = std::sync::Arc::clone(&activity);
+                                let abort = abort.clone();
+                                let cancelled = cancelled_message(&server);
+                                async move {
+                                    let mut guard = match abort.as_ref() {
+                                        Some(handle) => tokio::select! {
+                                            biased;
+                                            _ = handle.aborted() => {
+                                                return Err(ToolCallError::aborted(cancelled));
+                                            }
+                                            guard = client.lock() => guard,
+                                        },
+                                        None => {
+                                            if let Some(deadline) = round_deadline {
+                                                let Ok(guard) = tokio::time::timeout_at(
+                                                    deadline,
+                                                    client.lock(),
+                                                )
+                                                .await
+                                                else {
+                                                    return Err(ToolCallError::staged_timeout());
+                                                };
+                                                guard
+                                            } else {
+                                                let deadline = tool_lock_deadline(&host, None);
+                                                let Ok(guard) = tokio::time::timeout_at(
+                                                    deadline,
+                                                    client.lock(),
+                                                )
+                                                .await
+                                                else {
+                                                    return Err(ToolCallError::message(
+                                                        MCP_TIMEOUT_SENTENCE.to_owned(),
+                                                    ));
+                                                };
+                                                guard
+                                            }
                                         }
-                                        guard = client.lock() => guard,
-                                    },
-                                    None => client.lock().await,
-                                };
-                                if abort.as_ref().is_some_and(AbortHandle::is_aborted) {
-                                    return Err(ToolCallError::aborted(cancelled));
+                                    };
+                                    if abort.as_ref().is_some_and(AbortHandle::is_aborted) {
+                                        return Err(ToolCallError::aborted(cancelled));
+                                    }
+                                    guard
+                                        .call_tool_structured(
+                                            &tool,
+                                            arguments.value(),
+                                            tool_use_id.as_deref(),
+                                            Some(activity),
+                                            replay.as_ref(),
+                                        )
+                                        .await
                                 }
-                                guard
-                                    .call_tool_structured(
-                                        &tool,
-                                        arguments.value(),
-                                        tool_use_id.as_deref(),
-                                        Some(activity),
-                                        replay.as_ref(),
-                                    )
-                                    .await
-                            }
-                        },
-                    )
-                    .await
-                }
-            }));
+                            },
+                        )
+                        .await
+                    }
+                }));
             let Some(stop) = &stop else {
                 let result = (&mut call).await;
                 activity.clear_call();
                 return result;
             };
+            let stop_result = |kind: StagedStop| match kind {
+                StagedStop::Timeout => {
+                    send_cancelled_notification(&activity, STAGED_TIMEOUT_CANCEL_REASON);
+                    Err(ToolCallError::staged_timeout())
+                }
+                StagedStop::Abort(reason) => {
+                    send_cancelled_notification(&activity, abort_cancel_reason(reason));
+                    Err(ToolCallError::aborted(cancelled_message(&server)))
+                }
+            };
             let mut stopped = std::pin::pin!(stop.stopped());
             tokio::select! {
                 biased;
+                kind = &mut stopped => {
+                    drop(call);
+                    stop_result(kind)
+                }
                 result = &mut call => {
+                    // A round that returns a transport error at the shared
+                    // deadline can beat the stop timer's poll; a transport
+                    // error leaves the call state uncleared, so re-checking the
+                    // stop here keeps the timeout on the stop branch with the
+                    // cancel handle live.
+                    if let Some(kind) = stop.poll_stop() {
+                        return stop_result(kind);
+                    }
                     activity.clear_call();
                     if result.as_ref().is_err_and(|error| error.aborted) {
                         // The call may answer the abort through its own
@@ -1114,19 +1335,6 @@ impl Client {
                         stop.cancel().fire();
                     }
                     result
-                }
-                kind = &mut stopped => {
-                    drop(call);
-                    match kind {
-                        StagedStop::Timeout => {
-                            send_cancelled_notification(&activity, STAGED_TIMEOUT_CANCEL_REASON);
-                            Err(ToolCallError::staged_timeout())
-                        }
-                        StagedStop::Abort(reason) => {
-                            send_cancelled_notification(&activity, abort_cancel_reason(reason));
-                            Err(ToolCallError::aborted(cancelled_message(&server)))
-                        }
-                    }
                 }
             }
         })
@@ -1205,24 +1413,30 @@ impl Client {
     }
 
     /// One JSON-RPC request, for the tools that read server state
-    /// (`resources/list`, `resources/read`).
+    /// (`resources/list`, `resources/read`). `deadline` is the caller's round
+    /// deadline, which every transport honours.
     pub(crate) async fn request(
         &mut self,
         method: &str,
         params: Option<Value>,
+        deadline: Option<tokio::time::Instant>,
     ) -> Result<Value, String> {
         match self {
-            Client::Stdio(client) => client.request(method, params).await,
+            Client::Stdio(client) => client.request(method, params, deadline).await,
             Client::Remote(client) => {
                 let response =
-                    client.request(method, params.unwrap_or_else(|| json!({})), None).await?;
+                    client.request(method, params.unwrap_or_else(|| json!({})), deadline).await?;
                 // RemoteClient::request answers the whole JSON-RPC message;
                 // every other arm answers only the response's `result`.
                 called_result(&response)
             }
             Client::Ws(client) => {
-                let response = client.request(method, params.unwrap_or_else(|| json!({}))).await?;
-                // WsClient::request answers the whole JSON-RPC message; this
+                let params = params.unwrap_or_else(|| json!({}));
+                let response = match deadline {
+                    Some(deadline) => client.request_within(method, params, Some(deadline)).await?,
+                    None => client.request(method, params).await?,
+                };
+                // WsClient requests answer the whole JSON-RPC message; this
                 // accessor's contract is its `result`, as every other arm
                 // returns.
                 called_result(&response)
@@ -1237,13 +1451,20 @@ impl Client {
         &mut self,
         method: &str,
         params: Option<Value>,
+        deadline: Option<tokio::time::Instant>,
     ) -> Result<Value, String> {
         match self {
-            Client::Stdio(client) => client.request_full(method, params).await,
+            Client::Stdio(client) => client.request_full(method, params, deadline).await,
             Client::Remote(client) => {
-                client.request(method, params.unwrap_or_else(|| json!({})), None).await
+                client.request(method, params.unwrap_or_else(|| json!({})), deadline).await
             }
-            Client::Ws(client) => client.request(method, params.unwrap_or_else(|| json!({}))).await,
+            Client::Ws(client) => {
+                let params = params.unwrap_or_else(|| json!({}));
+                match deadline {
+                    Some(deadline) => client.request_within(method, params, Some(deadline)).await,
+                    None => client.request(method, params).await,
+                }
+            }
         }
     }
 

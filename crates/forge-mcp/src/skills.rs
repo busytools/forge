@@ -14,11 +14,11 @@ use crate::support::{js_trim, utf16_len};
 use crate::tools::{capability_advertised, server_declares_directory_read, wire_name};
 use crate::transport::remote::MAX_MCP_PAGES;
 
-/// The MCP skills extension's identifier (`pEt` in the reference).
+/// The MCP skills extension's identifier.
 pub(crate) const MCP_SKILLS_EXTENSION: &str = "io.modelcontextprotocol/skills";
 
-/// The extension advertisement gate (`X5t`/`Blr`): the server advertises a
-/// truthy `resources` capability AND carries the skills extension key.
+/// The extension advertisement gate: the server advertises a truthy
+/// `resources` capability AND carries the skills extension key.
 pub(crate) fn skills_extension_advertised(capabilities: &Value) -> bool {
     capability_advertised(capabilities, "resources")
         && capabilities
@@ -27,20 +27,18 @@ pub(crate) fn skills_extension_advertised(capabilities: &Value) -> bool {
             .is_some_and(|extensions| extensions.contains_key(MCP_SKILLS_EXTENSION))
 }
 
-/// The full skills gate (`Lp`/`X5t`): the cached `tengu_mcp_skills` feature
-/// (default false) plus the server's capabilities.
+/// The full skills gate: the cached `tengu_mcp_skills` feature (default
+/// false) plus the server's capabilities.
 pub(crate) fn mcp_skills_enabled(host: &Host, capabilities: &Value) -> bool {
     host.settings().feature_gate("tengu_mcp_skills", false)
         && skills_extension_advertised(capabilities)
 }
 
-/// The skills extension's field-length cap (`L` in the reference: 4096
-/// UTF-16 units).
+/// The skills extension's field-length cap (4096 UTF-16 units).
 pub(crate) const MCP_SKILL_FIELD_CAP: usize = 4096;
-/// The valid entries one listing loads (`b` in the reference: 100).
+/// The valid entries one listing loads (the reference: 100).
 pub(crate) const MCP_SKILL_ENTRY_CAP: usize = 100;
-/// The served `SKILL.md` text cap (`YA` in the reference: 1,000,000 UTF-16
-/// units).
+/// The served `SKILL.md` text cap (the reference: 1,000,000 UTF-16 units).
 pub(crate) const MCP_SKILL_CONTENT_CAP: usize = 1_000_000;
 
 /// One entry `skills/list` returned: its frontmatter name, resource URI and
@@ -91,7 +89,7 @@ pub(crate) fn parse_skill_list_entry(entry: &Value) -> Option<McpSkillEntry> {
 }
 
 /// One `skills/list` page: the loose object with a `skills` array and an
-/// optional string/null `nextCursor` (`chunk-x54a4wgv.js`).
+/// optional string/null `nextCursor`.
 pub(crate) fn parse_skill_list_page(
     result: &Value,
 ) -> Result<(Vec<McpSkillEntry>, Option<String>), ()> {
@@ -120,7 +118,8 @@ pub(crate) trait McpSkillsClient: Sync {
 
     /// Every URI read concurrently, preserving input order; a read that
     /// fails or reaches the deadline becomes `None` (the reference's
-    /// `Promise.all` over `resources/read`, each bounded by `Nc()`).
+    /// `Promise.all` over `resources/read`, each bounded by the connect
+    /// budget).
     async fn skill_reads(
         &self,
         uris: &[String],
@@ -150,10 +149,12 @@ impl McpSkillsClient for SharedSkillClient<'_> {
     ) -> Result<Value, String> {
         let mut client = self.0.lock().await;
         match deadline {
-            Some(deadline) => tokio::time::timeout_at(deadline, (*client).request(method, params))
-                .await
-                .map_err(|_| MCP_TIMEOUT_SENTENCE.to_owned())?,
-            None => (*client).request(method, params).await,
+            Some(deadline) => {
+                tokio::time::timeout_at(deadline, (*client).request(method, params, Some(deadline)))
+                    .await
+                    .map_err(|_| MCP_TIMEOUT_SENTENCE.to_owned())?
+            }
+            None => (*client).request(method, params, None).await,
         }
     }
 
@@ -244,7 +245,7 @@ pub(crate) fn normalized_skill_digest(declared: &str) -> Option<String> {
     }
 }
 
-/// `gB`'s frontmatter-body split, as `skills::body_after_frontmatter`: the
+/// The frontmatter-body split, as `skills::body_after_frontmatter`: the
 /// body after a leading YAML block, or the whole text when none opens it.
 pub(crate) fn mcp_skill_body(text: &str) -> &str {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -268,9 +269,9 @@ pub(crate) fn mcp_skill_body(text: &str) -> &str {
     &after[skip..]
 }
 
-/// `K9t`: strips `\p{Cc}` control characters except tab, newline and
-/// carriage return, then escapes `<` and `>` the way the reference's `WK`
-/// does. This is the stored `markdownContent` and `contentLength` source.
+/// Strips `\p{Cc}` control characters except tab, newline and
+/// carriage return, then escapes `<` and `>` the way the reference does.
+/// This is the stored `markdownContent` and `contentLength` source.
 pub(crate) fn mcp_skill_markdown(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for character in text.chars() {
@@ -286,7 +287,7 @@ pub(crate) fn mcp_skill_markdown(text: &str) -> String {
     out
 }
 
-/// `q9t`: the reference's `WK(An(text))` - control, format and line
+/// The reference's text sanitisation: control, format and line
 /// separator runs become one space, then `<`/`>` are escaped. Applied to the
 /// listed description, `whenToUse`, `argumentHint` and argument names.
 pub(crate) fn sanitize_skill_text(text: &str) -> String {
@@ -299,9 +300,9 @@ pub(crate) fn sanitize_skill_text(text: &str) -> String {
     }
 }
 
-/// `wY`: the frontmatter `arguments` names - an array keeps its string
-/// entries, a scalar splits on ECMAScript whitespace, empty and all-digit
-/// entries drop.
+/// The frontmatter `arguments` names - an array keeps its string entries,
+/// a scalar splits on ECMAScript whitespace, empty and all-digit entries
+/// drop.
 pub(crate) fn mcp_skill_argument_names(host: &Host, text: &str) -> Vec<String> {
     let keep = |name: &str| {
         !crate::support::js_trim(name).is_empty()
@@ -331,7 +332,7 @@ pub(crate) fn mcp_skill_argument_names(host: &Host, text: &str) -> Vec<String> {
 }
 
 /// A frontmatter key's value as JS `String(value)` when the key is present
-/// and not null (`e["argument-hint"] != null ? String(...) : undefined`).
+/// and not null.
 pub(crate) fn frontmatter_js_non_null(host: &Host, text: &str, key: &str) -> Option<String> {
     let document = host.skills().parse_frontmatter(text)?;
     let value = document.get(key)?;
@@ -341,7 +342,7 @@ pub(crate) fn frontmatter_js_non_null(host: &Host, text: &str, key: &str) -> Opt
     host.skills().frontmatter_string(&document, key)
 }
 
-/// `w`: the `mcpResourceRoot` URI for a SKILL.md resource URI: the URI
+/// The `mcpResourceRoot` URI for a SKILL.md resource URI: the URI
 /// without its `/SKILL.md` suffix, when the remainder is a `scheme://host`
 /// URL without angle brackets, quotes, whitespace or control characters.
 pub(crate) fn mcp_resource_root_uri(uri: &str) -> Option<&str> {
@@ -370,12 +371,12 @@ pub(crate) fn mcp_resource_root_uri(uri: &str) -> Option<&str> {
     Some(root)
 }
 
-/// `Gp`: the reference's Unicode sanitisation for a stored string. `Q9` drops
-/// lone surrogates, which a Rust `&str` cannot hold; then `E` strips format
-/// (`\p{Cf}`), private-use (`\p{Co}`) and unassigned (`\p{Cn}`) code points
+/// The reference's Unicode sanitisation for a stored string. Lone surrogates
+/// are dropped, which a Rust `&str` cannot hold; then format (`\p{Cf}`),
+/// private-use (`\p{Co}`) and unassigned (`\p{Cn}`) code points are stripped
 /// to a fixed point (the reference caps the loop at ten passes). The
-/// reference's explicit ranges are subsets of those categories, and `Gp` does
-/// not normalise compatibility forms.
+/// reference's explicit ranges are subsets of those categories, and the
+/// sanitiser does not normalise compatibility forms.
 pub(crate) fn gp_text(text: &str) -> String {
     static STRIPPED: OnceLock<Option<regex::Regex>> = OnceLock::new();
     let stored = STRIPPED.get_or_init(|| regex::Regex::new(r"[\p{Cf}\p{Co}\p{Cn}]").ok());
@@ -393,11 +394,11 @@ pub(crate) fn gp_text(text: &str) -> String {
     current
 }
 
-/// `nAr`: the reference's Unicode sanitisation for a `prompts/list` string.
-/// `Q9` is the identity here because a Rust `&str` cannot hold unpaired
-/// surrogates; each round applies NFKC then `Gp` (`gp_text`), repeating to a
-/// fixed point. The reference throws once ten rounds have run - even when the
-/// tenth round settled - so ten rounds is `None`, which the prompt-list
+/// The reference's Unicode sanitisation for a `prompts/list` string.
+/// Lone-surrogate handling is the identity here because a Rust `&str` cannot
+/// hold unpaired surrogates; each round applies NFKC then `gp_text`, repeating
+/// to a fixed point. The reference throws once ten rounds have run - even when
+/// the tenth round settled - so ten rounds is `None`, which the prompt-list
 /// caller maps to an empty command list for the server.
 pub(crate) fn sanitize_unicode_string(text: &str) -> Option<String> {
     use unicode_normalization::UnicodeNormalization;
@@ -417,14 +418,14 @@ pub(crate) fn sanitize_unicode_string(text: &str) -> Option<String> {
 }
 
 /// The deepest `prompts/list` row nesting the sanitizer walks. The
-/// reference's `g_` recurses like this walk once did; a row nested past any
+/// reference's sanitiser recurses like this walk once did; a row nested past any
 /// practical JS stack throws a catchable `RangeError`, and the prompt-list
 /// catch answers an empty command list for the server. This crate mirrors that
 /// outcome with an explicit bound so a server-controlled `_meta` cannot
 /// overflow the thread stack.
 pub(crate) const PROMPT_SANITIZE_MAX_DEPTH: usize = 500;
 
-/// `g_`: iteratively sanitises a `prompts/list` row - every string value,
+/// Iteratively sanitises a `prompts/list` row - every string value,
 /// every array element and every object key runs through
 /// `sanitize_unicode_string`; other scalars pass through. A sanitised-key
 /// collision overwrites at the first key's position, like JavaScript object
@@ -482,7 +483,7 @@ pub(crate) fn sanitize_unicode_value(value: &Value) -> Option<Value> {
     built.pop()
 }
 
-/// One MCP-sourced skill row: the reference's `oSt` command built by `D`,
+/// One MCP-sourced skill row: the reference's command built for the skill,
 /// carrying the parsed frontmatter fields, the stored markdown body and the
 /// resource root the invocation renders.
 pub(crate) fn mcp_skill_command(
@@ -547,7 +548,7 @@ pub(crate) fn mcp_skill_command(
     row
 }
 
-/// The `iAr` preamble a resource-rooted MCP skill carries before its body.
+/// The preamble a resource-rooted MCP skill carries before its body.
 pub(crate) fn mcp_resource_root_preamble(root: &Value) -> String {
     let server = root["server"].as_str().unwrap_or_default();
     let uri = root["uri"].as_str().unwrap_or_default();
@@ -610,7 +611,7 @@ impl McpSkill {
     }
 
     /// The reference's `getPromptForCommand`: the resource-root preamble,
-    /// the stored body, then the `ghe` argument substitution with the MCP
+    /// the stored body, then the argument substitution with the MCP
     /// value escaping (no project/session variables and no shell blocks).
     pub fn render_prompt(&self, args: &str) -> String {
         let mut prompt = match &self.mcp_resource_root {
@@ -661,8 +662,8 @@ pub(crate) fn split_mcp_skill_args(args: &str) -> Vec<String> {
     words
 }
 
-/// `WK($w(value))`: an arg value cannot open a shell block and its angle
-/// brackets escape as the reference escapes them.
+/// An arg value cannot open a shell block and its angle brackets escape as
+/// the reference escapes them.
 pub(crate) fn mcp_skill_value(value: &str) -> String {
     let spaced = value.replace("`!", "` !").replace("!`", "! `");
     let mut escaped = String::with_capacity(spaced.len());
@@ -682,7 +683,8 @@ pub(crate) fn mcp_js_word_character(character: char) -> bool {
     character.is_ascii_alphanumeric() || character == '_'
 }
 
-/// Recognises a `ghe` placeholder after a `$`: its value and consumed chars.
+/// Recognises an argument placeholder after a `$`: its value and consumed
+/// chars.
 pub(crate) fn mcp_skill_placeholder(
     rest: &[char],
     names: &[String],
@@ -733,10 +735,10 @@ pub(crate) fn mcp_skill_placeholder(
     Some((value, names[position].chars().count()))
 }
 
-/// `ghe` over an MCP-sourced skill body: substitutes `$ARGUMENTS`, `$1`,
-/// `$ARGUMENTS[n]` and the declared argument names, appends
-/// `ARGUMENTS: <args>` when nothing consumed them, and applies the MCP
-/// value escaping (`WK($w(value))`).
+/// Argument substitution over an MCP-sourced skill body: substitutes
+/// `$ARGUMENTS`, `$1`, `$ARGUMENTS[n]` and the declared argument names,
+/// appends `ARGUMENTS: <args>` when nothing consumed them, and applies the MCP
+/// value escaping.
 pub(crate) fn substitute_mcp_skill_arguments(text: &str, args: &str, names: &[String]) -> String {
     const DOLLAR: char = '\u{1}';
     let words = split_mcp_skill_args(args);

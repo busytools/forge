@@ -7,13 +7,13 @@ use serde_json::{Map, Value, json};
 use crate::call::StagedStop;
 use crate::control::staged::{
     STAGED_CANCELLED_DETAIL, STAGED_JOIN_MAX_DEPTH, STAGED_NAME_PATTERN,
-    STAGED_TIMEOUT_CANCEL_REASON, STAGED_WORKING_DIR, collect_staged_tokens, content_sha256,
-    parse_staged_request, staged_failure, staged_failure_outcome, staged_files,
+    STAGED_TIMEOUT_CANCEL_REASON, STAGED_WORKING_DIR, StagedDir, collect_staged_tokens,
+    content_sha256, parse_staged_request, staged_failure, staged_failure_outcome, staged_files,
     staged_invalid_name, staged_invalid_type, staged_io_code, staged_js_array_string,
     staged_js_length, staged_js_length_origin, staged_js_to_number, staged_lane_path,
     staged_lane_reserved, staged_name_valid, staged_posix_normalize, staged_required_string,
     staged_short_if_match, staged_stop_outcome, staged_timeout_ms, staged_token,
-    staged_too_many_files, substitute_staged_tokens,
+    staged_too_many_files, substitute_staged_tokens, sweep_stale_staging_dirs,
 };
 use crate::host::AbortReason;
 use crate::support::DeepJson;
@@ -604,4 +604,138 @@ fn content_sha256_and_staged_failures_follow_the_reference() {
         assert_eq!(aborted.staging["detail"], json!(STAGED_CANCELLED_DETAIL));
     }
     assert_eq!(STAGED_TIMEOUT_CANCEL_REASON, "Error: staged mcp_call timed out");
+}
+
+#[test]
+fn stale_staging_sweep_removes_only_old_staging_directories() {
+    fn set_mtime(path: &std::path::Path, time: std::time::SystemTime) {
+        let file = std::fs::File::open(path).expect("open path for mtime");
+        file.set_modified(time).expect("set mtime");
+    }
+    let temp = super::TempDir::new("staged-sweep");
+    let old = temp.join("hp-mcp-staging-stale");
+    let fresh = temp.join("hp-mcp-staging-fresh");
+    let foreign = temp.join("other-dir");
+    let target = temp.join("symlink-target");
+    std::fs::create_dir_all(&old).expect("old staging dir");
+    std::fs::create_dir_all(&fresh).expect("fresh staging dir");
+    std::fs::create_dir_all(&foreign).expect("foreign dir");
+    std::fs::create_dir_all(&target).expect("symlink target");
+    let link = temp.join("hp-mcp-staging-link");
+    std::os::unix::fs::symlink(&target, &link).expect("staging symlink");
+    let old_time = std::time::SystemTime::now()
+        .checked_sub(std::time::Duration::from_secs(3 * 24 * 60 * 60))
+        .expect("three days ago");
+    set_mtime(&old, old_time);
+    set_mtime(&foreign, old_time);
+    set_mtime(&target, old_time);
+    sweep_stale_staging_dirs(temp.path());
+    assert!(!old.exists(), "old staging directory must be swept");
+    assert!(fresh.exists(), "fresh staging directory must remain");
+    assert!(foreign.exists(), "foreign-named directory must remain");
+    assert!(
+        std::fs::symlink_metadata(&link).is_ok_and(|meta| meta.file_type().is_symlink()),
+        "symlinked staging entry must remain"
+    );
+    assert!(target.exists(), "the symlink target must remain");
+}
+
+fn wait_removed(path: &std::path::Path) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while path.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(!path.exists(), "staging dir {} was not removed", path.display());
+}
+
+#[test]
+fn staged_dir_drop_after_runtime_shutdown_still_removes_the_directory() {
+    let temp = super::TempDir::new("staged-drop-shutdown");
+    let path = temp.join("hp-mcp-staging-drop");
+    std::fs::create_dir_all(path.join("in")).expect("staging dir");
+    std::fs::write(path.join("in").join("0.txt"), "staged").expect("staged file");
+    let runtime =
+        tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let handle = runtime.handle().clone();
+    runtime.shutdown_background();
+    {
+        let _entered = handle.enter();
+        drop(StagedDir::new(path.clone()));
+    }
+    wait_removed(&path);
+}
+
+#[tokio::test]
+async fn staged_dir_cleanup_after_runtime_shutdown_still_removes_the_directory() {
+    use std::time::Duration;
+
+    let temp = super::TempDir::new("staged-cleanup-shutdown");
+    let path = temp.join("hp-mcp-staging-cleanup");
+    std::fs::create_dir_all(path.join("out")).expect("staging dir");
+    std::fs::write(path.join("out").join("0.txt"), "staged").expect("staged file");
+    let dead = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let dead_handle = dead.handle().clone();
+    dead.shutdown_background();
+    let mut staged = StagedDir::new(path.clone());
+    let cleanup = tokio::time::timeout(Duration::from_secs(2), staged.cleanup());
+    let entered = dead_handle.enter();
+    let outcome = cleanup.await;
+    drop(entered);
+    assert!(outcome.is_ok(), "cleanup must not hang on a shut-down runtime");
+    assert!(!path.exists(), "cleanup removes the staging dir");
+}
+
+#[tokio::test]
+async fn staging_cleanup_waits_for_an_in_flight_task_before_removing_the_root() {
+    use std::time::Duration;
+
+    let temp = super::TempDir::new("staged-cleanup-in-flight");
+    let root = temp.join("hp-mcp-staging-in-flight");
+    std::fs::create_dir_all(root.join("in")).expect("staging root");
+    std::fs::write(root.join("in").join("0.txt"), "in flight").expect("staged input");
+    let mut dir = StagedDir::new(root.clone());
+    let lease = dir.begin_task();
+    let mut cleanup = tokio::spawn(async move {
+        dir.cleanup().await;
+    });
+    let early = tokio::time::timeout(Duration::from_millis(200), &mut cleanup).await;
+    assert!(early.is_err(), "cleanup must wait for the in-flight task");
+    assert!(root.exists(), "the staging root stays while the task is in flight");
+    drop(lease);
+    tokio::time::timeout(Duration::from_secs(5), cleanup)
+        .await
+        .expect("cleanup finishes after the task")
+        .expect("cleanup task succeeds");
+    assert!(!root.exists(), "cleanup removes the root after the task releases its lease");
+}
+
+#[tokio::test]
+async fn staging_cleanup_of_a_held_scope_does_not_block_another_scope() {
+    use std::time::Duration;
+
+    let temp = super::TempDir::new("staged-cleanup-head-of-line");
+    let held_root = temp.join("hp-mcp-staging-held");
+    let other_root = temp.join("hp-mcp-staging-other");
+    std::fs::create_dir_all(held_root.join("in")).expect("held root");
+    std::fs::write(held_root.join("in").join("0.txt"), "held").expect("held input");
+    std::fs::create_dir_all(other_root.join("out")).expect("other root");
+    std::fs::write(other_root.join("out").join("0.txt"), "other").expect("other output");
+    let mut held = StagedDir::new(held_root.clone());
+    let lease = held.begin_task();
+    let mut other = StagedDir::new(other_root.clone());
+    let mut blocked = tokio::spawn(async move {
+        held.cleanup().await;
+    });
+    let early = tokio::time::timeout(Duration::from_millis(200), &mut blocked).await;
+    assert!(early.is_err(), "the held scope's cleanup waits for its lease");
+    let cleared = tokio::time::timeout(Duration::from_secs(2), other.cleanup()).await;
+    assert!(cleared.is_ok(), "another scope's cleanup completes while the held scope's job waits");
+    assert!(!other_root.exists(), "the other staging root is removed");
+    assert!(held_root.exists(), "the held staging root stays while its task is in flight");
+    drop(lease);
+    tokio::time::timeout(Duration::from_secs(5), blocked)
+        .await
+        .expect("the held cleanup finishes after its lease drops")
+        .expect("the held cleanup task succeeds");
+    assert!(!held_root.exists(), "the held root is removed after the lease drops");
 }

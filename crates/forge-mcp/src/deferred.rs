@@ -1,5 +1,5 @@
 //! `ToolSearch`: the `select:` lookup and keyword scoring the reference runs
-//! over the deferred tools (`Tkn`), plus the pure helpers around the call -
+//! over the deferred tools, plus the pure helpers around the call -
 //! the schema, `max_results`, input validation and the empty-result MCP
 //! guidance.
 
@@ -36,7 +36,7 @@ pub fn search_hint(name: &str) -> &'static str {
 }
 
 /// The names a query matches: the `select:` list when the query carries one,
-/// the `Tkn` keyword matches otherwise.
+/// the keyword matches otherwise.
 pub fn decide(host: &Host, query: &str, entries: &[Entry<'_>], max_results: f64) -> Vec<String> {
     if let Some(selected) = select(host, query, entries) {
         return selected;
@@ -67,15 +67,15 @@ fn select(host: &Host, query: &str, entries: &[Entry<'_>]) -> Option<Vec<String>
     Some(names)
 }
 
-/// The reference's `Tkn`, minus the MCP refresh it can wait on: under tool
-/// search the request defers every MCP tool from a server that does not set
-/// `alwaysLoad` (recorded in the deferred universe beside the deferred
-/// built-ins) and re-advertises a fetched tool on the next request, so there
-/// is nothing to refresh here.
+/// The reference's ToolSearch matcher, minus the MCP refresh it can wait on:
+/// under tool search the request defers every MCP tool from a server that
+/// does not set `alwaysLoad` (recorded in the deferred universe beside the
+/// deferred built-ins) and re-advertises a fetched tool on the next request,
+/// so there is nothing to refresh here.
 ///
 /// Keyword and `mcp__` prefix matching read the reference's deferred pool
-/// only (`Tkn`'s `n`); exact-name and `select:` inspect the whole universe
-/// (`s`) and stay unchanged.
+/// only; exact-name and `select:` inspect the whole universe and stay
+/// unchanged.
 fn keyword(query: &str, entries: &[Entry<'_>], max_results: f64) -> Vec<String> {
     // A guard, not a reference behaviour: a model-supplied query cannot make
     // the matcher compile an unbounded number of patterns.
@@ -256,8 +256,8 @@ fn retime_month(month: &str) -> String {
     format!("{}{month}{space}{}", &WEB_SEARCH_PROMPT[..start], &rest[end..])
 }
 
-/// The reference's `dS`: an MCP name splits into server and tool parts; a
-/// built-in splits on camel-case humps and underscores.
+/// The reference's name analysis: an MCP name splits into server and tool
+/// parts; a built-in splits on camel-case humps and underscores.
 fn analyse(name: &str) -> Analysed {
     if let Some(rest) = name.strip_prefix("mcp__")
         && let Some((server, tool)) = rest.split_once("__")
@@ -337,7 +337,7 @@ pub(crate) fn failed_mcp_error_code(error: &str) -> Option<&'static str> {
     None
 }
 
-/// `UW`'s row for one failed MCP server: `{name, errorCode?, error?}`. A
+/// The ToolSearch failed-server row: `{name, errorCode?, error?}`. A
 /// stdio spawn failure names the transport (`posix_spawn 'stdio'`) as the
 /// reference's sentence does; the initial connect path carries the configured
 /// command there.

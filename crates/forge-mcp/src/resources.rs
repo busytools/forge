@@ -7,20 +7,22 @@ use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
-use crate::client::{Client, InputRequiredError, request_full_with_input_required};
-use crate::config::McpHost;
+use crate::client::{
+    Client, InputRequiredError, lock_client_until, request_full_with_input_required,
+};
+use crate::config::{McpHost, connect_budget};
 use crate::host::Host;
 use crate::list::fetch_resource_rows;
 use crate::support::{base64_decode, byte_size, clone_deep, persisted_extension, persisted_suffix};
 use crate::tools::{matching_servers, server_declares_directory_read};
-use crate::transport::McpServer;
 use crate::transport::stdio::{
-    legacy_read_resource_result_schema, modern_read_resource_result_schema,
+    PROMPT_REQUEST_TIMEOUT, legacy_read_resource_result_schema, modern_read_resource_result_schema,
     modern_result_envelope_failure, result_schema_failure,
 };
+use crate::transport::{ConnectionStatus, McpServer};
 
-/// The `mSn` result for a resource tool: the resolved server name and its
-/// live client when it has one.
+/// The matched resource-server result for a resource tool: the resolved
+/// server name and its live client when it has one.
 pub(crate) struct MatchedResourceServer {
     name: String,
     client: Option<std::sync::Arc<tokio::sync::Mutex<Client>>>,
@@ -30,7 +32,9 @@ pub(crate) struct MatchedResourceServer {
 impl McpHost {
     /// Whether any connected server advertised the `resources` capability.
     pub fn resources_available(&self) -> bool {
-        self.read_servers().iter().any(|server| server.status == "connected" && server.resources)
+        self.read_servers()
+            .iter()
+            .any(|server| server.status == ConnectionStatus::Connected && server.resources)
     }
 
     /// The three resource tool schemas when a resources-capable server is
@@ -49,16 +53,17 @@ impl McpHost {
         }
     }
 
-    /// The reference's `g.map(D=>D.name)` not-found sentence: every
-    /// registered server's name in registry order, whatever its status.
+    /// The reference's not-found sentence: every registered server's name in
+    /// registry order, whatever its status.
     pub(crate) fn server_not_found_sentence(servers: &[McpServer], server: &str) -> String {
         let names: Vec<&str> = servers.iter().map(|entry| entry.name.as_str()).collect();
         format!("Server \"{server}\" not found. Available servers: {}", names.join(", "))
     }
 
-    /// The reference's `mSn`: the server a `ReadMcpResource*` tool names,
-    /// looked up across every registered entry (exact name first, then the
-    /// normalized wire form) before the connected check. An unregistered
+    /// The reference's resource-server lookup: the server a
+    /// `ReadMcpResource*` tool names, looked up across every registered entry
+    /// (exact name first, then the normalized wire form) before the connected
+    /// check. An unregistered
     /// name answers the not-found sentence, a registered but disconnected
     /// server `Server "<name>" is not connected`, and a connected server
     /// without the `resources` capability `Server "<name>" does not support
@@ -71,7 +76,7 @@ impl McpHost {
         let Some(entry) = matching_servers(&servers, server).into_iter().next() else {
             return Err(Self::server_not_found_sentence(&servers, server));
         };
-        if !matches!(entry.status, "connected" | "cached") {
+        if !matches!(entry.status, ConnectionStatus::Connected | ConnectionStatus::Cached) {
             return Err(format!("Server \"{}\" is not connected", entry.name));
         }
         if !entry.resources {
@@ -99,7 +104,7 @@ impl McpHost {
         /// connect-time memo.
         type ResourceTarget =
             (String, bool, Option<std::sync::Arc<tokio::sync::Mutex<Client>>>, Option<Vec<Value>>);
-        // The reference's `c ? l1e(a, c) : a`: an empty server string is
+        // The reference's empty-server check: an empty server string is
         // falsy, so `server: ""` lists every server (measured 2026-12-22).
         let server = server.filter(|name| !name.is_empty());
         let targets: Vec<ResourceTarget> = {
@@ -125,7 +130,7 @@ impl McpHost {
             };
             chosen
                 .into_iter()
-                .filter(|entry| entry.status == "connected")
+                .filter(|entry| entry.status == ConnectionStatus::Connected)
                 .map(|entry| {
                     (
                         entry.name.clone(),
@@ -151,14 +156,22 @@ impl McpHost {
             let resources = match (memo, client) {
                 (Some(rows), _) => rows,
                 (None, Some(client)) => {
-                    // The reference's cache-miss refetch is `mn`'s listing
-                    // loop: paginated, capped at twenty pages and retried on
-                    // the 250/500/1000 ms ladder; a success is memoised, a
-                    // failure leaves the entry dropped.
-                    let rows = {
+                    // The reference's cache-miss refetch is its listing loop:
+                    // paginated, capped at twenty pages and retried on the
+                    // 250/500/1000 ms ladder; a success is memoised, a failure
+                    // leaves the entry dropped. One connect budget bounds both
+                    // the client lock wait and the listing, so a server that
+                    // accepts resources/list and never answers releases the
+                    // lock at the timeout instead of blocking every other
+                    // request to it.
+                    let deadline =
+                        tokio::time::Instant::now() + connect_budget(&self.host).duration;
+                    let rows = tokio::time::timeout_at(deadline, async {
                         let mut guard = client.lock().await;
-                        fetch_resource_rows(&mut *guard, None).await
-                    };
+                        fetch_resource_rows(&mut *guard, Some(deadline)).await
+                    })
+                    .await
+                    .unwrap_or(None);
                     if let Some(rows) = &rows
                         && let Some(entry) =
                             self.write_servers().iter_mut().find(|entry| entry.name == name)
@@ -215,8 +228,8 @@ impl McpHost {
         cwd: &Path,
         session_id: &str,
     ) -> Result<Value, String> {
-        // The reference's `mSn`: the lookup runs against every registered
-        // entry (exact name first, then the normalized wire form); an
+        // The reference's resource-server lookup runs against every
+        // registered entry (exact name first, then the normalized wire form); an
         // unregistered name is the not-found sentence, a registered but
         // disconnected server is `Server "<name>" is not connected`, and a
         // connected server without the `resources` capability is `Server
@@ -229,30 +242,38 @@ impl McpHost {
             return Err(format!("Server \"{registered}\" is not connected"));
         };
         let modern = {
-            let guard = client.lock().await;
+            let deadline = tokio::time::Instant::now() + PROMPT_REQUEST_TIMEOUT;
+            let guard = lock_client_until(&client, deadline)
+                .await
+                .map_err(InputRequiredError::into_message)?;
             guard.modern_protocol()
         };
-        let response = request_full_with_input_required(
+        let mut response = request_full_with_input_required(
             &self.host,
             &client,
             &registered,
             "resources/read",
             Some(json!({"uri": uri})),
-            None,
+            PROMPT_REQUEST_TIMEOUT,
         )
         .await
         .map_err(InputRequiredError::into_message)?;
+        if response.get("error").is_none() {
+            let result = response
+                .get_mut("result")
+                .map(Value::take)
+                .ok_or_else(|| "the request failed".to_owned())?;
+            let host = self.host.clone();
+            let cwd = cwd.to_path_buf();
+            let session_id = session_id.to_owned();
+            return tokio::task::spawn_blocking(move || {
+                Self::read_resource_data(&host, &result, modern, &registered, &cwd, &session_id)
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+        }
         let Some(error) = response.get("error") else {
-            let result =
-                response.get("result").cloned().ok_or_else(|| "the request failed".to_owned())?;
-            return Self::read_resource_data(
-                &self.host,
-                &result,
-                modern,
-                &registered,
-                cwd,
-                session_id,
-            );
+            return Err("the request failed".to_owned());
         };
         // The reference classifies the server's error by its JSON-RPC code: a
         // -32601 MethodNotFound answers the advertised-but-unimplemented
@@ -295,8 +316,8 @@ impl McpHost {
         Err(message.to_owned())
     }
 
-    /// `ReadMcpResourceDirTool`: the reference's `mSn` runs before its
-    /// compiled-out disabled sentence (measured 2026-12-22): the not-found
+    /// `ReadMcpResourceDirTool`: the reference's resource-server lookup runs
+    /// before its compiled-out disabled sentence (measured 2026-12-22): the not-found
     /// sentence, `Server "<name>" is not connected` and `Server "<name>"
     /// does not support resources` all precede the data object carrying the
     /// disabled sentence, which only a connected resources-capable server
@@ -328,6 +349,8 @@ impl McpHost {
         cwd: &Path,
         session_id: &str,
     ) -> Result<Value, String> {
+        #[cfg(test)]
+        crate::control::staged::offload_probe::fire(server);
         if !result.is_object() {
             return Err("Invalid result for resources/read: not an object".to_owned());
         }
@@ -370,7 +393,8 @@ impl McpHost {
         if let Some(mime_type) = content.get("mimeType") {
             row.insert("mimeType".to_owned(), mime_type.clone());
         }
-        // `if ("text" in r)`: the text arm wins even when a blob rides along.
+        // A content carrying `text` takes the text arm even when a blob rides
+        // along.
         if let Some(text) = content.get("text") {
             row.insert("text".to_owned(), text.clone());
             return Value::Object(row);
@@ -378,7 +402,7 @@ impl McpHost {
         let Some(blob) = content.get("blob").and_then(Value::as_str) else {
             return Value::Object(row);
         };
-        // `qb`'s local branch: the decoded bytes are written under a
+        // The local branch: the decoded bytes are written under a
         // `mcp-resource-<ms>-<index>-<rand>.<ext>` name.
         let Ok(bytes) = base64_decode(blob) else {
             return Value::Object(row);
@@ -407,9 +431,10 @@ impl McpHost {
         Value::Object(row)
     }
 
-    /// `qb`'s local branch for a resource blob: writes the bytes under the
+    /// The local branch for a resource blob: writes the bytes under the
     /// session's tool-results directory as `mcp-resource-<ms>-<index>-<rand>.<ext>`
-    /// and answers the path with its byte size.
+    /// and answers the path with its byte size. Stale resource blobs in the
+    /// directory are pruned best-effort before the write.
     pub(crate) fn save_resource_blob(
         host: &Host,
         cwd: &Path,
@@ -423,6 +448,7 @@ impl McpHost {
             .tool_results_dir(cwd, session_id)
             .ok_or_else(|| "no tool-results directory".to_owned())?;
         std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+        sweep_stale_resource_blobs(&dir);
         let millis = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_millis())
@@ -435,6 +461,52 @@ impl McpHost {
         let path = dir.join(name);
         std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
         Ok((path.to_string_lossy().into_owned(), bytes.len() as u64))
+    }
+}
+
+/// Resource blobs older than two days are pruned on each save. Only regular
+/// files named `mcp-resource-*` are touched; other tool results stay.
+const RESOURCE_BLOB_STALE_SECS: u64 = 2 * 24 * 60 * 60;
+
+/// The saved resource blob name prefix.
+const RESOURCE_BLOB_PREFIX: &str = "mcp-resource-";
+
+/// Best-effort prune of stale `mcp-resource-*` blobs in the tool-results
+/// directory, bounded to files older than two days and named with the prefix;
+/// a failure to read the directory or remove an entry never fails the save.
+fn sweep_stale_resource_blobs(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let Some(cutoff) = std::time::SystemTime::now()
+        .checked_sub(std::time::Duration::from_secs(RESOURCE_BLOB_STALE_SECS))
+    else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        }
+        let name_os = entry.file_name();
+        let Some(name) = name_os.to_str() else {
+            continue;
+        };
+        if !name.starts_with(RESOURCE_BLOB_PREFIX) {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        let Ok(modified) = metadata.modified() else {
+            continue;
+        };
+        if modified >= cutoff {
+            continue;
+        }
+        let _ = std::fs::remove_file(entry.path());
     }
 }
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { bashDiffFigure } from './bash-diff';
 import { familyOf } from './families';
 import { runningMs } from './report';
 import {
@@ -6596,5 +6597,56 @@ describe('a page facts object kept across publishes', () => {
       turnFold(plain, null, true, false, facts(false)),
       'a turn with no vault call keeps its memo across a flag flip',
     ).toBe(plainFold);
+  });
+});
+
+describe("a Bash call's edit diff, live and replayed", () => {
+  const frames = (): unknown[] => [
+    said([use('toolu_bash_diff', 'Bash', { command: 'bun run scripts/retune-chat.ts' })], {
+      uuid: 'a-diff',
+    }),
+    heard([result('toolu_bash_diff', 'retuned 3 files')], {
+      uuid: 'u-diff',
+      tool_use_result: {
+        bashEditDiff: {
+          files: [
+            {
+              filePath: 'src/a.ts',
+              hunks: [
+                {
+                  oldStart: 1,
+                  oldLines: 2,
+                  newStart: 1,
+                  newLines: 2,
+                  lines: [' keep', '-old', '+new'],
+                },
+              ],
+            },
+            {
+              filePath: 'src/b.ts',
+              created: true,
+              hunks: [{ oldStart: 0, oldLines: 0, newStart: 1, newLines: 1, lines: ['+fresh'] }],
+            },
+          ],
+          changedFiles: ['src/a.ts', 'src/b.ts'],
+        },
+      },
+    }),
+  ];
+
+  it('folds the live user frame and the replayed transcript record to the same leaf and figure', () => {
+    const live = callsOf(fold(frames(), null, true, false)[0])[0]?.leaf;
+    const replay = callsOf(fold(structuredClone(frames()), null, false, true)[0])[0]?.leaf;
+    expect(live, 'precondition: the live fold drew the Bash call').toBeDefined();
+    expect(replay, 'precondition: the replayed fold drew the Bash call').toBeDefined();
+    expect(live?.bashDiff, 'both paths carry the parsed diff').toEqual(replay?.bashDiff);
+    expect(live?.bashDiff ?? null, 'the record parsed into a diff').not.toBeNull();
+    expect(live?.body, 'the output body matches').toEqual(replay?.body);
+    expect(bashDiffFigure(live?.bashDiff ?? null), 'the live figure').toBe(
+      '2 files \u{b7} +2 \u{2212}1',
+    );
+    expect(bashDiffFigure(replay?.bashDiff ?? null), 'the replayed figure is the same').toBe(
+      '2 files \u{b7} +2 \u{2212}1',
+    );
   });
 });

@@ -265,3 +265,148 @@ fn mcp_arguments_over_stack_limit_pins_the_reference_depth_boundary() {
     assert_eq!(over_depth, 40_000);
     assert!(over_over);
 }
+
+#[tokio::test]
+async fn send_whole_frame_tracks_its_task_on_the_connection_activity() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use crate::client::send_whole_frame;
+
+    struct SetOnDrop(Arc<AtomicBool>);
+    impl Drop for SetOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let connection = Arc::new(ConnectionActivity::default());
+    let writer = Arc::new(tokio::sync::Mutex::new(()));
+    let started = Arc::new(AtomicBool::new(false));
+    let started_flag = Arc::clone(&started);
+    let dropped = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&dropped);
+    let tracker = Arc::clone(&connection);
+    let open_connection = Arc::clone(&connection);
+    send_whole_frame(
+        Arc::clone(&writer),
+        tokio::time::Instant::now() + Duration::from_secs(5),
+        move || !open_connection.is_closed(),
+        move |guard| async move {
+            let _guard = guard;
+            started_flag.store(true, Ordering::SeqCst);
+            let _drop = SetOnDrop(flag);
+            std::future::pending::<Result<(), String>>().await
+        },
+        move |abort| tracker.track_abort_handle(abort),
+    )
+    .await
+    .expect("the frame is queued");
+    let parked = tokio::time::Instant::now() + Duration::from_secs(2);
+    while !started.load(Ordering::SeqCst) && tokio::time::Instant::now() < parked {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(started.load(Ordering::SeqCst), "the write task starts and parks");
+    assert!(!dropped.load(Ordering::SeqCst), "the write task parks holding the writer guard");
+    assert!(writer.try_lock().is_err(), "the parked write holds the writer guard");
+    connection.close();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while !dropped.load(Ordering::SeqCst) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(dropped.load(Ordering::SeqCst), "closing the connection aborts the write task");
+    let released = tokio::time::Instant::now() + Duration::from_secs(2);
+    while writer.try_lock().is_err() && tokio::time::Instant::now() < released {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(writer.try_lock().is_ok(), "the aborted write task releases the writer guard");
+}
+
+#[tokio::test]
+async fn send_whole_frame_writes_nothing_when_closed() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use crate::client::send_whole_frame;
+
+    let writer = Arc::new(tokio::sync::Mutex::new(()));
+    let wrote = Arc::new(AtomicBool::new(false));
+    let wrote_flag = Arc::clone(&wrote);
+    let open = Arc::new(AtomicBool::new(false));
+    let open_flag = Arc::clone(&open);
+    // Hold the writer across the call: a frame that tried to acquire it before
+    // checking liveness would answer the busy-writer sentence at its deadline
+    // instead of the connection-closed sentence.
+    let held = Arc::clone(&writer).lock_owned().await;
+    let result = send_whole_frame(
+        Arc::clone(&writer),
+        tokio::time::Instant::now() + Duration::from_millis(100),
+        move || open_flag.load(Ordering::SeqCst),
+        move |guard| async move {
+            let _guard = guard;
+            wrote_flag.store(true, Ordering::SeqCst);
+            Ok(())
+        },
+        |_| {},
+    )
+    .await;
+    assert_eq!(result, Err("Connection closed".to_owned()));
+    assert!(!wrote.load(Ordering::SeqCst), "a closed connection never starts the write");
+    drop(held);
+}
+
+#[tokio::test]
+async fn send_whole_frame_checks_open_before_writing_at_task_entry() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use crate::client::send_whole_frame;
+
+    let writer = Arc::new(tokio::sync::Mutex::new(()));
+    let wrote = Arc::new(AtomicBool::new(false));
+    let wrote_flag = Arc::clone(&wrote);
+    let open = Arc::new(AtomicBool::new(true));
+    let open_flag = Arc::clone(&open);
+    let result = send_whole_frame(
+        Arc::clone(&writer),
+        tokio::time::Instant::now() + Duration::from_secs(5),
+        move || open_flag.load(Ordering::SeqCst),
+        move |guard| async move {
+            let _guard = guard;
+            wrote_flag.store(true, Ordering::SeqCst);
+            Ok(())
+        },
+        |_| {},
+    )
+    .await;
+    assert_eq!(result, Ok(()));
+    open.store(false, Ordering::SeqCst);
+    tokio::task::yield_now().await;
+    assert!(!wrote.load(Ordering::SeqCst), "the task rechecks liveness before writing");
+    assert!(writer.try_lock().is_ok(), "the task did not hold the writer");
+}
+
+#[tokio::test(start_paused = true)]
+async fn list_all_tools_walk_retry_sleep_returns_the_timeout_at_the_deadline() {
+    use std::time::Duration;
+
+    use crate::client::list_all_tools_walk;
+    use crate::config::MCP_TIMEOUT_SENTENCE;
+    use crate::list::ListFailureKind;
+    use crate::transport::schema::ListPageFailure;
+
+    let failure = || {
+        Err(ListPageFailure { kind: ListFailureKind::Schema, message: Some("bad page".to_owned()) })
+    };
+    let mut source = super::ScriptedListSource::new(vec![failure(), failure(), failure()]);
+    let started = tokio::time::Instant::now();
+    let deadline = started + Duration::from_millis(300);
+    let result = list_all_tools_walk(&mut source, Some(deadline)).await;
+    assert_eq!(result, Err(MCP_TIMEOUT_SENTENCE.to_owned()));
+    assert_eq!(
+        source.requests.len(),
+        2,
+        "the second retry wait is clamped to the deadline instead of sleeping the full delay"
+    );
+    assert!(started.elapsed() >= Duration::from_millis(300), "the retry wait ran to the deadline");
+}

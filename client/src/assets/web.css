@@ -2836,12 +2836,12 @@ details.leaf.running > summary { color: var(--text); }
    body's own class reaches every row that draws one, and this belongs to one
    kind of row. */
 .patchmark { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
-  border: 1px solid var(--line); border-radius: 6px; padding: 1px 7px; margin-right: 6px; }
+  border: 1px solid var(--line); border-radius: 6px; padding: 1px 7px; margin-right: 2px; }
 /* The line under a mutation's diff: the change's own figures as a caption
    rather than as output. It carries no frame of its own - the diff above is
    the panel, and this is its caption - and it sits at the label size, the one
    the marks beside it already take. */
-.patchline { display: flex; align-items: center; padding: 4px 0 0;
+.patchline { display: flex; align-items: center; flex-wrap: wrap; gap: 0 6px; padding: 4px 0 0;
   font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); }
 /* A failed call's own words, in the same caption chrome rather than the error
    box's: the CLI's envelope is read off in the fold (`leaves.ts`), and what is
@@ -2854,8 +2854,21 @@ details.leaf.running > summary { color: var(--text); }
    keeps its line breaks where the message above is one line. */
 .errhint .d { margin-top: 2px; white-space: pre-wrap; }
 /* The figures the marks follow, which are the line's own words rather than a
-   mark. Bare for the same reason `.patchmark` is. */
-.patchsize { margin-right: 8px; }
+   mark. Bare for the same reason `.patchmark` is. The unavailable caption's
+   changed paths are one unbroken word with no space to break at, so the span
+   breaks anywhere rather than overflowing the line at a narrow width. */
+.patchsize { margin-right: 2px; overflow-wrap: anywhere; min-width: 0; }
+/* The header above one file's patch grid, inside the Bash row's panel: the
+   path, with a chip only when the file is the exception. */
+.filehead { display: flex; align-items: center; gap: 8px; padding: 5px 10px;
+  border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
+  background: var(--s1); font-family: var(--mono); font-size: var(--fs-data); color: var(--text); }
+.panel > .filehead:first-child { border-top: 0; }
+.fh-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.fh-chip { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line);
+  border-radius: 99px; padding: 0 7px; color: var(--dim); flex: none; line-height: 1.6; }
+.fh-chip.new { color: var(--ok); border-color: rgba(130,199,107,.4); }
+.fh-chip.del { color: var(--bad); border-color: rgba(224,104,62,.4); }
 .dif .ln .n { color: var(--dim); text-align: right; padding-right: 10px; user-select: none; }
 /* The number each side holds the line at, which is what makes two hunks in one
    file readable: the old file's on the left, the new file's beside it, and a

@@ -14,11 +14,17 @@ use forge_primitives::control::McpServerAttribution;
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt as _;
 
-use crate::call::{CallActivity, StagedStopSignal, cancelled_message, run_mcp_tool_call};
-use crate::client::{Client, InputRequiredError, request_full_with_input_required};
+use crate::call::{
+    CallActivity, StagedStopSignal, cancelled_message, run_mcp_tool_call, tool_call_timeout_ms,
+    tool_timeout_sentence,
+};
+use crate::client::{
+    Client, InputRequiredError, lock_client_until, request_full_with_input_required,
+};
 use crate::config::{
     DeferredToolsOwner, HeadersHelper, McpHost, McpPolicy, ProjectMcpFilters,
     command_user_invocable, configured_known_entry, connect_budget, hidden_from_model,
+    millis_duration,
 };
 pub(crate) use crate::control::staged::*;
 use crate::elicitation::{
@@ -38,7 +44,8 @@ use crate::transport::stdio::{
     read_control_resource_result, signal_group, validate_tool_call_result,
 };
 use crate::transport::{
-    McpPromptCommand, McpServer, Transport, report_json_parser_unavailable, report_json_too_deep,
+    ConnectionStatus, McpPromptCommand, McpServer, Transport, report_json_parser_unavailable,
+    report_json_too_deep,
 };
 
 /// The `mcp_call` control request's failure: the message the control error
@@ -58,7 +65,7 @@ impl ControlCallError {
         Self { message: message.into(), code: None, data: None, url_elicitation: false }
     }
 
-    fn from_tool_call(error: ToolCallError) -> Self {
+    pub(crate) fn from_tool_call(error: ToolCallError) -> Self {
         Self { message: error.message, code: error.code, data: error.data, url_elicitation: false }
     }
 
@@ -150,17 +157,17 @@ impl McpHost {
     }
 
     /// The connected servers' prompt commands, in configuration order (the
-    /// `F1` half of `reload_skills`).
+    /// prompt-command half of `reload_skills`).
     pub fn prompt_commands(&self) -> Vec<Value> {
         self.read_servers()
             .iter()
-            .filter(|server| server.status == "connected")
+            .filter(|server| server.status == ConnectionStatus::Connected)
             .flat_map(|server| server.commands.iter().map(clone_deep))
             .collect()
     }
 
     /// The connected servers' prompt command names as the typed slash
-    /// surface and `init.slash_commands` carry them: the reference's `Ier`
+    /// surface and `init.slash_commands` carry them: the reference's command
     /// filter drops a row declaring `userInvocable: false` while the Skill
     /// tool still resolves it through `mcp_skill`.
     pub fn prompt_command_names(&self) -> Vec<String> {
@@ -178,7 +185,7 @@ impl McpHost {
         let entry = McpServer {
             name: server.to_owned(),
             source: "dynamic",
-            status: "connected",
+            status: ConnectionStatus::Connected,
             tools: Vec::new(),
             commands,
             resource_rows: None,
@@ -210,11 +217,11 @@ impl McpHost {
     /// the reference's command registry does: an MCP prompt command named
     /// `mcp__<server>__<prompt>`, or an MCP-sourced skill named
     /// `<server>:<skill>` (a `user-invocable: false` skill resolves to
-    /// `None`, as the reference's `Ier` filter omits it from the command
+    /// `None`, as the reference's command filter omits it from the command
     /// tables). `None` for a name no connected server produced.
     pub fn prompt_command(&self, name: &str) -> Option<McpPromptCommand> {
         let servers = self.read_servers();
-        for server in servers.iter().filter(|server| server.status == "connected") {
+        for server in servers.iter().filter(|server| server.status == ConnectionStatus::Connected) {
             if let Some(command) = server.commands.iter().find(|command| {
                 command["name"].as_str() == Some(name)
                     && command["markdownContent"].is_string()
@@ -254,8 +261,10 @@ impl McpHost {
     /// The connected server's MCP-sourced skill row named `<server>:<skill>`,
     /// as the Skill tool resolves it.
     pub fn mcp_skill(&self, name: &str) -> Option<McpSkill> {
-        self.read_servers().iter().filter(|server| server.status == "connected").find_map(
-            |server| {
+        self.read_servers()
+            .iter()
+            .filter(|server| server.status == ConnectionStatus::Connected)
+            .find_map(|server| {
                 server
                     .commands
                     .iter()
@@ -263,16 +272,14 @@ impl McpHost {
                         row["name"].as_str() == Some(name) && row["markdownContent"].is_string()
                     })
                     .map(McpSkill::from_row)
-            },
-        )
+            })
     }
 
     /// The reference's `getPromptForCommand` over an MCP-sourced skill row
     /// named `<server>:<skill>`: the resource-root preamble and the stored
     /// SKILL.md body rendered with the raw typed argument string the command
-    /// was invoked with (the reference's `oSt` command hands
-    /// `getPromptForCommand` the unparsed slash args; the positional map is
-    /// the prompt row's path).
+    /// was invoked with (the reference's command hands `getPromptForCommand`
+    /// the unparsed slash args; the positional map is the prompt row's path).
     pub fn get_skill_prompt(
         &self,
         server: &str,
@@ -282,7 +289,7 @@ impl McpHost {
         let servers = self.read_servers();
         let row = servers
             .iter()
-            .find(|entry| entry.name == server && entry.status == "connected")
+            .find(|entry| entry.name == server && entry.status == ConnectionStatus::Connected)
             .and_then(|entry| {
                 entry.commands.iter().find(|row| {
                     row["name"].as_str() == Some(prompt) && row["markdownContent"].is_string()
@@ -298,7 +305,7 @@ impl McpHost {
         })])
     }
 
-    /// `prompts/get` for a user-typed prompt command (`Ar`'s
+    /// `prompts/get` for a user-typed prompt command (the reference's
     /// `getPromptForCommand`): the server's messages, or the error sentence.
     /// A JSON-RPC error answer carries the reference's `ProtocolError: `
     /// prefix (the reference SDK rejects a JSON-RPC error response with
@@ -334,7 +341,7 @@ impl McpHost {
                 servers.iter().find(|entry| entry.name == server).map(|entry| entry.status);
             let client = servers
                 .iter()
-                .find(|entry| entry.name == server && entry.status == "connected")
+                .find(|entry| entry.name == server && entry.status == ConnectionStatus::Connected)
                 .and_then(|entry| entry.client.clone());
             (client, status)
         };
@@ -342,7 +349,12 @@ impl McpHost {
             return Err(prompt_connection_sentence(server, status));
         };
         let (transport, modern) = {
-            let guard = client.lock().await;
+            let deadline = tokio::time::Instant::now() + PROMPT_REQUEST_TIMEOUT;
+            let guard =
+                lock_client_until(&client, deadline).await.map_err(|error| match error {
+                    InputRequiredError::Timeout => "SdkError: Request timed out".to_owned(),
+                    other => format!("SdkError: {}", other.into_message()),
+                })?;
             (PromptTransport::of(&guard), guard.modern_protocol())
         };
         let params = Some(json!({"name": prompt, "arguments": arguments}));
@@ -352,7 +364,7 @@ impl McpHost {
             server,
             "prompts/get",
             params,
-            Some(PROMPT_REQUEST_TIMEOUT),
+            PROMPT_REQUEST_TIMEOUT,
         )
         .await
         .map_err(|error| match error {
@@ -488,8 +500,8 @@ impl McpHost {
         tool.get("inputSchema").cloned()
     }
 
-    /// `Mr`: the tool's `_meta["anthropic/maxResultSizeChars"]` when it is a
-    /// finite positive number, which the persist wrapper caps at 500000.
+    /// The tool's `_meta["anthropic/maxResultSizeChars"]` when it is a finite
+    /// positive number, which the persist wrapper caps at 500000.
     pub fn tool_max_result_size_chars(&self, wire: &str) -> Option<f64> {
         let (server_name, raw_tool) = self.advertised_tool(wire)?;
         let servers = self.read_servers();
@@ -639,8 +651,8 @@ impl McpHost {
     }
 
     /// The `mcpInfo` display fields `tool_use_meta` reports for one wire tool
-    /// name (`At`): `None` when no connected server advertises that name, and
-    /// the readable-name transform alone applies.
+    /// name: `None` when no connected server advertises that name, and the
+    /// readable-name transform alone applies.
     pub fn tool_display(&self, wire: &str) -> Option<ToolDisplay> {
         let (server_name, raw_tool) = self.advertised_tool(wire)?;
         let servers = self.read_servers();
@@ -698,9 +710,9 @@ impl McpHost {
     }
 
     /// Whether the tool's `_meta["anthropic/requiresUserInteraction"]` is
-    /// literally `true` (the reference's `A`): the tool's approval card is its
-    /// own user-interaction surface, so the call always asks and never offers
-    /// a persistent allow rule.
+    /// literally `true`: the tool's approval card is its own user-interaction
+    /// surface, so the call always asks and never offers a persistent allow
+    /// rule.
     pub fn tool_requires_user_interaction(&self, wire: &str) -> bool {
         let Some((server_name, raw_tool)) = self.advertised_tool(wire) else {
             return false;
@@ -720,8 +732,8 @@ impl McpHost {
     }
 
     /// The `mcp_server` attribution a tool hook input carries for one wire
-    /// tool name: the reference reads it off the tool's `mcpInfo` (`mG`),
-    /// which is the registering server's name and source, and a name no
+    /// tool name: the reference reads it off the tool's `mcpInfo`, which is
+    /// the registering server's name and source, and a name no
     /// connected server advertises carries none (measured 2026-11-30: a
     /// PreToolUse hook on `mcp__probe__echo` carries
     /// `{"name":"probe","source":"dynamic"}` for a `--mcp-config` server and
@@ -739,13 +751,13 @@ impl McpHost {
 
     /// Calls one tool as the model issued it: the server's result, a
     /// synthesized declined result (see below), or the error text. The
-    /// reference wraps only the model-facing tool call (`he.call`) with `Xzt`,
-    /// so the trailing XML-tag strip runs here on every transport - never for
-    /// a hook (`mcp_tool`) or the permission-prompt tool, which call the MCP
+    /// reference wraps only the model-facing tool call with the trailing
+    /// XML-tag strip, so the strip runs here on every transport - never for a
+    /// hook (`mcp_tool`) or the permission-prompt tool, which call the MCP
     /// client directly and use [`Self::call_verbatim`].
     ///
     /// On a `-32042` MCP error it runs the reference's URL-elicitation retry
-    /// loop (`ji`): it validates `data.elicitations` against the URL params
+    /// loop: it validates `data.elicitations` against the URL params
     /// schema and, for each valid entry, runs the `Elicitation` hook before
     /// any dialog; with no hook answer it opens the host `elicitation`
     /// URL-mode control dialog and runs the `ElicitationResult` hook over the
@@ -818,7 +830,7 @@ impl McpHost {
                 return Err(format!("No such server: {server}"));
             };
             if entry.client.is_none()
-                && entry.status == "disabled"
+                && entry.status == ConnectionStatus::Disabled
                 && self.is_dynamic_set(&entry.name)
             {
                 Some(entry.name.clone())
@@ -874,7 +886,16 @@ impl McpHost {
                 let request_tool = raw_tool.clone().unwrap_or_else(|| called_tool.clone());
                 async move {
                     let activity = {
-                        let guard = client.lock().await;
+                        let timeout_ms = tool_call_timeout_ms(&host, server_timeout);
+                        let deadline = tokio::time::Instant::now() + millis_duration(timeout_ms);
+                        let Ok(guard) = tokio::time::timeout_at(deadline, client.lock()).await
+                        else {
+                            return Err(ToolCallError::message(tool_timeout_sentence(
+                                &server_name,
+                                &called_tool,
+                                timeout_ms,
+                            )));
+                        };
                         let activity = CallActivity::new(guard.connection_activity());
                         if let Some(owner) = owner {
                             activity.set_notice_owner(owner);
@@ -955,7 +976,7 @@ impl McpHost {
         if let Some(client) = &entry.client {
             return ControlClientLookup::Connected(client.clone());
         }
-        if entry.status == "pending" || self.is_connecting(&entry.name) {
+        if entry.status == ConnectionStatus::Pending || self.is_connecting(&entry.name) {
             return ControlClientLookup::Connecting;
         }
         ControlClientLookup::NotConnected(format!(
@@ -967,9 +988,9 @@ impl McpHost {
     /// Resolves the client a control-channel call targets, waiting up to
     /// `deadline` for a configured server that is still connecting. The
     /// initial lookup resolves a connected client before the abort is
-    /// consulted, as the reference's `d_` does; a not-connected or unknown
-    /// name is answered only after the abort check, so a pre-cancelled
-    /// request takes the cancelled sentence.
+    /// consulted, as the reference does; a not-connected or unknown name is
+    /// answered only after the abort check, so a pre-cancelled request takes
+    /// the cancelled sentence.
     async fn control_connect_client(
         &self,
         server: &str,
@@ -1060,9 +1081,22 @@ impl McpHost {
                 let abort = abort.clone();
                 async move {
                     let activity = {
+                        let timeout_ms = tool_call_timeout_ms(&host, server_timeout);
+                        let deadline = tokio::time::Instant::now() + millis_duration(timeout_ms);
                         let guard = tokio::select! {
                             biased;
-                            guard = client.lock() => guard,
+                            guard = tokio::time::timeout_at(deadline, client.lock()) => {
+                                match guard {
+                                    Ok(guard) => guard,
+                                    Err(_) => {
+                                        return Err(ToolCallError::message(tool_timeout_sentence(
+                                            &server_name,
+                                            &tool,
+                                            timeout_ms,
+                                        )));
+                                    }
+                                }
+                            }
                             _ = abort.aborted() => {
                                 return Err(ToolCallError::aborted(cancelled_message(&server_name)));
                             }
@@ -1147,11 +1181,8 @@ impl McpHost {
         tool: &str,
         abort: AbortHandle,
         connect_deadline: tokio::time::Instant,
-    ) -> Result<StagedOutcome, String> {
-        let client = self
-            .control_connect_client(server, &abort, connect_deadline)
-            .await
-            .map_err(|error| error.to_string())?;
+    ) -> Result<StagedOutcome, ControlCallError> {
+        let client = self.control_connect_client(server, &abort, connect_deadline).await?;
         Ok(run_staged_call(request, server, tool, &client, &self.host, abort).await)
     }
 }
@@ -1165,8 +1196,7 @@ pub struct ToolDisplay {
     pub icon_url: Option<Value>,
 }
 
-/// `Gr`: remove control characters, collapse whitespace runs to one space and
-/// trim.
+/// Remove control characters, collapse whitespace runs to one space and trim.
 pub(crate) fn collapse_spaces(text: &str) -> String {
     let kept: String = text
         .chars()
@@ -1188,9 +1218,9 @@ pub(crate) fn collapse_spaces(text: &str) -> String {
     out
 }
 
-/// `Hv`: the reference's display-text sanitiser for a server's own name. The
-/// reference iterates `E`'s strip (format `Cf`, private-use `Co` and
-/// unassigned `Cn` code points) to a fixed point (ten rounds), then drops
+/// The reference's display-text sanitiser for a server's own name. The
+/// reference iterates its strip of format (`Cf`), private-use (`Co`) and
+/// unassigned (`Cn`) code points to a fixed point (ten rounds), then drops
 /// default-ignorable code points and collapses spaces.
 pub(crate) fn display_text(text: &str) -> String {
     let mut current = text.to_owned();
@@ -1371,10 +1401,10 @@ pub(crate) async fn run_headers_helper(
     // The guard owns the child, so a dropped future (the whole-connect
     // budget firing mid-helper) signals the group instead of leaking it.
     let mut group = GroupGuard::new(pid, child);
-    let Some(mut stdout) = group.child.stdout.take() else {
+    let Some(mut stdout) = group.child.as_mut().and_then(|child| child.stdout.take()) else {
         return Err(fail(false));
     };
-    let Some(stderr) = group.child.stderr.take() else {
+    let Some(stderr) = group.child.as_mut().and_then(|child| child.stderr.take()) else {
         return Err(fail(false));
     };
     // stderr has a task of its own that drains it to a sink: a verbose helper
@@ -1411,7 +1441,7 @@ pub(crate) async fn run_headers_helper(
         if parsed.is_none() {
             signal_group(pid);
         }
-        let status = group.child.wait().await;
+        let status = group.wait_child().await;
         group.mark_reaped();
         (answer_read, parsed, Some(status))
     })
@@ -1528,7 +1558,7 @@ pub(crate) fn helper_scrubbed(name: &str) -> bool {
     })
 }
 
-/// `Qt`: the package-manager URL names the index sanitizer rewrites.
+/// The package-manager URL names the index sanitizer rewrites.
 pub(crate) const INDEX_NAMES: [&str; 19] = [
     "PIP_INDEX_URL",
     "PIP_EXTRA_INDEX_URL",
@@ -1551,12 +1581,12 @@ pub(crate) const INDEX_NAMES: [&str; 19] = [
     "GOPROXY",
 ];
 
-/// `Bwe`: the placeholder an index value falls back to when its credentials
-/// were cut.
+/// The placeholder an index value falls back to when its credentials were
+/// cut.
 pub(crate) const INDEX_INVALID: &str = "http://index.invalid/";
 
-/// `ize`: the index-family detector. A name folds hyphens to underscores and
-/// loses a leading `INPUT_` before the list and pattern checks.
+/// The index-family detector. A name folds hyphens to underscores and loses a
+/// leading `INPUT_` before the list and pattern checks.
 pub(crate) fn index_family(name: &str) -> bool {
     static PATTERNED: OnceLock<Option<regex::Regex>> = OnceLock::new();
     let normalized = name.to_ascii_uppercase().replace('-', "_");
@@ -1575,7 +1605,7 @@ pub(crate) fn index_family(name: &str) -> bool {
         .is_some_and(|regex| regex.is_match(bare))
 }
 
-/// `en`: the family name each derivative value also feeds.
+/// The family name each derivative value also feeds.
 pub(crate) fn index_derivative(name: &str) -> Option<&'static str> {
     let normalized = name.to_ascii_uppercase().replace('-', "_");
     let bare = normalized.strip_prefix("INPUT_").unwrap_or(&normalized);
@@ -1586,8 +1616,8 @@ pub(crate) fn index_derivative(name: &str) -> Option<&'static str> {
     }
 }
 
-/// `tn`/`mEr`: a derived name stays out when it or its sibling is already
-/// set to a non-empty value.
+/// A derived name stays out when it or its sibling is already set to a
+/// non-empty value.
 pub(crate) fn index_target_set(names: &[String], target: &str) -> bool {
     let mut wanted = vec![target];
     if target == "UV_DEFAULT_INDEX" {
@@ -1596,15 +1626,14 @@ pub(crate) fn index_target_set(names: &[String], target: &str) -> bool {
     names.iter().any(|name| wanted.contains(&name.as_str()))
 }
 
-/// One index segment's rewrite (`ai`).
+/// One index segment's rewrite.
 pub(crate) struct IndexText {
     pub(crate) text: String,
     pub(crate) cut: bool,
     pub(crate) stripped: bool,
 }
 
-/// `li`: `decodeURIComponent`, with the raw text when the escapes are
-/// malformed.
+/// `decodeURIComponent`, with the raw text when the escapes are malformed.
 pub(crate) fn decode_uri_component(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
@@ -1626,8 +1655,8 @@ pub(crate) fn decode_uri_component(value: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| value.to_owned())
 }
 
-/// `ai`: parse one URL segment, strip its userinfo, and cut a search or hash
-/// that carries credentials.
+/// Parse one URL segment, strip its userinfo, and cut a search or hash that
+/// carries credentials.
 pub(crate) fn index_url_text(segment: &str) -> IndexText {
     static USERINFO: OnceLock<Option<regex::Regex>> = OnceLock::new();
     let protocol_relative = segment.starts_with("//");
@@ -1672,7 +1701,7 @@ pub(crate) fn index_url_text(segment: &str) -> IndexText {
     IndexText { text, cut, stripped }
 }
 
-/// One index value's rewrite (`ePt`): which family it belongs to decides the
+/// One index value's rewrite: which family it belongs to decides the
 /// splitting, and any segment that carried credentials cuts the value.
 pub(crate) struct IndexSanitized {
     pub(crate) value: String,
@@ -1762,8 +1791,8 @@ pub(crate) fn split_keeping_separators(value: &str, pattern: &str) -> Vec<String
     parts
 }
 
-/// The `NAME=` prefix a URL segment may carry (`M=`): a dotted name and an
-/// equals sign directly before a scheme-URL or a protocol-relative one.
+/// The `NAME=` prefix a URL segment may carry: a dotted name and an equals
+/// sign directly before a scheme-URL or a protocol-relative one.
 pub(crate) fn equals_url_prefix(segment: &str) -> &str {
     let Some(equals) = segment.find('=') else {
         return "";
@@ -1776,7 +1805,7 @@ pub(crate) fn equals_url_prefix(segment: &str) -> &str {
     if valid_name && (rest.starts_with("//") || has_scheme(rest)) { name } else { "" }
 }
 
-/// `si`: a scheme with an authority.
+/// A scheme with an authority.
 pub(crate) fn has_scheme(value: &str) -> bool {
     static SCHEME: OnceLock<Option<regex::Regex>> = OnceLock::new();
     SCHEME
@@ -1785,8 +1814,8 @@ pub(crate) fn has_scheme(value: &str) -> bool {
         .is_some_and(|regex| regex.is_match(value))
 }
 
-/// `gEr`: the derived name's origin, taken from the value's first URL-ish
-/// segment; an unparseable or opaque origin falls back to the placeholder.
+/// The derived name's origin, taken from the value's first URL-ish segment;
+/// an unparseable or opaque origin falls back to the placeholder.
 pub(crate) fn derived_index_origin(value: &str) -> String {
     let segment = value
         .split([' ', ',', '|', '\t', '\n'])
@@ -1838,9 +1867,9 @@ pub(crate) fn helper_env_from(
         env.push((name, value));
     }
     if scrub {
-        // `nn`: every index-family value is sanitized; a cut value (its
-        // credentials were removed) also feeds its family's derived name
-        // unless that name is already set. Measured 2026-11-25: userinfo is
+        // Every index-family value is sanitized; a cut value (its credentials
+        // were removed) also feeds its family's derived name unless that name
+        // is already set. Measured 2026-11-25: userinfo is
         // stripped from every pip/uv/npm/yarn/cargo/poetry index URL, a
         // credentialed GOPROXY cuts to "off", and a clean GOPROXY keeps its
         // segments with the bare origin's trailing slash.
@@ -1889,9 +1918,9 @@ pub(crate) fn helper_env_from(
 /// (`ChildEnvHost::process_env_pairs`), never a live `environ` walk; the
 /// published entries join it before the scrub policy, so a project helper
 /// gets what the reference's process-wide environment would give it and
-/// nothing more. The per-child markers the reference adds only at spawn (its
-/// `vxe` map) are not in that environment, so the helper never sees a
-/// published one; an inherited value stays as exported.
+/// nothing more. The per-child markers the reference adds only at spawn are
+/// not in that environment, so the helper never sees a published one; an
+/// inherited value stays as exported.
 pub(crate) fn helper_env_from_os(
     host: &Host,
     server: &str,
@@ -1911,10 +1940,10 @@ pub(crate) fn helper_env_from_os(
 
 impl McpHost {
     /// The `mcp_read_resource` control message (this method is
-    /// `control_read_resource`): the reference's control-channel `ct`. Resolves
-    /// the live row by exact name, then runs `ct`'s checks in order (managed
-    /// policy, disabled, project approval, connected), reads
-    /// `resources/read` under the `Nc()` per-round budget, auto-fulfilling a
+    /// `control_read_resource`): the reference's control-channel resource read.
+    /// Resolves the live row by exact name, then runs its checks in order
+    /// (managed policy, disabled, project approval, connected), reads
+    /// `resources/read` under the connect budget per round, auto-fulfilling a
     /// modern-era `input_required` result round by round, validates the result
     /// against the resource schemas and projects each content to `[uri,
     /// mimeType?, text?, blob?, _meta?]`. Every error goes through the
@@ -1967,14 +1996,14 @@ impl McpHost {
             })
         };
         let Some((status, source, client, policy_config)) = live else {
-            // The reference's `ct` missing-connection arm answers the plain
-            // not-connected sentence for a known configured server: the
-            // known check is the host rows plus `_F`, which skips an
-            // unapproved project entry and checks no policy or strict gate,
-            // and a non-strict disabled entry reads the `r5e` sentence (the
-            // reference has a disabled client for it); under
-            // `--strict-mcp-config` no configured row is listed, so only the
-            // plain sentence applies.
+            // The reference's missing-connection arm answers the plain
+            // not-connected sentence for a known configured server: the known
+            // check is the host rows plus the reference's config lookup, which
+            // skips an unapproved project entry and checks no policy or strict
+            // gate, and a non-strict disabled entry reads the reference's
+            // disabled sentence (the reference has a disabled client for it);
+            // under `--strict-mcp-config` no configured row is listed, so only
+            // the plain sentence applies.
             let known = self.has_server(server)
                 || configured_known_entry(
                     &self.host,
@@ -2003,9 +2032,9 @@ impl McpHost {
             }
             return Err(format!("MCP server {} is not connected", control_sanitize(server)));
         };
-        // `Ef`: a managed-policy block outranks the disabled and approval
-        // checks; `p.config` is the row's config, rebuilt for a statically
-        // configured WebSocket row whose status projection carries none.
+        // A managed-policy block outranks the disabled and approval checks; the
+        // row's config is rebuilt for a statically configured WebSocket row
+        // whose status projection carries none.
         if policy_config
             .as_ref()
             .is_some_and(|config| McpPolicy::from_settings(&self.host, cwd).blocks(server, config))
@@ -2015,7 +2044,7 @@ impl McpHost {
                 control_sanitize(server)
             ));
         }
-        if status == "disabled"
+        if status == ConnectionStatus::Disabled
             || self
                 .host
                 .settings()
@@ -2037,23 +2066,25 @@ impl McpHost {
         // The live client is required for the request, and a detached row
         // (no client) reads pending.
         let client = match (status, client) {
-            ("connected" | "cached", Some(client)) => client,
-            ("connected" | "cached", None) => {
+            (ConnectionStatus::Connected | ConnectionStatus::Cached, Some(client)) => client,
+            (ConnectionStatus::Connected | ConnectionStatus::Cached, None) => {
                 return Err(format!(
                     "MCP server {} is not connected (status: pending)",
                     control_sanitize(server)
                 ));
             }
             _ => {
-                let shown = if status == "cached" { "pending" } else { status };
+                let shown =
+                    if status == ConnectionStatus::Cached { "pending" } else { status.as_str() };
                 return Err(format!(
                     "MCP server {} is not connected (status: {shown})",
                     control_sanitize(server)
                 ));
             }
         };
-        // `Qce` over the live client under `Nc()`: each request round gets
-        // the budget, and handler waits stay outside it.
+        // The request loop over the live client runs under the connect budget:
+        // each request round gets the budget, and handler waits stay outside
+        // it.
         let budget = connect_budget(&self.host).duration;
         let response = match request_full_with_input_required(
             &self.host,
@@ -2061,7 +2092,7 @@ impl McpHost {
             server,
             "resources/read",
             Some(json!({"uri": uri})),
-            Some(budget),
+            budget,
         )
         .await
         {
@@ -2082,8 +2113,8 @@ impl McpHost {
     }
 }
 
-/// The config object the reference's `Ef` checks policy against for a live
-/// row: the stored config, or the transport's config rebuilt for a statically
+/// The config object the reference checks policy against for a live row: the
+/// stored config, or the transport's config rebuilt for a statically
 /// configured WebSocket row (whose status projection carries no config).
 pub(crate) fn control_policy_config(entry: &McpServer) -> Option<Value> {
     if let Some(config) = &entry.dynamic_config {

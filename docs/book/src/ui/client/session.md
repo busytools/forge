@@ -485,8 +485,11 @@ of its own.
   draws - the panel's border and ground, with the format on the head when the
   file names one: the hunks with both line numbers, the file's syntax colours on every line,
   the row tinted for a removal or an addition, and the changed words of a
-  paired removal and addition tinted darker. **A change the call's own input
-  carries as two sides** draws the same way without positions: the lines the
+  paired removal and addition tinted darker. **An edit row whose diff draws
+  at most 2000 wrapped rows starts open** and stays open until the reader
+  collapses it, while a larger diff starts closed and one click still opens
+  it. **A change the call's own input carries as two sides** draws the same
+  way without positions: the lines the
   two sides share stay as context, and only the lines that differ are
   removals and additions - save a change too large to compare, which draws as
   one removed block and one added block.
@@ -513,6 +516,39 @@ of its own.
   Only a record with nothing drawable left falls back to the omission: an
   edit names it on the marks line, and a question draws as its own row,
   its question glyph and the question it asked, opening on the omission.
+- **A Bash edit diff** draws inside the Bash row when the call's record carries
+  a drawable `bashEditDiff` - one that lists files, sets `skipped` or
+  `unavailable`, or reports `moreFiles` above zero. **A Bash row carrying a
+  drawable diff opens by default like an Edit row**, staying closed when the
+  row draws more than the 2000-row open bound - the command's output rows and
+  the diff's rows together, a blank hunk line counting one - and a reader can
+  collapse it. A skipped record draws only its caption line, even when it lists
+  files, and counts no diff rows; a record that lists no files draws only its
+  caption line (with its `diff unavailable` note where set) after the command's
+  output. Either way the output still draws above the caption and counts against
+  the bound, so the row opens while its output stays within the 2000-row open
+  bound. The row's summary states `N files · +A −m`
+  beside its title when the record lists files - the listed file count and the
+  displayed hunks' additions and removals, with `1 file` for a single file -
+  whether the row is open or collapsed, and states no figure when the record
+  lists no files, is skipped, or could not be carried. **An open row draws the command's output first, then one patch
+  panel** when the record lists files, with a file header per listed file - the
+  path, and a `created` chip for a file the command made or a `deleted` chip
+  for one it removed, a created file drawn as additions alone - and the Edit
+  row's diff grid under each header. The caption under the panel repeats the
+  row's figure and appends the literal `N more files` when the record carries
+  more changed files than it listed - the wording keeps the plural at a count
+  of one - and when no file is listed and the `moreFiles` count is above zero,
+  the caption is `N more files` - with the `diff unavailable` note beside it
+  when the record sets `unavailable` - and the row states no figure. **The edge
+  notes draw rather than staying silent**: `diff skipped (destructive git
+  command)` draws alone for a skipped diff, with no panel, figure or
+  `moreFiles` caption; `diff unavailable` draws with `changed: <paths>` when
+  the record named the changed files, and rides beside the listed files and
+  their captions, or beside the `N more files` caption when no file is listed,
+  standing alone only when no file is listed and no positive `moreFiles`
+  count is present; and the same `omitted` marker an edit draws, with its
+  size (`omitted, 5.0 MB`), draws for a record the served page could not carry.
 - **A backgrounded call** is held open by its task fact, its result
   saying the command started, and the ending landing later as a frame of
   its own. **Its output box follows a call that is still out**: while the
