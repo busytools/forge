@@ -1687,6 +1687,9 @@ describe("a Bash call's edit diff", () => {
     expect(body, 'the changed paths are named').toContain(
       'changed: docs/api.md, docs/api-index.md',
     );
+    expect(body, 'the changed paths ride the wrapping span').toContain(
+      '<span class="patchsize">changed: docs/api.md, docs/api-index.md</span>',
+    );
     expect(body, 'no patch panel').not.toContain('class="code panel"');
     expect(body, 'no grid').not.toContain('class="dif"');
     expect(body.indexOf('WROTE-DOCS-TEXT'), 'output precedes the caption').toBeLessThan(
@@ -1836,6 +1839,9 @@ describe("a Bash call's edit diff", () => {
       '.fh-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }',
     );
     expect(sheet, 'the caption wraps').toContain('flex-wrap: wrap; gap: 0 6px;');
+    expect(sheet, 'the changed paths break anywhere inside the sheet').toContain(
+      '.patchsize { margin-right: 2px; overflow-wrap: anywhere; min-width: 0; }',
+    );
     expect(sheet, 'created chip uses the ok token').toContain(
       '.fh-chip.new { color: var(--ok); border-color: rgba(130,199,107,.4); }',
     );

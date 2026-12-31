@@ -2854,8 +2854,10 @@ details.leaf.running > summary { color: var(--text); }
    keeps its line breaks where the message above is one line. */
 .errhint .d { margin-top: 2px; white-space: pre-wrap; }
 /* The figures the marks follow, which are the line's own words rather than a
-   mark. Bare for the same reason `.patchmark` is. */
-.patchsize { margin-right: 2px; }
+   mark. Bare for the same reason `.patchmark` is. The unavailable caption's
+   changed paths are one unbroken word with no space to break at, so the span
+   breaks anywhere rather than overflowing the line at a narrow width. */
+.patchsize { margin-right: 2px; overflow-wrap: anywhere; min-width: 0; }
 /* The header above one file's patch grid, inside the Bash row's panel: the
    path, with a chip only when the file is the exception. */
 .filehead { display: flex; align-items: center; gap: 8px; padding: 5px 10px;
