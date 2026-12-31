@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
-use crate::call::ConnectionActivity;
+use crate::call::{CLIENT_CANCEL_REASON, ConnectionActivity};
+use crate::client::remote_cancel_handle;
 use crate::config::{ConnectBudget, ConnectFailure, DISCOVER_VERSION, RemoteAuth};
 use crate::host::Host;
 use crate::tools::{ToolsChanged, ToolsChangedNotice};
@@ -27,6 +28,7 @@ use crate::transport::{
     stdio_negotiates, within_connect_budget,
 };
 
+use super::it_support::{HttpRequest, MockResponse, spawn_mock_server, wait_until};
 use super::{TestHost, spawn_http_responder, spawn_sse_server, sse_frame};
 
 fn scan_sse_chunks(chunks: &[&[u8]]) -> Vec<String> {
@@ -496,6 +498,47 @@ fn test_remote_wire(host: Host, endpoint: &str, kind: RemoteKind) -> RemoteWire 
         activity: Arc::new(ConnectionActivity::default()),
         streamable: kind == RemoteKind::Http,
     }
+}
+
+#[tokio::test]
+async fn remote_cancel_handle_posts_the_notification_only_without_a_per_request_stream() {
+    let recorded: Arc<Mutex<Vec<HttpRequest>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded_handler = Arc::clone(&recorded);
+    let server = spawn_mock_server(move |request| {
+        recorded_handler.lock().expect("recorded").push(request);
+        MockResponse::Status(202)
+    })
+    .await;
+    let test = TestHost::new();
+    let modern_wire = |kind: RemoteKind| {
+        let mut wire = test_remote_wire(test.host(), &server.url("/mcp"), kind);
+        wire.protocol = Some(DISCOVER_VERSION.to_owned());
+        wire
+    };
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    assert!(
+        remote_cancel_handle(modern_wire(RemoteKind::Http)).is_none(),
+        "modern Streamable HTTP registers no cancellation handle"
+    );
+    remote_cancel_handle(modern_wire(RemoteKind::Sse))
+        .expect("the modern non-streamable wire carries a cancel handle")
+        .send(7, CLIENT_CANCEL_REASON, deadline)
+        .await
+        .expect("the modern non-streamable handle posts the notification");
+    wait_until("the cancelled notification POST", || {
+        !recorded.lock().expect("recorded").is_empty()
+    })
+    .await;
+    let bodies: Vec<Value> =
+        recorded.lock().expect("recorded").iter().filter_map(HttpRequest::json).collect();
+    assert_eq!(bodies.len(), 1);
+    assert_eq!(bodies[0]["method"], json!("notifications/cancelled"));
+    assert_eq!(bodies[0]["params"]["requestId"], json!(7));
+    assert_eq!(bodies[0]["params"]["reason"], json!(CLIENT_CANCEL_REASON));
+    assert_eq!(
+        bodies[0]["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"],
+        json!(DISCOVER_VERSION)
+    );
 }
 
 #[tokio::test]
