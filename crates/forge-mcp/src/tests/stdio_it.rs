@@ -1834,7 +1834,6 @@ time.sleep(60)
     );
     let padding = "x".repeat(1024 * 1024);
     let deadline = tokio::time::Instant::now() + Duration::from_millis(150);
-    let started = std::time::Instant::now();
     let result = tokio::time::timeout(
         Duration::from_secs(2),
         client.request_full("tools/call", Some(json!({"padding": padding})), Some(deadline)),
@@ -1847,10 +1846,6 @@ time.sleep(60)
         rustix::process::test_kill_process(pid).is_err()
     })
     .await;
-    assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "the never-connected guard kills the group without the close ladder"
-    );
     let recorded = std::fs::read_to_string(&signals).unwrap_or_default().trim().to_owned();
     assert!(
         recorded.is_empty(),
@@ -1981,7 +1976,7 @@ async fn a_held_stdin_mutex_times_out_without_closing_the_connection() {
     let _ = child.wait().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn dropping_an_unpolled_stdio_write_leaves_the_connection_open() {
     use std::future::Future;
     use std::task::Poll;

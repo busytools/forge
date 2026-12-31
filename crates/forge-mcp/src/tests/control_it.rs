@@ -697,6 +697,26 @@ async fn a_staged_timeout_posts_the_cancelled_notification_with_the_staged_reaso
         })
     })
     .await;
+    let recorded = std::fs::read_to_string(&record).expect("recorded messages");
+    let messages: Vec<serde_json::Value> =
+        recorded.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
+    let call_id = messages
+        .iter()
+        .find(|message| message.get("method") == Some(&json!("tools/call")))
+        .and_then(|message| message.get("id"))
+        .cloned()
+        .expect("the recorded tools/call request id");
+    let cancelled = messages
+        .iter()
+        .find(|message| {
+            message.get("method") == Some(&json!("notifications/cancelled"))
+                && message["params"]["reason"] == json!(STAGED_TIMEOUT_CANCEL_REASON)
+        })
+        .expect("the staged cancellation notification");
+    assert_eq!(
+        cancelled["params"]["requestId"], call_id,
+        "the cancellation names the timed-out tools/call request"
+    );
 }
 
 #[tokio::test]
