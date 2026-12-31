@@ -1901,7 +1901,7 @@ pub(crate) mod rebuild_candidate_probe {
         write_tasks: Arc<Mutex<Vec<tokio::task::AbortHandle>>>,
     ) {
         let mut slot = HOOK.lock().unwrap_or_else(PoisonError::into_inner);
-        if !slot.as_ref().is_some_and(|(key, _)| key == server) {
+        if slot.as_ref().is_none_or(|(key, _)| key != server) {
             return;
         }
         let hook = slot.take().map(|(_, hook)| hook);

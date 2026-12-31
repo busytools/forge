@@ -1986,6 +1986,8 @@ async fn dropping_an_unpolled_stdio_write_leaves_the_connection_open() {
     use std::future::Future;
     use std::task::Poll;
 
+    use crate::client::Client;
+
     let test = TestHost::new();
     let (_temp, host) = connected_stdio_fixture("stdio-unpolled-write-it", &test).await;
     let client = host
@@ -1994,8 +1996,6 @@ async fn dropping_an_unpolled_stdio_write_leaves_the_connection_open() {
         .find(|server| server.name == "srv")
         .and_then(|server| server.client.clone())
         .expect("the connected client");
-    use crate::client::Client;
-
     let mut guard = client.lock().await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let mut write = match &mut *guard {
