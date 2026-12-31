@@ -2499,10 +2499,13 @@ mod tests {
 
             fn consume(self: std::pin::Pin<&mut Self>, amt: usize) {
                 let this = self.get_mut();
-                let newlines = this.inner.buffer()[..amt.min(this.inner.buffer().len())]
-                    .iter()
-                    .filter(|byte| **byte == b'\n')
-                    .count();
+                let mut newlines = 0_usize;
+                let end = amt.min(this.inner.buffer().len());
+                for byte in &this.inner.buffer()[..end] {
+                    if *byte == b'\n' {
+                        newlines += 1;
+                    }
+                }
                 this.newlines.fetch_add(newlines, Ordering::SeqCst);
                 std::pin::Pin::new(&mut this.inner).consume(amt);
             }

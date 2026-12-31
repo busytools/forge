@@ -522,35 +522,6 @@ fn prune_connections<Alive>(
     });
 }
 
-/// A test seam observing each idle pacing entry's keep/drop decision from the
-/// production prune path, so a test can wait on the supervisor's own alive
-/// check by a channel latch.
-#[cfg(test)]
-pub(crate) mod prune_probe {
-    use std::sync::{Mutex, PoisonError};
-
-    static OBSERVER: Mutex<Option<tokio::sync::mpsc::UnboundedSender<(String, bool)>>> =
-        Mutex::new(None);
-
-    pub(crate) fn arm() -> tokio::sync::mpsc::UnboundedReceiver<(String, bool)> {
-        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-        *OBSERVER.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
-        receiver
-    }
-
-    pub(crate) fn disarm() {
-        *OBSERVER.lock().unwrap_or_else(PoisonError::into_inner) = None;
-    }
-
-    pub(crate) fn observe(server: &str, kept: bool) {
-        let sender =
-            OBSERVER.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(Clone::clone);
-        if let Some(sender) = sender {
-            let _ = sender.send((server.to_owned(), kept));
-        }
-    }
-}
-
 pub(crate) async fn run_tools_changed_pacer<Run, Superseded, Alive>(
     mut requests: mpsc::UnboundedReceiver<ToolsChangedNotice>,
     mut settled: mpsc::UnboundedReceiver<(u64, bool)>,
@@ -668,5 +639,34 @@ pub(crate) async fn wait_until(deadline: Option<tokio::time::Instant>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
         None => std::future::pending::<()>().await,
+    }
+}
+
+/// A test seam observing each idle pacing entry's keep/drop decision from the
+/// production prune path, so a test can wait on the supervisor's own alive
+/// check by a channel latch.
+#[cfg(test)]
+pub(crate) mod prune_probe {
+    use std::sync::{Mutex, PoisonError};
+
+    static OBSERVER: Mutex<Option<tokio::sync::mpsc::UnboundedSender<(String, bool)>>> =
+        Mutex::new(None);
+
+    pub(crate) fn arm() -> tokio::sync::mpsc::UnboundedReceiver<(String, bool)> {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        *OBSERVER.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
+        receiver
+    }
+
+    pub(crate) fn disarm() {
+        *OBSERVER.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    pub(crate) fn observe(server: &str, kept: bool) {
+        let sender =
+            OBSERVER.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(Clone::clone);
+        if let Some(sender) = sender {
+            let _ = sender.send((server.to_owned(), kept));
+        }
     }
 }
