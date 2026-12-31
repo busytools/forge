@@ -1187,13 +1187,15 @@ impl Client {
                     guard
                 };
                 let activity = CallActivity::new(guard.connection_activity());
-                // The staged deadline bounds the transport round and every
-                // lock wait, so a ws call uses the staged budget rather than
-                // the connect budget and a held client lock waits for the
-                // staged deadline rather than the tool timeout. The final
-                // select below polls the stop signal first, so a round that
-                // expires at this same deadline still reaches the stop branch
-                // with the cancel handle live.
+                // The staged deadline bounds the input_required rounds' lock
+                // waits and the transports that read the activity deadline
+                // (stdio and ws), so a ws call uses the staged budget rather
+                // than the connect budget and a held client lock waits for
+                // the staged deadline rather than the tool timeout. A locked
+                // remote round passes no deadline and is bounded by the stop
+                // select below. The final select polls the stop signal
+                // first, so a round that expires at this same deadline still
+                // reaches the stop branch with the cancel handle live.
                 if let Some(deadline) = round_deadline {
                     activity.set_deadline(deadline);
                 }
