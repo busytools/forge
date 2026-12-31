@@ -555,7 +555,7 @@ describe("a Bash call's edit diff", () => {
       'Bash',
       { command: 'formatter' },
       answered('formatted'),
-      recordOf(Array.from({ length: 2000 }, (_, n) => `+line ${n}`)),
+      recordOf(Array.from({ length: 1999 }, (_, n) => `+line ${n}`)),
     );
     expect(
       opensByDefault(within.name, within.body, within.decision, within.bashDiff ?? null),
@@ -567,7 +567,7 @@ describe("a Bash call's edit diff", () => {
       'Bash',
       { command: 'formatter' },
       answered('formatted'),
-      recordOf(Array.from({ length: 2001 }, (_, n) => `+line ${n}`)),
+      recordOf(Array.from({ length: 2000 }, (_, n) => `+line ${n}`)),
     );
     expect(
       opensByDefault(over.name, over.body, over.decision, over.bashDiff ?? null),
@@ -586,6 +586,82 @@ describe("a Bash call's edit diff", () => {
     expect(
       opensByDefault(longLine.name, longLine.body, longLine.decision, longLine.bashDiff ?? null),
       'a Bash diff whose lines wrap past the bound stays closed',
+    ).toBe(false);
+  });
+
+  it('bounds a Bash row whole drawn body, counting output rows with the diff rows', () => {
+    const smallDiff = {
+      bashEditDiff: {
+        files: [
+          {
+            filePath: 'src/a.ts',
+            hunks: [{ oldStart: 1, oldLines: 0, newStart: 1, newLines: 2, lines: ['+a', '+b'] }],
+          },
+        ],
+      },
+    };
+    const output = (rows: number): string =>
+      Array.from({ length: rows }, (_, n) => `out ${n}`).join('\n');
+
+    const hugeOutput = leafOf(
+      't1',
+      'Bash',
+      { command: 'formatter' },
+      answered(output(2001)),
+      smallDiff,
+    );
+    expect(hugeOutput.bashDiff ?? null, 'precondition: the diff parsed').not.toBeNull();
+    expect(
+      opensByDefault(
+        hugeOutput.name,
+        hugeOutput.body,
+        hugeOutput.decision,
+        hugeOutput.bashDiff ?? null,
+      ),
+      'a small diff beside a huge output is over the bound',
+    ).toBe(false);
+
+    const small = leafOf('t2', 'Bash', { command: 'formatter' }, answered('formatted'), smallDiff);
+    expect(
+      opensByDefault(small.name, small.body, small.decision, small.bashDiff ?? null),
+      'a small output and a small diff open',
+    ).toBe(true);
+
+    const boundary = (diffRows: number) =>
+      leafOf('t3', 'Bash', { command: 'formatter' }, answered('formatted'), {
+        bashEditDiff: {
+          files: [
+            {
+              filePath: 'src/b.ts',
+              hunks: [
+                {
+                  oldStart: 1,
+                  oldLines: 0,
+                  newStart: 1,
+                  newLines: diffRows,
+                  lines: Array.from({ length: diffRows }, (_, n) => `+line ${n}`),
+                },
+              ],
+            },
+          ],
+        },
+      });
+    const atBound = boundary(1999);
+    expect(atBound.bashDiff ?? null, 'precondition: the diff parsed').not.toBeNull();
+    expect(
+      opensByDefault(atBound.name, atBound.body, atBound.decision, atBound.bashDiff ?? null),
+      'one output row plus 1999 diff rows reaches the bound and opens',
+    ).toBe(true);
+    const pastBound = boundary(2000);
+    expect(pastBound.bashDiff ?? null, 'precondition: the diff parsed').not.toBeNull();
+    expect(
+      opensByDefault(
+        pastBound.name,
+        pastBound.body,
+        pastBound.decision,
+        pastBound.bashDiff ?? null,
+      ),
+      'one output row plus 2000 diff rows passes the bound and stays closed',
     ).toBe(false);
   });
 

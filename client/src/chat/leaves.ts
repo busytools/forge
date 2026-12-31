@@ -244,14 +244,15 @@ export interface Denial {
 
 /**
  * Whether a call's body is drawn without being asked for: a decision's block,
- * a mutation's diff, or a Bash call's edit diff while it is small enough to
- * draw.
+ * a mutation's diff, or a Bash call's whole drawn body (command output rows
+ * plus the diff's rows) while it is small enough to draw.
  *
  * **A very large diff is not drawn open.** Laying one out costs WebKit a full
  * pass over it on every dirty, which pins the renderer on the seat holding it
  * - a real diff of ~245,000px froze the page that drew it, its loading line
  * included. A row over the bound starts closed; one click still opens it, and
- * nothing is dropped.
+ * nothing is dropped. A Bash row's whole drawn body is bounded because the
+ * server caps only `tool_use_result`, not the visible output text.
  */
 export function opensByDefault(
   name: string,
@@ -266,13 +267,15 @@ export function opensByDefault(
   // A capped record opens for the same reason: the omission is the body, and
   // a closed row would hide the one fact the row exists to say (#2374).
   // A Bash call that changed files through the shell opens like the mutation
-  // it is - the diff is the point of the row - under the same bound, so a
-  // huge one starts closed like a huge Edit.
+  // it is - the diff is the point of the row - under the same bound over its
+  // whole drawn body. The server caps only `tool_use_result`, not the visible
+  // output text, so command output rows and the diff's rows are counted
+  // together and a huge row starts closed like a huge Edit.
   return (
     decision !== null ||
     body.some((piece) => piece.kind === 'omitted') ||
     (isEdit(name) && drawnDiffLines(body) <= OPEN_DIFF_LINES) ||
-    (name === 'Bash' && bashDiff !== null && drawnBashDiffLines(bashDiff) <= OPEN_DIFF_LINES)
+    (name === 'Bash' && bashDiff !== null && drawnBashBodyLines(body, bashDiff) <= OPEN_DIFF_LINES)
   );
 }
 
@@ -314,6 +317,27 @@ function drawnBashDiffLines(diff: BashEditDiff): number {
     }
   }
   return lines;
+}
+
+/**
+ * The rows a Bash call's open body draws: its output pieces (text, and a
+ * failure's message and detail) plus the edit diff's own rows.
+ *
+ * **The whole body is bounded, not only the diff.** The server caps
+ * `tool_use_result`, not the visible output text, so a small diff can ride
+ * beside an enormous output; counting both keeps the row under the same bound
+ * as an edit.
+ */
+function drawnBashBodyLines(body: CallBody[], diff: BashEditDiff): number {
+  let lines = 0;
+  for (const piece of body) {
+    if (piece.kind === 'text') {
+      lines += wrappedRows(piece.text);
+    } else if (piece.kind === 'error') {
+      lines += wrappedRows(piece.message) + wrappedRows(piece.detail);
+    }
+  }
+  return lines + drawnBashDiffLines(diff);
 }
 
 /** The rows a block of text draws once wrapped, at the diff's own text column. */
