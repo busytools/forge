@@ -2666,11 +2666,12 @@ Set `service_key` per environment in the bot's own config.</pre>
                2000-row open bound - the command's output rows and the diff's
                rows together, a blank hunk line counting one - and a reader
                can collapse it. A skipped, unavailable or moreFiles-only
-               record draws only its caption line and opens too. A
-               closed row states `N files · +A −m` beside its title when the record lists
-               files - the displayed hunks' additions and removals, with
-               `1 file` for a single file - and states no figure when the
-               record lists no files, is skipped, or could not be carried.
+               record draws only its caption line and opens too. The row's
+               summary states `N files · +A −m` beside its title when the
+               record lists files - the displayed hunks' additions and removals,
+               with `1 file` for a single file - whether the row is open or
+               collapsed, and states no figure when the record lists no files,
+               is skipped, or could not be carried.
                An open row draws the command's output first, then one patch
                panel when the record lists files, with a file header per listed
                file and the Edit row's diff grid under each header; the caption
@@ -2686,7 +2687,7 @@ Set `service_key` per environment in the bot's own config.</pre>
                carry. -->
           <!-- The collapsed state: a diff over the open bound, or one the
                reader collapsed, draws only its summary with the figure in the
-               header. -->
+               summary. -->
           <details class="leaf">
             <summary><svg class="ic gl ok"><use href="#i-square-terminal"/></svg><span class="tn">tighten the chat type scale and add the bash diff parser</span><span class="fam-fig">3 files &#183; +11 &#8722;1</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
           </details>

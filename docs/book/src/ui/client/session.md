@@ -520,11 +520,11 @@ of its own.
   row draws more than the 2000-row open bound - the command's output rows and
   the diff's rows together, a blank hunk line counting one - and a reader can
   collapse it. A skipped, unavailable or moreFiles-only record draws only its
-  caption line and opens too. A closed row states `N files · +A −m`
+  caption line and opens too. The row's summary states `N files · +A −m`
   beside its title when the record lists files - the listed file count and the
-  displayed hunks' additions and removals, with `1 file` for a single file - and
-  states no figure when the record lists no files, is skipped, or could not be
-  carried. **An open row draws the command's output first, then one patch
+  displayed hunks' additions and removals, with `1 file` for a single file -
+  whether the row is open or collapsed, and states no figure when the record
+  lists no files, is skipped, or could not be carried. **An open row draws the command's output first, then one patch
   panel** when the record lists files, with a file header per listed file - the
   path, and a `created` chip for a file the command made or a `deleted` chip
   for one it removed, a created file drawn as additions alone - and the Edit
