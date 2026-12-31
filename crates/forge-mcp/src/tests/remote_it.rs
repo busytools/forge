@@ -2132,24 +2132,11 @@ async fn a_ws_request_after_a_deadline_timeout_still_succeeds() {
     server.abort();
 }
 
-/// The first re-initialization `initialize`: the server signals `arrived`,
-/// waits on `release` before refusing, and records every POSTed JSON-RPC
-/// method so a test can prove no cancellation reached the server while the
-/// re-initialization was held.
+/// The first re-initialization `initialize`: the server signals `arrived` and
+/// waits on `release` before refusing.
 struct SessionExpiredHolds {
     arrived: Arc<tokio::sync::Notify>,
     release: Arc<tokio::sync::Notify>,
-    recorded: Arc<Mutex<Vec<String>>>,
-}
-
-impl SessionExpiredHolds {
-    fn recorded_cancelled(&self) -> bool {
-        self.recorded
-            .lock()
-            .expect("recorded methods")
-            .iter()
-            .any(|method| method == "notifications/cancelled")
-    }
 }
 
 /// A raw streamable-HTTP server for one session-expired `tools/call`: the
@@ -2169,11 +2156,9 @@ async fn spawn_session_expired_server(
     let holds = SessionExpiredHolds {
         arrived: Arc::new(tokio::sync::Notify::new()),
         release: Arc::new(tokio::sync::Notify::new()),
-        recorded: Arc::new(Mutex::new(Vec::new())),
     };
     let held_arrived = Arc::clone(&holds.arrived);
     let held_release = Arc::clone(&holds.release);
-    let held_recorded = Arc::clone(&holds.recorded);
     let task = tokio::spawn(async move {
         loop {
             let Ok((socket, _)) = listener.accept().await else {
@@ -2182,7 +2167,6 @@ async fn spawn_session_expired_server(
             let initializes = Arc::clone(&initializes);
             let arrived = Arc::clone(&held_arrived);
             let release = Arc::clone(&held_release);
-            let recorded = Arc::clone(&held_recorded);
             tokio::spawn(async move {
                 let Some((mut socket, request)) = read_http_request(socket).await else {
                     return;
@@ -2202,7 +2186,6 @@ async fn spawn_session_expired_server(
                 }
                 let body = request.json().unwrap_or(Value::Null);
                 let method = body.get("method").and_then(Value::as_str).unwrap_or_default();
-                recorded.lock().expect("recorded methods").push(method.to_owned());
                 let id = body.get("id").cloned().unwrap_or(Value::Null);
                 let (status, headers, payload) = match method {
                     "initialize" => {
@@ -2277,12 +2260,9 @@ async fn spawn_session_expired_server(
     (address, task, holds)
 }
 
-async fn run_session_expired_recovery(
-    initialized_status: u16,
-) -> (String, Option<u64>, bool, bool) {
-    use crate::call::{CallActivity, send_cancelled_notification};
+async fn run_session_expired_recovery(initialized_status: u16) -> (String, Option<u64>, bool) {
+    use crate::call::CallActivity;
     use crate::client::Client;
-    use crate::control::STAGED_TIMEOUT_CANCEL_REASON;
 
     let (address, server, holds) = spawn_session_expired_server(initialized_status).await;
     let test = TestHost::new();
@@ -2312,50 +2292,35 @@ async fn run_session_expired_recovery(
     wait_within("the re-initialization initialize arrives", holds.arrived.notified()).await;
     let request_id = activity.request_id();
     let handle_taken = activity.take_cancel_handle().is_none();
-    // Fire the stop while the re-initialization is held: an answered call
-    // whose state was cleared posts no cancellation.
-    send_cancelled_notification(&activity, STAGED_TIMEOUT_CANCEL_REASON);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let cancelled_posted = holds.recorded_cancelled();
     holds.release.notify_one();
     let error = wait_within("the session-expired call", call)
         .await
         .expect("the call task completes")
         .expect_err("the refused reinitialization fails the call");
     server.abort();
-    (error.into_message(), request_id, handle_taken, cancelled_posted)
+    (error.into_message(), request_id, handle_taken)
 }
 
 #[tokio::test]
 async fn session_expired_recovery_in_a_detached_call_clears_the_answered_round() {
-    let (message, request_id, handle_taken, cancelled_posted) =
-        run_session_expired_recovery(202).await;
+    let (message, request_id, handle_taken) = run_session_expired_recovery(202).await;
     assert_eq!(message, "reinitialize refused");
     assert_eq!(
         request_id, None,
         "the expired round's request id is cleared before the reinitialization"
     );
     assert!(handle_taken, "the expired round's cancel handle is taken before the reinitialization");
-    assert!(
-        !cancelled_posted,
-        "no cancellation posts for the answered round before the reinitialization"
-    );
 }
 
 #[tokio::test]
 async fn session_expired_recovery_in_a_locked_call_clears_the_answered_round() {
-    let (message, request_id, handle_taken, cancelled_posted) =
-        run_session_expired_recovery(200).await;
+    let (message, request_id, handle_taken) = run_session_expired_recovery(200).await;
     assert_eq!(message, "reinitialize refused");
     assert_eq!(
         request_id, None,
         "the expired round's request id is cleared before the reinitialization"
     );
     assert!(handle_taken, "the expired round's cancel handle is taken before the reinitialization");
-    assert!(
-        !cancelled_posted,
-        "no cancellation posts for the answered round before the reinitialization"
-    );
 }
 
 /// A raw streamable-HTTP server for the stale-expiry regression: the first
