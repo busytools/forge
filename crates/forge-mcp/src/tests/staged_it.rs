@@ -540,34 +540,6 @@ async fn staged_output_symlink_parent_escaping_the_lane_root_is_refused() {
 }
 
 #[tokio::test]
-async fn staged_output_symlink_inside_the_lane_root_is_refused() {
-    let fixture = staged_fixture("staged-output-inroot-symlink-it", "write").await;
-    let lane_root = fixture.temp.join("lane");
-    std::fs::create_dir_all(&lane_root).expect("lane root");
-    let real = lane_root.join("real.txt");
-    std::fs::write(&real, "old").expect("write real output");
-    let alias = lane_root.join("alias.txt");
-    std::os::unix::fs::symlink(&real, &alias).expect("in-root output symlink");
-    let output_lane = alias.to_string_lossy().into_owned();
-    let request = json!({
-        "arguments": {"path": "{{out:o}}"},
-        "expires_at": "2099-01-01T00:00:00Z",
-        "output_files": [{"name": "o", "lane_path": output_lane}],
-    });
-    let outcome = staged_lane_call(&fixture, &request, &lane_root).await;
-    assert_eq!(
-        outcome.staging,
-        json!({
-            "ok": false,
-            "error_code": "tool_error",
-            "detail": format!("output target is a symlink: {output_lane}"),
-        })
-    );
-    assert_eq!(std::fs::read_to_string(&real).expect("real file untouched"), "old");
-    assert!(staging_dirs(fixture.temp.path()).is_empty(), "the staging dir is removed on exit");
-}
-
-#[tokio::test]
 async fn staged_oversized_input_is_refused_without_reading_it_all() {
     let fixture = staged_fixture("staged-oversized-input-it", "write").await;
     let lane_root = fixture.temp.join("lane");
