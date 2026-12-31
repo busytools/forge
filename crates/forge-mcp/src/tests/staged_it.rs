@@ -11,6 +11,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -744,4 +745,79 @@ async fn a_staged_call_sweeps_a_stale_staging_dir_under_its_base() {
     assert!(!stale.exists(), "the stale staging dir is swept at staging start");
     assert!(fresh.exists(), "a fresh staging dir is kept");
     assert_eq!(staging_dirs(fixture.temp.path()), vec!["hp-mcp-staging-fresh".to_owned()]);
+}
+
+/// Runs `work` with the offload probe armed for `key` and asserts that an
+/// async watcher made progress and released the filesystem task's gate while
+/// the task was held: a task that ran inline on the async worker would block
+/// the watcher until the gate wait expired and leave the release flag unset.
+pub(super) async fn assert_offloaded_while_gated<F: std::future::Future>(
+    key: &str,
+    work: F,
+) -> F::Output {
+    use crate::control::staged::offload_probe;
+    use std::sync::atomic::Ordering;
+
+    let armed = offload_probe::arm(key);
+    let mut entered = armed.entered;
+    let gate = armed.gate;
+    let released = armed.released_while_gated;
+    let watcher = tokio::spawn(async move {
+        let signal = tokio::time::timeout(Duration::from_secs(5), entered.recv())
+            .await
+            .expect("the filesystem task signalled the offload probe");
+        assert!(signal.is_some(), "the offload probe stayed armed");
+        let _ = gate.send(());
+    });
+    let outcome = work.await;
+    watcher.await.expect("the offload watcher task");
+    assert!(
+        released.load(Ordering::SeqCst),
+        "the filesystem work ran on the async worker: the async watcher could not release its gate"
+    );
+    outcome
+}
+
+#[tokio::test]
+async fn the_staged_input_read_runs_off_the_async_worker() {
+    let fixture = staged_fixture("staged-input-offload-it", "write").await;
+    let lane_root = fixture.temp.join("lane");
+    std::fs::create_dir_all(&lane_root).expect("lane root");
+    let input = lane_root.join("input.txt");
+    std::fs::write(&input, "offload payload").expect("write input");
+    let input_lane = input.to_string_lossy().into_owned();
+    let request = json!({
+        "arguments": {"path": "{{in:offload_in}}"},
+        "input_files": [{"name": "offload_in", "lane_path": input_lane}],
+    });
+    let outcome = assert_offloaded_while_gated(
+        "offload_in",
+        staged_lane_call(&fixture, &request, &lane_root),
+    )
+    .await;
+    assert_eq!(outcome.staging["ok"], json!(true));
+    assert_eq!(outcome.staging["inputs_used"][0]["lane_path"], json!(input_lane));
+    assert_eq!(staging_dirs(fixture.temp.path()).len(), 0, "the staging dir is removed on exit");
+}
+
+#[tokio::test]
+async fn the_staged_output_collection_runs_off_the_async_worker() {
+    let fixture = staged_fixture("staged-output-offload-it", "write").await;
+    let lane_root = fixture.temp.join("lane");
+    std::fs::create_dir_all(&lane_root).expect("lane root");
+    let output_path = lane_root.join("out.txt");
+    let output_lane = output_path.to_string_lossy().into_owned();
+    let request = json!({
+        "arguments": {"path": "{{out:offload_out}}"},
+        "expires_at": "2099-01-01T00:00:00Z",
+        "output_files": [{"name": "offload_out", "lane_path": output_lane}],
+    });
+    let outcome = assert_offloaded_while_gated(
+        "offload_out",
+        staged_lane_call(&fixture, &request, &lane_root),
+    )
+    .await;
+    assert_eq!(outcome.staging["ok"], json!(true));
+    assert_eq!(std::fs::read_to_string(&output_path).expect("the lane output"), "staged output");
+    assert_eq!(staging_dirs(fixture.temp.path()).len(), 0, "the staging dir is removed on exit");
 }

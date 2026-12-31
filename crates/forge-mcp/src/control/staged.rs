@@ -998,6 +998,8 @@ fn stage_input_file(
     canonical_lane_root: &Result<PathBuf, String>,
     staged: &Path,
 ) -> Result<String, StagedFailure> {
+    #[cfg(test)]
+    offload_probe::fire(name);
     let resolved_real = match std::fs::canonicalize(resolved) {
         Ok(real) => real,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -1090,6 +1092,8 @@ fn collect_staged_output(
     abort: &AbortHandle,
     scope: &StagingScope,
 ) -> Result<(usize, String), StagedFailure> {
+    #[cfg(test)]
+    offload_probe::fire(name);
     let resolved = match std::fs::canonicalize(staged) {
         Ok(resolved) => resolved,
         Err(error) => return Err(staged_output_failure(name, &error)),
@@ -1204,6 +1208,68 @@ fn collect_staged_output(
         )));
     }
     Ok((bytes.len(), content_sha256(&bytes)))
+}
+
+/// A test seam that observes the thread running one filesystem task which
+/// production offloads with `spawn_blocking`: armed with a key, the task
+/// signals entry and waits for the test to release a gate. An async watcher
+/// can only run and release the gate if the filesystem work is off the async
+/// worker, so a regression that runs it inline lets the gate wait time out
+/// and fails the test instead of hanging it.
+#[cfg(test)]
+pub(crate) mod offload_probe {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, PoisonError};
+    use std::time::Duration;
+
+    /// The armed probe's async-side handle.
+    pub(crate) struct Armed {
+        pub(crate) entered: tokio::sync::mpsc::UnboundedReceiver<()>,
+        pub(crate) gate: std::sync::mpsc::Sender<()>,
+        pub(crate) released_while_gated: Arc<AtomicBool>,
+    }
+
+    struct Entry {
+        key: String,
+        entered: tokio::sync::mpsc::UnboundedSender<()>,
+        gate: std::sync::mpsc::Receiver<()>,
+        released: Arc<AtomicBool>,
+    }
+
+    static SLOT: Mutex<Option<Entry>> = Mutex::new(None);
+
+    /// The longest a filesystem task waits for the async watcher's gate
+    /// release before assuming the work ran inline; a regression fails after
+    /// this bound rather than hanging.
+    const GATE_WAIT: Duration = Duration::from_secs(2);
+
+    pub(crate) fn arm(key: &str) -> Armed {
+        let (entered_tx, entered_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (gate_tx, gate_rx) = std::sync::mpsc::channel();
+        let released = Arc::new(AtomicBool::new(false));
+        *SLOT.lock().unwrap_or_else(PoisonError::into_inner) = Some(Entry {
+            key: key.to_owned(),
+            entered: entered_tx,
+            gate: gate_rx,
+            released: Arc::clone(&released),
+        });
+        Armed { entered: entered_rx, gate: gate_tx, released_while_gated: released }
+    }
+
+    pub(crate) fn fire(key: &str) {
+        let entry = {
+            let mut slot = SLOT.lock().unwrap_or_else(PoisonError::into_inner);
+            match slot.as_ref() {
+                Some(entry) if entry.key == key => slot.take(),
+                _ => None,
+            }
+        };
+        let Some(entry) = entry else { return };
+        let _ = entry.entered.send(());
+        if entry.gate.recv_timeout(GATE_WAIT).is_ok() {
+            entry.released.store(true, Ordering::SeqCst);
+        }
+    }
 }
 
 /// A test hook called by output collection just before the lane commit,

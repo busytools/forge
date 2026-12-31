@@ -349,6 +349,8 @@ impl McpHost {
         cwd: &Path,
         session_id: &str,
     ) -> Result<Value, String> {
+        #[cfg(test)]
+        crate::control::staged::offload_probe::fire(server);
         if !result.is_object() {
             return Err("Invalid result for resources/read: not an object".to_owned());
         }
