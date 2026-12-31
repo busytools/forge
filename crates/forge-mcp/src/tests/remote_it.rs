@@ -8,11 +8,13 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+use crate::call::ConnectionActivity;
 use crate::config::{ConnectBudget, ConnectFailure, HeadersHelper, McpHost, RemoteAuth};
 use crate::transport::{ServerSpec, Transport, WsClient, connect_transport_within};
 
@@ -1485,4 +1487,78 @@ async fn an_initial_get_stream_failure_does_not_retry_or_signal_reconnect() {
     assert_eq!(gets.load(Ordering::SeqCst), 1, "the initial GET is never retried");
     assert!(signals.try_recv().is_err(), "an initial GET failure signals no reconnect");
     drop(client);
+}
+
+/// Spawns a parked task tracked on `activity`; the returned receiver fires
+/// when the task's future is dropped, so an abort is observed by a latch
+/// rather than a polled timeout.
+pub(super) async fn track_parked_task(
+    activity: &Arc<ConnectionActivity>,
+) -> tokio::sync::oneshot::Receiver<()> {
+    struct DropLatch(Option<tokio::sync::oneshot::Sender<()>>);
+    impl Drop for DropLatch {
+        fn drop(&mut self) {
+            if let Some(sender) = self.0.take() {
+                let _ = sender.send(());
+            }
+        }
+    }
+
+    let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let handle = tokio::spawn(async move {
+        let _latch = DropLatch(Some(dropped_tx));
+        let _ = started_tx.send(());
+        std::future::pending::<()>().await;
+    });
+    activity.track_task(handle);
+    started_rx.await.expect("the tracked task starts and parks");
+    dropped_rx
+}
+
+#[tokio::test]
+async fn dropping_a_ws_client_aborts_its_tracked_tasks() {
+    let (address, _received, server) = spawn_ws_server().await;
+    let test = TestHost::new();
+    let url = format!("ws://{address}/mcp");
+    let mut client = wait_within(
+        "ws connect",
+        WsClient::connect(test.host(), &url, &BTreeMap::new(), "ua", "wsrv", None),
+    )
+    .await
+    .expect("ws dial");
+    wait_within("ws handshake", client.handshake()).await.expect("ws handshake");
+    let activity = Arc::clone(&client.activity);
+    let dropped = track_parked_task(&activity).await;
+    assert!(!activity.is_closed(), "the connection stays live while the client is held");
+    drop(client);
+    assert!(activity.is_closed(), "dropping the ws client closes its connection activity");
+    tokio::time::timeout(Duration::from_secs(2), dropped)
+        .await
+        .expect("the tracked task is aborted by the drop")
+        .expect("the drop latch fires");
+    server.abort();
+}
+
+#[tokio::test]
+async fn dropping_a_remote_client_aborts_its_tracked_tasks() {
+    let server = spawn_mock_server(|request| {
+        if request.method == "GET" {
+            return MockResponse::EventStream { frames: Vec::new(), keep_open: true };
+        }
+        legacy_initialize_response(&request)
+    })
+    .await;
+    let test = TestHost::new();
+    let (reconnect, _signals) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let client = connect_streamable_legacy(&test, &server.url("/mcp"), reconnect).await;
+    let activity = Arc::clone(&client.activity);
+    let dropped = track_parked_task(&activity).await;
+    assert!(!activity.is_closed(), "the connection stays live while the client is held");
+    drop(client);
+    assert!(activity.is_closed(), "dropping the remote client closes its connection activity");
+    tokio::time::timeout(Duration::from_secs(2), dropped)
+        .await
+        .expect("the tracked task is aborted by the drop")
+        .expect("the drop latch fires");
 }

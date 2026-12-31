@@ -1639,3 +1639,73 @@ fn deep_arguments_flow_through_the_call_paths_on_a_default_stack_thread() {
     .join()
     .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
 }
+
+#[tokio::test]
+async fn dropping_a_stdio_client_aborts_its_tracked_tasks() {
+    use std::collections::BTreeMap;
+
+    use crate::transport::stdio::StdioClient;
+
+    let temp = TempDir::new("stdio-drop-it");
+    let script = write_python_server(temp.path(), STDIO_SERVER_IT);
+    let (command, args) = python_server_command(&script);
+    let test = TestHost::new();
+    let host = test.host();
+    let client = StdioClient::spawn(&host, "srv", &command, &args, &BTreeMap::new(), None)
+        .await
+        .expect("the stdio client spawns");
+    let activity = Arc::clone(&client.activity);
+    let dropped = super::remote_it::track_parked_task(&activity).await;
+    assert!(!activity.is_closed(), "the connection stays live while the client is held");
+    drop(client);
+    assert!(activity.is_closed(), "dropping the stdio client closes its connection activity");
+    tokio::time::timeout(Duration::from_secs(2), dropped)
+        .await
+        .expect("the tracked task is aborted by the drop")
+        .expect("the drop latch fires");
+}
+
+#[tokio::test]
+async fn the_stdio_server_reply_write_is_bounded_by_the_connection_budget() {
+    use crate::call::ConnectionActivity;
+    use crate::elicitation::spawn_answer_server_request_stdio;
+    use crate::transport::stdio::write_stdin_line;
+
+    let mut child = tokio::process::Command::new("/bin/sleep")
+        .arg("60")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("spawn sleep");
+    let stdin = Arc::new(tokio::sync::Mutex::new(child.stdin.take().expect("stdin")));
+    let activity = Arc::new(ConnectionActivity::default());
+    let test = TestHost::new().env("MCP_TIMEOUT", "150");
+    let host = test.host();
+    // The ping reply echoes the request id; a megabyte id overflows the pipe
+    // buffer so the stalled /bin/sleep pipe holds the handler's reply write
+    // until the connection budget expires.
+    let huge_id = json!("x".repeat(1024 * 1024));
+    let started = std::time::Instant::now();
+    spawn_answer_server_request_stdio(
+        &host,
+        "srv".to_owned(),
+        Arc::clone(&stdin),
+        Arc::clone(&activity),
+        "ping".to_owned(),
+        json!({}),
+        huge_id,
+    );
+    wait_until("the stalled reply write closes the connection", || activity.is_closed()).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "the handler's reply write settles at the connection budget, took {:?}",
+        started.elapsed()
+    );
+    wait_until("the aborted write releases the stdin guard", || stdin.try_lock().is_ok()).await;
+    let second = write_stdin_line(&stdin, "x", None, &activity).await;
+    assert_eq!(second, Err("Connection closed".to_owned()));
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}
