@@ -114,10 +114,13 @@
    * **A late opener is the one exception, and only its edge.** A decision's
    * block arrives with the result, after the row has mounted closed, so a
    * snapshot alone would draw the live and re-read paths differently; the row
-   * opens on the false -> true edge of the prop and never again, so a reader
-   * who closed it stays closed. An edit's diff is in the call at mount, so
-   * that edge only ever fires for content that arrived late, like a decision
-   * block or a Bash call's edit diff.
+   * opens on the false -> true edge of the prop and never again. The reader's
+   * close wins only once that edge has fired: before it, a late opener (a
+   * decision block, or a Bash call's edit diff arriving with the result) opens
+   * the row once, even when the reader opened and collapsed it while it was
+   * pending. That is the decision block's own rule, kept so the live and
+   * re-read paths draw alike. An edit's diff is in the call at mount, so the
+   * edge only ever fires for content that arrived late.
    */
   let opened = $state(untrack(() => open));
   /** The provider block's raw control is closed until asked, like the notice's. */
