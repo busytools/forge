@@ -39,7 +39,10 @@
    *
    * `open` is what the row's own kind decides - a mutation's diff, or a Bash
    * call's edit diff, is drawn without being asked while it is small enough
-   * to draw - and the reader's own toggling takes it from there.
+   * to draw, and a Bash call's edit diff opens under the same bound over its
+   * whole drawn body: command output rows and the diff's rows count
+   * together, so a small diff beside a huge output starts closed - and the
+   * reader's own toggling takes it from there.
    */
   let {
     call,
@@ -106,8 +109,10 @@
    * Whether the row is open, held HERE rather than drawn from the prop.
    *
    * The prop says where the row starts - a mutation's diff, or a Bash call's
-   * edit diff, is open without being asked while it is small enough to draw -
-   * and the element owns the state from then on: a row is re-rendered
+   * edit diff, is open without being asked while its whole drawn body is
+   * small enough to draw, the command output rows and the diff's rows counted
+   * together, so a small diff beside a huge output starts closed - and the
+   * element owns the state from then on: a row is re-rendered
    * whenever the turn is, and an `open` attribute written from a prop on
    * every update closes a row the reader has just opened.
    *
