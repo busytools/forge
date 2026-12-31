@@ -230,14 +230,16 @@ async fn the_resource_blob_read_runs_off_the_async_worker() {
     let results = TempDir::new("seam-blob-offload-results");
     let script = write_python_server(temp.path(), STDIO_SEAM_SERVER);
     let test = TestHost::new().tool_results_dir(results.path());
-    let spec = stdio_spec("blob", "user", &script, &[]);
+    // A server name no other test uses: the offload probe keys on it, so an
+    // unrelated blob read must not consume this test's armed slot.
+    let spec = stdio_spec("blob-offload-probe", "user", &script, &[]);
     let host =
         Box::pin(wait_within("blob connect", McpHost::connect(test.host(), vec![spec], "ua")))
             .await;
-    assert_eq!(host.status_of("blob"), Some("connected"));
+    assert_eq!(host.status_of("blob-offload-probe"), Some("connected"));
     let read = super::staged_it::assert_offloaded_while_gated(
-        "blob",
-        host.read_resource_value("blob", "file:///blob.bin", temp.path(), "sess-1"),
+        "blob-offload-probe",
+        host.read_resource_value("blob-offload-probe", "file:///blob.bin", temp.path(), "sess-1"),
     )
     .await
     .expect("the blob resource read");

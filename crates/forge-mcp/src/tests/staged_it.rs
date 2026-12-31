@@ -724,7 +724,7 @@ pub(super) async fn assert_offloaded_while_gated<F: std::future::Future>(
     use crate::control::staged::offload_probe;
     use std::sync::atomic::Ordering;
 
-    let armed = offload_probe::arm(key);
+    let armed = offload_probe::arm(key).await;
     let mut entered = armed.entered;
     let gate = armed.gate;
     let released = armed.released_while_gated;

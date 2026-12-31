@@ -2019,12 +2019,12 @@ pub(crate) mod offload_probe {
 
     /// Serializes tests that arm the process-wide slot so they cannot overwrite
     /// each other while running in parallel.
-    static ARM_SERIAL: Mutex<()> = Mutex::new(());
+    static ARM_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// Holds the serial lock for the armed lifetime and restores the previous
     /// slot on drop, so a panicking test leaves the slot clean.
     struct SlotGuard {
-        _serial: std::sync::MutexGuard<'static, ()>,
+        _serial: tokio::sync::MutexGuard<'static, ()>,
         previous: Option<Entry>,
     }
 
@@ -2039,8 +2039,8 @@ pub(crate) mod offload_probe {
     /// this bound rather than hanging.
     const GATE_WAIT: Duration = Duration::from_secs(2);
 
-    pub(crate) fn arm(key: &str) -> Armed {
-        let serial = ARM_SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+    pub(crate) async fn arm(key: &str) -> Armed {
+        let serial = ARM_SERIAL.lock().await;
         let (entered_tx, entered_rx) = tokio::sync::mpsc::unbounded_channel();
         let (gate_tx, gate_rx) = std::sync::mpsc::channel();
         let released = Arc::new(AtomicBool::new(false));
