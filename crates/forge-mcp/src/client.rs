@@ -1146,7 +1146,9 @@ impl Client {
     /// each round keeps the locked whole-round-trip start the staged lane
     /// uses, releasing the client lock between rounds. A client abort or an
     /// expired deadline drops the call, posts `notifications/cancelled`
-    /// through the call's activity handle and answers the matching error.
+    /// through the call's activity handle and answers the matching error. The
+    /// stop signal owns the staged deadline so the timeout reaches the stop
+    /// branch with the cancel handle still live.
     pub(crate) fn call_tool_staged(
         host: Host,
         client: &std::sync::Arc<tokio::sync::Mutex<Client>>,
@@ -1181,12 +1183,12 @@ impl Client {
                     guard
                 };
                 let activity = CallActivity::new(guard.connection_activity());
-                // The staged request's single deadline bounds its transport
-                // writes too, so a write that outlives it reaches the
-                // connection's teardown path instead of running unbounded.
-                if let Some(deadline) = round_deadline {
-                    activity.set_deadline(deadline);
-                }
+                // The outer stop signal owns the staged deadline. Leaving the
+                // call activity's deadline unset keeps the transport round
+                // from expiring at the same instant and clearing the call's
+                // cancel handle, so the stop branch below still posts the
+                // staged-timeout cancellation; a write dropped at the deadline
+                // tears the connection down only if it started and stalled.
                 activity
             };
             if let Some(stop) = &stop

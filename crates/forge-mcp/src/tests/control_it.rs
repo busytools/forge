@@ -11,7 +11,7 @@ use crate::config::{McpHost, ProjectMcpFilters};
 use crate::host::AbortHandle;
 
 use super::TestHost;
-use super::it_support::{stdio_spec, wait_within};
+use super::it_support::{stdio_spec, wait_until, wait_within};
 use super::stdio_it::STDIO_SERVER_IT;
 use super::{TempDir, python_program, write_python_server};
 
@@ -111,6 +111,125 @@ for line in sys.stdin:
         )
     elif request_id is not None:
         send({"jsonrpc": "2.0", "id": request_id, "result": {}})
+"#;
+
+/// A stdio MCP server that completes the handshake and then records every
+/// later line to `MCP_TEST_RECORD` without answering `tools/call`, so a staged
+/// timeout's cancellation notification is observable on its stdin.
+const STAGED_HANG_SERVER: &str = r#"import json
+import os
+import sys
+
+
+def send(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+
+record = os.environ.get("MCP_TEST_RECORD", "")
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        message = json.loads(line)
+    except Exception:
+        continue
+    method = message.get("method")
+    request_id = message.get("id")
+    if record:
+        with open(record, "a") as handle:
+            handle.write(json.dumps(message, sort_keys=True) + "\n")
+            handle.flush()
+    if method == "initialize":
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "hangmock", "version": "1.0.0"},
+                },
+            }
+        )
+    elif method == "notifications/initialized":
+        continue
+    elif method == "tools/list":
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "tools": [
+                        {"name": "hang", "description": "Hang", "inputSchema": {"type": "object"}}
+                    ]
+                },
+            }
+        )
+    elif method == "tools/call" or method == "notifications/cancelled":
+        continue
+    elif request_id is not None:
+        send({"jsonrpc": "2.0", "id": request_id, "result": {}})
+"#;
+
+/// A stdio MCP server that answers the handshake and then stops reading stdin,
+/// so a large staged request stalls the pipe write.
+const STAGED_STALL_SERVER: &str = r#"import json
+import os
+import sys
+import time
+
+
+def send(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+
+with open(os.environ["MCP_TEST_PID_FILE"], "w") as handle:
+    handle.write(str(os.getpid()))
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        message = json.loads(line)
+    except Exception:
+        continue
+    method = message.get("method")
+    request_id = message.get("id")
+    if method == "initialize":
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "stallmock", "version": "1.0.0"},
+                },
+            }
+        )
+    elif method == "notifications/initialized":
+        continue
+    elif method == "tools/list":
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "tools": [
+                        {"name": "hang", "description": "Hang", "inputSchema": {"type": "object"}}
+                    ]
+                },
+            }
+        )
+        break
+    elif request_id is not None:
+        send({"jsonrpc": "2.0", "id": request_id, "result": {}})
+time.sleep(60)
 "#;
 
 fn echo_tools() -> String {
@@ -467,6 +586,108 @@ async fn staged_call_failures_map_is_error_timeout_and_cancel() {
         json!({"ok": false, "error_code": "tool_error", "detail": "cancelled by client"})
     );
     assert!(outcome.tool.is_none());
+}
+
+#[tokio::test]
+async fn a_staged_timeout_posts_the_cancelled_notification_with_the_staged_reason() {
+    use crate::control::staged::STAGED_TIMEOUT_CANCEL_REASON;
+
+    let temp = TempDir::new("staged-timeout-cancel-it");
+    let script = write_python_server(temp.path(), STAGED_HANG_SERVER);
+    let record = temp.join("record.jsonl");
+    let record_text = record.to_string_lossy().into_owned();
+    let test = TestHost::new()
+        .temp_root(temp.path())
+        .control_content(Some(json!([{"type": "text", "text": "mapped"}])));
+    let spec = stdio_spec("srv", "user", &script, &[("MCP_TEST_RECORD", record_text.as_str())]);
+    let host = McpHost::connect(test.host(), vec![spec], "ua").await;
+    assert_eq!(host.status_of("srv"), Some("connected"));
+    let (_, abort) = AbortHandle::pair();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let outcome = wait_within(
+        "timed-out staged call",
+        host.control_call_staged(&json!({"timeout_ms": 1000}), "srv", "hang", abort, deadline),
+    )
+    .await
+    .expect("staged outcome");
+    assert_eq!(
+        outcome.staging,
+        json!({"ok": false, "error_code": "timeout", "detail": "tool call exceeded 1000ms"})
+    );
+    assert!(outcome.tool.is_none());
+    wait_until("the staged cancellation notification", || {
+        std::fs::read_to_string(&record).is_ok_and(|text| {
+            text.lines().any(|line| {
+                let message: serde_json::Value =
+                    serde_json::from_str(line).unwrap_or(serde_json::Value::Null);
+                message.get("method") == Some(&json!("notifications/cancelled"))
+                    && message["params"]["reason"] == json!(STAGED_TIMEOUT_CANCEL_REASON)
+            })
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_staged_timeout_with_a_stalled_stdio_write_tears_the_connection_down() {
+    let temp = TempDir::new("staged-timeout-stall-it");
+    let script = write_python_server(temp.path(), STAGED_STALL_SERVER);
+    let pid_file = temp.join("pid");
+    let pid_text = pid_file.to_string_lossy().into_owned();
+    let test = TestHost::new()
+        .temp_root(temp.path())
+        .control_content(Some(json!([{"type": "text", "text": "mapped"}])));
+    let spec = stdio_spec("srv", "user", &script, &[("MCP_TEST_PID_FILE", pid_text.as_str())]);
+    let host = McpHost::connect(test.host(), vec![spec], "ua").await;
+    assert_eq!(host.status_of("srv"), Some("connected"));
+    wait_until("the server pid file", || pid_file.exists()).await;
+    let pid = std::fs::read_to_string(&pid_file)
+        .expect("pid file")
+        .trim()
+        .parse::<u32>()
+        .expect("server pid");
+    let pid = rustix::process::Pid::from_raw(i32::try_from(pid).expect("pid fits in i32"))
+        .expect("valid pid");
+    let padding = "x".repeat(1024 * 1024);
+    let (_, abort) = AbortHandle::pair();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let started = std::time::Instant::now();
+    let outcome = wait_within(
+        "stalled staged call",
+        host.control_call_staged(
+            &json!({"timeout_ms": 1000, "arguments": {"padding": padding}}),
+            "srv",
+            "hang",
+            abort,
+            deadline,
+        ),
+    )
+    .await
+    .expect("staged outcome");
+    assert_eq!(
+        outcome.staging,
+        json!({"ok": false, "error_code": "timeout", "detail": "tool call exceeded 1000ms"})
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "the staged timeout bounds the stalled write"
+    );
+    let client = host
+        .read_servers()
+        .iter()
+        .find(|server| server.name == "srv")
+        .and_then(|server| server.client.clone())
+        .expect("the connected client");
+    let activity = {
+        let guard = client.lock().await;
+        guard.connection_activity()
+    };
+    assert!(
+        activity.is_closed(),
+        "the timed-out staged write tears the connection down instead of wedging the stdin guard"
+    );
+    wait_until("the killed server is reaped", || rustix::process::test_kill_process(pid).is_err())
+        .await;
 }
 
 #[tokio::test]
