@@ -1367,6 +1367,56 @@ async fn a_held_client_lock_bounds_a_control_request_round() {
 }
 
 #[tokio::test]
+async fn a_held_client_lock_bounds_a_prompt_by_the_round_timeout() {
+    let test = TestHost::new();
+    let (_temp, host) = connected_stdio_fixture("held-lock-prompt-it", &test).await;
+    let client = host
+        .read_servers()
+        .iter()
+        .find(|server| server.name == "srv")
+        .and_then(|server| server.client.clone())
+        .expect("the connected client");
+    let guard = client.lock().await;
+    // The prompt round timeout is 60 s; pause after the real connect so the
+    // held lock wait settles deterministically in virtual time.
+    tokio::time::pause();
+    let result = host.get_prompt("srv", "greet", json!({"who": "Ved"})).await;
+    assert_eq!(
+        result,
+        Err("SdkError: Request timed out".to_owned()),
+        "the prompt lock wait maps to the round timeout"
+    );
+    assert!(client.try_lock().is_err(), "the held lock stays with its owner");
+    drop(guard);
+    assert!(client.try_lock().is_ok(), "the client lock is free afterwards");
+}
+
+#[tokio::test]
+async fn a_held_client_lock_bounds_a_resource_read_by_the_round_timeout() {
+    let test = TestHost::new();
+    let (temp, host) = connected_stdio_fixture("held-lock-resource-value-it", &test).await;
+    let client = host
+        .read_servers()
+        .iter()
+        .find(|server| server.name == "srv")
+        .and_then(|server| server.client.clone())
+        .expect("the connected client");
+    let guard = client.lock().await;
+    // The round timeout is 60 s; pause after the real connect so the held
+    // lock wait settles deterministically in virtual time.
+    tokio::time::pause();
+    let result = host.read_resource_value("srv", "file:///notes.txt", temp.path(), "sess-1").await;
+    assert_eq!(
+        result,
+        Err("Request timed out".to_owned()),
+        "the resource read lock wait maps to the round timeout"
+    );
+    assert!(client.try_lock().is_err(), "the held lock stays with its owner");
+    drop(guard);
+    assert!(client.try_lock().is_ok(), "the client lock is free afterwards");
+}
+
+#[tokio::test]
 async fn a_held_client_lock_bounds_a_tool_call_by_the_tool_timeout() {
     let test = TestHost::new();
     let (_temp, host) = connected_stdio_fixture("held-lock-call-it", &test).await;
