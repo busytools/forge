@@ -479,17 +479,20 @@ fn deadline_expired(deadline: Option<tokio::time::Instant>) -> bool {
 }
 
 impl Drop for StdioClient {
-    /// A dropped client ends its connection: the group guard is taken first
-    /// so a concurrent handler or write-task teardown cannot take it and skip
-    /// the reference close ladder; the shared activity is then closed
-    /// (aborting detached server-request handlers and any other task tracked
-    /// on it) and the reader aborted, before the group guard's own Drop runs
-    /// the close protocol.
+    /// A dropped client ends its connection: the group guard is taken first,
+    /// before the shared activity is closed (which aborts tracked tasks) and
+    /// before a concurrent teardown can claim it, so the guard's own Drop
+    /// runs in the client's drop - the reference close ladder for a connected
+    /// server, the silent group kill for a never-connected one. The reader is
+    /// then aborted, and the guard dropped last.
     fn drop(&mut self) {
-        // Take the group guard out first, before closing the activity, so a
-        // concurrent handler or write-task teardown cannot claim it and skip
-        // the reference close ladder; its own Drop then runs now, not when the
-        // last teardown clone is dropped.
+        // Take the group guard out first, before closing the activity and
+        // before a concurrent handler or write-task teardown could claim it,
+        // so its own Drop runs now, not when the last teardown clone is
+        // dropped: the close ladder for a connected guard, the silent group
+        // kill for a never-connected one. A teardown that claims the guard
+        // first runs the same Drop for a connected guard, or fail_now for a
+        // never-connected one.
         let group = self.group.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
         self.activity.close();
         self.reader.abort();
