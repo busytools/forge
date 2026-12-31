@@ -1,6 +1,6 @@
-//! The MCP image pipeline: `Hh` (the limit resize and byte-budget
-//! compression every MCP image block passes through) and `Dto` (the partial
-//! image resize in the large-result inline fallback).
+//! The MCP image pipeline: the limit resize and byte-budget
+//! compression every MCP image block passes through, and the partial
+//! image resize in the large-result inline fallback.
 //!
 //! The reference uses sharp; this crate uses the pure-Rust `image` crate, so
 //! the encoders differ in bytes. The observable contract is the one measured
@@ -17,7 +17,7 @@ use image::codecs::webp::WebPEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ExtendedColorType, GenericImageView, ImageEncoder, ImageFormat};
 
-/// `eR`: the image limits the reference applies. `Il` reads the catalog's
+/// The image limits the reference applies. The reference reads the catalog's
 /// `image_limits.maxWidth` (camelCase) while the catalog stores `max_width`
 /// (snake_case), so the model-specific values never apply and every model
 /// gets these defaults (measured: a 3000x1000 image resizes to 2000x667).
@@ -32,14 +32,14 @@ pub struct ImageLimits {
 pub const DEFAULT_IMAGE_LIMITS: ImageLimits =
     ImageLimits { max_width: 2000, max_height: 2000, target_raw_size: 3_932_160 };
 
-/// `wEe`: the byte budget `Hh` compresses the resized image under.
+/// The byte budget the image pipeline compresses the resized image under.
 pub const IMAGE_BYTE_BUDGET: usize = 512_000;
 
-/// `eR.maxBase64Size`: the API's base64 cap. A file the decoder cannot process
-/// still passes through below it; a read over it is refused (`N_e`'s catch).
+/// The API's base64 cap. A file the decoder cannot process still passes
+/// through below it; a read over it is refused (the reference's catch).
 pub const MAX_BASE64_SIZE: usize = 5_242_880;
 
-/// The dimensions `N_e` reports with a budgeted image.
+/// The dimensions the reference reports with a budgeted image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImageDimensions {
     pub original_width: u32,
@@ -48,7 +48,7 @@ pub struct ImageDimensions {
     pub display_height: u32,
 }
 
-/// The formats sharp re-encodes into (`W`).
+/// The formats sharp re-encodes into.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OutputFormat {
     Png,
@@ -83,7 +83,7 @@ fn format_media_type(format: ImageFormat) -> &'static str {
     }
 }
 
-/// `Hh`'s result.
+/// The image pipeline's result.
 #[derive(Debug)]
 pub enum ProcessedImage {
     Image {
@@ -95,7 +95,8 @@ pub enum ProcessedImage {
     Failed(String),
 }
 
-/// `Hh`: decode, resize to the limits, then compress under the byte budget.
+/// The image pipeline: decode, resize to the limits, then compress under the
+/// byte budget.
 pub fn process_image(data: &[u8], limits: &ImageLimits) -> ProcessedImage {
     if data.is_empty() {
         return ProcessedImage::Failed("Image file is empty (0 bytes)".to_owned());
@@ -107,16 +108,22 @@ pub fn process_image(data: &[u8], limits: &ImageLimits) -> ProcessedImage {
         return process_image_fallback(data, Some(format), limits);
     };
     let (width, height) = image.dimensions();
-    // `N_e`'s early return: within the raw-size and dimension limits, the
-    // buffer passes through unchanged. The caller (`mnr`/`Hh`) still runs
-    // `_cr` on it, so a file already over the byte budget is re-encoded here
-    // too rather than delivered over budget.
+    // The reference's early return: within the raw-size and dimension limits,
+    // the buffer passes through unchanged. The caller still runs the JPEG
+    // quality search on it, so a file already over the byte budget is
+    // re-encoded here too rather than delivered over budget.
     if data.len() <= limits.target_raw_size
         && width <= limits.max_width
         && height <= limits.max_height
     {
-        let (bytes, media_type) =
-            compress_under_budget(data.to_vec(), format_media_type(format), IMAGE_BYTE_BUDGET);
+        let (bytes, media_type) = match compress_under_budget(
+            data.to_vec(),
+            format_media_type(format),
+            IMAGE_BYTE_BUDGET,
+        ) {
+            Ok(output) => output,
+            Err(error) => return encoding_failure(&error),
+        };
         return ProcessedImage::Image {
             bytes,
             media_type,
@@ -139,14 +146,20 @@ pub fn process_image(data: &[u8], limits: &ImageLimits) -> ProcessedImage {
     let resized = image.resize_exact(display_width, display_height, FilterType::Lanczos3);
     let preferred = output_format(format);
     let mut media_type = preferred.media_type();
-    let mut encoded = encode(&resized, preferred, 80);
+    let mut encoded = match encode(&resized, preferred, 80) {
+        Ok(encoded) => encoded,
+        Err(error) => return encoding_failure(&error),
+    };
     if encoded.len() > limits.target_raw_size {
         // The reference tries a palette PNG first; this encoder has no palette
         // mode, so the JPEG ladder follows. Every step below is JPEG, and the
         // media type must say so even when the encoder is not asked again.
         let mut chosen = None;
         for quality in [80u8, 60, 40, 20] {
-            let candidate = encode(&resized, OutputFormat::Jpeg, quality);
+            let candidate = match encode(&resized, OutputFormat::Jpeg, quality) {
+                Ok(candidate) => candidate,
+                Err(error) => return encoding_failure(&error),
+            };
             if candidate.len() <= limits.target_raw_size {
                 chosen = Some(candidate);
                 break;
@@ -164,16 +177,26 @@ pub fn process_image(data: &[u8], limits: &ImageLimits) -> ProcessedImage {
             dimensions.display_height = final_height;
             let shrunk =
                 resized.resize_exact(final_width.max(1), final_height, FilterType::Lanczos3);
-            encode(&shrunk, OutputFormat::Jpeg, 20)
+            match encode(&shrunk, OutputFormat::Jpeg, 20) {
+                Ok(encoded) => encoded,
+                Err(error) => return encoding_failure(&error),
+            }
         };
         media_type = "image/jpeg";
     }
-    let (bytes, media_type) = compress_under_budget(encoded, media_type, IMAGE_BYTE_BUDGET);
+    let (bytes, media_type) = match compress_under_budget(encoded, media_type, IMAGE_BYTE_BUDGET) {
+        Ok(output) => output,
+        Err(error) => return encoding_failure(&error),
+    };
     ProcessedImage::Image { bytes, media_type, dimensions }
 }
 
-/// `N_e`'s catch after the decoder fails: a header-valid image within the
-/// base64 cap and dimension limits passes through raw; one whose header
+fn encoding_failure(error: &image::ImageError) -> ProcessedImage {
+    ProcessedImage::Failed(format!("Unable to resize image: image encoding failed: {error}"))
+}
+
+/// The reference's catch after the decoder fails: a header-valid image within
+/// the base64 cap and dimension limits passes through raw; one whose header
 /// cannot be read (or that sits over a limit) degrades to the reference's
 /// sentence.
 fn process_image_fallback(
@@ -220,7 +243,7 @@ fn process_image_fallback(
     ))
 }
 
-/// `Dto`: resize a partial image to fit `max_bytes`. `None` is the
+/// Resize a partial image to fit `max_bytes`. `None` is the
 /// reference's swallowed throw (the caller drops the block).
 pub fn shrink_inline_image(data: &[u8], max_bytes: usize) -> Option<(Vec<u8>, &'static str)> {
     let format = image::guess_format(data).ok()?;
@@ -230,55 +253,56 @@ pub fn shrink_inline_image(data: &[u8], max_bytes: usize) -> Option<(Vec<u8>, &'
     }
     let (width, height) = image.dimensions();
     let preferred = output_format(format);
-    // `X`: the [1, 0.75, 0.5, 0.25] ladder, re-encoded in the source format.
+    // The [1, 0.75, 0.5, 0.25] scale ladder, re-encoded in the source format.
     for scale in [1.0f64, 0.75, 0.5, 0.25] {
         let scaled_width = (f64::from(width) * scale).round().max(1.0) as u32;
         let scaled_height = (f64::from(height) * scale).round().max(1.0) as u32;
         let resized = image.resize_exact(scaled_width, scaled_height, FilterType::Lanczos3);
-        let encoded = encode(&resized, preferred, 80);
+        let encoded = encode(&resized, preferred, 80).ok()?;
         if encoded.len() <= max_bytes {
             return Some((encoded, preferred.media_type()));
         }
     }
     if format == ImageFormat::Png {
         let resized = fit_image(&image, 800, 800);
-        let encoded = encode(&resized, OutputFormat::Png, 80);
+        let encoded = encode(&resized, OutputFormat::Png, 80).ok()?;
         if encoded.len() <= max_bytes {
             return Some((encoded, "image/png"));
         }
     }
     let resized = fit_image(&image, 600, 600);
-    let encoded = encode(&resized, OutputFormat::Jpeg, 50);
+    let encoded = encode(&resized, OutputFormat::Jpeg, 50).ok()?;
     if encoded.len() <= max_bytes {
         return Some((encoded, "image/jpeg"));
     }
     let resized = fit_image(&image, 400, 400);
-    Some((encode(&resized, OutputFormat::Jpeg, 20), "image/jpeg"))
+    let encoded = encode(&resized, OutputFormat::Jpeg, 20).ok()?;
+    Some((encoded, "image/jpeg"))
 }
 
-/// `_cr`: the JPEG quality search under the byte budget. The input is the
+/// The JPEG quality search under the byte budget. The input is the
 /// smallest candidate; the search keeps the best fitting quality and falls
 /// back to the smallest candidate.
 fn compress_under_budget(
     bytes: Vec<u8>,
     media_type: &'static str,
     budget: usize,
-) -> (Vec<u8>, &'static str) {
+) -> Result<(Vec<u8>, &'static str), image::ImageError> {
     if bytes.len() <= budget {
-        return (bytes, media_type);
+        return Ok((bytes, media_type));
     }
     let Ok(image) = image::load_from_memory(&bytes) else {
-        return (bytes, media_type);
+        return Ok((bytes, media_type));
     };
     let mut smallest = bytes;
     let mut high = 90u8;
     if media_type != "image/jpeg" {
-        let candidate = encode(&image, OutputFormat::Jpeg, 90);
+        let candidate = encode(&image, OutputFormat::Jpeg, 90)?;
         if candidate.len() < smallest.len() {
             smallest.clone_from(&candidate);
         }
         if candidate.len() <= budget {
-            return (candidate, "image/jpeg");
+            return Ok((candidate, "image/jpeg"));
         }
         high = 89;
     }
@@ -289,7 +313,7 @@ fn compress_under_budget(
             break;
         }
         let quality = u16::from(low).midpoint(u16::from(high)) as u8;
-        let candidate = encode(&image, OutputFormat::Jpeg, quality);
+        let candidate = encode(&image, OutputFormat::Jpeg, quality)?;
         if candidate.len() < smallest.len() {
             smallest.clone_from(&candidate);
         }
@@ -300,13 +324,13 @@ fn compress_under_budget(
             high = quality.saturating_sub(1);
         }
     }
-    match fitting {
+    Ok(match fitting {
         Some(candidate) => (candidate, "image/jpeg"),
         None => (smallest, "image/jpeg"),
-    }
+    })
 }
 
-/// `N_e`'s dimension step: fit inside the limits, rounding as the reference
+/// The dimension step: fit inside the limits, rounding as the reference
 /// does.
 fn fit_within(width: u32, height: u32, max_width: u32, max_height: u32) -> (u32, u32) {
     let mut width = width;
@@ -335,38 +359,41 @@ fn fit_image(image: &DynamicImage, max_width: u32, max_height: u32) -> DynamicIm
     image.resize_exact(scaled_width, scaled_height, FilterType::Lanczos3)
 }
 
-fn encode(image: &DynamicImage, format: OutputFormat, quality: u8) -> Vec<u8> {
+fn encode(
+    image: &DynamicImage,
+    format: OutputFormat,
+    quality: u8,
+) -> Result<Vec<u8>, image::ImageError> {
     let mut out = Vec::new();
     match format {
         OutputFormat::Png => {
-            let _ =
-                PngEncoder::new_with_quality(&mut out, CompressionType::Best, PngFilter::Adaptive)
-                    .write_image(
-                        image.as_bytes(),
-                        image.width(),
-                        image.height(),
-                        image.color().into(),
-                    );
+            PngEncoder::new_with_quality(&mut out, CompressionType::Best, PngFilter::Adaptive)
+                .write_image(
+                    image.as_bytes(),
+                    image.width(),
+                    image.height(),
+                    image.color().into(),
+                )?;
         }
         OutputFormat::Jpeg => {
             let rgb = image.to_rgb8();
-            let _ = JpegEncoder::new_with_quality(&mut out, quality).write_image(
+            JpegEncoder::new_with_quality(&mut out, quality).write_image(
                 rgb.as_raw(),
                 rgb.width(),
                 rgb.height(),
                 ExtendedColorType::Rgb8,
-            );
+            )?;
         }
         OutputFormat::Webp => {
-            let _ = WebPEncoder::new_lossless(&mut out).write_image(
+            WebPEncoder::new_lossless(&mut out).write_image(
                 image.as_bytes(),
                 image.width(),
                 image.height(),
                 image.color().into(),
-            );
+            )?;
         }
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -412,7 +439,7 @@ mod tests {
 
     /// A decode failure whose header has no dimensions degrades with the
     /// reference's sentence; a header-valid image whose pixels fail to decode
-    /// passes through raw within the limits and base64 cap (F240).
+    /// passes through raw within the limits and base64 cap.
     #[test]
     fn an_undecodable_image_degrades_or_passes_through_by_its_header() {
         let truncated = crate::support::base64_decode("iVBORw0KGgo=").expect("base64");
@@ -475,9 +502,9 @@ mod tests {
         out
     }
 
-    /// `N_e`'s early return is the raw-size and dimension check only; the
-    /// caller (`mnr`/`Hh`) still clamps the delivered buffer under the byte
-    /// budget (`_cr`). A JPEG already inside the raw-size target but over the
+    /// The early return is the raw-size and dimension check only; the caller
+    /// still clamps the delivered buffer under the byte budget (the JPEG
+    /// quality search). A JPEG already inside the raw-size target but over the
     /// budget must land under it.
     #[test]
     fn an_in_target_jpeg_over_the_byte_budget_is_clamped() {
@@ -520,6 +547,28 @@ mod tests {
             }
         );
         assert_eq!((dimensions.display_width, dimensions.display_height), (1500, 1500));
+    }
+
+    #[test]
+    fn encode_reports_encoder_failures_and_returns_valid_bytes() {
+        let unsupported =
+            DynamicImage::ImageLuma16(image::ImageBuffer::from_pixel(2, 2, image::Luma([7u16])));
+        let error = encode(&unsupported, OutputFormat::Webp, 80)
+            .expect_err("webp lossless rejects 16-bit luma");
+        assert!(!error.to_string().is_empty());
+
+        let supported = DynamicImage::ImageRgb8(RgbImage::from_pixel(2, 2, Rgb([32, 96, 160])));
+        for (format, expected) in [
+            (OutputFormat::Png, ImageFormat::Png),
+            (OutputFormat::Jpeg, ImageFormat::Jpeg),
+            (OutputFormat::Webp, ImageFormat::WebP),
+        ] {
+            let bytes = encode(&supported, format, 80).expect("rgb image encodes");
+            assert_eq!(
+                image::guess_format(&bytes).expect("encoded bytes carry a format"),
+                expected
+            );
+        }
     }
 
     #[test]

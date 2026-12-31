@@ -331,6 +331,149 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": request_id, "result": {}})
 "#;
 
+/// A modern stdio MCP server whose first `tools/call` answers a `-32020`
+/// HeaderMismatch, whose `tools/list` is answered only at connect and
+/// ignored afterwards, and whose later `tools/call` succeeds, so a refresh
+/// that outlives its deadline is observable.
+const MODERN_STDIO_HEADER_MISMATCH_SERVER: &str = r#"import json
+import sys
+
+
+def send(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+
+tools_listed = False
+mismatch_sent = False
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        message = json.loads(line)
+    except Exception:
+        continue
+    method = message.get("method")
+    request_id = message.get("id")
+    if method == "server/discover":
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "supportedVersions": ["2026-07-28"],
+                    "capabilities": {"tools": {}},
+                    "resultType": "complete",
+                    "ttlMs": 0,
+                    "cacheScope": "private",
+                    "_meta": {
+                        "io.modelcontextprotocol/serverInfo": {
+                            "name": "modernmismatch",
+                            "version": "1.0.0",
+                        },
+                    },
+                },
+            }
+        )
+    elif method == "initialize":
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "protocolVersion": "2026-07-28",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "modernmismatch", "version": "1.0.0"},
+                },
+            }
+        )
+    elif method == "notifications/initialized":
+        continue
+    elif method == "tools/list":
+        if tools_listed:
+            continue
+        tools_listed = True
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "resultType": "complete",
+                    "ttlMs": 0,
+                    "cacheScope": "private",
+                    "tools": [
+                        {
+                            "name": "echo",
+                            "description": "Echo",
+                            "inputSchema": {"type": "object"},
+                        }
+                    ],
+                },
+            }
+        )
+    elif method == "tools/call":
+        if not mismatch_sent:
+            mismatch_sent = True
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "error": {"code": -32020, "message": "Header mismatch"},
+                }
+            )
+        else:
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "result": {
+                        "resultType": "complete",
+                        "content": [{"type": "text", "text": "refreshed echo"}],
+                    },
+                }
+            )
+    elif request_id is not None:
+        send({"jsonrpc": "2.0", "id": request_id, "result": {}})
+"#;
+
+#[tokio::test]
+async fn modern_header_mismatch_refresh_is_bounded_when_tools_list_is_silent() {
+    let temp = TempDir::new("modern-header-mismatch-it");
+    let script = write_python_server(temp.path(), MODERN_STDIO_HEADER_MISMATCH_SERVER);
+    let test = TestHost::new().env("MCP_PROTOCOL_NEGOTIATION", "auto");
+    let spec = stdio_spec("modern", "user", &script, &[]);
+    let host = Box::pin(wait_within(
+        "modern mismatch connect",
+        McpHost::connect(test.host(), vec![spec], "ua"),
+    ))
+    .await;
+    assert_eq!(host.status_of("modern"), Some("connected"));
+    test.env("MCP_TIMEOUT", "300");
+    let started = std::time::Instant::now();
+    let echoed = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        host.call("modern", "echo", &json!({"text": "hi"}), "toolu-modern-mismatch"),
+    )
+    .await
+    .expect("the silent tools/list refresh is bounded")
+    .expect("the retried call succeeds after the bounded refresh");
+    assert_eq!(echoed["content"][0]["text"], json!("refreshed echo"));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "the refresh settled at the connect budget"
+    );
+    let second = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        host.call("modern", "echo", &json!({"text": "again"}), "toolu-modern-mismatch-2"),
+    )
+    .await
+    .expect("a later call is bounded")
+    .expect("the client lock is released after the timed-out refresh");
+    assert_eq!(second["content"][0]["text"], json!("refreshed echo"));
+}
+
 #[tokio::test]
 async fn modern_stdio_connect_lists_tools_and_calls_without_initialize() {
     let temp = TempDir::new("modern-stdio-it");
@@ -390,4 +533,92 @@ async fn modern_stdio_connect_lists_tools_and_calls_without_initialize() {
         call["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"],
         json!("2026-07-28")
     );
+}
+
+#[tokio::test]
+async fn an_answered_error_clears_the_call_before_the_header_mismatch_retry() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::call::{CallActivity, send_cancelled_notification};
+    use crate::client::{CancelHandle, run_input_required_loop, run_modern_tool_call};
+    use crate::control::STAGED_TIMEOUT_CANCEL_REASON;
+    use crate::transport::stdio::ToolCallError;
+
+    let temp = TempDir::new("modern-answered-error-retry-it");
+    let script = write_python_server(temp.path(), MODERN_STDIO_SERVER);
+    let test = TestHost::new().env("MCP_PROTOCOL_NEGOTIATION", "auto");
+    let spec = stdio_spec("modern", "user", &script, &[]);
+    let host = Box::pin(wait_within(
+        "modern stdio connect",
+        McpHost::connect(test.host(), vec![spec], "ua"),
+    ))
+    .await;
+    assert_eq!(host.status_of("modern"), Some("connected"));
+    let client = host
+        .read_servers()
+        .iter()
+        .find(|server| server.name == "modern")
+        .and_then(|server| server.client.clone())
+        .expect("the connected client");
+    let connection = {
+        let guard = client.lock().await;
+        guard.connection_activity()
+    };
+    let activity = CallActivity::new(connection);
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let drive = || {
+        let host = host.host();
+        let client = Arc::clone(&client);
+        let activity = Arc::clone(&activity);
+        let attempts = Arc::clone(&attempts);
+        async move {
+            let first = attempts.fetch_add(1, Ordering::SeqCst) == 0;
+            let round_activity = Arc::clone(&activity);
+            run_input_required_loop(
+                host,
+                "modern",
+                "tools/call",
+                &client,
+                &activity,
+                move |_replay| {
+                    let activity = Arc::clone(&round_activity);
+                    async move {
+                        if first {
+                            activity.set_request_id(43);
+                            activity.set_cancel_handle(CancelHandle::new(
+                                |_id, _reason, _deadline| async { Ok(()) },
+                            ));
+                            Err(ToolCallError::from_rpc_error(
+                                &json!({"code": -32020, "message": "Header mismatch"}),
+                            ))
+                        } else {
+                            assert_eq!(
+                                activity.request_id(),
+                                None,
+                                "the answered round's request id is cleared before the retry"
+                            );
+                            assert!(
+                                activity.take_cancel_handle().is_none(),
+                                "the answered round's cancel handle is taken before the retry"
+                            );
+                            send_cancelled_notification(&activity, STAGED_TIMEOUT_CANCEL_REASON);
+                            Ok(json!({
+                                "resultType": "complete",
+                                "content": [{"type": "text", "text": "retried"}],
+                            }))
+                        }
+                    }
+                },
+            )
+            .await
+        }
+    };
+    let result = wait_within(
+        "the header mismatch retry",
+        run_modern_tool_call(host.host(), &client, "echo", None, drive),
+    )
+    .await
+    .expect("the header mismatch retry completes");
+    assert_eq!(result["content"][0]["text"], json!("retried"));
+    assert_eq!(attempts.load(Ordering::SeqCst), 2, "the header mismatch retried once");
 }

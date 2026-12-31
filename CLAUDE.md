@@ -1663,9 +1663,12 @@ socket's contract is recorded under
     hold, the orchestrator spawns the `v<version>-regression-sweep`
     thread over previous-tag..shipped-head. The thread's subagents test
     the shipped features live against the running stack rather than code
-    lenses alone, and the thread reports to
-    `docs/superpowers/reports/v<version>-regression-sweep.md` and hands
-    that report to the maintainer.
+    lenses alone, and the thread writes its report as a reviewable HTML
+    document under the project documents directory at
+    `reports/YYYY-MM-DD-v<version>-regression-sweep.html`, following
+    `forge-document`, and hands it to the maintainer with
+    `documents__hand_off`; the git-excluded
+    `docs/superpowers/reports/*.md` stays only a working copy.
 
     **No finding is a regression until its reproduction proves it.** The
     reproduction is the failing test, command or probe output that shows

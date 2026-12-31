@@ -12,8 +12,9 @@
 //! configs, staged requests) bypass the cap and are why [`DeepJson`],
 //! [`clone_deep`] and [`drop_deep`] exist. The remaining JavaScript-shaped
 //! helpers are coercion semantics (`Number(value)`, `String(value)`,
-//! `String.prototype.trim`, truthiness, UTF-16 lengths), not formatting
-//! emulation.
+//! `String.prototype.trim`, truthiness, UTF-16 lengths) and the exact
+//! ECMAScript `Number::toString` spelling in [`js_number_text`], not
+//! formatting emulation.
 
 mod scrub;
 
@@ -24,8 +25,8 @@ use std::sync::OnceLock;
 
 use serde_json::Value;
 
-/// The reference's `lc` result: a scientific literal that is not an integer is
-/// `NaN` there and must not fall through to the `parseInt` arm.
+/// The reference's numeric-reader result: a scientific literal that is not an
+/// integer is `NaN` there and must not fall through to the `parseInt` arm.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Numeric {
     /// A parsed number.
@@ -34,14 +35,14 @@ pub enum Numeric {
     Invalid,
 }
 
-/// The reference's numeric reader `lc`: a scientific literal or a
+/// The reference's numeric reader: a scientific literal or a
 /// thousands-separated integer reads exactly; anything else goes through
 /// `parseInt`'s leading-integer rule. Coercion semantics, not formatting
 /// emulation.
 pub fn numeric_value(value: &str) -> Numeric {
     let trimmed = js_trim(value);
-    // `N` only reads its exact forms for a value of at most 32 units; a
-    // longer one falls through to `parseInt`, as `lc` does.
+    // The exact forms are read only for a value of at most 32 units; a longer
+    // one falls through to `parseInt`, as the reference does.
     if trimmed.chars().count() <= 32 {
         if is_scientific(trimmed) {
             let Ok(number) = trimmed.parse::<f64>() else {
@@ -63,7 +64,8 @@ pub fn numeric_value(value: &str) -> Numeric {
     }
 }
 
-/// `m` in `lc`: a decimal literal with an exponent.
+/// The scientific-literal check of the numeric reader: a decimal literal
+/// with an exponent.
 fn is_scientific(value: &str) -> bool {
     let Some(index) = value.find(['e', 'E']) else {
         return false;
@@ -85,7 +87,8 @@ fn is_scientific(value: &str) -> bool {
     valid_mantissa && !exponent.is_empty() && digits(exponent)
 }
 
-/// `c` in `lc`: `+123_456` with one repeated separator.
+/// The thousands-separated check of the numeric reader: `+123_456` with one
+/// repeated separator.
 fn thousands_separated(value: &str) -> Option<f64> {
     let body = value.strip_prefix(['+', '-']).unwrap_or(value);
     let mut characters = body.chars();
@@ -264,7 +267,7 @@ fn node_error_code(error: &std::io::Error) -> Option<(&'static str, &'static str
     }
 }
 
-/// `oE`: the image media type the content's magic names, if any.
+/// The image media type the content's magic names, if any.
 pub fn image_mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.len() < 4 {
         return None;
@@ -291,7 +294,7 @@ pub fn image_mime(bytes: &[u8]) -> Option<&'static str> {
     None
 }
 
-/// `rV`: an image's pixel dimensions from its header.
+/// An image's pixel dimensions from its header.
 pub fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.len() < 10 {
         return None;
@@ -337,7 +340,7 @@ pub fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
-/// `B`: the offset of the JPEG SOF marker whose height and width follow it.
+/// The offset of the JPEG SOF marker whose height and width follow it.
 fn jpeg_sof_offset(bytes: &[u8]) -> Option<usize> {
     if bytes.len() < 4 || bytes[0] != 0xff || bytes[1] != 0xd8 {
         return None;
@@ -369,7 +372,7 @@ fn jpeg_sof_offset(bytes: &[u8]) -> Option<usize> {
     None
 }
 
-/// `Dt`: a byte count in the reference's units. The one-decimal step is the
+/// A byte count in the reference's units. The one-decimal step is the
 /// JavaScript `toFixed(1)` rule (ties pick the larger digit), not Rust's
 /// banker's rounding: 1280 bytes is 1.3KB, where `{:.1}` alone would say 1.2.
 #[allow(
@@ -424,7 +427,7 @@ pub fn persisted_suffix() -> String {
     suffix
 }
 
-/// `A8t`: the persisted file's extension by content type.
+/// The persisted file's extension by content type.
 pub fn persisted_extension(content_type: &str) -> &'static str {
     let value = content_type.split(';').next().unwrap_or_default().trim().to_lowercase();
     match value.as_str() {
@@ -545,7 +548,7 @@ impl StaticPattern {
     }
 }
 
-/// The reference's invisible-glyph class `En`: control, format, line and
+/// The reference's invisible-glyph class: control, format, line and
 /// paragraph separators, default-ignorable code points, U+2800, and every
 /// space except U+0020.
 pub fn invisible_glyph_pattern() -> &'static StaticPattern {
@@ -762,6 +765,78 @@ pub fn js_number(value: f64) -> serde_json::Number {
     serde_json::Number::from_f64(value).unwrap_or_else(|| serde_json::Number::from(0))
 }
 
+/// ECMAScript `Number::toString`: the `ToString` of a Number. The shortest
+/// round-trip digits come from serde_json's float formatting, so exact
+/// decimal midpoint ties follow ECMAScript's round-half-to-even; the decimal
+/// and exponential layout is ECMA-262 `Number::toString`, decimal in
+/// [1e-6, 1e21) and exponential outside it, so `1e-6` spells `0.000001` and
+/// `1e21` spells `1e+21`.
+pub fn js_number_text(value: f64) -> String {
+    if value.is_nan() {
+        return "NaN".to_owned();
+    }
+    if value == 0.0 {
+        return "0".to_owned();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { "Infinity".to_owned() } else { "-Infinity".to_owned() };
+    }
+    let text = serde_json::Number::from_f64(value.abs())
+        .map(|number| number.to_string())
+        .unwrap_or_default();
+    let (digits, n) = if let Some((mantissa, exponent)) = text.split_once('e') {
+        let digits: String = mantissa.chars().filter(|character| *character != '.').collect();
+        let exponent: i32 = exponent.parse().unwrap_or(0);
+        (digits, exponent + 1)
+    } else {
+        let digits: String = text.chars().filter(|character| *character != '.').collect();
+        let point = text.find('.').unwrap_or(text.len());
+        (digits, i32::try_from(point).unwrap_or(i32::MAX))
+    };
+    let leading = digits.bytes().take_while(|byte| *byte == b'0').count();
+    let digits = digits.trim_start_matches('0').trim_end_matches('0');
+    // value = s x 10^(n-k), with the decimal point sitting before digit n.
+    let n = n - i32::try_from(leading).unwrap_or(0);
+    // An f64's shortest round-trip mantissa carries at most 17 digits.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        reason = "an f64's shortest round-trip mantissa carries at most 17 digits"
+    )]
+    let k = digits.len() as i32;
+    let mut out = String::new();
+    if value.is_sign_negative() {
+        out.push('-');
+    }
+    if k <= n && n <= 21 {
+        out.push_str(digits);
+        for _ in 0..(n - k) {
+            out.push('0');
+        }
+    } else if 0 < n && n <= 21 && n < k {
+        let split = usize::try_from(n).unwrap_or(digits.len());
+        out.push_str(&digits[..split]);
+        out.push('.');
+        out.push_str(&digits[split..]);
+    } else if -6 < n && n <= 0 {
+        out.push_str("0.");
+        for _ in 0..(-n) {
+            out.push('0');
+        }
+        out.push_str(digits);
+    } else {
+        out.push_str(&digits[..1]);
+        if k > 1 {
+            out.push('.');
+            out.push_str(&digits[1..]);
+        }
+        let power = n - 1;
+        out.push_str(if power >= 0 { "e+" } else { "e-" });
+        let _ = write!(out, "{}", power.unsigned_abs());
+    }
+    out
+}
+
 /// A text's length in UTF-16 code units, the unit the reference's size caps
 /// use. Coercion semantics, not formatting emulation.
 pub fn utf16_len(text: &str) -> usize {
@@ -844,10 +919,11 @@ pub fn drop_deep(value: Value) {
     }
 }
 
-/// A JSON value whose copy and release walk an explicit stack: a deeply
-/// nested stored config (a `mcp_set_servers` entry can carry an unknown key
-/// tens of thousands of levels deep) would otherwise recurse through
-/// serde's derived `Clone`/`Drop` on a 2 MiB tokio worker thread's stack.
+/// A JSON value whose copy, release and debug rendering walk an explicit
+/// stack: a deeply nested stored config (a `mcp_set_servers` entry can carry
+/// an unknown key tens of thousands of levels deep) would otherwise recurse
+/// through serde's derived `Clone`/`Drop` or `Value`'s `Debug` on a 2 MiB
+/// tokio worker thread's stack.
 /// `Deref` exposes the value for reads; [`DeepJson::into_value`] hands
 /// ownership back to a caller that will release it with [`drop_deep`].
 pub struct DeepJson(Value);
@@ -891,7 +967,178 @@ impl Drop for DeepJson {
 
 impl std::fmt::Debug for DeepJson {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Debug::fmt(&self.0, formatter)
+        // Iterative image of serde_json's `Value` Debug (std's `debug_list`
+        // and `debug_map`): a container at depth d is formatted under d
+        // `PadAdapter` layers, so each line it opens is indented four spaces
+        // per enclosing container. Leaves are single-line, so only the
+        // indentation of their first token matters.
+        enum Frame<'a> {
+            Array { items: std::slice::Iter<'a, Value>, first: bool },
+            Object { entries: serde_json::map::Iter<'a>, first: bool },
+        }
+
+        enum Advance<'a> {
+            Next(&'a Value),
+            Close(&'static str),
+        }
+
+        struct Writer<'a, 'b> {
+            formatter: &'a mut std::fmt::Formatter<'b>,
+            pretty: bool,
+            line_start: bool,
+        }
+
+        impl Writer<'_, '_> {
+            fn write_spaces(&mut self, count: usize) -> std::fmt::Result {
+                const SPACES: &str = concat!(
+                    "        ", "        ", "        ", "        ", "        ", "        ",
+                    "        ", "        ",
+                );
+                let mut remaining = count;
+                while remaining > 0 {
+                    let take = remaining.min(SPACES.len());
+                    let Some(chunk) = SPACES.get(..take) else {
+                        return Err(std::fmt::Error);
+                    };
+                    self.formatter.write_str(chunk)?;
+                    remaining -= take;
+                }
+                Ok(())
+            }
+
+            fn begin_formatted(&mut self, depth: usize) -> std::fmt::Result {
+                if self.pretty && self.line_start {
+                    self.write_spaces(4 * depth)?;
+                }
+                Ok(())
+            }
+
+            fn write_token(&mut self, depth: usize, token: &str) -> std::fmt::Result {
+                self.begin_formatted(depth)?;
+                self.formatter.write_str(token)?;
+                self.line_start = token.ends_with('\n');
+                Ok(())
+            }
+        }
+
+        let pretty = formatter.alternate();
+        let mut writer = Writer { formatter, pretty, line_start: false };
+        let mut frames: Vec<Frame<'_>> = Vec::new();
+        let mut pending: Option<&Value> = Some(&self.0);
+        let mut completed = false;
+
+        loop {
+            if let Some(value) = pending.take() {
+                let depth = frames.len();
+                match value {
+                    Value::Null => {
+                        writer.begin_formatted(depth)?;
+                        writer.formatter.write_str("Null")?;
+                        writer.line_start = false;
+                        completed = true;
+                    }
+                    Value::Bool(boolean) => {
+                        writer.begin_formatted(depth)?;
+                        write!(writer.formatter, "Bool({boolean})")?;
+                        writer.line_start = false;
+                        completed = true;
+                    }
+                    Value::Number(number) => {
+                        writer.begin_formatted(depth)?;
+                        std::fmt::Debug::fmt(number, writer.formatter)?;
+                        writer.line_start = false;
+                        completed = true;
+                    }
+                    Value::String(string) => {
+                        writer.begin_formatted(depth)?;
+                        write!(writer.formatter, "String({string:?})")?;
+                        writer.line_start = false;
+                        completed = true;
+                    }
+                    Value::Array(items) => {
+                        writer.write_token(depth, "Array ")?;
+                        writer.write_token(depth, "[")?;
+                        if items.is_empty() {
+                            writer.write_token(depth, "]")?;
+                            completed = true;
+                        } else {
+                            frames.push(Frame::Array { items: items.iter(), first: true });
+                            completed = false;
+                        }
+                    }
+                    Value::Object(map) => {
+                        writer.write_token(depth, "Object ")?;
+                        writer.write_token(depth, "{")?;
+                        if map.is_empty() {
+                            writer.write_token(depth, "}")?;
+                            completed = true;
+                        } else {
+                            frames.push(Frame::Object { entries: map.iter(), first: true });
+                            completed = false;
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if completed {
+                if frames.is_empty() {
+                    return Ok(());
+                }
+                if writer.pretty {
+                    writer.write_token(frames.len(), ",\n")?;
+                }
+                completed = false;
+            }
+
+            let entry_depth = frames.len();
+            let Some(frame) = frames.last_mut() else {
+                return Ok(());
+            };
+            let frame_depth = entry_depth - 1;
+            let advance = match frame {
+                Frame::Array { items, first } => match items.next() {
+                    Some(item) => {
+                        if writer.pretty {
+                            if *first {
+                                writer.write_token(frame_depth, "\n")?;
+                            }
+                        } else if !*first {
+                            writer.write_token(frame_depth, ", ")?;
+                        }
+                        *first = false;
+                        Advance::Next(item)
+                    }
+                    None => Advance::Close("]"),
+                },
+                Frame::Object { entries, first } => match entries.next() {
+                    Some((key, value)) => {
+                        if writer.pretty {
+                            if *first {
+                                writer.write_token(frame_depth, "\n")?;
+                            }
+                        } else if !*first {
+                            writer.write_token(frame_depth, ", ")?;
+                        }
+                        *first = false;
+                        writer.begin_formatted(entry_depth)?;
+                        write!(writer.formatter, "{key:?}")?;
+                        writer.line_start = false;
+                        writer.write_token(entry_depth, ": ")?;
+                        Advance::Next(value)
+                    }
+                    None => Advance::Close("}"),
+                },
+            };
+            match advance {
+                Advance::Next(value) => pending = Some(value),
+                Advance::Close(close) => {
+                    writer.write_token(frame_depth, close)?;
+                    frames.pop();
+                    completed = true;
+                }
+            }
+        }
     }
 }
 
@@ -1375,8 +1622,8 @@ pub fn json_pretty(value: &Value) -> Option<String> {
 }
 
 /// The names a server config may never receive, whatever the environment
-/// holds: the reference's credential list (`CPt` and `vPt`), the OTEL names,
-/// the artifact base-URL names and the memory API pair. A referenced name in
+/// holds: the reference's credential list, the OTEL names, the artifact
+/// base-URL names and the memory API pair. A referenced name in
 /// this set expands to the empty string rather than handing the value to a
 /// spawned process (measured 2026-11-20: `${CLAUDE_CODE_OAUTH_TOKEN}` arrives
 /// empty while `${ANTHROPIC_API_KEY}` and `${GITHUB_TOKEN}` expand).
@@ -1402,7 +1649,7 @@ const BLANKED_ENV_NAMES: [&str; 19] = [
     "CLAUDE_CODE_MEMORY_API_TOKEN",
 ];
 
-/// The reference's `pen` set (`ien`), each with its `INPUT_` form. These are
+/// The reference's always-blank set, each with its `INPUT_` form. These are
 /// always-on blanks in the expansion set, so a config never receives them
 /// however the environment is gated.
 const PEN_ENV_NAMES: [&str; 9] = [
@@ -1420,9 +1667,9 @@ const PEN_ENV_NAMES: [&str; 9] = [
 /// Whether the reference blanks a referenced name instead of expanding it.
 fn blanks_env_name(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
-    // `jxt` strips the `INPUT_` prefix before its checks, so the dynamic
-    // env-key scan reaches the artifact, memory-API and OTEL names in both
-    // spellings. The `pen` set carries its own `INPUT_` forms.
+    // The reference strips the `INPUT_` prefix before its checks, so the
+    // dynamic env-key scan reaches the artifact, memory-API and OTEL names in
+    // both spellings. The always-blank set carries its own `INPUT_` forms.
     let bare = upper.strip_prefix("INPUT_").unwrap_or(&upper);
     BLANKED_ENV_NAMES.contains(&upper.as_str())
         || PEN_ENV_NAMES.contains(&upper.as_str())
@@ -1433,8 +1680,8 @@ fn blanks_env_name(name: &str) -> bool {
         || bare == "CLAUDE_CODE_OTEL_DIAG_STDERR"
 }
 
-/// The reference's explicit-off test, `/^(?:0|false|no|off)$/i` on
-/// `String(e).trim()`. The regex is non-Unicode, so it never folds a non-ASCII
+/// The reference's explicit-off test, `/^(?:0|false|no|off)$/i` on the
+/// trimmed string. The regex is non-Unicode, so it never folds a non-ASCII
 /// character onto an ASCII one.
 fn explicitly_off(value: &str) -> bool {
     matches!(js_trim(value).to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off")
@@ -1445,7 +1692,7 @@ fn de_bool(value: &str) -> bool {
     matches!(js_trim(value).to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
 }
 
-/// The `oNn` truth table, separated from the process environment so the gate
+/// The scrub truth table, separated from the process environment so the gate
 /// shape is testable without racing other tests' variables.
 fn scrub_enabled_from(scrub: Option<&str>, entrypoint: Option<&str>) -> bool {
     match scrub {
@@ -1455,7 +1702,7 @@ fn scrub_enabled_from(scrub: Option<&str>, entrypoint: Option<&str>) -> bool {
     }
 }
 
-/// The `oNn` gate: `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` true, or the
+/// The scrub gate: `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` true, or the
 /// `local-agent` entrypoint when the variable is not explicitly off.
 fn scrub_enabled(lookup: &dyn Fn(&str) -> Option<String>) -> bool {
     scrub_enabled_from(
@@ -1464,7 +1711,7 @@ fn scrub_enabled(lookup: &dyn Fn(&str) -> Option<String>) -> bool {
     )
 }
 
-/// `Brt`: the proxy and git-config names the value scan leaves alone. The
+/// The proxy and git-config names the value scan leaves alone. The
 /// git-config half is case-sensitive; the proxy half is case-insensitive.
 fn proxy_or_git_config_name(name: &str) -> bool {
     static GIT_CONFIG: OnceLock<Option<regex::Regex>> = OnceLock::new();
@@ -1482,7 +1729,7 @@ fn proxy_or_git_config_name(name: &str) -> bool {
         || proxy.as_ref().is_some_and(|regex| regex.is_match(name))
 }
 
-/// `Rv`: a value that is a URL carrying `user:password@` in its authority.
+/// A value that is a URL carrying `user:password@` in its authority.
 pub fn credential_url(value: &str) -> bool {
     let mut rest = value;
     while let Some(at) = rest.find("://") {
@@ -1510,8 +1757,8 @@ fn blanks_value(name: &str, value: &str, lookup: &dyn Fn(&str) -> Option<String>
     blanks_value_with(name, value, scrub_enabled(lookup))
 }
 
-/// The `SNn` gate: the environment switch, or `GITHUB_ACTIONS` when the switch
-/// is not explicitly off.
+/// The expansion scrub gate: the environment switch, or `GITHUB_ACTIONS` when
+/// the switch is not explicitly off.
 fn scrub_gate(lookup: &dyn Fn(&str) -> Option<String>) -> bool {
     scrub_gate_from(
         lookup("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB").as_deref(),
@@ -1519,8 +1766,8 @@ fn scrub_gate(lookup: &dyn Fn(&str) -> Option<String>) -> bool {
     )
 }
 
-/// The `SNn` truth table: the switch, or `GITHUB_ACTIONS` when the switch is
-/// not explicitly off.
+/// The expansion scrub gate's truth table: the switch, or `GITHUB_ACTIONS`
+/// when the switch is not explicitly off.
 fn scrub_gate_from(scrub: Option<&str>, github_actions: Option<&str>) -> bool {
     if scrub.is_some_and(de_bool) {
         return true;
@@ -1561,8 +1808,7 @@ const SECRET_SHORT_WORDS: &[&str] = &["PWD", "PASS", "JWT"];
 const SECRET_LONG_WORDS: &[&str] = &["TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASSPHRASE"];
 const SECRET_PLURAL_BASES: &[&str] = &["KEY", "SECRET", "PASSWORD", "CREDENTIAL"];
 
-/// `snake_case`/`on`: the reference's CamelCase split, with the OAuth spellings
-/// folded first.
+/// The reference's CamelCase split, with the OAuth spellings folded first.
 fn secret_snake_case(name: &str) -> String {
     let normalized = name.replace("OAuth", "Oauth").replace("NextAuth", "Nextauth");
     let chars: Vec<char> = normalized.chars().collect();
@@ -1584,8 +1830,8 @@ fn secret_snake_case(name: &str) -> String {
     out
 }
 
-/// `$J`: the secret-name heuristic (`Vt`, the CONN_STR pattern, or a bundle
-/// pair), excluding the git-config key names.
+/// The secret-name heuristic (the secret-name pattern, the CONN_STR pattern,
+/// or a bundle pair), excluding the git-config key names.
 fn secret_word(name: &str) -> bool {
     static WORD: OnceLock<Option<regex::Regex>> = OnceLock::new();
     static CONN: OnceLock<Option<regex::Regex>> = OnceLock::new();
@@ -1602,9 +1848,9 @@ fn secret_word(name: &str) -> bool {
     });
     let conn =
         CONN.get_or_init(|| regex::Regex::new(r"(?i)CONN(ECT(ION)?)?_?STR(ING)?S?($|[_0-9])").ok());
-    // `wi` is `/^AUTH0_/i`, a prefix match on the original string; a byte
-    // slice here would panic on a name whose sixth byte falls inside a
-    // multibyte character.
+    // `/^AUTH0_/i` is a prefix match on the original string; a byte slice here
+    // would panic on a name whose sixth byte falls inside a multibyte
+    // character.
     let stripped = name
         .get(..6)
         .filter(|prefix| prefix.eq_ignore_ascii_case("AUTH0_"))
@@ -1612,8 +1858,8 @@ fn secret_word(name: &str) -> bool {
         .unwrap_or(name);
     let underscored = stripped.replace('-', "_");
     let snake = secret_snake_case(&underscored);
-    // `fi`: a git-config key index is excluded outright. The reference tests
-    // the original name (no `i` flag, no dash replacement), so a hyphenated
+    // A git-config key index is excluded outright. The reference tests the
+    // original name (no `i` flag, no dash replacement), so a hyphenated
     // spelling is not excluded.
     let fi = FI.get_or_init(|| regex::Regex::new(r"^GIT_CONFIG_KEY_[0-9][A-Za-z0-9_]*$").ok());
     if fi.as_ref().is_some_and(|regex| regex.is_match(name)) {
@@ -1626,8 +1872,9 @@ fn secret_word(name: &str) -> bool {
         || bundle_pair(&underscored)
 }
 
-/// `nPt`: an `INPUT_`-optional `BUNDLE_<name>__<pair>` names a secret unless
-/// the name segment is a build-shape word whose pair is not the `Mi` shape.
+/// An `INPUT_`-optional `BUNDLE_<name>__<pair>` names a secret unless the name
+/// segment is a build-shape word whose pair does not match the bundle-pair
+/// pattern.
 fn bundle_pair(name: &str) -> bool {
     static MI: OnceLock<Option<regex::Regex>> = OnceLock::new();
     let mi = MI.get_or_init(|| {
@@ -1652,11 +1899,12 @@ fn bundle_pair(name: &str) -> bool {
     true
 }
 
-/// The GitHub tokens `aNn` excludes from the secret-word heuristic.
+/// The GitHub tokens the dynamic name decision excludes from the secret-word
+/// heuristic.
 const GITHUB_TOKENS: [&str; 4] =
     ["GITHUB_TOKEN", "GH_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"];
 
-/// `Jen`: the names the reference's secret heuristic leaves alone.
+/// The names the reference's secret heuristic leaves alone.
 fn jen(name: &str) -> bool {
     const NAMES: [&str; 9] = [
         "CLAUDE_CODE_CLIENT_KEY",
@@ -1677,9 +1925,9 @@ fn jen(name: &str) -> bool {
         || skip_auth.as_ref().is_some_and(|regex| regex.is_match(&upper))
 }
 
-/// `aNn`: the expansion's dynamic name decision. Unlike the child-env set,
-/// only the secret-word heuristic counts here, and the proxy/git-config
-/// names, the GitHub tokens and the `Jen` set are excluded.
+/// The expansion's dynamic name decision. Unlike the child-env set, only the
+/// secret-word heuristic counts here, and the proxy/git-config names, the
+/// GitHub tokens and the exempt names are excluded.
 fn a_nn(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     !proxy_or_git_config_name(name)
@@ -1732,9 +1980,9 @@ pub fn expand_env_vars_with(
             index = token_end;
             continue;
         }
-        // The reference's `B && vue(name, value)`: the dynamic arm needs the
-        // scrub arming (`B`, `SNn`) AND the name gate (`oNn`), and its name
-        // half is `aNn`, not the child-env set.
+        // The reference's dynamic arm needs the scrub arming AND the name
+        // gate, and its name half is the dynamic name decision, not the
+        // child-env set.
         let blanked =
             blanks_env_name(name) || (scrub_enabled(lookup) && scrub_gate(lookup) && a_nn(name));
         match lookup(name) {
@@ -2281,6 +2529,111 @@ mod tests {
     }
 
     #[test]
+    fn deep_json_debug_matches_serde_json_value_debug() {
+        #[derive(Debug)]
+        struct Wrapped<T>(T);
+        #[derive(Debug)]
+        struct Field<T> {
+            config: Option<T>,
+        }
+
+        let cases = [
+            Value::Null,
+            json!(true),
+            json!(false),
+            json!(0),
+            json!(-17),
+            json!(1.5),
+            json!("quoted \" slash \\ newline\n tab\t unicode \u{e9} \u{1F600}"),
+            json!([]),
+            json!({}),
+            json!([1, true, null, "x", [], {}]),
+            json!({"b": 1, "10": 2, "a": [true, {"nested": null}], "empty": {}}),
+            json!({"array": [[{}], []], "text": "line\nbreak"}),
+        ];
+        for value in &cases {
+            let deep = DeepJson::new(clone_deep(value));
+            assert_eq!(format!("{deep:?}"), format!("{value:?}"), "compact {value:?}");
+            assert_eq!(format!("{deep:#?}"), format!("{value:#?}"), "alternate {value:?}");
+
+            let wrapped_value = Wrapped(clone_deep(value));
+            let wrapped_deep = Wrapped(DeepJson::new(clone_deep(value)));
+            assert_eq!(&wrapped_value.0, value);
+            assert_eq!(wrapped_deep.0.value(), value);
+            assert_eq!(format!("{wrapped_deep:?}"), format!("{wrapped_value:?}"));
+            assert_eq!(format!("{wrapped_deep:#?}"), format!("{wrapped_value:#?}"));
+
+            let field_value = Field { config: Some(clone_deep(value)) };
+            let field_deep = Field { config: Some(DeepJson::new(clone_deep(value))) };
+            assert_eq!(field_value.config.as_ref(), Some(value));
+            assert!(field_deep.config.is_some());
+            assert_eq!(format!("{field_deep:?}"), format!("{field_value:?}"));
+            assert_eq!(format!("{field_deep:#?}"), format!("{field_value:#?}"));
+        }
+        let none_value: Field<Value> = Field { config: None };
+        let none_deep: Field<DeepJson> = Field { config: None };
+        assert!(none_value.config.is_none());
+        assert!(none_deep.config.is_none());
+        assert_eq!(format!("{none_deep:?}"), format!("{none_value:?}"));
+        assert_eq!(format!("{none_deep:#?}"), format!("{none_value:#?}"));
+    }
+
+    #[test]
+    fn deep_json_debug_formats_on_a_two_mib_thread() {
+        use std::fmt::Write as _;
+
+        fn nested(depth: usize, leaf: Value) -> Value {
+            let mut value = leaf;
+            for _ in 0..depth {
+                value = Value::Array(vec![value]);
+            }
+            value
+        }
+        let handle = std::thread::Builder::new()
+            .name("deep-json-debug".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let compact_depth = 50_000;
+                let deep = DeepJson::new(nested(compact_depth, json!(0)));
+                let compact = format!("{deep:?}");
+                let expected = format!(
+                    "{}Number(0){}",
+                    "Array [".repeat(compact_depth),
+                    "]".repeat(compact_depth)
+                );
+                assert_eq!(compact, expected);
+                drop(deep);
+
+                let alternate_depth = 3_000;
+                let deep = DeepJson::new(nested(alternate_depth, json!(1)));
+                let mut alternate = String::with_capacity(
+                    4 * alternate_depth * alternate_depth + 11 * alternate_depth + 9,
+                );
+                write!(&mut alternate, "{deep:#?}").expect("pretty debug format");
+                assert!(
+                    alternate
+                        .starts_with("Array [\n    Array [\n        Array [\n            Array ["),
+                    "prefix: {:?}",
+                    &alternate[..alternate.len().min(120)]
+                );
+                assert!(alternate.ends_with("    ],\n]"), "ending");
+                assert!(
+                    alternate.contains(&format!(
+                        "Number(1),\n{}]",
+                        " ".repeat(4 * (alternate_depth - 1))
+                    )),
+                    "the leaf closes at the innermost container's indentation"
+                );
+                assert_eq!(
+                    alternate.len(),
+                    4 * alternate_depth * alternate_depth + 11 * alternate_depth + 9
+                );
+            })
+            .expect("spawn the 2 MiB thread");
+        handle.join().unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+    }
+
+    #[test]
     fn js_truthy_and_trim_follow_javascript() {
         assert!(!js_truthy(&Value::Null));
         assert!(!js_truthy(&json!(false)));
@@ -2374,6 +2727,55 @@ mod tests {
         assert_eq!(js_number(5.0), serde_json::Number::from(5));
         assert_eq!(js_number(5.5).as_f64(), Some(5.5));
         assert_eq!(js_number(f64::NAN).as_f64(), Some(0.0));
+    }
+
+    #[test]
+    fn js_number_text_matches_javascript_string_number() {
+        // Values confirmed against node's `String(x)` on this machine.
+        let cases: [(f64, &str); 37] = [
+            (1e-7, "1e-7"),
+            (-1e-7, "-1e-7"),
+            (1e-6, "0.000001"),
+            (9.999_999_999_999_999e-6, "0.000009999999999999999"),
+            (1e-5, "0.00001"),
+            (1e-4, "0.0001"),
+            (0.1, "0.1"),
+            (0.300_000_000_000_000_04, "0.30000000000000004"),
+            (5.0, "5"),
+            (5.5, "5.5"),
+            (-1.0, "-1"),
+            (-0.0, "0"),
+            (100.0, "100"),
+            (123_456_789.0, "123456789"),
+            (1e16, "10000000000000000"),
+            (1e19, "10000000000000000000"),
+            (1.844_674_407_370_955_2e19, "18446744073709552000"),
+            (1e20, "100000000000000000000"),
+            (9.999_999_999_999_999e20, "999999999999999900000"),
+            (1e21, "1e+21"),
+            (-1e21, "-1e+21"),
+            (1e22, "1e+22"),
+            (1.797_693_134_862_315_7e308, "1.7976931348623157e+308"),
+            (5e-324, "5e-324"),
+            (2.225_073_858_507_201_4e-308, "2.2250738585072014e-308"),
+            (123_456_789_012_345_680_000.0, "123456789012345680000"),
+            (1.23e-6, "0.00000123"),
+            (1.23e-5, "0.0000123"),
+            (f64::NAN, "NaN"),
+            (f64::INFINITY, "Infinity"),
+            (f64::NEG_INFINITY, "-Infinity"),
+            // Exact decimal midpoint ties: the shortest round-trip digit
+            // picks the even last digit, as ECMAScript does.
+            (f64::from_bits(0x4300_0000_0000_0002), "562949953421312.2"),
+            (f64::from_bits(0x3e60_0000_0000_0000), "2.9802322387695312e-8"),
+            (f64::from_bits(0x4313_d27d_a8ac_08c1), "1394865425023536.2"),
+            (f64::from_bits(0x42ee_7717_8229_0d54), "267974754781290.62"),
+            (f64::from_bits(0xc302_0a19_a02f_6f22), "-634706844839396.2"),
+            (f64::from_bits(0x42d8_9c44_afd1_5c88), "108237785351538.12"),
+        ];
+        for (value, expected) in cases {
+            assert_eq!(js_number_text(value), expected, "{value:?}");
+        }
     }
 
     #[test]

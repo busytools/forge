@@ -1,14 +1,15 @@
-//! The scrub value scanners: the reference's `Rv` credential detector, the
-//! `bNn`/`mn` secret-name chain, `Xi`'s GOFLAGS scanner and `tPt`'s
-//! define-token scanner, moved from the claude-headless port.
+//! The scrub value scanners: the reference's credential detector, the
+//! secret-name chain, the GOFLAGS scanner and the define-token scanner, moved
+//! from the claude-headless port.
 //!
 //! The reference's patterns use lookahead and a backreference, which the
 //! `regex` crate cannot express; `fancy-regex` runs the transcribed patterns
 //! verbatim. The scans run on a handful of environment values at startup, so
 //! the engine's cost is irrelevant here.
 //!
-//! `_Er(name, value)` is the entry point: `tPt` decides for the Java/Maven
-//! tool variables and GOFLAGS, and `Rv` covers every other value.
+//! `blanks_value(name, value)` is the entry point: the define-token scanner
+//! decides for the Java/Maven tool variables and GOFLAGS, and the credential
+//! detector covers every other value.
 
 use std::sync::OnceLock;
 
@@ -35,7 +36,7 @@ impl Matcher {
     }
 }
 
-/// `Ce`: the value cap the credential detector and the scanners read. The
+/// The value cap the credential detector and the scanners read. The
 /// reference measures JavaScript string length, i.e. UTF-16 code units, so an
 /// astral character counts twice.
 const VALUE_CAP: usize = 8192;
@@ -45,14 +46,15 @@ fn utf16_len(value: &str) -> usize {
     value.encode_utf16().count()
 }
 
-/// `value.length > Ce`, shared by the value scanners in this module.
+/// `value.length > 8192`, shared by the value scanners in this module.
 pub(crate) fn over_value_cap(value: &str) -> bool {
     utf16_len(value) > VALUE_CAP
 }
 
-/// The reference's `value.slice(0, Ce)`: the longest prefix that fits in `Ce`
-/// UTF-16 code units. A cut that would split a surrogate pair stops before
-/// that character instead, since a Rust `str` cannot hold a lone surrogate.
+/// The reference's `value.slice(0, 8192)`: the longest prefix that fits in
+/// 8192 UTF-16 code units. A cut that would split a surrogate pair stops
+/// before that character instead, since a Rust `str` cannot hold a lone
+/// surrogate.
 fn cap_value(value: &str) -> &str {
     if !over_value_cap(value) {
         return value;
@@ -68,7 +70,7 @@ fn cap_value(value: &str) -> &str {
     value
 }
 
-/// `Rv`: a value that carries a credential. Transcribed from the reference;
+/// A value that carries a credential. Transcribed from the reference;
 /// the cap applies before the scan, and a `jobserver-auth` hint is not a
 /// secret.
 static BARE_USERINFO: Matcher = Matcher::new(r"^[^\s/@:]+:(?!/\/)(?![\\/])[^\s@]*@[^\s/@]+");
@@ -101,7 +103,7 @@ static HOST_ONLY: Matcher = Matcher::new(
 );
 static USERINFO_PORT: Matcher = Matcher::new(r"^([a-z0-9_-]+(?:\.[a-z0-9_-]+)*):[0-9]+([/?#].*)$");
 
-/// `Bi`: a token prefix or a long enough mixed alphanumeric run.
+/// A token prefix or a long enough mixed alphanumeric run.
 fn token_shaped(value: &str) -> bool {
     if TOKEN_PREFIX.is_match(value) {
         return true;
@@ -111,8 +113,8 @@ fn token_shaped(value: &str) -> bool {
         && value.chars().any(|ch| ch.is_ascii_alphabetic())
 }
 
-/// `Xt(host, rest)`: `host:port` where the rest looks like a credential
-/// rather than a path.
+/// The `host:port` check where the rest looks like a credential rather than a
+/// path.
 fn host_port_with_secret(host: &str, rest: &str) -> bool {
     let Some(captures) =
         USERINFO_PORT.compiled().and_then(|regex| regex.captures(host).ok().flatten())
@@ -135,7 +137,8 @@ fn host_port_with_secret(host: &str, rest: &str) -> bool {
     !HOST_ONLY.is_match(rest)
 }
 
-/// The userinfo half of `Rv`: `user:pass@host` in one authority.
+/// The userinfo half of the credential detector: `user:pass@host` in one
+/// authority.
 fn authority_carries_credentials(rest: &str) -> bool {
     let head = rest.split_whitespace().next().unwrap_or("");
     let Some(at) = head.rfind('@') else {
@@ -149,7 +152,7 @@ fn authority_carries_credentials(rest: &str) -> bool {
     userinfo.contains(':') || (!userinfo.contains(['/', '?', '#']) && token_shaped(userinfo))
 }
 
-/// `Rv`: does the value carry a credential, a private key, a webhook or a
+/// Does the value carry a credential, a private key, a webhook or a
 /// bare `user:pass@` pair?
 pub(crate) fn sensitive_value(value: &str) -> bool {
     let text = cap_value(value);
@@ -207,17 +210,17 @@ fn is_windows_path(value: &str) -> bool {
         && matches!(bytes[2], '\\' | '/')
 }
 
-// The secret-name chain (`bNn`, `mn`, `tt`, `$J`, `vEr`, `Sn`).
+// The secret-name chain.
 
 static BENIGN_SUFFIX: Matcher = Matcher::new(
     r"^(?:USER(?:NAME)?|ID|IDS|STORE|FILE|FILES|PATH|PATHS|DIR|DIRECTORY|LOCATION|URL|URI|HOST|PORT|ALIAS|TYPE|PREFERENCE|SCHEMES?|ENABLED?|DISABLED?|MODE|CLASS|PROVIDER|ALGORITHM|FORMAT|LENGTH|SIZE|BITS|TIMEOUT|TTL|HEADER|NAME|NAMES|PREFIX|SUFFIX|VERSION|ENCODING|POLICY|COUNT|CACHE|SERVICE|ENDPOINT|REGION|SCOPE|SCOPES|AUDIENCE|ISSUER|EXPIRY|EXPIRATION|ROTATION|REQUIRED|OPTIONAL|SECONDS?|SECS?|MS|MILLIS(?:ECONDS)?|MINUTES?|MINS?|HOURS?|DAYS?|AGE|CAPACITY|RATE|INTERVAL|DELAY|PERIOD|DURATION|VALIDITY|LIFETIME|WINDOW|MAX|MIN|LIMIT|THRESHOLD|BUDGET|RETRY|RETRIES|ATTEMPTS)$",
 );
 static SECRET_ID_SUFFIX: Matcher = Matcher::new(r"(?:PASSWORD|PASSWD|SECRET)S?[._-]ID$");
-/// The reference's short benign-tail list (`mn`), distinct from the long
-/// `Li` list `tt` uses.
+/// The reference's short benign-tail list, distinct from the long list the
+/// repeated-secret check uses.
 static BENIGN_TAIL: Matcher =
     Matcher::new(r"(?:user(?:name)?|id|store|file|path|dir|location|url|host|port|alias|type)$");
-/// `Xt`'s version-shaped host tail: `v?<digit>` or `sha<digits>:...`.
+/// The version-shaped host tail: `v?<digit>` or `sha<digits>:...`.
 static VERSIONISH: Matcher = Matcher::new(r"(?i)^(?:v?[0-9]|sha[0-9]*:)");
 static SONAR_KEY: Matcher =
     Matcher::new(r"^(?:projectKey|moduleKey|componentKey|ruleKey|resourceKey)$");
@@ -231,8 +234,7 @@ static PATH_VALUE: Matcher = Matcher::new(r"^(?:[\\/~]|[a-z]:[\\/]|file:)");
 static USERNAME: Matcher = Matcher::new(r"^IDS?$");
 static PASSWORD_WORD: Matcher = Matcher::new(r"^(?:PASSWORDS?|PASSWD|SECRETS?)$");
 
-/// `Vt`: the connection/auth name pattern built from the reference's name
-/// lists.
+/// The connection/auth name pattern built from the reference's name lists.
 static SECRET_NAME: Matcher = Matcher::new(
     r"(?i)((^|_)(TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|KEY|AUTH|COOKIE|PAT|DSN|WEBHOOK|CREDENTIAL|CREDENTIALS|CREDS|APIKEY|ACCESSKEY|SECRETKEY|ACCOUNTKEY|PRIVATEKEY|AUTHKEY|SSHKEY|SIGNINGKEY|MASTERKEY|DEPLOYKEY|ENCRYPTIONKEY|PGPASSWORD|SSHPASS|(KEY|SECRET|PASSWORD|CREDENTIAL)S)|_(PWD|PASS|JWT)|(TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE))(?=$|[_0-9])",
 );
@@ -240,7 +242,7 @@ static BUNDLE_NAME: Matcher = Matcher::new(
     r"(?i)^(?:INPUT_)?BUNDLE_(?!(?:BUILD|LOCAL|MIRROR|PATH|WITH|WITHOUT|CACHE|DISABLE|IGNORE|ONLY)__(?!(?:[A-Za-z0-9]+(?:___[A-Za-z0-9]+)*__)+[A-Za-z]{2,}$))[A-Za-z0-9_]*__",
 );
 
-/// `Ie`: camel case to snake case.
+/// Camel case to snake case.
 fn camel_to_snake(value: &str) -> String {
     static LOWER_UPPER: OnceLock<Option<fancy_regex::Regex>> = OnceLock::new();
     static UPPER_RUN: OnceLock<Option<fancy_regex::Regex>> = OnceLock::new();
@@ -255,18 +257,18 @@ fn camel_to_snake(value: &str) -> String {
         .map_or_else(|| first.clone(), |regex| regex.replace_all(&first, "$1_$2").into_owned())
 }
 
-/// `on`: the OAuth/NextAuth spellings folded before the camel split.
+/// The OAuth/NextAuth spellings folded before the camel split.
 fn oauth_folded(value: &str) -> String {
     let folded = value.replace("OAuth", "Oauth").replace("NextAuth", "Nextauth");
     camel_to_snake(&folded)
 }
 
-/// `qe`/`yEr`: a connection-string name in either spelling.
+/// A connection-string name in either spelling.
 fn connection_string(value: &str) -> bool {
     CONNECTION_STRING.is_match(value) || CONNECTION_STRING.is_match(&oauth_folded(value))
 }
 
-/// `$J`: a secret-looking name by the reference's token, Auth0, bundle and
+/// A secret-looking name by the reference's token, Auth0, bundle and
 /// connection-string heuristics.
 fn secret_shaped(name: &str) -> bool {
     let stripped = AUTH0
@@ -280,7 +282,7 @@ fn secret_shaped(name: &str) -> bool {
     matched && !GIT_CONFIG_KEY.is_match(name)
 }
 
-/// `bNn`: the last-segment secret-name detector.
+/// The last-segment secret-name detector.
 fn secret_name(name: &str) -> bool {
     const SONAR_NAMES: [&str; 3] = ["sonar.login", "sonar.token", "sonar.password"];
     const SONAR_EXEMPT: [&str; 1] = ["sonar.pullrequest.key"];
@@ -320,7 +322,7 @@ fn secret_name(name: &str) -> bool {
     last_token == "USERNAME" || (last_token == "USER" && tokens.len() > 1)
 }
 
-/// `tt`: a secret word earlier in the dotted/underscored name.
+/// A secret word earlier in the dotted/underscored name.
 fn repeated_secret(name: &str) -> bool {
     let parts: Vec<String> = camel_to_snake(name)
         .to_uppercase()
@@ -339,13 +341,13 @@ fn repeated_secret(name: &str) -> bool {
             || (USERNAME.is_match(last) && PASSWORD_WORD.is_match(previous)))
 }
 
-/// `vEr`: a boolean or numeric value on a name that is not itself a secret.
+/// A boolean or numeric value on a name that is not itself a secret.
 fn numeric_value(name: &str, value: &str) -> bool {
     let last = name.rsplit('.').next().unwrap_or("");
     NUMERICISH.is_match(value) && !secret_shaped(&last.replace('-', "_")) && !repeated_secret(name)
 }
 
-/// `mn`: a secret name whose value is not a plain marker.
+/// A secret name whose value is not a plain marker.
 fn named_secret(name: &str, value: &str) -> bool {
     let last = name.rsplit('.').next().unwrap_or("");
     secret_name(name)
@@ -353,12 +355,12 @@ fn named_secret(name: &str, value: &str) -> bool {
         && !numeric_value(name, value)
 }
 
-/// `Sn`: `mn` for a value that is not a path.
+/// The secret-name check for a value that is not a path.
 fn secret_value(name: &str, value: &str) -> bool {
     named_secret(name, value) && !PATH_VALUE.is_match(value)
 }
 
-// The define-token chain (`me`, `dn`, `Oi`, `Ai`, `zt`, `Ei`, `Ken`).
+// The define-token chain.
 
 static JAVA_FLAG: Matcher = Matcher::new(
     r"(?s)^-(?:X(?:mx|ms|ss|mn|rs|int|comp|mixed|batch|diag|debug|future|prof|noclassgc|internalversion|check:jni|share:(?:on|off|auto|dump)|verify(?::[a-z]+)?|log(?::.*)?|loggc:.+|bootclasspath(?:/[ap])?:.+|runjdwp:.+|dock:.+|startOnFirstThread|showSettings(?::[a-z]+)?)[0-9kKmMgGtT]*$|XX:[+-]?[A-Za-z][A-Za-z0-9_]*(?:=.*)?$|(?:javaagent|agentlib|agentpath):.|verbose(?::[a-z]+)?$|[ed](?:s?a)(?::[a-z][A-Za-z0-9_$]*(?:\.[A-Za-z0-9_$]+)*(?:\.\.\.)?)?$|(?:server|client|d64|showversion)$|-(?:add-opens|add-exports|add-reads|add-modules|limit-modules|patch-module|module-path|upgrade-module-path|class-path|enable-native-access|illegal-access|enable-preview|source|release)(?:=.*)?$|(?:cp|classpath|p)$)",
@@ -401,7 +403,7 @@ static PRIVATE_SETTING: Matcher = Matcher::new(
 );
 static SONAR_KEYSTORE_EXEMPT: Matcher = Matcher::new(r"(?i)key.?store|cert|pkcs|p12|pfx|\.pem$");
 
-/// `me`: a token that is a JVM/launcher flag rather than a contribution.
+/// A token that is a JVM/launcher flag rather than a contribution.
 fn launcher_flag(value: &str) -> bool {
     if DEFINE_LONG.is_match(value)
         || DEFINE_SETTER.is_match(value)
@@ -420,7 +422,7 @@ fn launcher_flag(value: &str) -> bool {
     false
 }
 
-/// `dn`: a `-Dname=<inner args>` word's inner tokens, residuals removed.
+/// A `-Dname=<inner args>` word's inner tokens, residuals removed.
 fn define_inner(word: &str) -> Option<Vec<String>> {
     static INNER: OnceLock<Option<fancy_regex::Regex>> = OnceLock::new();
     let inner = INNER.get_or_init(|| fancy_regex::Regex::new(r"(?s)^-D[^=]+=\s*(-.*)$").ok());
@@ -436,7 +438,7 @@ fn define_inner(word: &str) -> Option<Vec<String>> {
     )
 }
 
-/// `Oi`: a `-Dname=` whose inner token list cannot be parsed.
+/// A `-Dname=` whose inner token list cannot be parsed.
 fn unparseable_define(word: &str) -> bool {
     static INNER: OnceLock<Option<fancy_regex::Regex>> = OnceLock::new();
     let inner = INNER.get_or_init(|| fancy_regex::Regex::new(r"(?s)^-D[^=]+=\s*(-.*)$").ok());
@@ -447,7 +449,7 @@ fn unparseable_define(word: &str) -> bool {
     })
 }
 
-/// `zt`: one token's credential verdict.
+/// One token's credential verdict.
 fn token_carries_secret(token: &str, previous: Option<&str>, scrub: bool) -> bool {
     static DEFINE_VALUE: OnceLock<Option<fancy_regex::Regex>> = OnceLock::new();
     if PASSWORD_FILE.is_match(token) {
@@ -480,12 +482,12 @@ fn token_carries_secret(token: &str, previous: Option<&str>, scrub: bool) -> boo
     false
 }
 
-/// `Yt`: a value that touches the filesystem.
+/// A value that touches the filesystem.
 fn touches_path(value: &str) -> bool {
     TOUCHES_PATH.is_match(value)
 }
 
-/// `wEr`: the settings flags that take a value.
+/// The settings flags that take a value.
 #[allow(
     clippy::option_option,
     reason = "the outer None is 'not a settings flag' and the inner None is 'the flag takes the next token'"
@@ -502,7 +504,7 @@ fn settings_flag_value(token: &str) -> Option<Option<String>> {
         .map(|captures| captures.get(1).map(|found| found.as_str().to_owned()))
 }
 
-/// `EEr`: the ivy/sbt directory flags that take a value.
+/// The ivy/sbt directory flags that take a value.
 #[allow(
     clippy::option_option,
     reason = "the outer None is 'not an ivy flag' and the inner None is 'the flag takes the next token'"
@@ -514,8 +516,8 @@ fn ivy_flag_value(token: &str) -> Option<Option<String>> {
         .map(|captures| captures.get(1).map(|found| found.as_str().to_owned()))
 }
 
-/// `Ei`: an option whose next token is its value. `wEr`/`EEr` count only
-/// when the flag carries no inline value (`=== ""`).
+/// An option whose next token is its value. The settings and ivy/sbt flags
+/// count only when the flag carries no inline value (`=== ""`).
 fn takes_value(token: &str) -> bool {
     match settings_flag_value(token) {
         Some(None) => return true,
@@ -530,7 +532,7 @@ fn takes_value(token: &str) -> bool {
     VALUE_OPTION.is_match(token) || BARE_OPTION_VALUE.is_match(token)
 }
 
-/// `Ai`: whether one word carries a secret, including a nested define.
+/// Whether one word carries a secret, including a nested define.
 fn word_carries_secret(word: &str, previous: Option<&str>, scrub: bool) -> bool {
     static DEFINE_NAME: OnceLock<Option<fancy_regex::Regex>> = OnceLock::new();
     let Some(inner) = define_inner(word) else {
@@ -557,7 +559,7 @@ fn word_carries_secret(word: &str, previous: Option<&str>, scrub: bool) -> bool 
     })
 }
 
-/// `Ken`: the joined contributions still carry a credential.
+/// The joined contributions still carry a credential.
 fn joined_carries_secret(tokens: &[String]) -> bool {
     let joined: Vec<String> = tokens
         .iter()
@@ -573,22 +575,22 @@ fn joined_carries_secret(tokens: &[String]) -> bool {
     sensitive_value(&joined.join(" "))
 }
 
-/// `jt`: a word's contribution list.
+/// A word's contribution list.
 fn contributions(word: &str) -> Vec<String> {
     define_inner(word).unwrap_or_else(|| vec![word.to_owned()])
 }
 
-/// `ZHe`: strip a leading `-J` from a nested flag.
+/// Strip a leading `-J` from a nested flag.
 fn strip_java_prefix(token: &str) -> String {
     token.strip_prefix("-J").filter(|rest| rest.starts_with('-')).unwrap_or(token).to_owned()
 }
 
-/// `_n`: `--define=` names the same setting as `-D`.
+/// `--define=` names the same setting as `-D`.
 fn normalize_define(token: &str) -> String {
     token.strip_prefix("--define=").map_or_else(|| token.to_owned(), |rest| format!("-D{rest}"))
 }
 
-/// `lze`: the reference's whitespace tokenizer. Quotes group a token and are
+/// The reference's whitespace tokenizer. Quotes group a token and are
 /// kept in the raw text; an unterminated quote is no token list at all.
 fn tokenize(value: &str) -> Option<Vec<String>> {
     let chars: Vec<char> = value.chars().collect();
@@ -630,12 +632,12 @@ fn tokenize(value: &str) -> Option<Vec<String>> {
     Some(tokens)
 }
 
-/// `Yen`: the scanner's name spelling.
+/// The scanner's name spelling.
 fn scanner_name(name: &str) -> String {
     name.to_uppercase().replace('-', "_")
 }
 
-/// The Java/Maven tool variables `tPt` tokenizes (`gn`/`SEr`).
+/// The Java/Maven tool variables the define-token scanner tokenizes.
 const JAVA_ENV_NAMES: [&str; 18] = [
     "JAVA_TOOL_OPTIONS",
     "JDK_JAVA_OPTIONS",
@@ -657,7 +659,7 @@ const JAVA_ENV_NAMES: [&str; 18] = [
     "SONAR_SCANNER_JAVA_OPTS",
 ];
 
-/// `Ni`: the JVM variables whose safe charset admits a pipe.
+/// The JVM variables whose safe charset admits a pipe.
 const PIPE_ENV_NAMES: [&str; 5] = [
     "JAVA_TOOL_OPTIONS",
     "JDK_JAVA_OPTIONS",
@@ -666,9 +668,9 @@ const PIPE_ENV_NAMES: [&str; 5] = [
     "OPENJ9_JAVA_OPTIONS",
 ];
 
-/// `tPt`: the Java/Maven tool-variable scanner. `None` when the name is not
-/// one of the tool variables (the caller falls back to `Rv`), `Some` with the
-/// value to keep otherwise.
+/// The Java/Maven tool-variable scanner. `None` when the name is not one of
+/// the tool variables (the caller falls back to the credential detector),
+/// `Some` with the value to keep otherwise.
 pub(crate) fn value_scanner(name: &str, value: &str) -> Option<String> {
     let normalized = scanner_name(name);
     let bare = normalized.strip_prefix("INPUT_").unwrap_or(&normalized);
@@ -680,7 +682,7 @@ pub(crate) fn value_scanner(name: &str, value: &str) -> Option<String> {
     }
     let too_long = over_value_cap(value);
     // An over-cap value and an unterminated quote both blank the variable
-    // (`r === null` -> "").
+    // (a null token list yields "").
     let Some(tokens) = (if too_long { None } else { tokenize(value) }) else {
         return Some(String::new());
     };
@@ -776,10 +778,10 @@ pub(crate) fn value_scanner(name: &str, value: &str) -> Option<String> {
     }
 }
 
-/// `D`: the literal `-D`/`--define` keyword before a separate value token.
+/// The literal `-D`/`--define` keyword before a separate value token.
 static DEFINE_KEYWORD: Matcher = Matcher::new(r"^(?:-D|--define)$");
 
-/// `contributions_of`: `jt`.
+/// A token's contribution list.
 fn contributions_of(token: &Token) -> Vec<String> {
     contributions(&token.word)
 }
@@ -792,9 +794,9 @@ struct Token {
     goes: bool,
 }
 
-/// `Xi`: the GOFLAGS scanner. Returns the original text when nothing carries
-/// a secret, the surviving tokens when something does, and an empty string
-/// when nothing survives.
+/// The GOFLAGS scanner. Returns the original text when nothing carries a
+/// secret, the surviving tokens when something does, and an empty string when
+/// nothing survives.
 fn goflags(value: &str) -> String {
     let raw_tokens: Vec<String> =
         value.split_whitespace().filter(|token| !token.is_empty()).map(str::to_owned).collect();
@@ -911,7 +913,7 @@ struct GoToken {
     goes: bool,
 }
 
-/// `I`: the `-X name=value` match position and its key/value.
+/// The `-X name=value` match position and its key/value.
 fn goflags_x_value(value: &str, carried_define: bool) -> Option<(usize, (String, String))> {
     static X_VALUE: OnceLock<Option<fancy_regex::Regex>> = OnceLock::new();
     static FOLLOW_VALUE: OnceLock<Option<fancy_regex::Regex>> = OnceLock::new();
@@ -961,8 +963,8 @@ fn is_bare_x(value: &str) -> bool {
         .is_some_and(|regex| regex.is_match(value).unwrap_or(false))
 }
 
-/// `_Er`: does the value need blanking? `tPt` decides for its names and
-/// `Rv` covers the rest.
+/// Does the value need blanking? The define-token scanner decides for its
+/// names and the credential detector covers the rest.
 pub(crate) fn blanks_value(name: &str, value: &str) -> bool {
     match value_scanner(name, value) {
         Some(scanned) => scanned != value,
@@ -974,8 +976,8 @@ pub(crate) fn blanks_value(name: &str, value: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// The measured tPt cells (2026-11-25): the reference's surviving value
-    /// or blank.
+    /// The measured define-token scanner cells (2026-11-25): the reference's
+    /// surviving value or blank.
     #[test]
     fn the_define_scanner_matches_the_measured_cells() {
         let cases = [
@@ -1019,8 +1021,8 @@ mod tests {
         }
     }
 
-    /// `Rv` recognises the shapes the child-env measurement scrubbed and
-    /// leaves the plain controls alone.
+    /// The credential detector recognises the shapes the child-env measurement
+    /// scrubbed and leaves the plain controls alone.
     #[test]
     fn the_credential_detector_matches_the_measured_shapes() {
         for secret in [
@@ -1040,7 +1042,7 @@ mod tests {
             "1.2.3",
             "npm:package@1.2.3",
             // Measured 2026-11-25: a bare token value is not a credential to
-            // `Rv` (the child env keeps ghp_/npm_/sk- values).
+            // the detector (the child env keeps ghp_/npm_/sk- values).
             "ghp_abcdefghijklmnopqrstuvwxyz",
             "npm_abcdefghijklmnopqrstuvwxyz",
             "sk-abcdefghijklmnopqrstuvwxyz",
@@ -1086,8 +1088,8 @@ mod tests {
         }
     }
 
-    /// The plugin-path entry point: a Java tool variable uses `tPt`, every
-    /// other name falls back to `Rv`.
+    /// The plugin-path entry point: a Java tool variable uses the define-token
+    /// scanner, every other name falls back to the credential detector.
     #[test]
     fn the_value_entry_point_prefers_the_define_scanner() {
         assert!(blanks_value("MAVEN_OPTS", "-Xmx1g -Dmaven.repo.local=/secret/repo"));
@@ -1097,9 +1099,9 @@ mod tests {
         assert!(!blanks_value("SOME_VAR", "hello"));
     }
 
-    /// `Ce` counts UTF-16 code units (`string.length` in the reference), so an
-    /// astral character counts as two: 4096 astral chars are 8192 units (at
-    /// the cap) and 8193 units (one ASCII char more) is over it.
+    /// The value cap counts UTF-16 code units (`string.length` in the
+    /// reference), so an astral character counts as two: 4096 astral chars are
+    /// 8192 units (at the cap) and 8193 units (one ASCII char more) is over it.
     #[test]
     fn the_value_cap_counts_utf16_code_units() {
         let at_cap = "\u{1F600}".repeat(4096);
@@ -1110,9 +1112,9 @@ mod tests {
         assert_eq!(over_cap.encode_utf16().count(), 8193);
         assert_eq!(value_scanner("JAVA_TOOL_OPTIONS", &over_cap).as_deref(), Some(""));
         assert_eq!(value_scanner("GOFLAGS", &over_cap).as_deref(), Some(""));
-        // `Rv` slices to the first 8192 UTF-16 code units before scanning, so
-        // a credential past the cap is invisible even when the value holds
-        // fewer than 8192 scalar characters.
+        // The credential detector slices to the first 8192 UTF-16 code units
+        // before scanning, so a credential past the cap is invisible even when
+        // the value holds fewer than 8192 scalar characters.
         let credential_past_cap = format!("{at_cap}password=hunter2");
         assert!(!sensitive_value(&credential_past_cap));
         let credential_within_cap = format!("password=hunter2{at_cap}");

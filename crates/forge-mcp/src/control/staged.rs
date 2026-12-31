@@ -13,9 +13,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
-use std::io::Read as _;
+use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Map, Value, json};
 
@@ -33,13 +35,13 @@ use crate::support::{
 };
 use crate::transport::stdio::validate_tool_call_result;
 
-/// The largest projected `contents` JSON an `mcp_read_resource` answers: the
-/// reference's `it`, counted in UTF-16 code units.
+/// The largest projected `contents` JSON an `mcp_read_resource` answers,
+/// counted in UTF-16 code units (the reference's cap).
 pub(crate) const CONTROL_RESOURCE_MAX_CHARS: usize = 10_485_760;
 
-/// The reference's `Qt`: `Btn` strips invisible glyphs to a fixed point (at
-/// most 64 rounds, empty on a failure to settle) after a 4096-unit cap, then
-/// the result is capped at 1024 UTF-16 units.
+/// The reference's control sanitizer: strips invisible glyphs to a fixed point
+/// (at most 64 rounds, empty on a failure to settle) after a 4096-unit cap,
+/// then caps the result at 1024 UTF-16 units.
 pub fn control_sanitize(text: &str) -> String {
     let mut current = utf16_prefix(text, 4096);
     let mut settled = false;
@@ -58,7 +60,7 @@ pub fn control_sanitize(text: &str) -> String {
     utf16_prefix(&current, 1024)
 }
 
-/// The reference's `Dr` display-name sanitizer at its default 64-unit limit:
+/// The reference's display-name sanitizer at its default 64-unit limit:
 /// NFKC-normalise, replace `'` and backticks with spaces, cap at 4096 UTF-16
 /// units, replace invisible glyphs and the reference's quoting/bracket set
 /// with spaces, collapse JS whitespace runs, trim, then cut past 64 UTF-16
@@ -116,7 +118,7 @@ pub(crate) fn utf16_prefix(text: &str, units: usize) -> String {
     out
 }
 
-/// The reference `Dr` quoting and bracket set replaced with spaces.
+/// The reference's quoting and bracket set replaced with spaces.
 pub(crate) fn display_forbidden(character: char) -> bool {
     matches!(
         character,
@@ -146,21 +148,22 @@ pub(crate) fn display_forbidden(character: char) -> bool {
     )
 }
 
-/// The reference's `tengu_mcp_strip_trailing_xml_tags` (`x(name, false)`): JS
-/// truthiness over the cached GrowthBook value, false when the disk cache is
-/// shut or the feature is absent.
+/// The reference's `tengu_mcp_strip_trailing_xml_tags` gate: JS truthiness
+/// over the cached GrowthBook value, false when the disk cache is shut or the
+/// feature is absent.
 pub(crate) fn mcp_trailing_xml_strip_enabled(host: &Host) -> bool {
     host.settings()
         .cached_growth_book_value("tengu_mcp_strip_trailing_xml_tags")
         .is_some_and(|value| js_truthy(&value))
 }
 
-/// The model-facing call's argument transform: `Xzt` runs only for a
-/// model-issued call; a hook's `mcp_tool` call and the permission-prompt
-/// tool keep their arguments verbatim even with the gate on. The result is
-/// a [`DeepJson`] because the arguments may nest as deep as the reference's
-/// [`crate::client::MCP_TOOL_ARGUMENTS_MAX_DEPTH`] (39,999-level) stack
-/// boundary, where a plain `Value::clone` would overflow the caller's stack.
+/// The model-facing call's argument transform: the trailing-XML-tag strip runs
+/// only for a model-issued call; a hook's `mcp_tool` call and the
+/// permission-prompt tool keep their arguments verbatim even with the gate on.
+/// The result is a [`DeepJson`] because the arguments may nest as deep as the
+/// reference's [`crate::client::MCP_TOOL_ARGUMENTS_MAX_DEPTH`] (39,999-level)
+/// stack boundary, where a plain `Value::clone` would overflow the caller's
+/// stack.
 pub(crate) fn call_arguments(
     arguments: &Value,
     model_issued: bool,
@@ -173,7 +176,7 @@ pub(crate) fn call_arguments(
     }
 }
 
-/// The reference's `Xzt` (`</invoke>` strip): a model sometimes emits a
+/// The reference's `</invoke>` strip: a model sometimes emits a
 /// trailing `</paramName></invoke>` suffix inside an MCP tool argument string.
 /// With the gate on, each string argument whose trimmed end carries that
 /// suffix is stripped, unless the original string holds an opening
@@ -214,8 +217,8 @@ pub(crate) fn strip_trailing_xml_tags(arguments: &Value, gate_on: bool) -> DeepJ
     )
 }
 
-/// The reference's `bgt`: the tail of `text` before `suffix` when it ends
-/// with `suffix` case-insensitively, else `None`.
+/// The tail of `text` before `suffix` when it ends with `suffix`
+/// case-insensitively, else `None`.
 pub(crate) fn strip_suffix_ignore_case<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
     let mut characters = text.char_indices().rev();
     let mut start = text.len();
@@ -230,7 +233,7 @@ pub(crate) fn strip_suffix_ignore_case<'a>(text: &'a str, suffix: &str) -> Optio
 }
 
 /// The reference's opening-tag guard: `/<paramName[\s>/]/i` over the original
-/// argument string, with the name's regex metacharacters escaped (`ru`). The
+/// argument string, with the name's regex metacharacters escaped. The
 /// whitespace class is ECMAScript `\s`, not Unicode White_Space.
 pub(crate) fn opening_tag_matches(original: &str, name: &str) -> bool {
     const JS_WHITESPACE_CLASS: &str = r"\x{0009}-\x{000D}\x{0020}\x{00A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}";
@@ -274,9 +277,9 @@ pub(crate) fn js_whitespace(character: char) -> bool {
 }
 
 /// A staged `mcp_call`'s outcome: the `staging` object the reference answers
-/// with, and the success answer's `content` (mapped through `$i` then `Bi`)
-/// with the raw `structuredContent`/`_meta` beside it (absent on every
-/// staging failure).
+/// with, and the success answer's `content` (through the reference's content
+/// mapping) with the raw `structuredContent`/`_meta` beside it (absent on
+/// every staging failure).
 pub struct StagedOutcome {
     pub staging: Value,
     pub tool: Option<Value>,
@@ -301,9 +304,9 @@ pub(crate) fn staged_token(value: &str) -> Option<(&str, &str)> {
     Some((kind, name))
 }
 
-/// `P`: every whole-string staged token in a value, in traversal order. The
-/// walk keeps an explicit stack, because the arguments arrive at untrusted
-/// depth and recursion would abort.
+/// Every whole-string staged token in a value, in traversal order. The walk
+/// keeps an explicit stack, because the arguments arrive at untrusted depth
+/// and recursion would abort.
 pub(crate) fn collect_staged_tokens(value: &Value, tokens: &mut Vec<String>) {
     let mut stack = vec![value];
     while let Some(value) = stack.pop() {
@@ -320,9 +323,9 @@ pub(crate) fn collect_staged_tokens(value: &Value, tokens: &mut Vec<String>) {
     }
 }
 
-/// `U`: replace each whole-string staged token with its staged path. The
-/// copy walks iteratively, mirroring `clone_deep`, so a deep
-/// arguments value never recurses on the control worker thread.
+/// Replace each whole-string staged token with its staged path. The copy walks
+/// iteratively, mirroring `clone_deep`, so a deep arguments value never
+/// recurses on the control worker thread.
 pub(crate) fn substitute_staged_tokens(value: &Value, paths: &HashMap<String, String>) -> Value {
     enum Job<'a> {
         Value(&'a Value),
@@ -365,8 +368,8 @@ pub(crate) fn substitute_staged_tokens(value: &Value, paths: &HashMap<String, St
     built.pop().unwrap_or(Value::Null)
 }
 
-/// `et`: the reference's staging failure object. `retryable` is present only
-/// when the reference supplies one (it is absent for `tool_error`).
+/// The reference's staging failure object. `retryable` is present only when
+/// the reference supplies one (it is absent for `tool_error`).
 pub(crate) fn staged_failure(code: &str, detail: &str) -> Value {
     let detail: String = detail.chars().take(2000).collect();
     json!({"ok": false, "error_code": code, "detail": detail})
@@ -376,13 +379,13 @@ pub(crate) fn staged_failure_outcome(code: &str, detail: &str) -> StagedOutcome 
     StagedOutcome { staging: staged_failure(code, detail), tool: None }
 }
 
-/// `MZt`'s name handle pattern's source as the reference reports it in its
+/// The name handle pattern's source as the reference reports it in its
 /// `invalid_format` issue.
 pub(crate) const STAGED_NAME_PATTERN: &str = "/^[A-Za-z0-9_-]{1,64}$/";
 
-/// The staged `mcp_call` request's validated fields (`MZt`). `subtype` (the
-/// dispatch arm's `"mcp_call"`) and `tool` (a string by the time the worker
-/// sees the request) are not rechecked.
+/// The staged `mcp_call` request's validated fields. `subtype` (the dispatch
+/// arm's `"mcp_call"`) and `tool` (a string by the time the worker sees the
+/// request) are not rechecked.
 pub(crate) struct StagedRequest {
     arguments: DeepJson,
     expires_at: Option<String>,
@@ -420,8 +423,8 @@ pub(crate) fn staged_invalid_name(path: &[Value]) -> Value {
     })
 }
 
-/// `z.string().min(1)`'s too-small issue (`if_match`), named for the origin
-/// of the value it checked.
+/// The string `min(1)` schema's too-small issue (`if_match`), named for the
+/// origin of the value it checked.
 pub(crate) fn staged_short_if_match(path: &[Value], origin: &str) -> Value {
     json!({
         "origin": origin,
@@ -433,7 +436,7 @@ pub(crate) fn staged_short_if_match(path: &[Value], origin: &str) -> Value {
     })
 }
 
-/// `z.array(...).max(64)`'s issue, which zod appends after any element
+/// The array `max(64)` schema's issue, which zod appends after any element
 /// issues because checks run after the parse.
 pub(crate) fn staged_too_many_files(path: &[Value], origin: &str) -> Value {
     json!({
@@ -468,7 +471,7 @@ pub(crate) fn staged_js_length(value: &Value) -> Result<Option<f64>, &'static st
     }
 }
 
-/// `KFn`: the origin a zod length check names for the value it inspected.
+/// The origin a zod length check names for the value it inspected.
 pub(crate) fn staged_js_length_origin(value: &Value) -> &'static str {
     match value {
         Value::Array(_) => "array",
@@ -510,7 +513,7 @@ pub(crate) fn staged_js_to_number(value: &Value) -> Result<f64, &'static str> {
 pub(crate) const STAGED_JOIN_MAX_DEPTH: usize = 4311;
 
 /// JS `Array.prototype.join(",")` over a JSON array's elements: `null` is
-/// the empty string, booleans render `true`/`false`, numbers use `String(n)`,
+/// the empty string, booleans render `true`/`false`, numbers use JS `String`,
 /// a string is itself, a nested array joins in place, and an object is
 /// `[object Object]`. An object with an own `toString` key throws in JS
 /// ToString with the same `"No default value"` message. The walk keeps an
@@ -575,7 +578,7 @@ pub(crate) fn staged_required_string(
     }
 }
 
-/// `MZt`'s `name` regex: 1 to 64 ASCII handle characters.
+/// The `name` regex: 1 to 64 ASCII handle characters.
 pub(crate) fn staged_name_valid(name: &str) -> bool {
     (1..=64).contains(&name.chars().count())
         && name
@@ -652,8 +655,8 @@ pub(crate) fn staged_files(
     Ok(files)
 }
 
-/// `MZt`'s parse of a staged `mcp_call` request: fields validate in schema
-/// order, accumulating every zod issue; a string field's pattern check runs
+/// The parse of a staged `mcp_call` request: fields validate in schema order,
+/// accumulating every zod issue; a string field's pattern check runs
 /// only when its type parsed, while the array and `min(1)` length checks run
 /// whenever the value has a JS `length`, even after a type failure. Unknown
 /// keys are stripped. Any issue is the reference's `invalid request: <pretty
@@ -722,22 +725,33 @@ pub(crate) fn staged_invalid_request(issues: Vec<Value>) -> String {
     format!("invalid request: {pretty}")
 }
 
-/// `MZt`'s `timeout_ms`: the 120000 default, clamped to [1000, 600000].
+/// The staged `timeout_ms`: the 120000 default, clamped to [1000, 600000].
 pub(crate) fn staged_timeout_ms(timeout_ms: Option<f64>) -> f64 {
     timeout_ms.unwrap_or(120_000.0).clamp(1_000.0, 600_000.0)
 }
 
-/// `Hne`: the reference's working sync dir.
+/// The reference's working sync dir.
 pub(crate) const STAGED_WORKING_DIR: &str = "/working";
 
-/// `DF`: the directory-sync tree reserved inside the working sync dir.
+/// The directory-sync tree reserved inside the working sync dir.
 pub(crate) const STAGED_RESERVED_DIR: &str = "/.ccr-seed";
 
-/// `d5t`: the refusal detail for a lane path on the reserved tree.
+/// The refusal detail for a lane path on the reserved tree.
 pub(crate) const STAGED_LANE_RESERVED: &str = "/working/.ccr-seed is reserved for directory sync";
 
-/// `Qy`: the staged output collection cap (25 MiB).
+/// The staged output collection cap (25 MiB).
 pub(crate) const STAGED_OUTPUT_CAP: u64 = 26_214_400;
+
+/// The staged input cap, matching the output cap so an input file cannot be
+/// read unbounded into memory.
+pub(crate) const STAGED_INPUT_CAP: u64 = STAGED_OUTPUT_CAP;
+
+/// Stale staging directories older than two days are swept at staging start,
+/// mirroring the shadow-repo stale sweep.
+const STAGED_STALE_SECS: u64 = 2 * 24 * 60 * 60;
+
+/// The staging directory name prefix; only directories carrying it are swept.
+const STAGED_DIR_PREFIX: &str = "hp-mcp-staging-";
 
 /// `path.posix.normalize`: lexical `.`/`..` resolution and repeated-slash
 /// collapse, keeping a trailing slash except for the root `/`; an absolute
@@ -780,9 +794,8 @@ pub(crate) fn staged_posix_normalize(path: &str) -> String {
     }
 }
 
-/// `E2e`: a relative lane path whose normalized form (backslashes read as
-/// separators, as `Gn.join("/", e.replaceAll("\\", "/"))` does) sits on the
-/// reserved `/.ccr-seed` tree.
+/// A relative lane path whose normalized form (backslashes read as separators,
+/// as the reference's join does) sits on the reserved `/.ccr-seed` tree.
 pub(crate) fn staged_lane_reserved(relative: &str) -> bool {
     let joined = staged_posix_normalize(&format!("/{}", relative.replace('\\', "/")));
     let trimmed = joined.strip_suffix('/').unwrap_or(&joined);
@@ -792,10 +805,10 @@ pub(crate) fn staged_lane_reserved(relative: &str) -> bool {
     }
 }
 
-/// `A2e` + `J`: validates a staged file's `lane_path` against `lane_root`
-/// (production's root is [`STAGED_WORKING_DIR`]), answering its normalized
-/// relative path under that root (the duplicate-output key) or the reference's
-/// staging `tool_error` detail.
+/// Validates a staged file's `lane_path` against `lane_root` (production's
+/// root is [`STAGED_WORKING_DIR`]), answering its normalized relative path
+/// under that root (the duplicate-output key) or the reference's staging
+/// `tool_error` detail.
 pub(crate) fn staged_lane_path(
     kind: &str,
     lane_path: &str,
@@ -843,8 +856,8 @@ pub(crate) fn staged_lane_path(
     Ok(relative.to_owned())
 }
 
-/// `E`: a Rust error's raw OS error as the libuv errno name the reference
-/// reads from `error.code`; an errno libuv does not name answers `UNKNOWN`,
+/// A Rust error's raw OS error as the libuv errno name the reference reads
+/// from `error.code`; an errno libuv does not name answers `UNKNOWN`,
 /// and an error without a raw OS error answers nothing.
 pub(crate) fn staged_io_code(error: &std::io::Error) -> Option<&'static str> {
     Some(match error.raw_os_error()? {
@@ -878,20 +891,581 @@ pub(crate) fn staged_io_code(error: &std::io::Error) -> Option<&'static str> {
     })
 }
 
+/// Removes `hp-mcp-staging-*` directories under `staging_base` older than two
+/// days, mirroring the shadow-repo stale sweep. Best effort: foreign names,
+/// fresh entries, symlinks and entries whose real path escapes the base are
+/// skipped, and the base itself is kept.
+pub(crate) fn sweep_stale_staging_dirs(staging_base: &Path) {
+    let Ok(root_meta) = std::fs::symlink_metadata(staging_base) else {
+        return;
+    };
+    if !root_meta.is_dir() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(staging_base) else {
+        return;
+    };
+    let Ok(real_base) = std::fs::canonicalize(staging_base) else {
+        return;
+    };
+    let Some(cutoff) =
+        std::time::SystemTime::now().checked_sub(std::time::Duration::from_secs(STAGED_STALE_SECS))
+    else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() {
+            continue;
+        }
+        let name_os = entry.file_name();
+        let Some(name) = name_os.to_str() else {
+            continue;
+        };
+        if !name.starts_with(STAGED_DIR_PREFIX) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(metadata) = std::fs::metadata(&path) else {
+            continue;
+        };
+        let Ok(modified) = metadata.modified() else {
+            continue;
+        };
+        if modified >= cutoff {
+            continue;
+        }
+        let Ok(current_root) = std::fs::symlink_metadata(staging_base) else {
+            continue;
+        };
+        if current_root.dev() != root_meta.dev() || current_root.ino() != root_meta.ino() {
+            continue;
+        }
+        let Ok(real_path) = std::fs::canonicalize(&path) else {
+            continue;
+        };
+        if real_path != real_base.join(name) {
+            continue;
+        }
+        let _ = std::fs::remove_dir_all(&path);
+    }
+}
+
+/// A staged failure as its error code and detail, so blocking helpers return
+/// the same staged failure shape the async path answers.
+struct StagedFailure {
+    code: &'static str,
+    detail: String,
+}
+
+impl StagedFailure {
+    fn new(code: &'static str, detail: String) -> Self {
+        Self { code, detail }
+    }
+
+    fn tool_error(detail: String) -> Self {
+        Self::new("tool_error", detail)
+    }
+
+    fn into_outcome(self) -> StagedOutcome {
+        staged_failure_outcome(self.code, &self.detail)
+    }
+}
+
+/// The staged output read failure detail for an open, metadata or canonicalize
+/// error on a staged output.
+fn staged_output_failure(name: &str, error: &std::io::Error) -> StagedFailure {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        StagedFailure::tool_error(format!("tool did not produce output: {name}"))
+    } else {
+        StagedFailure::tool_error(format!(
+            "output read failed for {name}: {}",
+            staged_io_code(error).unwrap_or("unknown")
+        ))
+    }
+}
+
+/// Reads one lane input off the async worker, refusing a symlink target that
+/// escapes the canonical lane root and capping the read at
+/// [`STAGED_INPUT_CAP`]. Writes the bounded bytes to `staged` and answers the
+/// input's content hash.
+fn stage_input_file(
+    resolved: &Path,
+    name: &str,
+    lane_path: &str,
+    canonical_lane_root: &Result<PathBuf, String>,
+    staged: &Path,
+) -> Result<String, StagedFailure> {
+    #[cfg(test)]
+    offload_probe::fire(name);
+    let resolved_real = match std::fs::canonicalize(resolved) {
+        Ok(real) => real,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(StagedFailure::new(
+                "input_missing",
+                format!("input not found: {lane_path}"),
+            ));
+        }
+        Err(error) => {
+            return Err(StagedFailure::tool_error(format!(
+                "input fetch failed for {lane_path}: {error}"
+            )));
+        }
+    };
+    let canonical_root = match canonical_lane_root {
+        Ok(root) => root,
+        Err(error) => {
+            return Err(StagedFailure::tool_error(format!(
+                "input fetch failed for {lane_path}: {error}"
+            )));
+        }
+    };
+    if !resolved_real.starts_with(canonical_root) {
+        return Err(StagedFailure::tool_error(format!(
+            "input path escapes the lane root: {lane_path}"
+        )));
+    }
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&resolved_real)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(StagedFailure::new(
+                "input_missing",
+                format!("input not found: {lane_path}"),
+            ));
+        }
+        Err(error) => {
+            return Err(StagedFailure::tool_error(format!(
+                "input fetch failed for {lane_path}: {error}"
+            )));
+        }
+    };
+    let metadata = match file.metadata() {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            return Err(StagedFailure::tool_error(format!(
+                "input fetch failed for {lane_path}: {error}"
+            )));
+        }
+    };
+    if metadata.len() > STAGED_INPUT_CAP {
+        return Err(StagedFailure::new(
+            "input_too_large",
+            format!("input {name} is {} bytes (cap {STAGED_INPUT_CAP})", metadata.len()),
+        ));
+    }
+    let mut bytes = Vec::new();
+    let mut limited = (&file).take(STAGED_INPUT_CAP + 1);
+    if let Err(error) = limited.read_to_end(&mut bytes) {
+        return Err(StagedFailure::tool_error(format!(
+            "input fetch failed for {lane_path}: {error}"
+        )));
+    }
+    if bytes.len() as u64 > STAGED_INPUT_CAP {
+        return Err(StagedFailure::new(
+            "input_too_large",
+            format!("input {name} is {} bytes (cap {STAGED_INPUT_CAP})", bytes.len()),
+        ));
+    }
+    if let Err(error) = std::fs::write(staged, &bytes) {
+        return Err(StagedFailure::tool_error(format!("input stage failed: {error}")));
+    }
+    Ok(content_sha256(&bytes))
+}
+
+/// Collects one staged output off the async worker and writes it into the
+/// lane after canonical containment checks. Symlink targets are refused and
+/// the resolved parent must stay under the canonical lane root.
+fn collect_staged_output(
+    staged: &Path,
+    staging_real: &Path,
+    name: &str,
+    lane_path: &str,
+    relative: &str,
+    canonical_lane_root: &Result<PathBuf, String>,
+    lane_root: &Path,
+    abort: &AbortHandle,
+    scope: &StagingScope,
+) -> Result<(usize, String), StagedFailure> {
+    #[cfg(test)]
+    offload_probe::fire(name);
+    let resolved = match std::fs::canonicalize(staged) {
+        Ok(resolved) => resolved,
+        Err(error) => return Err(staged_output_failure(name, &error)),
+    };
+    if resolved == staging_real || !resolved.starts_with(staging_real) {
+        return Err(StagedFailure::tool_error(format!(
+            "output path escapes the staging dir: {name}"
+        )));
+    }
+    let handle = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&resolved)
+    {
+        Ok(handle) => handle,
+        Err(error) => return Err(staged_output_failure(name, &error)),
+    };
+    let metadata = match handle.metadata() {
+        Ok(metadata) => metadata,
+        Err(error) => return Err(staged_output_failure(name, &error)),
+    };
+    if !metadata.is_file() {
+        return Err(StagedFailure::tool_error(format!("output is not a regular file: {name}")));
+    }
+    if metadata.nlink() > 1 {
+        return Err(StagedFailure::tool_error(format!("output has multiple hard links: {name}")));
+    }
+    if metadata.len() > STAGED_OUTPUT_CAP {
+        return Err(StagedFailure::new(
+            "output_too_large",
+            format!("output {name} is {} bytes (cap {STAGED_OUTPUT_CAP})", metadata.len()),
+        ));
+    }
+    let mut bytes = Vec::new();
+    let mut limited = (&handle).take(metadata.len() + 1);
+    if let Err(error) = limited.read_to_end(&mut bytes) {
+        return Err(StagedFailure::tool_error(format!(
+            "output read failed for {name}: {}",
+            staged_io_code(&error).unwrap_or("unknown")
+        )));
+    }
+    if bytes.len() as u64 != metadata.len() {
+        return Err(StagedFailure::tool_error(format!("output changed during collection: {name}")));
+    }
+    let lane_resolved = lane_root.join(relative);
+    let canonical_root = match canonical_lane_root {
+        Ok(root) => root,
+        Err(error) => {
+            return Err(StagedFailure::tool_error(format!(
+                "output write failed for {lane_path}: {error}"
+            )));
+        }
+    };
+    let Some(parent) = lane_resolved.parent() else {
+        return Err(StagedFailure::tool_error(format!(
+            "output write failed for {lane_path}: no parent directory"
+        )));
+    };
+    let parent_real = match std::fs::canonicalize(parent) {
+        Ok(parent) => parent,
+        Err(error) => {
+            return Err(StagedFailure::tool_error(format!(
+                "output write failed for {lane_path}: {error}"
+            )));
+        }
+    };
+    if !parent_real.starts_with(canonical_root) {
+        return Err(StagedFailure::tool_error(format!(
+            "output path escapes the lane root: {lane_path}"
+        )));
+    }
+    let Some(file_name) = lane_resolved.file_name() else {
+        return Err(StagedFailure::tool_error(format!(
+            "output write failed for {lane_path}: no file name"
+        )));
+    };
+    let target = parent_real.join(file_name);
+    match std::fs::symlink_metadata(&target) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(StagedFailure::tool_error(format!(
+                "output target is a symlink: {lane_path}"
+            )));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(StagedFailure::tool_error(format!(
+                "output write failed for {lane_path}: {error}"
+            )));
+        }
+    }
+    #[cfg(test)]
+    run_staged_collect_hook(name);
+    if abort.is_aborted() || scope.is_cancelled() {
+        return Err(StagedFailure::tool_error(STAGED_CANCELLED_DETAIL.to_owned()));
+    }
+    let write_result = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&target)
+        .and_then(|mut file| file.write_all(&bytes));
+    if let Err(error) = write_result {
+        if error.raw_os_error() == Some(libc::ELOOP) {
+            return Err(StagedFailure::tool_error(format!(
+                "output target is a symlink: {lane_path}"
+            )));
+        }
+        return Err(StagedFailure::tool_error(format!(
+            "output write failed for {lane_path}: {error}"
+        )));
+    }
+    Ok((bytes.len(), content_sha256(&bytes)))
+}
+
+/// A test hook called by output collection just before the lane commit,
+/// keyed by output file name, so a test can cancel or drop the call while
+/// the blocking collection task is in flight.
+#[cfg(test)]
+pub(crate) type StagedCollectHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+
+#[cfg(test)]
+pub(crate) static STAGED_COLLECT_HOOK: std::sync::Mutex<Option<(String, StagedCollectHook)>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(test)]
+fn run_staged_collect_hook(name: &str) {
+    let hook = STAGED_COLLECT_HOOK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .filter(|(key, _)| key == name)
+        .map(|(_, hook)| Arc::clone(hook));
+    if let Some(hook) = hook {
+        hook(name);
+    }
+}
+
+/// Shared state between a staged call's guard and its offloaded filesystem
+/// tasks: records cancellation and counts in-flight tasks so cleanup waits
+/// for them to finish before removing the staging root.
+pub(crate) struct StagingScope {
+    cancelled: AtomicBool,
+    active: std::sync::Mutex<usize>,
+    idle: std::sync::Condvar,
+}
+
+impl StagingScope {
+    fn new() -> Self {
+        Self {
+            cancelled: AtomicBool::new(false),
+            active: std::sync::Mutex::new(0),
+            idle: std::sync::Condvar::new(),
+        }
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn begin_task(self: &Arc<Self>) -> StagingLease {
+        {
+            let mut active = self.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            *active += 1;
+        }
+        StagingLease { scope: Arc::clone(self) }
+    }
+
+    fn wait_until_idle(&self) {
+        let mut active = self.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *active > 0 {
+            active = self.idle.wait(active).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    fn is_idle(&self) -> bool {
+        *self.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner) == 0
+    }
+}
+
+/// One offloaded staged filesystem task's hold on the staging scope: cleanup
+/// waits until every lease is released before removing the root.
+pub(crate) struct StagingLease {
+    scope: Arc<StagingScope>,
+}
+
+impl Drop for StagingLease {
+    fn drop(&mut self) {
+        let idle = {
+            let mut active =
+                self.scope.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            *active = active.saturating_sub(1);
+            if *active == 0 {
+                self.scope.idle.notify_all();
+                true
+            } else {
+                false
+            }
+        };
+        if idle {
+            wake_cleanup_owner();
+        }
+    }
+}
+
+/// One cleanup job for the dedicated staging cleanup thread.
+struct CleanupJob {
+    path: PathBuf,
+    scope: Arc<StagingScope>,
+    done: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+/// The dedicated staging cleanup thread's shared queue and wake. Removal runs
+/// off the async runtime on a thread that does not depend on a runtime's
+/// blocking pool, which may be shut down or unable to spawn a worker when
+/// cleanup is requested. Jobs whose scope still has in-flight leases stay
+/// pending while every other ready job runs, so one long task's cleanup never
+/// blocks another call's; the thread sleeps until a job arrives or a scope's
+/// last lease drops.
+struct CleanupOwner {
+    state: std::sync::Mutex<CleanupState>,
+    wake: std::sync::Condvar,
+}
+
+struct CleanupState {
+    jobs: Vec<CleanupJob>,
+}
+
+impl CleanupOwner {
+    /// Queues a job and wakes the owner thread.
+    fn enqueue(&self, job: CleanupJob) {
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.jobs.push(job);
+        self.wake.notify_all();
+    }
+
+    /// Processes every pending job whose scope is idle, then sleeps until a
+    /// job arrives or a lease release wakes it.
+    fn run(&self) {
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            let mut index = 0;
+            while index < state.jobs.len() {
+                if !state.jobs[index].scope.is_idle() {
+                    index += 1;
+                    continue;
+                }
+                let job = state.jobs.swap_remove(index);
+                drop(state);
+                let _ = std::fs::remove_dir_all(&job.path);
+                if let Some(done) = job.done {
+                    let _ = done.send(());
+                }
+                state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                index = 0;
+            }
+            state = self.wake.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+}
+
+static CLEANUP_OWNER: std::sync::OnceLock<Option<Arc<CleanupOwner>>> = std::sync::OnceLock::new();
+
+fn cleanup_owner() -> Option<Arc<CleanupOwner>> {
+    CLEANUP_OWNER
+        .get_or_init(|| {
+            let owner = Arc::new(CleanupOwner {
+                state: std::sync::Mutex::new(CleanupState { jobs: Vec::new() }),
+                wake: std::sync::Condvar::new(),
+            });
+            let thread_owner = Arc::clone(&owner);
+            std::thread::Builder::new()
+                .name("mcp-staging-cleanup".to_owned())
+                .spawn(move || thread_owner.run())
+                .ok()
+                .map(|_| owner)
+        })
+        .clone()
+}
+
+/// Wakes the cleanup owner when a scope's last lease drops. Skips the wake
+/// when the owner thread was never started, since no cleanup job can be
+/// pending before it is. The state lock is taken before notifying so a lease
+/// release racing the owner's idle check cannot be lost between that check
+/// and its wait.
+fn wake_cleanup_owner() {
+    let Some(owner) = CLEANUP_OWNER.get().and_then(Option::as_ref) else {
+        return;
+    };
+    let _state = owner.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    owner.wake.notify_all();
+}
+
 /// A staged `mcp_call`'s temp directory: removed when the guard drops, on
 /// every exit path including a dropped future (the reference's `finally`).
+/// Removal always goes through the dedicated cleanup thread after any
+/// in-flight filesystem task releases its lease, with a direct synchronous
+/// fallback when that thread is unavailable.
 pub(crate) struct StagedDir {
     path: PathBuf,
+    scope: Arc<StagingScope>,
+    armed: bool,
+}
+
+impl StagedDir {
+    pub(crate) fn new(path: PathBuf) -> Self {
+        Self { path, scope: Arc::new(StagingScope::new()), armed: true }
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn scope(&self) -> Arc<StagingScope> {
+        Arc::clone(&self.scope)
+    }
+
+    pub(crate) fn begin_task(&self) -> StagingLease {
+        self.scope.begin_task()
+    }
+
+    pub(crate) async fn cleanup(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.armed = false;
+        self.scope.cancel();
+        let path = std::mem::take(&mut self.path);
+        let scope = Arc::clone(&self.scope);
+        let Some(owner) = cleanup_owner() else {
+            scope.wait_until_idle();
+            let _ = std::fs::remove_dir_all(&path);
+            return;
+        };
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let fallback = path.clone();
+        let fallback_scope = Arc::clone(&scope);
+        owner.enqueue(CleanupJob { path, scope, done: Some(done_tx) });
+        // The owner sends after removing and drops the sender if it cannot
+        // finish, so this await always settles.
+        if done_rx.await.is_err() {
+            fallback_scope.wait_until_idle();
+            let _ = std::fs::remove_dir_all(&fallback);
+        }
+    }
 }
 
 impl Drop for StagedDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
+        if !self.armed {
+            return;
+        }
+        self.armed = false;
+        self.scope.cancel();
+        let path = std::mem::take(&mut self.path);
+        let scope = Arc::clone(&self.scope);
+        if let Some(owner) = cleanup_owner() {
+            owner.enqueue(CleanupJob { path, scope, done: None });
+        } else {
+            scope.wait_until_idle();
+            let _ = std::fs::remove_dir_all(&path);
+        }
     }
 }
 
-/// The reference's staged `cancelled by client` detail (`I`) for a call the
-/// client aborted.
+/// The reference's staged `cancelled by client` detail for a call the client
+/// aborted.
 pub(crate) const STAGED_CANCELLED_DETAIL: &str = "cancelled by client";
 
 /// The staged outcome for a latched stop: the reference's `timeout` failure
@@ -910,12 +1484,11 @@ pub(crate) const STAGED_TIMEOUT_CANCEL_REASON: &str = "Error: staged mcp_call ti
 
 /// The staged call's whole envelope (`runStagedMcpCall`). The schema parse
 /// and request checks follow the reference; lane-path validation, the
-/// duplicate-output `lane_path` check (`J`, `A2e`, `E2e`) and the collected
-/// output checks (`gt`'s escape, regular-file, hard-link, 25 MiB cap and
-/// changed-during-collection arms) are ported, while the synced-file lane's
-/// fetch/put (`hlr`/`ylr`), its traffic gate and the `if_match` CAS use stay
-/// unported, so a validated lane path is still read and written on the local
-/// filesystem.
+/// duplicate-output `lane_path` check and the collected output checks (the
+/// escape, regular-file, hard-link, 25 MiB cap and changed-during-collection
+/// arms) are ported, while the synced-file lane's fetch/put, its traffic gate
+/// and the `if_match` CAS use stay unported, so a validated lane path is still
+/// read and written on the local filesystem.
 pub(crate) async fn run_staged_call(
     request: &Value,
     server: &str,
@@ -938,8 +1511,8 @@ pub(crate) async fn run_staged_call(
     .await
 }
 
-/// [`run_staged_call`] with the staging base the reference's `t.tempRoot`
-/// passes and the lane root lane paths resolve under (production's root is
+/// [`run_staged_call`] with the staging base the reference's temp root
+/// supplies and the lane root lane paths resolve under (production's root is
 /// [`STAGED_WORKING_DIR`]): a testable seam that needs no process-wide
 /// temp-dir mutation and lets tests keep lane files inside a temp directory.
 pub(crate) async fn run_staged_call_in(
@@ -965,7 +1538,7 @@ pub(crate) async fn run_staged_call_in(
     }
     if let Some(expires) = &parsed.expires_at {
         // The reference validates the staged `expires_at` with the same
-        // `cKe` parser its connect deadline uses.
+        // timestamp parser its connect deadline uses.
         let Some(expires_ms) = parse_expires_at_ms(expires) else {
             return staged_failure_outcome(
                 "expired",
@@ -1020,7 +1593,7 @@ pub(crate) async fn run_staged_call_in(
     }
     let has_files = request.get("input_files").is_some() || outputs_declared;
     // Token validation runs only when a file list is declared.
-    let mut paths: HashMap<String, String> = HashMap::new();
+    let paths: HashMap<String, String> = HashMap::new();
     if has_files {
         let mut declared: Vec<String> = Vec::new();
         for file in &parsed.input_files {
@@ -1058,9 +1631,53 @@ pub(crate) async fn run_staged_call_in(
             );
         }
     }
-    // A staging directory with `in/` and `out/` subdirectories.
+    // A staging directory with `in/` and `out/` subdirectories; stale
+    // staging directories are swept at staging start.
     let staging_root = staging_base.join(format!("hp-mcp-staging-{}", uuid::Uuid::new_v4()));
-    let _staging = StagedDir { path: staging_root.clone() };
+    let mut staging = StagedDir::new(staging_root);
+    let outcome = run_staged_call_body(
+        &parsed,
+        server,
+        tool,
+        client,
+        host,
+        abort,
+        &staging,
+        staging_base,
+        lane_root,
+        &input_lanes,
+        &output_relatives,
+        has_files,
+        paths,
+    )
+    .await;
+    staging.cleanup().await;
+    outcome
+}
+
+/// The staged call body once every request check passed, with the staging
+/// directory at `staging_root` removed by the caller afterward.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the staged body carries the validated request, client, host, abort handle, staging root, lane root and lane paths as one flat call"
+)]
+async fn run_staged_call_body(
+    parsed: &StagedRequest,
+    server: &str,
+    tool: &str,
+    client: &std::sync::Arc<tokio::sync::Mutex<Client>>,
+    host: &Host,
+    abort: AbortHandle,
+    staging: &StagedDir,
+    staging_base: &Path,
+    lane_root: &Path,
+    input_lanes: &[String],
+    output_relatives: &[String],
+    has_files: bool,
+    mut paths: HashMap<String, String>,
+) -> StagedOutcome {
+    let staging_root = staging.path();
+    let scope = staging.scope();
     let staged_dir = |sub: &str, index: usize, lane_path: &str| {
         let extension = Path::new(lane_path)
             .extension()
@@ -1074,41 +1691,60 @@ pub(crate) async fn run_staged_call_in(
             .unwrap_or_default();
         staging_root.join(sub).join(format!("{index}{extension}"))
     };
-    if std::fs::create_dir_all(staging_root.join("in")).is_err()
-        || std::fs::create_dir_all(staging_root.join("out")).is_err()
-    {
+    let prepare_lease = staging.begin_task();
+    let prepare_root = staging_root.to_path_buf();
+    let prepare_base = staging_base.to_path_buf();
+    let canonical_lane_input = lane_root.to_path_buf();
+    let prepared = tokio::task::spawn_blocking(move || {
+        let _lease = prepare_lease;
+        sweep_stale_staging_dirs(&prepare_base);
+        let dirs_ok = std::fs::create_dir_all(prepare_root.join("in")).is_ok()
+            && std::fs::create_dir_all(prepare_root.join("out")).is_ok();
+        let canonical_lane_root =
+            std::fs::canonicalize(&canonical_lane_input).map_err(|error| error.to_string());
+        (dirs_ok, canonical_lane_root)
+    })
+    .await;
+    let (dirs_ok, canonical_lane_root) = match prepared {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            return staged_failure_outcome("tool_error", &format!("unexpected failure: {error}"));
+        }
+    };
+    if !dirs_ok {
         return staged_failure_outcome("tool_error", "staging unavailable: temp_dir_refused");
     }
     let mut inputs_used = Vec::new();
-    for (index, (file, relative)) in parsed.input_files.iter().zip(&input_lanes).enumerate() {
+    for (index, (file, relative)) in parsed.input_files.iter().zip(input_lanes).enumerate() {
         if abort.is_aborted() {
             return staged_failure_outcome("tool_error", STAGED_CANCELLED_DETAIL);
         }
-        let lane_path = &file.lane_path;
+        let staged = staged_dir("in", index, &file.lane_path);
         let resolved = lane_root.join(relative);
-        let bytes = match std::fs::read(&resolved) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return staged_failure_outcome(
-                    "input_missing",
-                    &format!("input not found: {lane_path}"),
-                );
-            }
+        let name = file.name.clone();
+        let lane_path = file.lane_path.clone();
+        let canonical_root = canonical_lane_root.clone();
+        let staged_for_write = staged.clone();
+        let lease = staging.begin_task();
+        let staged_result = tokio::task::spawn_blocking(move || {
+            let _lease = lease;
+            stage_input_file(&resolved, &name, &lane_path, &canonical_root, &staged_for_write)
+        })
+        .await;
+        let etag = match staged_result {
+            Ok(Ok(etag)) => etag,
+            Ok(Err(failure)) => return failure.into_outcome(),
             Err(error) => {
                 return staged_failure_outcome(
                     "tool_error",
-                    &format!("input fetch failed for {lane_path}: {error}"),
+                    &format!("unexpected failure: {error}"),
                 );
             }
         };
-        let staged = staged_dir("in", index, lane_path);
-        if let Err(error) = std::fs::write(&staged, &bytes) {
-            return staged_failure_outcome("tool_error", &format!("input stage failed: {error}"));
-        }
         paths.insert(format!("{{{{in:{}}}}}", file.name), staged.to_string_lossy().into_owned());
         inputs_used.push(json!({
-            "lane_path": lane_path,
-            "etag": content_sha256(&bytes),
+            "lane_path": file.lane_path,
+            "etag": etag,
         }));
     }
     for (index, file) in parsed.output_files.iter().enumerate() {
@@ -1223,17 +1859,17 @@ pub(crate) async fn run_staged_call_in(
         if let Some(kind) = stop.poll_stop() {
             return staged_stop_outcome(kind, &timeout_detail);
         }
-        // The reference's staged callback throws `zi`'s message on an
+        // The reference's staged callback throws the error's message on an
         // isError result and the staged catch wraps it as a failed call.
         return staged_failure_outcome(
             "tool_error",
             &format!("tool call failed: {}", mcp_error_text(&result)),
         );
     }
-    // The reference maps the result inside the staged `call` callback (`$i`
-    // then `Bi`) reading the live cwd, session id and model at mapping time
-    // (the host resolves them), so a result that maps no content fails as a
-    // staging error before any output is collected.
+    // The reference maps the result inside the staged `call` callback (through
+    // the same content mapping) reading the live cwd, session id and model at
+    // mapping time (the host resolves them), so a result that maps no content
+    // fails as a staging error before any output is collected.
     // The host's control channel closing silences the request while the
     // result is shaped; a silenced abort skips the shaping wait and answers
     // the staged cancelled outcome (the worker suppresses the response because
@@ -1258,9 +1894,16 @@ pub(crate) async fn run_staged_call_in(
             ),
         );
     };
-    let staging_real = match std::fs::canonicalize(&staging_root) {
-        Ok(real) => real,
-        Err(error) => {
+    let canonicalize_lease = staging.begin_task();
+    let staging_root_real = staging_root.to_path_buf();
+    let staging_real = match tokio::task::spawn_blocking(move || {
+        let _lease = canonicalize_lease;
+        std::fs::canonicalize(&staging_root_real)
+    })
+    .await
+    {
+        Ok(Ok(real)) => real,
+        Ok(Err(error)) => {
             return staged_failure_outcome(
                 "tool_error",
                 &format!(
@@ -1269,99 +1912,57 @@ pub(crate) async fn run_staged_call_in(
                 ),
             );
         }
-    };
-    let output_failure = |name: &str, error: &std::io::Error| -> StagedOutcome {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            staged_failure_outcome("tool_error", &format!("tool did not produce output: {name}"))
-        } else {
-            staged_failure_outcome(
-                "tool_error",
-                &format!(
-                    "output read failed for {name}: {}",
-                    staged_io_code(error).unwrap_or("unknown")
-                ),
-            )
+        Err(error) => {
+            return staged_failure_outcome("tool_error", &format!("unexpected failure: {error}"));
         }
     };
     let mut produced = Vec::new();
-    for (index, (file, relative)) in parsed.output_files.iter().zip(&output_relatives).enumerate() {
+    for (index, (file, relative)) in parsed.output_files.iter().zip(output_relatives).enumerate() {
         if abort.is_aborted() {
             return staged_failure_outcome("tool_error", STAGED_CANCELLED_DETAIL);
         }
         let staged = staged_dir("out", index, &file.lane_path);
-        let resolved = match std::fs::canonicalize(&staged) {
-            Ok(resolved) => resolved,
-            Err(error) => return output_failure(&file.name, &error),
+        let staging_real = staging_real.clone();
+        let name = file.name.clone();
+        let lane_path = file.lane_path.clone();
+        let relative = relative.clone();
+        let canonical_root = canonical_lane_root.clone();
+        let lane_root_for_collect = lane_root.to_path_buf();
+        let lease = staging.begin_task();
+        let abort_for_collect = abort.clone();
+        let scope_for_collect = Arc::clone(&scope);
+        let collected = tokio::task::spawn_blocking(move || {
+            let _lease = lease;
+            collect_staged_output(
+                &staged,
+                &staging_real,
+                &name,
+                &lane_path,
+                &relative,
+                &canonical_root,
+                &lane_root_for_collect,
+                &abort_for_collect,
+                &scope_for_collect,
+            )
+        })
+        .await;
+        let (bytes, etag) = match collected {
+            Ok(Ok(collected)) => collected,
+            Ok(Err(failure)) => return failure.into_outcome(),
+            Err(error) => {
+                return staged_failure_outcome(
+                    "tool_error",
+                    &format!("unexpected failure: {error}"),
+                );
+            }
         };
-        if resolved == staging_real || !resolved.starts_with(&staging_real) {
-            return staged_failure_outcome(
-                "tool_error",
-                &format!("output path escapes the staging dir: {}", file.name),
-            );
-        }
-        let handle = match std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&resolved)
-        {
-            Ok(handle) => handle,
-            Err(error) => return output_failure(&file.name, &error),
-        };
-        let metadata = match handle.metadata() {
-            Ok(metadata) => metadata,
-            Err(error) => return output_failure(&file.name, &error),
-        };
-        if !metadata.is_file() {
-            return staged_failure_outcome(
-                "tool_error",
-                &format!("output is not a regular file: {}", file.name),
-            );
-        }
-        if metadata.nlink() > 1 {
-            return staged_failure_outcome(
-                "tool_error",
-                &format!("output has multiple hard links: {}", file.name),
-            );
-        }
-        if metadata.len() > STAGED_OUTPUT_CAP {
-            return staged_failure_outcome(
-                "output_too_large",
-                &format!(
-                    "output {} is {} bytes (cap {STAGED_OUTPUT_CAP})",
-                    file.name,
-                    metadata.len()
-                ),
-            );
-        }
-        let mut bytes = Vec::new();
-        let mut limited = (&handle).take(metadata.len() + 1);
-        if let Err(error) = limited.read_to_end(&mut bytes) {
-            return staged_failure_outcome(
-                "tool_error",
-                &format!(
-                    "output read failed for {}: {}",
-                    file.name,
-                    staged_io_code(&error).unwrap_or("unknown")
-                ),
-            );
-        }
-        if bytes.len() as u64 != metadata.len() {
-            return staged_failure_outcome(
-                "tool_error",
-                &format!("output changed during collection: {}", file.name),
-            );
-        }
-        let lane_resolved = lane_root.join(relative);
-        if let Err(error) = std::fs::write(&lane_resolved, &bytes) {
-            return staged_failure_outcome(
-                "tool_error",
-                &format!("output write failed for {}: {error}", file.lane_path),
-            );
+        if abort.is_aborted() || scope.is_cancelled() {
+            return staged_failure_outcome("tool_error", STAGED_CANCELLED_DETAIL);
         }
         produced.push(json!({
             "lane_path": file.lane_path,
-            "etag": content_sha256(&bytes),
-            "bytes": bytes.len(),
+            "etag": etag,
+            "bytes": bytes,
         }));
     }
     let mut mapped = Map::new();
@@ -1385,4 +1986,90 @@ pub(crate) fn content_sha256(bytes: &[u8]) -> String {
         let _ = write!(hex, "{byte:02x}");
         hex
     })
+}
+
+/// A test seam that observes the thread running one filesystem task which
+/// production offloads with `spawn_blocking`: armed with a key, the task
+/// signals entry and waits for the test to release a gate. An async watcher
+/// can only run and release the gate if the filesystem work is off the async
+/// worker, so a regression that runs it inline lets the gate wait time out
+/// and fails the test instead of hanging it.
+#[cfg(test)]
+pub(crate) mod offload_probe {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, PoisonError};
+    use std::time::Duration;
+
+    /// The armed probe's async-side handle.
+    pub(crate) struct Armed {
+        pub(crate) entered: tokio::sync::mpsc::UnboundedReceiver<()>,
+        pub(crate) gate: std::sync::mpsc::Sender<()>,
+        pub(crate) released_while_gated: Arc<AtomicBool>,
+        _guard: SlotGuard,
+    }
+
+    struct Entry {
+        key: String,
+        entered: tokio::sync::mpsc::UnboundedSender<()>,
+        gate: std::sync::mpsc::Receiver<()>,
+        released: Arc<AtomicBool>,
+    }
+
+    static SLOT: Mutex<Option<Entry>> = Mutex::new(None);
+
+    /// Serializes tests that arm the process-wide slot so they cannot overwrite
+    /// each other while running in parallel.
+    static ARM_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// Holds the serial lock for the armed lifetime and restores the previous
+    /// slot on drop, so a panicking test leaves the slot clean.
+    struct SlotGuard {
+        _serial: tokio::sync::MutexGuard<'static, ()>,
+        previous: Option<Entry>,
+    }
+
+    impl Drop for SlotGuard {
+        fn drop(&mut self) {
+            *SLOT.lock().unwrap_or_else(PoisonError::into_inner) = self.previous.take();
+        }
+    }
+
+    /// The longest a filesystem task waits for the async watcher's gate
+    /// release before assuming the work ran inline; a regression fails after
+    /// this bound rather than hanging.
+    const GATE_WAIT: Duration = Duration::from_secs(2);
+
+    pub(crate) async fn arm(key: &str) -> Armed {
+        let serial = ARM_SERIAL.lock().await;
+        let (entered_tx, entered_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (gate_tx, gate_rx) = std::sync::mpsc::channel();
+        let released = Arc::new(AtomicBool::new(false));
+        let previous = SLOT.lock().unwrap_or_else(PoisonError::into_inner).replace(Entry {
+            key: key.to_owned(),
+            entered: entered_tx,
+            gate: gate_rx,
+            released: Arc::clone(&released),
+        });
+        Armed {
+            entered: entered_rx,
+            gate: gate_tx,
+            released_while_gated: released,
+            _guard: SlotGuard { _serial: serial, previous },
+        }
+    }
+
+    pub(crate) fn fire(key: &str) {
+        let entry = {
+            let mut slot = SLOT.lock().unwrap_or_else(PoisonError::into_inner);
+            match slot.as_ref() {
+                Some(entry) if entry.key == key => slot.take(),
+                _ => None,
+            }
+        };
+        let Some(entry) = entry else { return };
+        let _ = entry.entered.send(());
+        if entry.gate.recv_timeout(GATE_WAIT).is_ok() {
+            entry.released.store(true, Ordering::SeqCst);
+        }
+    }
 }

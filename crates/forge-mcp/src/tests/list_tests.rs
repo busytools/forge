@@ -419,6 +419,7 @@ fn response_request_failure_classification_follows_the_timeout_sentence() {
     );
     assert_eq!(classify_transport_error("other"), ListFailureKind::Transport);
     assert_eq!(ws_list_failure(crate::transport::WS_CONNECTION_CLOSED), ListFailureKind::Closed);
+    assert_eq!(ws_list_failure(crate::config::MCP_TIMEOUT_SENTENCE), ListFailureKind::Timeout);
     assert_eq!(ws_list_failure("other"), ListFailureKind::Transport);
     let request = RequestFailure::http_with_body(400, "body".to_owned(), "failure");
     assert_eq!(request.kind, ListFailureKind::Http(400));

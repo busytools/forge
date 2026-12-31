@@ -1,5 +1,5 @@
 //! `ToolSearch`: the `select:` lookup and keyword scoring the reference runs
-//! over the deferred tools (`Tkn`), plus the pure helpers around the call -
+//! over the deferred tools, plus the pure helpers around the call -
 //! the schema, `max_results`, input validation and the empty-result MCP
 //! guidance.
 
@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use serde_json::{Map, Value, json};
 
 use crate::host::Host;
-use crate::support::{js_number, json_pretty};
+use crate::support::{js_number_text, json_pretty};
 
 /// One tool `ToolSearch` can see, in the session's advertised order.
 pub struct Entry<'a> {
@@ -36,7 +36,7 @@ pub fn search_hint(name: &str) -> &'static str {
 }
 
 /// The names a query matches: the `select:` list when the query carries one,
-/// the `Tkn` keyword matches otherwise.
+/// the keyword matches otherwise.
 pub fn decide(host: &Host, query: &str, entries: &[Entry<'_>], max_results: f64) -> Vec<String> {
     if let Some(selected) = select(host, query, entries) {
         return selected;
@@ -67,15 +67,15 @@ fn select(host: &Host, query: &str, entries: &[Entry<'_>]) -> Option<Vec<String>
     Some(names)
 }
 
-/// The reference's `Tkn`, minus the MCP refresh it can wait on: under tool
-/// search the request defers every MCP tool from a server that does not set
-/// `alwaysLoad` (recorded in the deferred universe beside the deferred
-/// built-ins) and re-advertises a fetched tool on the next request, so there
-/// is nothing to refresh here.
+/// The reference's ToolSearch matcher, minus the MCP refresh it can wait on:
+/// under tool search the request defers every MCP tool from a server that
+/// does not set `alwaysLoad` (recorded in the deferred universe beside the
+/// deferred built-ins) and re-advertises a fetched tool on the next request,
+/// so there is nothing to refresh here.
 ///
 /// Keyword and `mcp__` prefix matching read the reference's deferred pool
-/// only (`Tkn`'s `n`); exact-name and `select:` inspect the whole universe
-/// (`s`) and stay unchanged.
+/// only; exact-name and `select:` inspect the whole universe and stay
+/// unchanged.
 fn keyword(query: &str, entries: &[Entry<'_>], max_results: f64) -> Vec<String> {
     // A guard, not a reference behaviour: a model-supplied query cannot make
     // the matcher compile an unbounded number of patterns.
@@ -192,13 +192,72 @@ impl Analysed {
     }
 }
 
-/// The text the matcher scores: the tool's session description.
-fn scoring_text<'a>(_name: &str, fallback: &'a str) -> &'a str {
-    fallback
+/// The reference's non-lean WebFetch prompt, captured byte-identically from
+/// the tool definition (`schemas-task25.json` in the claude-headless port at
+/// 60432932~1).
+const WEB_FETCH_PROMPT: &str = include_str!("deferred/web-fetch-prompt.txt");
+
+/// The reference's non-lean WebSearch prompt; its baked month is November
+/// 2026 and is retimed to the session's advertised month at scoring time.
+const WEB_SEARCH_PROMPT: &str = include_str!("deferred/web-search-prompt.txt");
+
+/// The text the matcher scores. The reference reads each tool's description
+/// through its describe cache (`Akn.describe`), which calls
+/// `tool.prompt({default permission context, tools, agents: []})`; under
+/// that default context WebFetch and WebSearch branch away from the lean
+/// session description and return their long non-lean prompts, so those two
+/// built-ins score on the long text. WebSearch's long prompt computes its
+/// `The current month is <Month> <Year>` token from the clock at prompt
+/// time, while the advertised description (`fallback`) carries the month the
+/// host retimed at request time, so the template's month is rewritten to the
+/// fallback's on the same anchor rule forge-tools' `retimed_month` uses.
+/// Every other tool scores on its session description.
+fn scoring_text(name: &str, fallback: &str) -> String {
+    match name {
+        "WebFetch" => WEB_FETCH_PROMPT.to_owned(),
+        "WebSearch" => {
+            advertised_month(fallback).map_or_else(|| WEB_SEARCH_PROMPT.to_owned(), retime_month)
+        }
+        _ => fallback.to_owned(),
+    }
 }
 
-/// The reference's `dS`: an MCP name splits into server and tool parts; a
-/// built-in splits on camel-case humps and underscores.
+/// The `<Month> <Year>` a `The current month is ` clause carries: the baked
+/// month ends at the first em-dash-space or full-stop-space delimiter, and a
+/// trailing space stays out of the token.
+fn advertised_month(text: &str) -> Option<&str> {
+    const ANCHOR: &str = "The current month is ";
+    let start = text.find(ANCHOR)? + ANCHOR.len();
+    let rest = &text[start..];
+    let end = rest.find("\u{2014} ").or_else(|| rest.find(". "))?;
+    let baked = &rest[..end];
+    Some(baked.strip_suffix(' ').unwrap_or(baked))
+}
+
+/// Replace the baked `<Month> <Year>` in [`WEB_SEARCH_PROMPT`] with `month`,
+/// keeping the clause's trailing-space shape.
+fn retime_month(month: &str) -> String {
+    const ANCHOR: &str = "The current month is ";
+    let Some(start) = WEB_SEARCH_PROMPT.find(ANCHOR).map(|index| index + ANCHOR.len()) else {
+        return WEB_SEARCH_PROMPT.to_owned();
+    };
+    let rest = &WEB_SEARCH_PROMPT[start..];
+    let Some(end) = rest.find("\u{2014} ").or_else(|| rest.find(". ")) else {
+        return WEB_SEARCH_PROMPT.to_owned();
+    };
+    let baked = &rest[..end];
+    let (baked, space) = match baked.strip_suffix(' ') {
+        Some(trimmed) => (trimmed, " "),
+        None => (baked, ""),
+    };
+    if baked == month {
+        return WEB_SEARCH_PROMPT.to_owned();
+    }
+    format!("{}{month}{space}{}", &WEB_SEARCH_PROMPT[..start], &rest[end..])
+}
+
+/// The reference's name analysis: an MCP name splits into server and tool
+/// parts; a built-in splits on camel-case humps and underscores.
 fn analyse(name: &str) -> Analysed {
     if let Some(rest) = name.strip_prefix("mcp__")
         && let Some((server, tool)) = rest.split_once("__")
@@ -278,7 +337,7 @@ pub(crate) fn failed_mcp_error_code(error: &str) -> Option<&'static str> {
     None
 }
 
-/// `UW`'s row for one failed MCP server: `{name, errorCode?, error?}`. A
+/// The ToolSearch failed-server row: `{name, errorCode?, error?}`. A
 /// stdio spawn failure names the transport (`posix_spawn 'stdio'`) as the
 /// reference's sentence does; the initial connect path carries the configured
 /// command there.
@@ -415,7 +474,7 @@ pub fn search_max_results(value: &Value) -> Option<f64> {
             if !number.is_finite() {
                 return None;
             }
-            (js_number(number).to_string() == *text).then_some(number)
+            (js_number_text(number) == *text).then_some(number)
         }
         _ => None,
     }
@@ -609,13 +668,67 @@ mod tests {
     }
 
     #[test]
-    fn the_web_tools_score_on_their_base_prompts() {
-        // The generic tool profile keeps the base web descriptions; terms
-        // only those descriptions carry still match their tool.
-        assert_eq!(decide("fetch url", &entries(), 5.0), vec!["WebFetch"]);
-        assert_eq!(decide("url", &entries(), 5.0), vec!["WebFetch"]);
+    fn the_web_tools_score_on_their_non_lean_prompts() {
+        // Measured against the reference (the keyword-scoring probe): the
+        // describe cache scores both web built-ins on their long non-lean
+        // prompts, so prompt-only terms match and lean-only terms do not.
+        assert_eq!(decide("confluence", &entries(), 5.0), vec!["WebFetch"]);
+        assert_eq!(decide("hyperlinks", &entries(), 5.0), vec!["WebSearch"]);
+        assert_eq!(decide("important", &entries(), 5.0), vec!["WebFetch", "WebSearch"]);
+        assert_eq!(decide("url", &entries(), 5.0), vec!["WebFetch", "WebSearch"]);
+        assert_eq!(decide("fetch url", &entries(), 5.0), vec!["WebFetch", "WebSearch"]);
+        assert_eq!(decide("+hyperlinks", &entries(), 5.0), vec!["WebSearch"]);
+        // A term only the lean advertised description carries no longer
+        // matches.
+        assert_eq!(decide("titles", &entries(), 5.0), Vec::<String>::new());
+        // Controls unchanged.
+        assert_eq!(decide("markdown", &entries(), 5.0), vec!["WebFetch", "WebSearch"]);
+        assert_eq!(decide("redirect", &entries(), 5.0), vec!["WebFetch"]);
         assert_eq!(decide("converts", &entries(), 5.0), vec!["WebFetch"]);
-        assert_eq!(decide("titles", &entries(), 5.0), vec!["WebSearch"]);
+        assert_eq!(decide("+converts", &entries(), 5.0), vec!["WebFetch"]);
+        assert_eq!(decide("url", &entries(), 1.0), vec!["WebFetch"]);
+        // The fixture's deferred schemas carry no EnterPlanMode or
+        // ExitPlanMode entries; its `e` matches include EnterWorktree,
+        // ExitWorktree, NotebookEdit and SendMessage (names carry `e`; the
+        // EnterWorktree description also carries a standalone `e` and
+        // `e.g`). WebFetch scores higher through the long prompt's standalone
+        // `e.g`, while WebSearch's name parts match `e` but it falls below the
+        // five-result limit here.
+        assert_eq!(decide("e.g", &entries(), 5.0), vec!["EnterWorktree", "WebFetch"]);
+        let e = decide("e", &entries(), 5.0);
+        assert!(e.iter().any(|name| name == "WebFetch"));
+        assert!(!e.iter().any(|name| name == "WebSearch"));
+        assert_eq!(decide("e", &entries(), 2.0), vec!["EnterWorktree", "WebFetch"]);
+    }
+
+    #[test]
+    fn web_search_retimes_the_long_prompts_month_from_the_advertised_description() {
+        let advertised = "Search the web. Returns result blocks with titles and URLs. US-only.\n\n- The current month is March 2027 \u{2014} use this when searching for recent information.\n- `allowed_domains` / `blocked_domains` filter results.\n- After answering from results, end with a \"Sources:\" list of the URLs you used as markdown links.";
+        assert_eq!(
+            scoring_text("WebSearch", advertised),
+            WEB_SEARCH_PROMPT.replace("November 2026", "March 2027"),
+        );
+        assert_eq!(
+            scoring_text("WebSearch", "Search the web with no month clause."),
+            WEB_SEARCH_PROMPT,
+        );
+        let march = [Entry {
+            name: "WebSearch",
+            description: advertised,
+            search_hint: search_hint("WebSearch"),
+            deferred: true,
+        }];
+        assert_eq!(decide("march", &march, 5.0), vec!["WebSearch"]);
+        assert_eq!(decide("november", &march, 5.0), Vec::<String>::new());
+        let unanchored = [Entry {
+            name: "WebSearch",
+            description: "Search the web with no month clause.",
+            search_hint: search_hint("WebSearch"),
+            deferred: true,
+        }];
+        // With no anchor in the advertised description the template keeps
+        // its own baked month.
+        assert_eq!(decide("november", &unanchored, 5.0), vec!["WebSearch"]);
     }
 
     #[test]
@@ -623,6 +736,79 @@ mod tests {
         assert_eq!(
             decide("+worktree enter", &entries(), 5.0),
             vec!["EnterWorktree", "ExitWorktree"]
+        );
+    }
+
+    #[test]
+    fn search_max_results_accepts_only_the_canonical_js_spelling() {
+        let accepted: [(&str, f64); 15] = [
+            ("5", 5.0),
+            ("5.5", 5.5),
+            ("-1", -1.0),
+            ("0", 0.0),
+            ("0.000001", 1e-6),
+            ("0.00001", 1e-5),
+            ("1e-7", 1e-7),
+            ("18446744073709552000", 1.844_674_407_370_955_2e19),
+            ("100000000000000000000", 1e20),
+            ("1e+21", 1e21),
+            ("562949953421312.2", f64::from_bits(0x4300_0000_0000_0002)),
+            ("1394865425023536.2", f64::from_bits(0x4313_d27d_a8ac_08c1)),
+            ("267974754781290.62", f64::from_bits(0x42ee_7717_8229_0d54)),
+            ("-634706844839396.2", f64::from_bits(0xc302_0a19_a02f_6f22)),
+            ("2.9802322387695312e-8", f64::from_bits(0x3e60_0000_0000_0000)),
+        ];
+        for (text, expected) in accepted {
+            assert_eq!(
+                search_max_results(&Value::String(text.to_owned())),
+                Some(expected),
+                "{text}"
+            );
+        }
+        let refused = [
+            "01",
+            " 1 ",
+            "1e3",
+            "1e-6",
+            "1e20",
+            "1e21",
+            "5.0",
+            ".5",
+            "5.",
+            "+5",
+            "0x10",
+            "Infinity",
+            "NaN",
+            "-0",
+            "",
+            "562949953421312.3",
+            "267974754781290.63",
+            "-634706844839396.3",
+            "2.9802322387695313e-8",
+        ];
+        for text in refused {
+            assert_eq!(search_max_results(&Value::String(text.to_owned())), None, "{text}");
+        }
+        for value in [json!(true), Value::Null] {
+            assert_eq!(search_max_results(&value), None, "{value}");
+        }
+        assert_eq!(search_max_results(&json!(5)), Some(5.0));
+        assert_eq!(search_max_results(&json!(5.5)), Some(5.5));
+    }
+
+    #[test]
+    fn tool_search_validation_accepts_only_the_canonical_js_max_results_spelling() {
+        assert!(
+            tool_search_validation(&json!({"query": "x", "max_results": "0.000001"})).is_none()
+        );
+        assert!(tool_search_validation(&json!({"query": "x", "max_results": 5})).is_none());
+        let expected = (
+            "<tool_use_error>InputValidationError: ToolSearch failed due to the following issue:\nThe parameter `max_results` type is expected as `number` but provided as `unknown`</tool_use_error>".to_owned(),
+            "InputValidationError: [\n  {\n    \"expected\": \"number\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"max_results\"\n    ],\n    \"message\": \"Invalid input\"\n  }\n]".to_owned(),
+        );
+        assert_eq!(
+            tool_search_validation(&json!({"query": "x", "max_results": "1e-6"})),
+            Some(expected)
         );
     }
 
@@ -687,21 +873,10 @@ mod tests {
             search_hint: "",
             deferred: true,
         }];
-        for query in ["zorg", "widget"] {
+        for query in ["zorg", "widget", "confluence", "hyperlinks"] {
             assert_eq!(decide(query, &mcp, 5.0), Vec::<String>::new(), "query {query}");
         }
         assert_eq!(decide("probe echo", &mcp, 5.0), vec!["mcp__probe__echo"]);
-        let webfetch = [Entry {
-            name: "WebFetch",
-            description: "probe webfetch",
-            search_hint: "",
-            deferred: true,
-        }];
-        assert_eq!(
-            decide("url", &webfetch, 5.0),
-            Vec::<String>::new(),
-            "an MCP WebFetch does not borrow the built-in table hint"
-        );
     }
 
     /// An empty `ToolSearch` answer carries the reference's pending and
