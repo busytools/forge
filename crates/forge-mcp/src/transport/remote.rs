@@ -212,10 +212,11 @@ pub(crate) struct RemoteClient {
     /// The `mcp-session-id`, shared with the dispatcher so its replies and the
     /// client's own requests read and rotate one value.
     session_id: std::sync::Arc<std::sync::Mutex<Option<String>>>,
-    /// An HTTP request that failed as a session expiry (400/404 on a carried
-    /// session), consumed by the locked tool-call recovery, which clears it
-    /// before its own round so an earlier request's latch cannot answer for
-    /// it (measured 2026-12-13).
+    /// An HTTP request that failed as a session expiry: a 404, or a 400 whose
+    /// body names a missing or expired session, on a carried session. Consumed
+    /// by the locked tool-call recovery, which clears it before its own round
+    /// so an earlier request's latch cannot answer for it (measured
+    /// 2026-12-13).
     session_expired: bool,
     /// The negotiated protocol version; shared with the legacy SSE reader so
     /// a re-dial carries `mcp-protocol-version` once the handshake set it.
