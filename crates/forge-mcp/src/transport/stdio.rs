@@ -1410,15 +1410,25 @@ where
 /// Writes one newline-terminated line to the server's stdin. The reader and
 /// the request path share the pipe, so a reply and a request never interleave
 /// inside a line. The line is written whole on a tracked task owning the
-/// writer guard. A started write that fails or outlives its deadline, or
-/// whose awaiting caller future is dropped before the task finishes, aborts
-/// the task and tears the connection down through `teardown` (router closed,
-/// reader aborted, child's process group killed, activity closed), so no
-/// later frame can append onto a partial line on a live connection. A
-/// deadline already expired before the write task starts answers the timeout
-/// sentence without touching the connection, since nothing was written. An
-/// aborted write task answers the transport close sentence `Connection
-/// closed`.
+/// writer guard, which records whether the write started (immediately before
+/// `write_all`) and completed (`flush` succeeded). A started write that fails
+/// or outlives its deadline, or whose awaiting caller future is dropped before
+/// the task finishes, aborts the task and tears the connection down through
+/// `teardown` (router closed, reader aborted, child's process group closed,
+/// activity closed), so no later frame can append onto a partial line on a
+/// live connection. A write that never started (aborted before its first
+/// poll, nothing written) or already completed (bytes fully flushed) is
+/// aborted without teardown, so a staged abort before the task is polled or a
+/// caller deadline that fires after the frame landed leaves the connection
+/// healthy. A deadline already expired before the write task starts answers
+/// the timeout sentence without touching the connection, since nothing was
+/// written. An aborted write task answers the transport close sentence
+/// `Connection closed`.
+///
+/// A caller whose deadline expires waiting for the stdin mutex writes nothing
+/// and does not tear the connection down by itself: every write holder is
+/// itself bounded, and a holder whose own write stalls tears the connection
+/// down at its deadline.
 pub(crate) async fn write_stdin_line(
     stdin: &std::sync::Arc<tokio::sync::Mutex<ChildStdin>>,
     line: &str,
@@ -1449,14 +1459,19 @@ pub(crate) async fn write_stdin_line(
     if deadline_expired(deadline) {
         return Err(MCP_TIMEOUT_SENTENCE.to_owned());
     }
+    let progress = std::sync::Arc::new(WriteProgress::new());
+    let task_progress = std::sync::Arc::clone(&progress);
     let task_activity = std::sync::Arc::clone(activity);
     let task = tokio::spawn(async move {
         if task_activity.is_closed() {
             return Err("Connection closed".to_owned());
         }
         let mut stdin = guard;
+        task_progress.started.store(true, std::sync::atomic::Ordering::SeqCst);
         stdin.write_all(framed.as_bytes()).await.map_err(write_error_sentence)?;
-        stdin.flush().await.map_err(write_error_sentence)
+        stdin.flush().await.map_err(write_error_sentence)?;
+        task_progress.completed.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
     });
     let abort = task.abort_handle();
     activity.track_abort_handle(abort.clone());
@@ -1464,6 +1479,7 @@ pub(crate) async fn write_stdin_line(
         abort: Some(abort),
         activity: std::sync::Arc::clone(activity),
         teardown: teardown.cloned(),
+        progress: std::sync::Arc::clone(&progress),
     };
     match deadline {
         Some(deadline) => match tokio::time::timeout_at(deadline, task).await {
@@ -1476,7 +1492,9 @@ pub(crate) async fn write_stdin_line(
             }
             Ok(Err(join_error)) => {
                 abort_on_drop.disarm();
-                tear_down_connection(activity, teardown);
+                if progress.needs_teardown() {
+                    tear_down_connection(activity, teardown);
+                }
                 if join_error.is_cancelled() {
                     Err("Connection closed".to_owned())
                 } else {
@@ -1484,8 +1502,9 @@ pub(crate) async fn write_stdin_line(
                 }
             }
             Err(_) => {
-                // The armed guard drops with this arm and aborts the task
-                // before tearing the connection down.
+                // The armed guard drops with this arm and aborts the task,
+                // tearing the connection down only if the write had started
+                // and had not completed.
                 Err(MCP_TIMEOUT_SENTENCE.to_owned())
             }
         },
@@ -1499,7 +1518,9 @@ pub(crate) async fn write_stdin_line(
             }
             Err(join_error) => {
                 abort_on_drop.disarm();
-                tear_down_connection(activity, teardown);
+                if progress.needs_teardown() {
+                    tear_down_connection(activity, teardown);
+                }
                 if join_error.is_cancelled() {
                     Err("Connection closed".to_owned())
                 } else {
@@ -1510,13 +1531,40 @@ pub(crate) async fn write_stdin_line(
     }
 }
 
-/// Aborts the spawned line-write task and tears the connection down when the
-/// awaiting future is dropped before the task completes, unless the
-/// completion path disarmed it.
+/// Progress of the spawned line-write task: `started` is set immediately
+/// before `write_all`, and `completed` after `flush` succeeds, so a drop or
+/// timeout can tell a task that never ran (nothing written), one that already
+/// finished (frame fully flushed), and one abandoned mid-write (a partial
+/// frame may sit on the pipe).
+struct WriteProgress {
+    started: std::sync::atomic::AtomicBool,
+    completed: std::sync::atomic::AtomicBool,
+}
+
+impl WriteProgress {
+    fn new() -> Self {
+        Self {
+            started: std::sync::atomic::AtomicBool::new(false),
+            completed: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn needs_teardown(&self) -> bool {
+        self.started.load(std::sync::atomic::Ordering::SeqCst)
+            && !self.completed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// Aborts the spawned line-write task when the awaiting future is dropped
+/// before the task completes, unless the completion path disarmed it. The
+/// connection is torn down only when a write had started and had not
+/// completed, so a task aborted before its first poll or one whose bytes
+/// already flushed leaves the connection open.
 struct WriteTaskAbortGuard {
     abort: Option<tokio::task::AbortHandle>,
     activity: std::sync::Arc<ConnectionActivity>,
     teardown: Option<StdioTeardown>,
+    progress: std::sync::Arc<WriteProgress>,
 }
 
 impl WriteTaskAbortGuard {
@@ -1529,7 +1577,9 @@ impl Drop for WriteTaskAbortGuard {
     fn drop(&mut self) {
         if let Some(abort) = self.abort.take() {
             abort.abort();
-            tear_down_connection(&self.activity, self.teardown.as_ref());
+            if self.progress.needs_teardown() {
+                tear_down_connection(&self.activity, self.teardown.as_ref());
+            }
         }
     }
 }

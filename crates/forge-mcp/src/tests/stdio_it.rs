@@ -1684,6 +1684,106 @@ async fn a_held_stdin_mutex_times_out_without_closing_the_connection() {
 }
 
 #[tokio::test]
+async fn dropping_an_unpolled_stdio_write_leaves_the_connection_open() {
+    use std::future::Future;
+    use std::task::Poll;
+
+    let test = TestHost::new();
+    let (_temp, host) = connected_stdio_fixture("stdio-unpolled-write-it", &test).await;
+    let client = host
+        .read_servers()
+        .iter()
+        .find(|server| server.name == "srv")
+        .and_then(|server| server.client.clone())
+        .expect("the connected client");
+    use crate::client::Client;
+
+    let mut guard = client.lock().await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut write = match &mut *guard {
+        Client::Stdio(stdio) => Box::pin(stdio.write_line(
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            Some(deadline),
+        )),
+        _ => panic!("the fixture is a stdio client"),
+    };
+    futures_util::future::poll_fn(|cx| {
+        assert!(write.as_mut().poll(cx).is_pending(), "the write suspends on the spawned task");
+        Poll::Ready(())
+    })
+    .await;
+    // Dropping here aborts the spawned task before the runtime ever polls it,
+    // so nothing was written and the connection stays healthy.
+    drop(write);
+    assert!(
+        !guard.connection_activity().is_closed(),
+        "aborting a write before its task is polled leaves the connection open"
+    );
+    let listed = guard
+        .request_full("tools/list", None, None)
+        .await
+        .expect("a later request succeeds on the open connection");
+    assert_eq!(listed["result"]["tools"].as_array().map(Vec::len), Some(2));
+    drop(guard);
+}
+
+#[tokio::test]
+async fn dropping_a_completed_stdio_write_leaves_the_connection_open_and_cancel_writable() {
+    use std::collections::BTreeMap;
+    use std::future::Future;
+    use std::task::Poll;
+
+    use crate::call::TIMEOUT_CANCEL_REASON;
+    use crate::client::stdio_cancelled_line;
+    use crate::transport::stdio::StdioClient;
+
+    let temp = TempDir::new("stdio-completed-write-drop-it");
+    let marker = temp.join("marker");
+    let mut env = BTreeMap::new();
+    env.insert("MCP_MARKER".to_owned(), marker.to_string_lossy().into_owned());
+    let args = vec![
+        "-c".to_owned(),
+        "IFS= read -r line; printf got > \"$MCP_MARKER\"; exec sleep 60".to_owned(),
+    ];
+    let test = TestHost::new();
+    let host = test.host();
+    let mut client = StdioClient::spawn(&host, "srv", "/bin/sh", &args, &env, None)
+        .await
+        .expect("the stdio client spawns");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut write =
+        Box::pin(client.write_line(
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            Some(deadline),
+        ));
+    futures_util::future::poll_fn(|cx| {
+        assert!(write.as_mut().poll(cx).is_pending(), "the write suspends on the spawned task");
+        Poll::Ready(())
+    })
+    .await;
+    wait_until("the server to receive the completed line", || marker.exists()).await;
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
+    // The spawned task flushed the whole frame before the outer drop; the
+    // connection stays open and can still carry a cancellation notification.
+    drop(write);
+    assert!(
+        !client.activity.is_closed(),
+        "a completed write dropped at the caller deadline leaves the connection open"
+    );
+    let cancel = stdio_cancelled_line(1, TIMEOUT_CANCEL_REASON, None);
+    let sent = tokio::time::timeout(Duration::from_secs(2), client.write_line(&cancel, None))
+        .await
+        .expect("the cancellation write is bounded");
+    assert_eq!(
+        sent,
+        Ok(()),
+        "a cancellation notification is still writable on the open connection"
+    );
+}
+
+#[tokio::test]
 async fn dropping_a_bounded_stdin_write_aborts_its_task_and_releases_the_writer() {
     use crate::call::ConnectionActivity;
     use crate::transport::stdio::write_stdin_line;
