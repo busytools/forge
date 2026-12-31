@@ -860,7 +860,7 @@ describe('the dispatch row, mounted', () => {
   });
 
   /** The frame that answers one of the instance's calls. */
-  const resultFrame = (id: string, uuid: string, text: string) => ({
+  const resultFrame = (id: string, uuid: string, text: string, record?: unknown) => ({
     type: 'user',
     uuid,
     parent_tool_use_id: 'toolu_task',
@@ -868,6 +868,7 @@ describe('the dispatch row, mounted', () => {
       role: 'user',
       content: [{ type: 'tool_result', tool_use_id: id, content: text }],
     },
+    ...(record === undefined ? {} : { tool_use_result: record }),
   });
 
   interface Mounted {
@@ -2125,6 +2126,44 @@ describe('the dispatch row, mounted', () => {
     }
   });
 
+  it('opens a nested dispatch Bash diff row by default and keeps a plain Bash row closed', () => {
+    const m = mounted();
+    try {
+      m.open();
+      answer(m, [
+        dispatchFrame(),
+        callFrame('c-bash-diff', 'a-bash-diff', 'scripts/retune.sh'),
+        resultFrame('c-bash-diff', 'r-bash-diff', 'retuned', {
+          bashEditDiff: {
+            files: [
+              {
+                filePath: 'src/theme.ts',
+                hunks: [{ oldStart: 1, oldLines: 0, newStart: 1, newLines: 1, lines: ['+new'] }],
+              },
+            ],
+          },
+        }),
+        callFrame('c-bash-plain', 'a-bash-plain', 'echo ok'),
+        resultFrame('c-bash-plain', 'r-bash-plain', 'ok'),
+      ]);
+      const rows = [...m.row().querySelectorAll('.sg-tl details.leaf')];
+      const diffRow = rows.find((row) => row.getAttribute('data-callid') === 'c-bash-diff');
+      const plainRow = rows.find((row) => row.getAttribute('data-callid') === 'c-bash-plain');
+      expect(diffRow, 'the nested diff row drew').toBeDefined();
+      expect(plainRow, 'the nested plain row drew').toBeDefined();
+      expect(
+        diffRow instanceof HTMLDetailsElement && diffRow.open,
+        'a nested Bash diff row opens by default',
+      ).toBe(true);
+      expect(
+        plainRow instanceof HTMLDetailsElement && plainRow.open,
+        'a nested Bash row with no diff stays closed',
+      ).toBe(false);
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
   it('draws repeated tool_use ids in one dispatch, keeping an open row across a prepend', () => {
     const m = mounted();
     try {
@@ -2578,104 +2617,6 @@ describe('a Bash call edit diff, mounted', () => {
       expect(drawn[1]?.open, 'a Bash row with no diff stays closed').toBe(false);
     } finally {
       void unmount(app);
-    }
-  });
-
-  it('opens a nested dispatch Bash diff row by default and keeps a plain Bash row closed', () => {
-    const card: SubagentCard = {
-      name: 'retune the theme',
-      dispatch_id: 'toolu_task',
-      agent_type: 'code-reviewer',
-      running: true,
-      failed: false,
-      backgrounded: false,
-      ended_at: null,
-      calls: 2,
-      tail: [],
-      usage: null,
-    };
-    subagents.sync([card]);
-    const dispatchLeaf: ToolLeaf = {
-      ...backgrounded,
-      id: 'toolu_task',
-      row: { kind: 'family', family: 'tool' },
-      name: 'Task',
-      title: 'retune the theme',
-      command: null,
-      backgrounded: false,
-      body: [{ kind: 'text', text: 'Report: **closed**.' }],
-    };
-    const callOf = (id: string, name: string, input: unknown) => ({
-      type: 'assistant',
-      parent_tool_use_id: 'toolu_task',
-      message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] },
-    });
-    const resultOf = (id: string, content: string, record?: unknown) => ({
-      type: 'user',
-      parent_tool_use_id: 'toolu_task',
-      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content }] },
-      ...(record === undefined ? {} : { tool_use_result: record }),
-    });
-    const messages = [
-      {
-        type: 'assistant',
-        parent_tool_use_id: null,
-        message: {
-          role: 'assistant',
-          content: [
-            {
-              type: 'tool_use',
-              id: 'toolu_task',
-              name: 'Task',
-              input: {
-                description: 'retune the theme',
-                prompt: 'do the thing',
-                subagent_type: 'code-reviewer',
-              },
-            },
-          ],
-        },
-      },
-      callOf('c-bash-diff', 'Bash', { command: 'scripts/retune.sh' }),
-      resultOf('c-bash-diff', 'retuned', { bashEditDiff: { files: FILES } }),
-      callOf('c-bash-plain', 'Bash', { command: 'echo ok' }),
-      resultOf('c-bash-plain', 'ok'),
-    ];
-    const binding: DispatchAccess = {
-      open: () => {},
-      close: () => {},
-      earlier: () => {},
-      view: () => ({
-        messages,
-        cursor: null,
-        state: 'ready',
-        earlierInFlight: false,
-        loaded: true,
-        earlierError: null,
-      }),
-    };
-    const app = mount(Call, {
-      target: document.body,
-      props: { k: 'dispatch-bash-diff', call: dispatchLeaf, open: true, dispatch: binding },
-    });
-    try {
-      flushSync();
-      const rows = [...document.querySelectorAll('.sg-tl details.leaf')];
-      const diffRow = rows.find((row) => row.getAttribute('data-callid') === 'c-bash-diff');
-      const plainRow = rows.find((row) => row.getAttribute('data-callid') === 'c-bash-plain');
-      expect(diffRow, 'the nested diff row drew').toBeDefined();
-      expect(plainRow, 'the nested plain row drew').toBeDefined();
-      expect(
-        diffRow instanceof HTMLDetailsElement && diffRow.open,
-        'a nested Bash diff row opens by default',
-      ).toBe(true);
-      expect(
-        plainRow instanceof HTMLDetailsElement && plainRow.open,
-        'a nested Bash row with no diff stays closed',
-      ).toBe(false);
-    } finally {
-      void unmount(app);
-      subagents.sync(null);
     }
   });
 
