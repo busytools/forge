@@ -4,6 +4,8 @@
   import Chevron from '../components/Chevron.svelte';
   import Icon from '../components/Icon.svelte';
   import Ansi from './Ansi.svelte';
+  import BashDiff from './BashDiff.svelte';
+  import { bashDiffFigure } from './bash-diff';
   import Code from './Code.svelte';
   import Decision from './Decision.svelte';
   import DiffCode from './DiffCode.svelte';
@@ -35,9 +37,12 @@
    * below it shifts - which remounts the row and closes what the reader had
    * open in it.
    *
-   * `open` is what the row's own kind decides - a mutation's diff is drawn
-   * without being asked, while it is small enough to draw - and the reader's
-   * own toggling takes it from there.
+   * `open` is what the row's own kind decides - a mutation's diff, or a Bash
+   * call's edit diff, is drawn without being asked while it is small enough
+   * to draw, and a Bash call's edit diff opens under the same bound over its
+   * whole drawn body: command output rows and the diff's rows count
+   * together, so a small diff beside a huge output starts closed - and the
+   * reader's own toggling takes it from there.
    */
   let {
     call,
@@ -103,18 +108,24 @@
   /**
    * Whether the row is open, held HERE rather than drawn from the prop.
    *
-   * The prop says where the row starts - a mutation's diff is open without
-   * being asked, while it is small enough to draw - and the element owns the
-   * state from then on: a row is re-rendered whenever the turn is, and an
-   * `open` attribute written from a prop on every update closes a row the
-   * reader has just opened.
+   * The prop says where the row starts - a mutation's diff, or a Bash call's
+   * edit diff, is open without being asked while its whole drawn body is
+   * small enough to draw, the command output rows and the diff's rows counted
+   * together, so a small diff beside a huge output starts closed - and the
+   * element owns the state from then on: a row is re-rendered
+   * whenever the turn is, and an `open` attribute written from a prop on
+   * every update closes a row the reader has just opened.
    *
    * **A late opener is the one exception, and only its edge.** A decision's
    * block arrives with the result, after the row has mounted closed, so a
    * snapshot alone would draw the live and re-read paths differently; the row
-   * opens on the false -> true edge of the prop and never again, so a reader
-   * who closed it stays closed. An edit's diff is in the call at mount, so
-   * that edge only ever fires for a block that arrived late.
+   * opens on the false -> true edge of the prop and never again. The reader's
+   * close wins only once that edge has fired: before it, a late opener (a
+   * decision block, or a Bash call's edit diff arriving with the result) opens
+   * the row once, even when the reader opened and collapsed it while it was
+   * pending. That is the decision block's own rule, kept so the live and
+   * re-read paths draw alike. An edit's diff is in the call at mount, so the
+   * edge only ever fires for content that arrived late.
    */
   let opened = $state(untrack(() => open));
   /** The provider block's raw control is closed until asked, like the notice's. */
@@ -261,6 +272,12 @@
   const patches = $derived(
     call.body.filter((piece) => piece.kind === 'diff' || piece.kind === 'hunk'),
   );
+
+  /** The Bash call's edit diff, when its record carried one. */
+  const bashDiff = $derived(call.bashDiff ?? null);
+
+  /** The row's file-count summary figure for a drawable Bash diff, or null. */
+  const bashFigure = $derived(bashDiffFigure(bashDiff));
 
   /**
    * Whether the change only adds, which is what a file the call created is.
@@ -762,6 +779,9 @@
            at a dirty worktree - says that there too. -->
       <span class="fam-tail {rowTail.tone}" title={rowTail.text}>{rowTail.text}</span>
     {/if}
+    {#if bashFigure !== null}
+      <span class="fam-fig">{bashFigure}</span>
+    {/if}
     <Chevron />
   </summary>
 
@@ -833,7 +853,12 @@
               <Call
                 call={line.leaf}
                 k={line.leaf.id}
-                open={opensByDefault(line.leaf.name, line.leaf.body, line.leaf.decision)}
+                open={opensByDefault(
+                  line.leaf.name,
+                  line.leaf.body,
+                  line.leaf.decision,
+                  line.leaf.bashDiff ?? null,
+                )}
                 {vaultAskPending}
               />
               {#if line.leaf.status !== 'completed' && line.leaf.status !== 'failed' && line.leaf.status !== 'killed' && sub.beats.has(line.leaf.id)}
@@ -919,7 +944,8 @@
          a screenshot is real work, and a column of closed rows must not pay
          it. The harness's own line about it rides under as the caption, and
          the result's text rides under that: the picture is one block of the
-         result, not the whole of it. -->
+         result, not the whole of it. A Bash result's edit diff rides under
+         the aside the same way so the summary figure and open body agree. -->
     <div class="body">
       <div class="shot">
         <img src={`data:${call.image.mime};base64,${call.image.data}`} alt={call.title} />
@@ -928,6 +954,9 @@
         {/if}
       </div>
       {@render pieces(aside)}
+      {#if bashDiff !== null}
+        <BashDiff diff={bashDiff} />
+      {/if}
     </div>
   {:else if opened && call.skill !== null}
     <!-- A `Skill` call's own result is the CLI's launching line; the row opens
@@ -950,7 +979,7 @@
     <div class="body">
       <Forge card={call.forge} {glyph} />
     </div>
-  {:else if opened && (call.body.length > 0 || readback !== null)}
+  {:else if opened && (call.body.length > 0 || readback !== null || bashDiff !== null)}
     <div class="body">
       {#if hits !== null}
         {#each hits as hit, at (at)}
@@ -983,6 +1012,9 @@
           {/if}
         {/if}
         {@render pieces(rest)}
+        {#if bashDiff !== null}
+          <BashDiff diff={bashDiff} />
+        {/if}
         {#if readback !== null}
           <!-- The command's own output, asked for on the open and on the tick
                while it runs: the tail the task read back, or a named reason

@@ -11,6 +11,7 @@
  */
 
 import { lineDiff } from '../format/diff';
+import { bashEditDiffOf, headerOf, hunkLines, type BashEditDiff, type HunkLine } from './bash-diff';
 import { decisionOf, decisionTitle, decisionWord, type Decision } from './decisions';
 import {
   browserVerb,
@@ -51,15 +52,7 @@ export type CallBody =
    */
   | { kind: 'tools'; query: string; loaded: LoadedTool[]; note: string | null };
 
-/** One line of a hunk: context, removed, or added, with the number it holds on each side. */
-export interface HunkLine {
-  kind: 'ctx' | 'del' | 'add';
-  text: string;
-  /** Its number in the file as it was, or `null` for a line the change added. */
-  old: number | null;
-  /** And in the file as it is now, or `null` for a line the change removed. */
-  new: number | null;
-}
+export type { HunkLine };
 
 /** What a mutation's result says about itself, drawn as one line under its diff. */
 export interface MutationMarks {
@@ -164,6 +157,14 @@ export interface ToolLeaf {
    */
   mutation: MutationMarks | null;
   /**
+   * The edit diff a foreground Bash call's result carried, or `null` for every
+   * other call and for a record that carries none.
+   *
+   * The record is opaque JSON read through the pure parser, so a malformed
+   * shape answers `null` and the call's output still draws.
+   */
+  bashDiff?: BashEditDiff | null;
+  /**
    * The System One decision the result carried, or `null` for every other
    * call and for a result the page could not read - which draws as the raw
    * text it is, never dropped.
@@ -243,29 +244,45 @@ export interface Denial {
 
 /**
  * Whether a call's body is drawn without being asked for: a decision's block,
- * or a mutation's diff while it is small enough to draw.
+ * a mutation's diff, or a Bash call's whole drawn body (command output rows
+ * plus the diff's rows) while it is small enough to draw.
  *
  * **A very large diff is not drawn open.** Laying one out costs WebKit a full
  * pass over it on every dirty, which pins the renderer on the seat holding it
  * - a real diff of ~245,000px froze the page that drew it, its loading line
  * included. A row over the bound starts closed; one click still opens it, and
- * nothing is dropped.
+ * nothing is dropped. A Bash row's whole drawn body is bounded because the
+ * server caps only `tool_use_result`, not the visible output text.
  */
-export function opensByDefault(name: string, body: CallBody[], decision: Decision | null): boolean {
+export function opensByDefault(
+  name: string,
+  body: CallBody[],
+  decision: Decision | null,
+  bashDiff: BashEditDiff | null = null,
+): boolean {
   // A decision opens for the same reason a small edit does: the answer is the
   // point of the call, and a closed row would say only that something was
   // asked. The distribution's own bound keeps it safe - a choice tops out at
   // 255 options, far under the diff bound above.
   // A capped record opens for the same reason: the omission is the body, and
   // a closed row would hide the one fact the row exists to say (#2374).
+  // A Bash call that changed files through the shell opens like the mutation
+  // it is - the diff is the point of the row - under the same bound over its
+  // whole drawn body. The server caps only `tool_use_result`, not the visible
+  // output text, so command output rows and the diff's rows are counted
+  // together and a huge row starts closed like a huge Edit.
   return (
     decision !== null ||
     body.some((piece) => piece.kind === 'omitted') ||
-    (isEdit(name) && drawnDiffLines(body) <= OPEN_DIFF_LINES)
+    (isEdit(name) && drawnDiffLines(body) <= OPEN_DIFF_LINES) ||
+    (name === 'Bash' && bashDiff !== null && drawnBashBodyLines(body, bashDiff) <= OPEN_DIFF_LINES)
   );
 }
 
-/** The most diff rows a mutation's row draws without being asked. */
+/**
+ * The most rows a mutation's diff, or a Bash call's open body with an edit
+ * diff, draws without being asked.
+ */
 const OPEN_DIFF_LINES = 2000;
 
 /**
@@ -280,13 +297,57 @@ function drawnDiffLines(body: CallBody[]): number {
   let lines = 0;
   for (const piece of body) {
     if (piece.kind === 'diff') {
-      // The two sides draw as a line diff, so the context rows count too.
-      for (const line of lineDiff(piece.old, piece.new)) lines += wrappedRows(line.text);
+      // The two sides draw as a line diff, so the context rows count too, and
+      // the grid draws one row per blank line like a hunk.
+      for (const line of lineDiff(piece.old, piece.new)) {
+        lines += Math.max(1, wrappedRows(line.text));
+      }
     } else if (piece.kind === 'hunk') {
-      for (const line of piece.lines) lines += wrappedRows(line.text);
+      // The grid draws one row per hunk line, blank text included.
+      for (const line of piece.lines) lines += Math.max(1, wrappedRows(line.text));
     }
   }
   return lines;
+}
+
+/**
+ * The rows a Bash call's edit diff would draw, counted as the patch panel
+ * draws them: every hunk line of every listed file, wrapped at the diff's own
+ * column. The headers are chrome rather than rows of the change, the same way
+ * a mutation's hunk count leaves them out of `drawnDiffLines`. A skipped diff
+ * draws only its caption line and no files or hunks, so it counts no rows.
+ */
+function drawnBashDiffLines(diff: BashEditDiff): number {
+  if (diff.skipped) return 0;
+  let lines = 0;
+  for (const file of diff.files) {
+    for (const hunk of file.hunks) {
+      // The grid draws one row per hunk line, blank text included.
+      for (const line of hunk.lines) lines += Math.max(1, wrappedRows(line.text));
+    }
+  }
+  return lines;
+}
+
+/**
+ * The rows a Bash call's open body draws: its output pieces (text, and a
+ * failure's message and detail) plus the edit diff's own rows.
+ *
+ * **The whole body is bounded, not only the diff.** The server caps
+ * `tool_use_result`, not the visible output text, so a small diff can ride
+ * beside an enormous output; counting both keeps the row under the same bound
+ * as an edit.
+ */
+function drawnBashBodyLines(body: CallBody[], diff: BashEditDiff): number {
+  let lines = 0;
+  for (const piece of body) {
+    if (piece.kind === 'text') {
+      lines += wrappedRows(piece.text);
+    } else if (piece.kind === 'error') {
+      lines += wrappedRows(piece.message) + wrappedRows(piece.detail);
+    }
+  }
+  return lines + drawnBashDiffLines(diff);
 }
 
 /** The rows a block of text draws once wrapped, at the diff's own text column. */
@@ -518,60 +579,6 @@ function hunksOf(record: unknown): CallBody[] {
     out.push({ kind: 'hunk', header: headerOf(hunk), lines });
   }
   return out;
-}
-
-/**
- * The lines of one hunk, each read by the character the wire prefixes it with
- * and numbered on both sides.
- *
- * **The numbers are counted from the hunk's own ranges**, which is what makes
- * two hunks in one file readable: without them each block is a change with no
- * way to see how far it sits from the one above it, and the header's range is
- * the only thing saying where either is. A removed line holds its number in
- * the file as it was and none in the file as it is; an added line the other way
- * round; a context line holds both, which is what holds the two sides in step.
- */
-function hunkLines(raw: unknown, oldStart: number, newStart: number): HunkLine[] {
-  if (!Array.isArray(raw)) return [];
-  const out: HunkLine[] = [];
-  let old = oldStart;
-  let next = newStart;
-  for (const line of raw) {
-    if (typeof line !== 'string' || line === '') continue;
-    // By index, not by spreading the line: the spread costs one string per character.
-    const mark = line.charAt(0);
-    const kind = mark === '-' ? 'del' : mark === '+' ? 'add' : 'ctx';
-    // **Only the three line kinds carry a column to skip.** Anything else is
-    // the wire's own meta text - `\ No newline at end of file` is the one the
-    // captures carry, 46 of them across 30 hunks - and keeps every character:
-    // peeling any other line's first column would strip a leading tab. The
-    // diff in the view this client replaced drew the same distinction, and the
-    // counters below advance only for a real line, so the text after a marker
-    // keeps its numbers too.
-    const marked = mark === ' ' || mark === '+' || mark === '-';
-    out.push({
-      kind,
-      text: marked ? line.slice(1) : line,
-      old: kind === 'add' ? null : old,
-      new: kind === 'del' ? null : next,
-    });
-    if (marked) {
-      if (kind !== 'add') old += 1;
-      if (kind !== 'del') next += 1;
-    }
-  }
-  return out;
-}
-
-/** Where a hunk sits: `@@ -30,7 +30,9 @@`, the same shape every diff prints. */
-function headerOf(hunk: {
-  oldStart?: unknown;
-  oldLines?: unknown;
-  newStart?: unknown;
-  newLines?: unknown;
-}): string {
-  const num = (value: unknown): string => (typeof value === 'number' ? String(value) : '?');
-  return `@@ -${num(hunk.oldStart)},${num(hunk.oldLines)} +${num(hunk.newStart)},${num(hunk.newLines)} @@`;
 }
 
 /**
@@ -849,6 +856,13 @@ export function leafOf(
         ? toolSearchAnswered(queryOf(input), result.content, record)
         : bodyOf(result.content, settled === 'failed' || settled === 'killed');
   const drawn = drawnBody(name, body, result, answered);
+  // **A Bash call reads its record for its edit diff and its cap omission.**
+  // The diff draws after the output and is the body when the command printed
+  // nothing; an omitted record's marker likewise lands after any output.
+  const bashDiff = name === 'Bash' ? bashEditDiffOf(record) : null;
+  const bashOmitted = name === 'Bash' ? omittedRecord(record) : null;
+  const complete =
+    bashOmitted === null ? drawn : [...drawn, { kind: 'omitted' as const, bytes: bashOmitted }];
   // A settled call with nothing to open onto says so in words, whichever way
   // it settled: the summary carries no text mark of its own, so the tone alone
   // would be the state's only carrier, and the chevron would open an empty
@@ -861,13 +875,16 @@ export function leafOf(
   // tools; every other call keeps what the result drew when it drew
   // anything.
   const refusal = denied === null ? null : denied.reason;
-  const spoken = drawn.some((piece) => piece.kind === 'text' || piece.kind === 'error');
+  const spoken = complete.some((piece) => piece.kind === 'text' || piece.kind === 'error');
   const shown =
     refusal !== null && (answered.length === 0 || (search && !spoken))
-      ? [...drawn, { kind: 'text' as const, text: refusal }]
-      : drawn.length === 0 && settled !== 'pending' && settled !== 'in_progress'
+      ? [...complete, { kind: 'text' as const, text: refusal }]
+      : complete.length === 0 &&
+          bashDiff === null &&
+          settled !== 'pending' &&
+          settled !== 'in_progress'
         ? [{ kind: 'text' as const, text: 'no result' }]
-        : drawn;
+        : complete;
   return {
     id,
     row: rowOf(name),
@@ -898,6 +915,7 @@ export function leafOf(
     note: task?.backgrounded === true ? task.note : null,
     stop,
     body: shown,
+    bashDiff,
     mutation: marksOf(name, input, body, record),
     decision: decisionOf(name, input, result),
     forge,

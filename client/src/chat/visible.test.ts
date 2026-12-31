@@ -166,7 +166,7 @@ describe('a diff panel the reader has not reached', () => {
     });
     try {
       flushSync();
-      const drawn = document.querySelector<HTMLElement>('.code');
+      const drawn = document.querySelector<HTMLElement>('.dif');
       if (drawn === null) throw new Error('the panel drew nothing');
       await settled();
       expect(highlighter.lines, 'a hunk nobody sees is not tokenised').not.toHaveBeenCalled();

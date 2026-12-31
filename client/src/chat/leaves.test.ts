@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { bashDiffFigure } from './bash-diff';
 import { leafOf, omittedText, opensByDefault, type CallBody } from './leaves';
 
 /** A result block as the wire shapes one, which is where a tool's answer arrives. */
@@ -472,9 +473,342 @@ describe('what opens without being asked', () => {
 
     const bash = leafOf('t2', 'Bash', { command: 'ls' }, answered('a.rs\nb.rs'));
     expect(
-      opensByDefault(bash.name, bash.body, null),
-      'a call with no diff never opens itself',
+      opensByDefault(bash.name, bash.body, null, bash.bashDiff ?? null),
+      'a Bash call with no edit diff never opens itself',
     ).toBe(false);
+  });
+
+  it('counts a blank hunk line as one drawn row in an edit bound', () => {
+    const blankEdit = (lines: number) =>
+      leafOf(
+        't1',
+        'Edit',
+        { file_path: '/x/a.rs', old_string: 'x', new_string: 'y' },
+        answered(NOTE),
+        {
+          structuredPatch: [
+            {
+              oldStart: 1,
+              oldLines: lines,
+              newStart: 1,
+              newLines: lines,
+              lines: Array.from({ length: lines }, () => ' '),
+            },
+          ],
+        },
+      );
+    const over = blankEdit(2001);
+    expect(over.body[0]?.kind, 'precondition: the hunk parsed').toBe('hunk');
+    expect(
+      opensByDefault(over.name, over.body, over.decision),
+      '2001 blank hunk lines pass the bound',
+    ).toBe(false);
+
+    const at = blankEdit(2000);
+    expect(at.body[0]?.kind, 'precondition: the hunk parsed').toBe('hunk');
+    expect(
+      opensByDefault(at.name, at.body, at.decision),
+      '2000 blank hunk lines reach the bound and open',
+    ).toBe(true);
+  });
+
+  it('counts a blank line as one drawn row in a two-sided diff bound', () => {
+    const twoSided = (blanks: number) =>
+      leafOf(
+        't1',
+        'Edit',
+        {
+          file_path: '/x/a.rs',
+          old_string: '\n'.repeat(blanks),
+          new_string: `${'\n'.repeat(blanks - 1)}changed`,
+        },
+        answered('The file /x/a.rs has been updated.'),
+      );
+
+    // The line diff leaves `blanks` blank lines beside the one changed line,
+    // and the grid draws a row for every blank line too.
+    const over = twoSided(2000);
+    expect(over.body[0]?.kind, 'precondition: the two-sided fallback parsed').toBe('diff');
+    expect(
+      opensByDefault(over.name, over.body, over.decision),
+      '2000 blank lines plus one changed line is 2001 drawn rows and stays closed',
+    ).toBe(false);
+
+    const at = twoSided(1999);
+    expect(at.body[0]?.kind, 'precondition: the two-sided fallback parsed').toBe('diff');
+    expect(
+      opensByDefault(at.name, at.body, at.decision),
+      '1999 blank lines plus one changed line is 2000 drawn rows and opens',
+    ).toBe(true);
+  });
+});
+
+describe("a Bash call's edit diff", () => {
+  const RECORD = {
+    bashEditDiff: {
+      files: [
+        {
+          filePath: 'src/a.ts',
+          hunks: [
+            {
+              oldStart: 1,
+              oldLines: 2,
+              newStart: 1,
+              newLines: 2,
+              lines: [' keep', '-old', '+new'],
+            },
+          ],
+        },
+        {
+          filePath: 'src/b.ts',
+          created: true,
+          hunks: [{ oldStart: 0, oldLines: 0, newStart: 1, newLines: 1, lines: ['+fresh'] }],
+        },
+      ],
+      changedFiles: ['src/a.ts', 'src/b.ts'],
+    },
+  };
+
+  it('attaches the parsed diff to a Bash leaf and opens the row by default', () => {
+    const leaf = leafOf('t1', 'Bash', { command: 'formatter' }, answered('formatted'), RECORD);
+    expect(leaf.bashDiff ?? null, 'the record parsed onto the leaf').not.toBeNull();
+    expect(
+      leaf.bashDiff?.files.map((file) => file.path),
+      'the listed files',
+    ).toEqual(['src/a.ts', 'src/b.ts']);
+    expect(bashDiffFigure(leaf.bashDiff ?? null), 'the summary figure').toBe(
+      '2 files \u{b7} +2 \u{2212}1',
+    );
+    expect(
+      opensByDefault(leaf.name, leaf.body, leaf.decision, leaf.bashDiff ?? null),
+      'a Bash diff opens like an edit diff',
+    ).toBe(true);
+    expect(leaf.body, 'the output stays the body').toEqual([{ kind: 'text', text: 'formatted' }]);
+  });
+
+  it('leaves the body empty when the output printed nothing and the diff is the body', () => {
+    const leaf = leafOf(
+      't1',
+      'Bash',
+      { command: 'true' },
+      { type: 'tool_result', content: '' },
+      RECORD,
+    );
+    expect(leaf.bashDiff ?? null, 'the diff parsed').not.toBeNull();
+    expect(leaf.body, 'no synthetic no-result piece beside a diff').toEqual([]);
+    expect(leaf.status, 'the call completed').toBe('completed');
+    expect(
+      opensByDefault(leaf.name, leaf.body, leaf.decision, leaf.bashDiff ?? null),
+      'and the diff still opens by default',
+    ).toBe(true);
+  });
+
+  it('keeps a Bash diff over the drawn-row bound closed by default', () => {
+    const recordOf = (lines: string[]) => ({
+      bashEditDiff: {
+        files: [
+          {
+            filePath: 'src/huge.ts',
+            hunks: [{ oldStart: 1, oldLines: 0, newStart: 1, newLines: lines.length, lines }],
+          },
+        ],
+      },
+    });
+    const within = leafOf(
+      't1',
+      'Bash',
+      { command: 'formatter' },
+      answered('formatted'),
+      recordOf(Array.from({ length: 1999 }, (_, n) => `+line ${n}`)),
+    );
+    expect(
+      opensByDefault(within.name, within.body, within.decision, within.bashDiff ?? null),
+      'a Bash diff within the bound opens',
+    ).toBe(true);
+
+    const over = leafOf(
+      't2',
+      'Bash',
+      { command: 'formatter' },
+      answered('formatted'),
+      recordOf(Array.from({ length: 2000 }, (_, n) => `+line ${n}`)),
+    );
+    expect(over.bashDiff ?? null, 'precondition: the diff parsed').not.toBeNull();
+    expect(
+      opensByDefault(over.name, over.body, over.decision, over.bashDiff ?? null),
+      'a Bash diff over the bound starts closed, and one click still opens it',
+    ).toBe(false);
+
+    // The unit is rows, not newlines, the same as an edit's diff: one line of
+    // 441,094 characters wraps past the bound at any plausible column width
+    // although the hunk holds a single line.
+    const longLine = leafOf(
+      't3',
+      'Bash',
+      { command: 'formatter' },
+      answered('formatted'),
+      recordOf([`+${'x'.repeat(441_094)}`]),
+    );
+    expect(longLine.bashDiff ?? null, 'precondition: the diff parsed').not.toBeNull();
+    expect(
+      opensByDefault(longLine.name, longLine.body, longLine.decision, longLine.bashDiff ?? null),
+      'a Bash diff whose lines wrap past the bound stays closed',
+    ).toBe(false);
+  });
+
+  it('bounds a Bash row whole drawn body, counting output rows with the diff rows', () => {
+    const smallDiff = {
+      bashEditDiff: {
+        files: [
+          {
+            filePath: 'src/a.ts',
+            hunks: [{ oldStart: 1, oldLines: 0, newStart: 1, newLines: 2, lines: ['+a', '+b'] }],
+          },
+        ],
+      },
+    };
+    const output = (rows: number): string =>
+      Array.from({ length: rows }, (_, n) => `out ${n}`).join('\n');
+
+    const hugeOutput = leafOf(
+      't1',
+      'Bash',
+      { command: 'formatter' },
+      answered(output(2001)),
+      smallDiff,
+    );
+    expect(hugeOutput.bashDiff ?? null, 'precondition: the diff parsed').not.toBeNull();
+    expect(
+      opensByDefault(
+        hugeOutput.name,
+        hugeOutput.body,
+        hugeOutput.decision,
+        hugeOutput.bashDiff ?? null,
+      ),
+      'a small diff beside a huge output is over the bound',
+    ).toBe(false);
+  });
+
+  it('counts a blank hunk line as one drawn row under the bound', () => {
+    const recordOf = (lines: string[]) => ({
+      bashEditDiff: {
+        files: [
+          {
+            filePath: 'src/blank.ts',
+            hunks: [{ oldStart: 1, oldLines: 0, newStart: 1, newLines: lines.length, lines }],
+          },
+        ],
+      },
+    });
+    const bash = (lines: string[]) =>
+      leafOf(
+        't1',
+        'Bash',
+        { command: 'formatter' },
+        { type: 'tool_result', content: '' },
+        recordOf(lines),
+      );
+    const nonBlank = Array.from({ length: 2000 }, (_, n) => `+line ${n}`);
+
+    const mixed = bash([...nonBlank, ' ']);
+    expect(mixed.bashDiff ?? null, 'precondition: the diff parsed').not.toBeNull();
+    expect(
+      opensByDefault(mixed.name, mixed.body, mixed.decision, mixed.bashDiff ?? null),
+      '2000 non-blank rows plus one blank row passes the bound',
+    ).toBe(false);
+
+    const blanksOver = bash(Array.from({ length: 2001 }, () => ' '));
+    expect(blanksOver.bashDiff ?? null, 'precondition: the diff parsed').not.toBeNull();
+    expect(
+      opensByDefault(
+        blanksOver.name,
+        blanksOver.body,
+        blanksOver.decision,
+        blanksOver.bashDiff ?? null,
+      ),
+      '2001 blank hunk lines pass the bound',
+    ).toBe(false);
+
+    const blanksAt = bash(Array.from({ length: 2000 }, () => ' '));
+    expect(blanksAt.bashDiff ?? null, 'precondition: the diff parsed').not.toBeNull();
+    expect(
+      opensByDefault(blanksAt.name, blanksAt.body, blanksAt.decision, blanksAt.bashDiff ?? null),
+      '2000 blank hunk lines reach the bound and open',
+    ).toBe(true);
+  });
+
+  it('does not count a skipped Bash diff files against the open bound', () => {
+    const leaf = leafOf(
+      't1',
+      'Bash',
+      { command: 'formatter' },
+      { type: 'tool_result', content: '' },
+      {
+        bashEditDiff: {
+          skipped: true,
+          files: [
+            {
+              filePath: 'src/skipped.ts',
+              hunks: [
+                {
+                  oldStart: 1,
+                  oldLines: 0,
+                  newStart: 1,
+                  newLines: 2001,
+                  lines: Array.from({ length: 2001 }, (_, n) => `+line ${n}`),
+                },
+              ],
+            },
+          ],
+        },
+      },
+    );
+    expect(leaf.bashDiff ?? null, 'precondition: the diff parsed').not.toBeNull();
+    expect(
+      opensByDefault(leaf.name, leaf.body, leaf.decision, leaf.bashDiff ?? null),
+      'a skipped diff draws only a caption line, so it opens by default',
+    ).toBe(true);
+  });
+
+  it('opens caption-only Bash diff records by default', () => {
+    const cases = [
+      { name: 'skipped only', record: { bashEditDiff: { skipped: true } } },
+      { name: 'unavailable only', record: { bashEditDiff: { unavailable: true } } },
+      { name: 'moreFiles only', record: { bashEditDiff: { files: [], moreFiles: 3 } } },
+    ];
+    for (const { name, record } of cases) {
+      const leaf = leafOf('t1', 'Bash', { command: 'formatter' }, answered('formatted'), record);
+      expect(leaf.bashDiff ?? null, `${name}: the diff parsed`).not.toBeNull();
+      expect(
+        opensByDefault(leaf.name, leaf.body, leaf.decision, leaf.bashDiff ?? null),
+        `${name}: opens by default`,
+      ).toBe(true);
+    }
+  });
+
+  it('leaves a malformed record to the output and adds no diff', () => {
+    const leaf = leafOf('t1', 'Bash', { command: 'echo ok' }, answered('ok'), {
+      bashEditDiff: { files: 'not an array', moreFiles: 0 },
+    });
+    expect(leaf.bashDiff, 'a malformed record yields no diff').toBeNull();
+    expect(leaf.body, 'the output still draws').toEqual([{ kind: 'text', text: 'ok' }]);
+
+    const empty = leafOf(
+      't2',
+      'Bash',
+      { command: 'echo ok' },
+      { type: 'tool_result', content: '' },
+      { bashEditDiff: { skipped: 'yes', unavailable: 1 } },
+    );
+    expect(empty.bashDiff, 'truthy flags that are not true yield no diff').toBeNull();
+    expect(empty.body, 'the empty result still says so').toEqual([
+      { kind: 'text', text: 'no result' },
+    ]);
+  });
+
+  it('reads the edit diff only for a Bash call', () => {
+    const leaf = leafOf('t1', 'Read', { file_path: 'src/a.ts' }, answered('file text'), RECORD);
+    expect(leaf.bashDiff, 'another tool never reads bashEditDiff').toBeNull();
   });
 });
 
@@ -733,15 +1067,18 @@ describe('what one hunk line costs to read', () => {
       'opening on the omission',
     ).toBe(true);
 
-    // **A call that never reads the record draws no marker**: its visible
-    // result is the whole of what it shows, so an omitted record changes
-    // nothing on the row (#2374).
+    // **A Bash call reads its record for its edit diff**, so a capped record's
+    // omission reaches its body after the output - the call has no marks line
+    // of its own to carry the bytes.
     const bash = leafOf('t3', 'Bash', { command: 'ls' }, answered('ok'), omitted);
     expect(bash.mutation, 'a call that draws no diff carries no marks').toBeNull();
-    expect(
-      bash.body.some((part) => part.kind === 'omitted'),
-      'a call that never reads the record says nothing about it',
-    ).toBe(false);
+    expect(bash.body, 'the omission lands after the output').toEqual([
+      { kind: 'text', text: 'ok' },
+      { kind: 'omitted', bytes: 5_200_000 },
+    ]);
+    expect(opensByDefault(bash.name, bash.body, bash.decision), 'opening on the omission').toBe(
+      true,
+    );
   });
 
   /** The marker's figure reads in the unit the size belongs to. */
