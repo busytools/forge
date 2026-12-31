@@ -529,7 +529,7 @@ of its own.
   of one - and when no file is listed and only that count is present, the
   caption is `N more files` alone and the row states no figure. **The edge
   notes draw rather than staying silent**: `diff skipped (destructive git
-  command)` draws alone for a skipped snapshot, with no panel, figure or
+  command)` draws alone for a skipped diff, with no panel, figure or
   `moreFiles` caption; `diff unavailable` draws with `changed: <paths>` when
   the record named the changed files, and rides beside the listed files and
   their captions, or beside the `N more files` caption when no file is listed,
