@@ -516,15 +516,12 @@ async fn remote_cancel_handle_posts_the_notification_only_without_a_per_request_
         wire
     };
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-    remote_cancel_handle(modern_wire(RemoteKind::Http))
-        .send(7, CLIENT_CANCEL_REASON, deadline)
-        .await
-        .expect("the modern Streamable HTTP handle posts nothing");
     assert!(
-        recorded.lock().expect("recorded").is_empty(),
-        "modern Streamable HTTP posts no notifications/cancelled"
+        remote_cancel_handle(modern_wire(RemoteKind::Http)).is_none(),
+        "modern Streamable HTTP registers no cancellation handle"
     );
     remote_cancel_handle(modern_wire(RemoteKind::Sse))
+        .expect("the modern non-streamable wire carries a cancel handle")
         .send(7, CLIENT_CANCEL_REASON, deadline)
         .await
         .expect("the modern non-streamable handle posts the notification");

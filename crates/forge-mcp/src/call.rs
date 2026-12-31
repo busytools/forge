@@ -838,7 +838,6 @@ pub fn mcp_call_connect_deadline(expires_at: Option<&str>) -> tokio::time::Insta
 /// before the notification.
 pub(crate) fn send_cancelled_notification(activity: &CallActivity, reason: &'static str) {
     if let Some(handle) = activity.take_cancel_handle()
-        && !handle.is_noop()
         && let Some(request_id) = activity.request_id()
     {
         let deadline = tokio::time::Instant::now() + TIMEOUT_CANCEL_BOUND;

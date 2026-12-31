@@ -3592,7 +3592,9 @@ impl RemoteClient {
         self.next_id += 1;
         if let Some(activity) = activity.as_ref() {
             activity.set_request_id(id);
-            activity.set_cancel_handle(remote_cancel_handle(RemoteWire::from_client(self)));
+            if let Some(handle) = remote_cancel_handle(RemoteWire::from_client(self)) {
+                activity.set_cancel_handle(handle);
+            }
         }
         let params = call_params_with_replay(tool, arguments, tool_use_id, id, replay);
         // The detached future can be dropped before it runs; holding the
@@ -3738,7 +3740,9 @@ impl RemoteClient {
         let id = self.next_id;
         if let Some(activity) = activity.as_ref() {
             activity.set_request_id(id);
-            activity.set_cancel_handle(remote_cancel_handle(RemoteWire::from_client(self)));
+            if let Some(handle) = remote_cancel_handle(RemoteWire::from_client(self)) {
+                activity.set_cancel_handle(handle);
+            }
         }
         let params = call_params_with_replay(tool, arguments, tool_use_id, id, replay);
         let _watch = activity
