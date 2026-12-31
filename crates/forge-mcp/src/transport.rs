@@ -1045,6 +1045,10 @@ pub(crate) struct WsClient {
     /// rebuild or abandonment aborts a stalled write and drops the old write
     /// half instead of leaking the task and socket.
     write_tasks: std::sync::Arc<std::sync::Mutex<Vec<tokio::task::AbortHandle>>>,
+    /// Whether the current socket generation is still live: cleared when the
+    /// generation is abandoned and swapped out on a rebuild, so a cancellation
+    /// handle captured for an old generation writes nothing.
+    generation_live: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The current socket generation's id-keyed pending responses, replaced
     /// on a rebuild.
     router: std::sync::Arc<ResponseRouter>,
@@ -1085,9 +1089,25 @@ impl Drop for WsClient {
     /// A dropped client marks its connection closed so no task spawned during
     /// teardown can outlive it; the reader field aborts the socket reader.
     fn drop(&mut self) {
+        self.generation_live.store(false, std::sync::atomic::Ordering::SeqCst);
         if self.closes_activity {
             self.activity.close();
         }
+    }
+}
+
+#[cfg(test)]
+impl WsClient {
+    /// A cancellation handle for the current live socket generation.
+    pub(crate) fn test_cancel_handle(&self) -> Option<crate::client::CancelHandle> {
+        self.writer.as_ref().map(|writer| {
+            ws_cancel_handle(
+                std::sync::Arc::clone(writer),
+                std::sync::Arc::clone(&self.activity),
+                std::sync::Arc::clone(&self.write_tasks),
+                std::sync::Arc::clone(&self.generation_live),
+            )
+        })
     }
 }
 
@@ -1340,6 +1360,7 @@ impl WsClient {
             host,
             writer: Some(generation.writer),
             write_tasks: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            generation_live: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
             router: generation.router,
             _reader: generation.reader,
             next_id: 0,
@@ -1393,6 +1414,7 @@ impl WsClient {
             host: self.host.clone(),
             writer: Some(generation.writer),
             write_tasks: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            generation_live: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
             router: generation.router,
             _reader: generation.reader,
             next_id: 0,
@@ -1419,6 +1441,7 @@ impl WsClient {
         }
         std::mem::swap(&mut self.writer, &mut candidate.writer);
         std::mem::swap(&mut self.write_tasks, &mut candidate.write_tasks);
+        std::mem::swap(&mut self.generation_live, &mut candidate.generation_live);
         std::mem::swap(&mut self.router, &mut candidate.router);
         std::mem::swap(&mut self._reader, &mut candidate._reader);
         std::mem::swap(&mut self.next_id, &mut candidate.next_id);
@@ -1437,6 +1460,7 @@ impl WsClient {
         reason = "the reader guard field is only aborted so the socket reader drops with the abandoned generation; it is never read"
     )]
     fn abandon_generation(&mut self) {
+        self.generation_live.store(false, std::sync::atomic::Ordering::SeqCst);
         if let Ok(mut tasks) = self.write_tasks.lock() {
             for task in tasks.drain(..) {
                 task.abort();
@@ -1739,6 +1763,7 @@ impl WsClient {
                     std::sync::Arc::clone(writer),
                     std::sync::Arc::clone(&self.activity),
                     std::sync::Arc::clone(&self.write_tasks),
+                    std::sync::Arc::clone(&self.generation_live),
                 ));
             }
         }

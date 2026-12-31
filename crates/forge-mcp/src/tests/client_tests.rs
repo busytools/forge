@@ -287,9 +287,11 @@ async fn send_whole_frame_tracks_its_task_on_the_connection_activity() {
     let dropped = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&dropped);
     let tracker = Arc::clone(&connection);
+    let open_connection = Arc::clone(&connection);
     send_whole_frame(
         Arc::clone(&writer),
         tokio::time::Instant::now() + Duration::from_secs(5),
+        move || !open_connection.is_closed(),
         move |guard| async move {
             let _guard = guard;
             started_flag.store(true, Ordering::SeqCst);
@@ -318,6 +320,66 @@ async fn send_whole_frame_tracks_its_task_on_the_connection_activity() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert!(writer.try_lock().is_ok(), "the aborted write task releases the writer guard");
+}
+
+#[tokio::test]
+async fn send_whole_frame_writes_nothing_when_closed() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use crate::client::send_whole_frame;
+
+    let writer = Arc::new(tokio::sync::Mutex::new(()));
+    let wrote = Arc::new(AtomicBool::new(false));
+    let wrote_flag = Arc::clone(&wrote);
+    let open = Arc::new(AtomicBool::new(false));
+    let open_flag = Arc::clone(&open);
+    let result = send_whole_frame(
+        Arc::clone(&writer),
+        tokio::time::Instant::now() + Duration::from_secs(5),
+        move || open_flag.load(Ordering::SeqCst),
+        move |guard| async move {
+            let _guard = guard;
+            wrote_flag.store(true, Ordering::SeqCst);
+            Ok(())
+        },
+        |_| {},
+    )
+    .await;
+    assert_eq!(result, Err("Connection closed".to_owned()));
+    assert!(!wrote.load(Ordering::SeqCst), "a closed connection never starts the write");
+    assert!(writer.try_lock().is_ok(), "the closed frame never acquires the writer");
+}
+
+#[tokio::test]
+async fn send_whole_frame_checks_open_before_writing_at_task_entry() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use crate::client::send_whole_frame;
+
+    let writer = Arc::new(tokio::sync::Mutex::new(()));
+    let wrote = Arc::new(AtomicBool::new(false));
+    let wrote_flag = Arc::clone(&wrote);
+    let open = Arc::new(AtomicBool::new(true));
+    let open_flag = Arc::clone(&open);
+    let result = send_whole_frame(
+        Arc::clone(&writer),
+        tokio::time::Instant::now() + Duration::from_secs(5),
+        move || open_flag.load(Ordering::SeqCst),
+        move |guard| async move {
+            let _guard = guard;
+            wrote_flag.store(true, Ordering::SeqCst);
+            Ok(())
+        },
+        |_| {},
+    )
+    .await;
+    assert_eq!(result, Ok(()));
+    open.store(false, Ordering::SeqCst);
+    tokio::task::yield_now().await;
+    assert!(!wrote.load(Ordering::SeqCst), "the task rechecks liveness before writing");
+    assert!(writer.try_lock().is_ok(), "the task did not hold the writer");
 }
 
 #[tokio::test(start_paused = true)]

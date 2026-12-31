@@ -4,6 +4,8 @@
 
 use std::time::Duration;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde_json::{Map, Value, json};
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::ChildStdin;
@@ -163,11 +165,16 @@ pub(crate) fn stdio_cancel_handle(
     activity: std::sync::Arc<ConnectionActivity>,
 ) -> CancelHandle {
     CancelHandle::new(move |request_id, reason, deadline| async move {
+        if activity.is_closed() {
+            return Err("Connection closed".to_owned());
+        }
         let mut line = stdio_cancelled_line(request_id, reason, version.as_deref());
         let tracker = std::sync::Arc::clone(&activity);
+        let open_activity = std::sync::Arc::clone(&activity);
         send_whole_frame(
             stdin,
             deadline,
+            move || !open_activity.is_closed(),
             move |stdin| async move {
                 let mut stdin = stdin;
                 line.push('\n');
@@ -195,18 +202,28 @@ pub(crate) fn remote_cancel_handle(wire: RemoteWire) -> CancelHandle {
 
 /// The ws connection's cancellation handle: its writer, shared with the
 /// connection's own sends, and the generation's write-task list so a rebuild
-/// or abandonment aborts a stalled cancellation frame with the socket.
+/// or abandonment aborts a stalled cancellation frame with the socket. The
+/// generation liveness flag and the connection activity are checked before
+/// the writer is acquired and again inside the spawned task, so a handle
+/// captured for an abandoned generation writes nothing.
 pub(crate) fn ws_cancel_handle(
     writer: std::sync::Arc<tokio::sync::Mutex<crate::websocket::Writer>>,
     activity: std::sync::Arc<ConnectionActivity>,
     write_tasks: std::sync::Arc<std::sync::Mutex<Vec<tokio::task::AbortHandle>>>,
+    generation_live: std::sync::Arc<AtomicBool>,
 ) -> CancelHandle {
     CancelHandle::new(move |request_id, reason, deadline| async move {
+        if !generation_live.load(Ordering::SeqCst) || activity.is_closed() {
+            return Err("Connection closed".to_owned());
+        }
         let message = cancelled_notification(&cancelled_params(request_id, reason));
         let payload = serde_json::to_vec(&message).map_err(|error| error.to_string())?;
+        let open_activity = std::sync::Arc::clone(&activity);
+        let open_generation = std::sync::Arc::clone(&generation_live);
         send_whole_frame(
             writer,
             deadline,
+            move || open_generation.load(Ordering::SeqCst) && !open_activity.is_closed(),
             move |writer| async move {
                 let mut writer = writer;
                 writer.send(0x1, &payload).await
@@ -228,13 +245,16 @@ pub(crate) fn ws_cancel_handle(
 /// send), and once the lock is held it moves into the task so the frame is
 /// always written whole. A stalled socket or pipe therefore cannot leave a
 /// partial frame for a later write to concatenate onto, and later writes wait
-/// on the same lock until this frame finishes. Every spawned task is reported
-/// to `track`, which registers its abort handle on the connection's activity
-/// (and any generation-scoped write list), so closing the connection aborts
-/// a write that stays blocked.
-pub(crate) async fn send_whole_frame<W, F, Fut, T>(
+/// on the same lock until this frame finishes. `open` is checked before the
+/// writer is acquired and again at task entry before writing, so a connection
+/// that closed while the frame queued never writes it. Every spawned task is
+/// reported to `track`, which registers its abort handle on the connection's
+/// activity (and any generation-scoped write list), so closing the connection
+/// aborts a write that stays blocked.
+pub(crate) async fn send_whole_frame<W, F, Fut, T, O>(
     writer: std::sync::Arc<tokio::sync::Mutex<W>>,
     deadline: tokio::time::Instant,
+    open: O,
     write: F,
     track: T,
 ) -> Result<(), String>
@@ -243,11 +263,21 @@ where
     F: FnOnce(tokio::sync::OwnedMutexGuard<W>) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
     T: FnOnce(tokio::task::AbortHandle),
+    O: Fn() -> bool + Send + 'static,
 {
+    if !open() {
+        return Err("Connection closed".to_owned());
+    }
     let guard = tokio::time::timeout_at(deadline, writer.lock_owned())
         .await
         .map_err(|_| "the cancellation writer stayed busy".to_owned())?;
+    if !open() {
+        return Err("Connection closed".to_owned());
+    }
     let task = tokio::spawn(async move {
+        if !open() {
+            return;
+        }
         let _ = write(guard).await;
     });
     track(task.abort_handle());

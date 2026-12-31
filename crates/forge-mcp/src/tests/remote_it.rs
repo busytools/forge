@@ -1246,6 +1246,42 @@ async fn ws_write_deadline_abandons_the_stalled_generation_and_rebuild_recovers(
     server.abort();
 }
 
+#[tokio::test]
+async fn an_abandoned_ws_generation_cancel_is_a_noop() {
+    let (address, server) = spawn_ws_server_stalling_after_handshake().await;
+    let test = TestHost::new();
+    let url = format!("ws://{address}/mcp");
+    let mut client = wait_within(
+        "ws connect",
+        WsClient::connect(test.host(), &url, &BTreeMap::new(), "ua", "wsrv", None),
+    )
+    .await
+    .expect("ws dial");
+    wait_within("ws handshake", client.handshake()).await.expect("ws handshake");
+    let cancel = client.test_cancel_handle().expect("a live generation cancel handle");
+    test.env("MCP_TIMEOUT", "800");
+    let big = "x".repeat(8 * 1024 * 1024);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(200);
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        client.request_within("tools/list", json!({"padding": big}), Some(deadline)),
+    )
+    .await
+    .expect("the stalled frame write is bounded");
+    assert_eq!(result, Err(crate::config::MCP_TIMEOUT_SENTENCE.to_owned()));
+    let cancel_deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(200);
+    let started = std::time::Instant::now();
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        cancel.send(7, "SdkError: Request timed out", cancel_deadline),
+    )
+    .await
+    .expect("the abandoned cancel settles at once");
+    assert_eq!(outcome, Err("Connection closed".to_owned()));
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    server.abort();
+}
+
 async fn spawn_ws_delayed_request_server(
     delay: std::time::Duration,
 ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {

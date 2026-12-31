@@ -1418,6 +1418,36 @@ async fn a_held_client_lock_bounds_a_control_call_by_the_tool_timeout() {
 }
 
 #[tokio::test]
+async fn a_closed_activity_stdio_cancel_writes_nothing() {
+    use crate::call::ConnectionActivity;
+    use crate::client::stdio_cancel_handle;
+
+    let mut child = tokio::process::Command::new("/bin/sleep")
+        .arg("60")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("spawn sleep");
+    let stdin = Arc::new(tokio::sync::Mutex::new(child.stdin.take().expect("stdin")));
+    let activity = Arc::new(ConnectionActivity::default());
+    activity.close();
+    let handle = stdio_cancel_handle(Arc::clone(&stdin), None, Arc::clone(&activity));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    let result = tokio::time::timeout(
+        Duration::from_secs(2),
+        handle.send(1, "SdkError: Request timed out", deadline),
+    )
+    .await
+    .expect("the closed cancel settles at once");
+    assert_eq!(result, Err("Connection closed".to_owned()));
+    assert!(stdin.try_lock().is_ok(), "the closed cancel never touches the stdin writer");
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}
+
+#[tokio::test]
 async fn a_stalled_stdio_write_timeout_tears_the_connection_down() {
     use std::collections::BTreeMap;
 
