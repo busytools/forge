@@ -513,8 +513,42 @@ fn prune_connections<Alive>(
         if entry.superseded && entry.is_idle() {
             return false;
         }
-        !entry.is_idle() || alive(&entry.server)
+        let keep = !entry.is_idle() || alive(&entry.server);
+        #[cfg(test)]
+        if entry.is_idle() {
+            prune_probe::observe(&entry.server, keep);
+        }
+        keep
     });
+}
+
+/// A test seam observing each idle pacing entry's keep/drop decision from the
+/// production prune path, so a test can wait on the supervisor's own alive
+/// check by a channel latch.
+#[cfg(test)]
+pub(crate) mod prune_probe {
+    use std::sync::{Mutex, PoisonError};
+
+    static OBSERVER: Mutex<Option<tokio::sync::mpsc::UnboundedSender<(String, bool)>>> =
+        Mutex::new(None);
+
+    pub(crate) fn arm() -> tokio::sync::mpsc::UnboundedReceiver<(String, bool)> {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        *OBSERVER.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
+        receiver
+    }
+
+    pub(crate) fn disarm() {
+        *OBSERVER.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    pub(crate) fn observe(server: &str, kept: bool) {
+        let sender =
+            OBSERVER.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(Clone::clone);
+        if let Some(sender) = sender {
+            let _ = sender.send((server.to_owned(), kept));
+        }
+    }
 }
 
 pub(crate) async fn run_tools_changed_pacer<Run, Superseded, Alive>(

@@ -359,3 +359,116 @@ async fn release_deferred_tools_changed_drops_notices_for_a_removed_server() {
     assert!(notice_rx.try_recv().is_err(), "a removed server's notice is dropped");
     assert_eq!(host.deferred_tools_changed.lock().expect("queue").len(), 0);
 }
+
+#[test]
+fn server_present_checks_rows_and_connect_in_flight() {
+    let test = super::TestHost::new();
+    let host = McpHost::with_tools_for_test(test.host(), "present", Vec::new());
+    assert!(host.server_present("present"), "a server row keeps the name present");
+    assert!(!host.server_present("removed"), "a name with no row and no connect is absent");
+    {
+        let _connecting = host.mark_connecting("connecting");
+        assert!(host.server_present("connecting"), "a connect in flight keeps the name present");
+    }
+    assert!(
+        !host.server_present("connecting"),
+        "dropping the connect guard leaves the name absent again"
+    );
+    host.write_servers().clear();
+    assert!(!host.server_present("present"), "a removed row is absent");
+}
+
+struct DisarmPruneProbe;
+
+impl Drop for DisarmPruneProbe {
+    fn drop(&mut self) {
+        crate::tools::prune_probe::disarm();
+    }
+}
+
+async fn wait_for_prune_decisions(
+    decisions: &mut tokio::sync::mpsc::UnboundedReceiver<(String, bool)>,
+    expected: &[(&str, bool)],
+) {
+    let mut seen: Vec<(String, bool)> = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if expected.iter().all(|(server, kept)| {
+            seen.iter().any(|(seen_server, seen_kept)| seen_server == server && seen_kept == kept)
+        }) {
+            return;
+        }
+        let next = tokio::time::timeout_at(deadline, decisions.recv())
+            .await
+            .expect("the prune decisions arrive before the deadline");
+        match next {
+            Some(decision) => seen.push(decision),
+            None => panic!("the prune observer closed before the expected decisions"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_production_supervisor_prunes_a_removed_server_and_keeps_a_connecting_one() {
+    use crate::client::Client;
+    use crate::tools::{ToolsChanged, run_tools_changed_supervisor};
+
+    let temp = super::TempDir::new("supervisor-prune-it");
+    let script = super::write_python_server(temp.path(), super::stdio_it::STDIO_SERVER_IT);
+    let test = super::TestHost::new();
+    let spec_a = super::it_support::stdio_spec("gone", "user", &script, &[]);
+    let spec_b = super::it_support::stdio_spec("connecting", "user", &script, &[]);
+    let host = Arc::new(McpHost::connect(test.host(), vec![spec_a, spec_b], "ua").await);
+    assert_eq!(host.status_of("gone"), Some("connected"));
+    assert_eq!(host.status_of("connecting"), Some("connected"));
+
+    let (gone_tx, _gone_rx) = tokio::sync::mpsc::unbounded_channel();
+    let gone_tools = ToolsChanged::new(gone_tx);
+    let (connecting_tx, _connecting_rx) = tokio::sync::mpsc::unbounded_channel();
+    let connecting_tools = ToolsChanged::new(connecting_tx);
+    for (name, tools) in [("gone", gone_tools.clone()), ("connecting", connecting_tools.clone())] {
+        let client = host
+            .read_servers()
+            .iter()
+            .find(|server| server.name == name)
+            .and_then(|server| server.client.clone())
+            .expect("the connected client");
+        let mut guard = client.lock().await;
+        match &mut *guard {
+            Client::Stdio(stdio) => stdio.tools_changed = Some(tools.clone()),
+            _ => panic!("the fixture connects a stdio client"),
+        }
+    }
+    // The refresh takes the no-tools-capability path, so a matched settle
+    // completes without further transport traffic.
+    {
+        let mut servers = host.write_servers();
+        for server in servers.iter_mut() {
+            server.capabilities = json!({});
+            server.tools = vec![
+                json!({"name": "seed", "description": "seed", "inputSchema": {"type": "object"}}),
+            ];
+        }
+    }
+    tokio::time::pause();
+    let _disarm = DisarmPruneProbe;
+    let mut decisions = crate::tools::prune_probe::arm();
+    let (requests_tx, requests_rx) = tokio::sync::mpsc::unbounded_channel();
+    let supervisor = tokio::spawn(run_tools_changed_supervisor(Arc::downgrade(&host), requests_rx));
+    let notice_for = |server: &str, gate: Arc<crate::tools::ToolsChangedGate>| ToolsChangedNotice {
+        server: server.to_owned(),
+        gate,
+        owner: None,
+    };
+    requests_tx.send(notice_for("gone", gone_tools.gate())).expect("gone notice");
+    requests_tx.send(notice_for("connecting", connecting_tools.gate())).expect("connecting notice");
+    wait_for_prune_decisions(&mut decisions, &[("gone", true), ("connecting", true)]).await;
+
+    host.write_servers().clear();
+    let _connecting = host.mark_connecting("connecting");
+    let (probe_tx, _probe_rx) = tokio::sync::mpsc::unbounded_channel();
+    let probe_tools = ToolsChanged::new(probe_tx);
+    requests_tx.send(notice_for("prune-probe", probe_tools.gate())).expect("probe notice");
+    wait_for_prune_decisions(&mut decisions, &[("gone", false), ("connecting", true)]).await;
+    supervisor.abort();
+}
