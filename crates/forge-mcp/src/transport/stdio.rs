@@ -145,7 +145,10 @@ impl GroupGuard {
         if let Some(mut child) = self.child.take() {
             let _ = child.start_kill();
         }
-        self.mark_reaped();
+        // The child is only handed to tokio's orphan queue here, not reaped,
+        // so retire the pid explicitly: the group was signalled before this
+        // clear, and a later group signal could otherwise name a reused pid.
+        self.pid = 0;
         self.disarm();
     }
 
