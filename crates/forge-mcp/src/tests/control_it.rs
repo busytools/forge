@@ -828,7 +828,9 @@ async fn a_staged_call_with_a_held_client_lock_waits_for_its_staged_deadline() {
         call_done.notified().await;
         drop(guard);
     };
-    let (outcome, ()) = tokio::join!(staged, lock_holder);
+    let joined =
+        wait_within("the held-lock staged call", async { tokio::join!(staged, lock_holder) }).await;
+    let (outcome, ()) = joined;
     let outcome = outcome.expect("the staged call settles");
     assert_eq!(
         outcome.staging,

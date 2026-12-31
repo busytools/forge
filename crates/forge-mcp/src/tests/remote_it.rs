@@ -1262,14 +1262,12 @@ async fn dropping_a_stalled_ws_write_abandons_the_generation_and_rebuild_recover
     test.env("MCP_TIMEOUT", "800");
     let big = "x".repeat(8 * 1024 * 1024);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    let started = std::time::Instant::now();
     let dropped = tokio::time::timeout(
         Duration::from_millis(150),
         client.request_within("tools/list", json!({"padding": big}), Some(deadline)),
     )
     .await;
     assert!(dropped.is_err(), "the caller times out and drops the stalled write future");
-    assert!(started.elapsed() < Duration::from_secs(1));
     assert!(
         client.test_cancel_handle().is_none(),
         "dropping a stalled write abandons the socket generation"

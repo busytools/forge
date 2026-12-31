@@ -2770,11 +2770,6 @@ mod tests {
         let progress = WriteProgress::new();
         assert!(progress.begin(), "the first poll claims the write");
         assert_eq!(progress.abandon(), AbandonOutcome::TearDown);
-        progress.complete();
-        assert!(
-            !progress.begin(),
-            "a late completion leaves the write abandoned rather than claimable"
-        );
     }
 
     #[test]

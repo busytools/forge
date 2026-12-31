@@ -2062,3 +2062,33 @@ pub(crate) mod rebuild_candidate_probe {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{WsWriteProgress, WsWriteSettlement};
+
+    #[test]
+    fn a_ws_write_abandoned_before_starting_writes_nothing_and_leaves_the_generation_live() {
+        let progress = WsWriteProgress::new();
+        assert_eq!(progress.settle_abandonment(), WsWriteSettlement::Unstarted);
+        assert!(
+            !progress.begin(),
+            "an admitted first poll sees the abandonment and exits without writing"
+        );
+    }
+
+    #[test]
+    fn a_ws_write_abandoned_after_starting_requires_abandoning_the_generation() {
+        let progress = WsWriteProgress::new();
+        assert!(progress.begin(), "the first poll claims the write");
+        assert_eq!(progress.settle_abandonment(), WsWriteSettlement::Started);
+    }
+
+    #[test]
+    fn a_ws_write_abandoned_after_completing_leaves_the_generation_live() {
+        let progress = WsWriteProgress::new();
+        assert!(progress.begin(), "the first poll claims the write");
+        progress.complete();
+        assert_eq!(progress.settle_abandonment(), WsWriteSettlement::Completed);
+    }
+}
