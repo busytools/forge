@@ -465,3 +465,35 @@ async fn staged_legacy_http_cancel_posts_the_notification_and_keeps_the_post_ope
         "the held POST closes when the client is dropped"
     );
 }
+
+#[tokio::test]
+async fn staged_legacy_http_answer_returns_the_tool_result() {
+    let temp = TempDir::new("mcp-staged-legacy-answer");
+    let server = HeldHttpServer::start(Era::Legacy).await;
+    let test = TestHost::new()
+        .temp_root(temp.path())
+        .env("MCP_PROTOCOL_NEGOTIATION", "legacy")
+        .control_content(Some(json!([{"type": "text", "text": "mapped content"}])));
+    let spec = http_spec("probe", "user", &server.url);
+    let host = Box::pin(wait_within(
+        "staged legacy connect",
+        McpHost::connect(test.host(), vec![spec], "ua"),
+    ))
+    .await;
+    assert_eq!(host.status_of("probe"), Some("connected"));
+    let (_, abort) = AbortHandle::pair();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let outcome = Box::pin(wait_within(
+        "answered staged legacy call",
+        host.control_call_staged(&json!({}), "probe", "echo", abort, deadline),
+    ))
+    .await
+    .expect("staged outcome");
+    assert_eq!(outcome.staging, json!({"ok": true, "outputs": [], "inputs_used": []}));
+    let tool = outcome.tool.expect("mapped tool result");
+    assert_eq!(tool["content"], json!([{"type": "text", "text": "mapped content"}]));
+    assert_eq!(
+        server.methods(),
+        vec!["initialize", "notifications/initialized", "tools/list", "tools/call"]
+    );
+}
