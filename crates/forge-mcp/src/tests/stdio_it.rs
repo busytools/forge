@@ -550,6 +550,28 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": request_id, "result": {}})
 "#;
 
+/// A stdio fixture that records its pid, sends one server-initiated `ping`
+/// carrying a megabyte id so the reply overflows the pipe buffer, and then
+/// sleeps without reading stdin so the reply write stalls.
+pub const STDIO_HUGE_PING_SERVER: &str = r#"import json
+import os
+import sys
+import time
+
+with open(os.environ["MCP_TEST_PID_FILE"], "w") as handle:
+    handle.write(str(os.getpid()))
+
+request = {
+    "jsonrpc": "2.0",
+    "id": "x" * (1024 * 1024),
+    "method": "ping",
+    "params": {},
+}
+sys.stdout.write(json.dumps(request) + "\n")
+sys.stdout.flush()
+time.sleep(60)
+"#;
+
 pub const STDIO_SLOW_SERVER: &str = r#"import json
 import os
 import sys
@@ -2069,48 +2091,103 @@ async fn dropping_a_stdio_client_aborts_its_tracked_tasks() {
 }
 
 #[tokio::test]
-async fn the_stdio_server_reply_write_is_bounded_by_the_connection_budget() {
-    use crate::call::ConnectionActivity;
-    use crate::elicitation::spawn_answer_server_request_stdio;
-    use crate::transport::stdio::write_stdin_line;
+async fn a_stdio_server_reply_write_timeout_tears_the_connection_down() {
+    use std::collections::BTreeMap;
 
-    let mut child = tokio::process::Command::new("/bin/sleep")
-        .arg("60")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .process_group(0)
-        .spawn()
-        .expect("spawn sleep");
-    let stdin = Arc::new(tokio::sync::Mutex::new(child.stdin.take().expect("stdin")));
-    let activity = Arc::new(ConnectionActivity::default());
+    use crate::transport::stdio::StdioClient;
+
+    let temp = TempDir::new("stdio-reply-timeout-teardown-it");
+    let script = write_python_server(temp.path(), STDIO_HUGE_PING_SERVER);
+    let (command, args) = python_server_command(&script);
+    let pid_file = temp.join("pid");
     let test = TestHost::new().env("MCP_TIMEOUT", "150");
     let host = test.host();
-    // The ping reply echoes the request id; a megabyte id overflows the pipe
-    // buffer so the stalled /bin/sleep pipe holds the handler's reply write
-    // until the connection budget expires.
-    let huge_id = json!("x".repeat(1024 * 1024));
-    let started = std::time::Instant::now();
-    spawn_answer_server_request_stdio(
-        &host,
-        "srv".to_owned(),
-        Arc::clone(&stdin),
-        Arc::clone(&activity),
-        "ping".to_owned(),
-        json!({}),
-        huge_id,
+    let mut env = BTreeMap::new();
+    env.insert("MCP_TEST_PID_FILE".to_owned(), pid_file.to_string_lossy().into_owned());
+    let mut client = StdioClient::spawn(&host, "srv", &command, &args, &env, None)
+        .await
+        .expect("the stdio client spawns");
+    wait_until("the server pid file", || pid_file.exists()).await;
+    let pid = std::fs::read_to_string(&pid_file)
+        .expect("pid file")
+        .trim()
+        .parse::<u32>()
+        .expect("server pid");
+    let pid = rustix::process::Pid::from_raw(i32::try_from(pid).expect("pid fits in i32"))
+        .expect("valid pid");
+    assert!(
+        rustix::process::test_kill_process(pid).is_ok(),
+        "the server runs before the stalled reply write"
     );
-    wait_until("the stalled reply write closes the connection", || activity.is_closed()).await;
+    let started = std::time::Instant::now();
+    wait_until("the stalled reply write tears the connection down", || client.activity.is_closed())
+        .await;
     assert!(
         started.elapsed() < Duration::from_secs(2),
         "the handler's reply write settles at the connection budget, took {:?}",
         started.elapsed()
     );
-    wait_until("the aborted write releases the stdin guard", || stdin.try_lock().is_ok()).await;
-    let second = write_stdin_line(&stdin, "x", None, &activity, None).await;
-    assert_eq!(second, Err("Connection closed".to_owned()));
-    let _ = child.kill().await;
-    let _ = child.wait().await;
+    let pending = tokio::time::Instant::now() + Duration::from_secs(1);
+    let response =
+        tokio::time::timeout(Duration::from_secs(1), client.read_response(1, Some(pending)))
+            .await
+            .expect("the closed router answers at once");
+    assert_eq!(
+        response,
+        Err("Connection closed".to_owned()),
+        "the reply timeout closes the router"
+    );
+    wait_until("the reader to stop", || client.reader_is_stopped()).await;
+    wait_until("the killed server is reaped", || rustix::process::test_kill_process(pid).is_err())
+        .await;
+}
+
+#[tokio::test]
+async fn a_stdio_request_on_a_closed_activity_tears_the_connection_down() {
+    use std::collections::BTreeMap;
+
+    use crate::transport::stdio::StdioClient;
+
+    let temp = TempDir::new("stdio-closed-activity-teardown-it");
+    let pid_file = temp.join("pid");
+    let test = TestHost::new();
+    let host = test.host();
+    let mut env = BTreeMap::new();
+    env.insert("MCP_TEST_PID_FILE".to_owned(), pid_file.to_string_lossy().into_owned());
+    let args = vec!["-c".to_owned(), "echo $$ > \"$MCP_TEST_PID_FILE\"; exec sleep 60".to_owned()];
+    let mut client = StdioClient::spawn(&host, "srv", "/bin/sh", &args, &env, None)
+        .await
+        .expect("the stdio client spawns");
+    wait_until("the server pid file", || pid_file.exists()).await;
+    let pid = std::fs::read_to_string(&pid_file)
+        .expect("pid file")
+        .trim()
+        .parse::<u32>()
+        .expect("server pid");
+    let pid = rustix::process::Pid::from_raw(i32::try_from(pid).expect("pid fits in i32"))
+        .expect("valid pid");
+    assert!(
+        rustix::process::test_kill_process(pid).is_ok(),
+        "the server runs before the closed-activity request"
+    );
+    // A path that closed only the shared activity leaves the rest of the
+    // connection live until a request runs; the request must tear it down.
+    client.activity.close();
+    let result = client.request_full("tools/list", None, None).await;
+    assert_eq!(result, Err("Connection closed".to_owned()));
+    let pending = tokio::time::Instant::now() + Duration::from_secs(1);
+    let response =
+        tokio::time::timeout(Duration::from_secs(1), client.read_response(1, Some(pending)))
+            .await
+            .expect("the closed router answers at once");
+    assert_eq!(
+        response,
+        Err("Connection closed".to_owned()),
+        "the closed-activity request closes the router"
+    );
+    wait_until("the reader to stop", || client.reader_is_stopped()).await;
+    wait_until("the killed server is reaped", || rustix::process::test_kill_process(pid).is_err())
+        .await;
 }
 
 #[tokio::test]

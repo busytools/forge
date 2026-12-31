@@ -17,7 +17,7 @@ use crate::host::{
 };
 use crate::tools::ToolsChanged;
 use crate::transport::remote::RemoteWire;
-use crate::transport::stdio::{ToolCallError, write_stdin_line};
+use crate::transport::stdio::{StdioTeardown, ToolCallError, write_stdin_line};
 use crate::transport::stream::ResponseStreamElicitation;
 
 /// The JSON-RPC error code a server answers a `tools/call` with when the user
@@ -1040,8 +1040,9 @@ pub(crate) fn spawn_answer_server_request_later(
 /// Spawns one server-request handler for a stdio connection: the reader keeps
 /// reading while the handler runs, and the reply writes through the shared
 /// stdin mutex so it never interleaves with a request line. The task is
-/// tracked on the connection's activity so a client drop aborts it, and the
-/// reply write is bounded by the connection budget.
+/// tracked on the connection's activity so a client drop aborts it. The reply
+/// write is bounded by the connection budget, and a timed-out or failed reply
+/// write tears the shared connection down through `teardown`.
 pub(crate) fn spawn_answer_server_request_stdio(
     host: &Host,
     server: String,
@@ -1050,8 +1051,10 @@ pub(crate) fn spawn_answer_server_request_stdio(
     method: String,
     params: Value,
     id: Value,
+    teardown: StdioTeardown,
 ) {
     if activity.is_closed() {
+        teardown.tear_down();
         return;
     }
     let host = host.clone();
@@ -1060,7 +1063,7 @@ pub(crate) fn spawn_answer_server_request_stdio(
         let reply = answer_server_request(&host, &server, &method, &params, &id, &activity).await;
         let reply = crate::support::json_text(&reply);
         let deadline = tokio::time::Instant::now() + connect_budget(&host).duration;
-        let _ = write_stdin_line(&stdin, &reply, Some(deadline), &activity, None).await;
+        let _ = write_stdin_line(&stdin, &reply, Some(deadline), &activity, Some(&teardown)).await;
     });
     tracker.track_task(handle);
 }

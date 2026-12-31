@@ -1424,6 +1424,7 @@ pub(crate) async fn write_stdin_line(
     teardown: Option<&StdioTeardown>,
 ) -> Result<(), String> {
     if activity.is_closed() {
+        tear_down_connection(activity, teardown);
         return Err("Connection closed".to_owned());
     }
     if deadline_expired(deadline) {
@@ -1566,7 +1567,7 @@ pub(crate) async fn stdio_reader(
     protocol: SharedCell<Option<String>>,
     probing: SharedCell<bool>,
     tools_changed: Option<ToolsChanged>,
-    _teardown: StdioTeardown,
+    teardown: StdioTeardown,
     start: tokio::sync::oneshot::Receiver<()>,
 ) {
     // The client registers the reader's abort handle in the teardown before
@@ -1650,6 +1651,7 @@ pub(crate) async fn stdio_reader(
                     method,
                     params,
                     request_id,
+                    teardown.clone(),
                 );
                 continue;
             }
