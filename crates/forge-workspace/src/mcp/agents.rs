@@ -352,7 +352,7 @@ impl HostTool for List {
          compact by default: a thread row leaves `charter` out (1-4 KB per \
          thread), and `include_charter: true` adds each thread's full \
          `charter` text - heavy on a wide list, so narrow with `project` \
-         first for it. `status` \
+         when you need charters; it combines with either scope. `status` \
          is the spawn \
          outcome, not the live activity: a connected thread reads Running \
          even while idle; a death after connect moves it to Restarting \
@@ -394,8 +394,9 @@ impl HostTool for List {
          \
          Takes no arguments for your own project; pass `project` to name \
          one project, `all_projects: true` for every configured project, or \
-         `include_charter: true` to add each thread's full `charter` text. \
-         `project` and `all_projects` are mutually exclusive."
+         `include_charter: true` to add each thread's full `charter` text \
+         (it combines with either scope). `project` and `all_projects` are \
+         mutually exclusive."
     }
 
     fn input_schema(&self) -> Value {
