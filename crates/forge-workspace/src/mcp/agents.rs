@@ -72,19 +72,21 @@ fn row(slot: &SessionSlot, detail: &impl serde::Serialize) -> Result<serde_json:
     Ok(body)
 }
 
-/// One thread's row as `agents__list` emits it: every field of the
-/// [`ThreadStatus`] snapshot in declaration order, with `charter` carried
-/// only when the caller asks with `include_charter: true` (it is 1-4 KB per
-/// thread and was the bulk of the 1 Jan 2027 overflow, 123,489 chars /
-/// 41 rows). The default roster is what a first orientation call must fit.
+/// One thread's row as `agents__list` and the `agents__spawn` reply's
+/// `worker` field emit it: every field of the [`ThreadStatus`] snapshot in
+/// declaration order, with `charter` carried only when the caller asks
+/// `agents__list` for it with `include_charter: true`. A charter is 1-4 KB
+/// per thread, so the default roster leaves it out to fit the tool-result
+/// limit: the 1 Jan 2027 all-projects call hit that limit and spilled to a
+/// file at 123,489 chars / 41 rows. The `agents__spawn` reply always passes
+/// `false`, since its caller supplied the charter in the call.
 ///
-/// The fields mirror [`ThreadStatus`] and the opt-in row serializes to the
-/// same value and key order as the pre-change whole-row serialization; the
-/// test
+/// The fields mirror [`ThreadStatus`] and, with the opt-in, the row
+/// serializes to the same value and key order `ThreadStatus` does. The test
 /// `the_opt_in_row_is_the_whole_status_and_the_default_row_just_drops_the_charter`
-/// pins the two together, so a new always-serialized field on
-/// `ThreadStatus` (or a new optional field set in that fixture) fails here
-/// until it is projected.
+/// pins that (its `billed` fixture sets every optional field), so a new
+/// always-serialized field on `ThreadStatus`, or a new optional field set in
+/// that fixture, fails there until it is projected.
 #[derive(serde::Serialize)]
 struct ThreadRow<'a> {
     label: &'a str,
