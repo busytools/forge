@@ -770,10 +770,9 @@ async fn stdio_connection_close_withdraws_the_pending_elicitation() {
         entries.iter().any(|entry| entry.get("exiting") == Some(&json!(true))),
         "the server logged its exit: {entries:?}"
     );
-    assert!(
-        reply_frames(&entries, 900).is_empty(),
-        "no reply frame for id 900 reaches the server: {entries:?}"
-    );
+    // The server has exited before any client write can reach it, so this
+    // test cannot observe a stray reply; the no-reply suppression is covered
+    // by the cancel test's barrier.
 }
 
 #[tokio::test]
