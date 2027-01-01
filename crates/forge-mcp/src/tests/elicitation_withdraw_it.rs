@@ -39,7 +39,8 @@ fn tools_list_result(id: &Value) -> Value {
         "id": id,
         "result": {
             "tools": [
-                {"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}}
+                {"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}},
+                {"name": "quiet", "description": "Reply quietly", "inputSchema": {"type": "object"}}
             ]
         },
     })
@@ -120,6 +121,7 @@ trait WithdrawServer {
     fn send_cancel(&self) -> BoxFuture<'_, ()>;
     fn answer(&self, text: &str) -> BoxFuture<'_, ()>;
     fn replies(&self) -> Vec<Value>;
+    fn barrier<'a>(&'a self, host: &'a McpHost) -> BoxFuture<'a, ()>;
 }
 
 async fn wait_for_ask(name: &str, channel: &RecordingControlChannel) {
@@ -133,6 +135,7 @@ async fn wait_for_ask(name: &str, channel: &RecordingControlChannel) {
 
 async fn withdraw_on_server_cancel(
     name: &str,
+    host: &McpHost,
     fixture: &impl WithdrawServer,
     channel: &RecordingControlChannel,
     activity: &ConnectionActivity,
@@ -158,6 +161,7 @@ async fn withdraw_on_server_cancel(
         activity.pending_server_requests() == 0
     })
     .await;
+    fixture.barrier(host).await;
     let replies = fixture.replies();
     assert!(
         replies.iter().all(|reply| reply.get("id") != Some(&json!(900))),
@@ -305,6 +309,10 @@ impl WithdrawServer for HttpGetFixture {
     fn replies(&self) -> Vec<Value> {
         self.replies.lock().expect("replies").clone()
     }
+
+    fn barrier<'a>(&'a self, _host: &'a McpHost) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
 }
 
 impl HttpGetFixture {
@@ -349,8 +357,8 @@ async fn http_get_stream_server_cancel_withdraws_the_pending_elicitation_and_sup
         .env("MCP_PROTOCOL_NEGOTIATION", "legacy");
     let spec = http_spec("srv", "user", &fixture.url);
     // Kept alive for the test; dropping the host closes the connection.
-    let (_keep_host, activity, call) = start_remote_withdraw(&test, spec).await;
-    withdraw_on_server_cancel("http", &fixture, &channel, &activity, call).await;
+    let (host, activity, call) = start_remote_withdraw(&test, spec).await;
+    withdraw_on_server_cancel("http", &host, &fixture, &channel, &activity, call).await;
 }
 
 #[tokio::test]
@@ -489,6 +497,10 @@ impl WithdrawServer for LegacySseFixture {
     fn replies(&self) -> Vec<Value> {
         self.replies.lock().expect("replies").clone()
     }
+
+    fn barrier<'a>(&'a self, _host: &'a McpHost) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
 }
 
 impl LegacySseFixture {
@@ -530,8 +542,8 @@ async fn legacy_sse_server_cancel_withdraws_the_pending_elicitation_and_suppress
     let test = TestHost::new().recording_control(channel.clone());
     let spec = sse_spec("srv", "user", &fixture.url);
     // Kept alive for the test; dropping the host closes the connection.
-    let (_keep_host, activity, call) = start_remote_withdraw(&test, spec).await;
-    withdraw_on_server_cancel("sse", &fixture, &channel, &activity, call).await;
+    let (host, activity, call) = start_remote_withdraw(&test, spec).await;
+    withdraw_on_server_cancel("sse", &host, &fixture, &channel, &activity, call).await;
 }
 
 #[tokio::test]
@@ -728,6 +740,20 @@ impl WithdrawServer for WsFixture {
             .cloned()
             .collect()
     }
+
+    fn barrier<'a>(&'a self, host: &'a McpHost) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let _ = host.call("srv", "quiet", &json!({}), "toolu-quiet").await;
+            wait_until("the ws fixture records the quiet reply", || {
+                self.received.lock().expect("received").iter().any(|reply| {
+                    reply.get("method").is_none()
+                        && reply.get("id").is_some()
+                        && reply["result"]["content"][0]["text"] == json!("quiet")
+                })
+            })
+            .await;
+        })
+    }
 }
 
 async fn send_ws_json(socket: &mut TcpStream, message: &Value) {
@@ -775,8 +801,14 @@ async fn serve_ws_withdraw(
                     Some("initialize") => Some(initialize_result(&message["id"])),
                     Some("tools/list") => Some(tools_list_result(&message["id"])),
                     Some("tools/call") => {
-                        call_id = Some(message["id"].clone());
-                        Some(elicitation_request())
+                        if message["params"]["name"].as_str() == Some("quiet") {
+                            let reply = call_result(&message["id"], "quiet");
+                            received.lock().expect("received").push(reply.clone());
+                            Some(reply)
+                        } else {
+                            call_id = Some(message["id"].clone());
+                            Some(elicitation_request())
+                        }
                     }
                     _ => None,
                 };
@@ -823,8 +855,8 @@ async fn ws_server_cancel_withdraws_the_pending_elicitation_and_suppresses_the_r
     let test = TestHost::new().recording_control(channel.clone());
     let spec = ws_spec("srv", "user", &fixture.url);
     // Kept alive for the test; dropping the host closes the connection.
-    let (_keep_host, activity, call) = start_remote_withdraw(&test, spec).await;
-    withdraw_on_server_cancel("ws", &fixture, &channel, &activity, call).await;
+    let (host, activity, call) = start_remote_withdraw(&test, spec).await;
+    withdraw_on_server_cancel("ws", &host, &fixture, &channel, &activity, call).await;
 }
 
 #[tokio::test]
