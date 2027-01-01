@@ -304,6 +304,22 @@ fn a_closed_activity_answers_an_aborted_server_request_claim() {
 }
 
 #[test]
+fn numeric_and_string_request_ids_key_server_request_latches_separately() {
+    use crate::transport::stdio::response_key;
+
+    let numeric = response_key(&json!(900));
+    let string = response_key(&json!("900"));
+    assert_ne!(numeric, string, "numeric and string request ids key differently");
+
+    let activity = Arc::new(ConnectionActivity::default());
+    let claim = activity.begin_server_request(&numeric);
+    activity.cancel_server_request(&string);
+    assert!(!claim.is_aborted(), "cancelling the string id leaves the numeric claim live");
+    activity.cancel_server_request(&numeric);
+    assert!(claim.is_aborted(), "cancelling the numeric id aborts its claim");
+}
+
+#[test]
 fn call_activity_tracks_request_state() {
     let connection = Arc::new(ConnectionActivity::default());
     let activity = CallActivity::new(Arc::clone(&connection));
