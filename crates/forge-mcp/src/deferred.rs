@@ -262,16 +262,16 @@ fn scoring_text(name: &str, fallback: &str, origin: EntryOrigin) -> String {
     }
 }
 
-/// The `<Month> <Year>` a `The current month is ` clause carries: the baked
-/// month ends at the first em-dash-space or full-stop-space delimiter, and a
-/// trailing space stays out of the token.
+/// The `<Month> <Year>` a `The current month is ` clause carries: the
+/// clause's month ends at the first em-dash-space or full-stop-space
+/// delimiter, and a trailing space stays out of the token.
 fn advertised_month(text: &str) -> Option<&str> {
     const ANCHOR: &str = "The current month is ";
     let start = text.find(ANCHOR)? + ANCHOR.len();
     let rest = &text[start..];
     let end = rest.find("\u{2014} ").or_else(|| rest.find(". "))?;
-    let baked = &rest[..end];
-    Some(baked.strip_suffix(' ').unwrap_or(baked))
+    let month = &rest[..end];
+    Some(month.strip_suffix(' ').unwrap_or(month))
 }
 
 /// Replace the baked `<Month> <Year>` in [`WEB_SEARCH_PROMPT`] with `month`,
