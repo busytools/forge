@@ -1925,14 +1925,14 @@ async fn an_expired_deadline_on_write_stdin_line_leaves_the_connection_open() {
     let expired = tokio::time::Instant::now() - Duration::from_secs(1);
     let result = tokio::time::timeout(
         Duration::from_secs(2),
-        write_stdin_line(&stdin, "x", Some(expired), &activity, None),
+        write_stdin_line(&stdin, "x", Some(expired), &activity, None, None),
     )
     .await
     .expect("the expired-deadline write answers at once");
     assert_eq!(result, Err(MCP_TIMEOUT_SENTENCE.to_owned()));
     assert!(!activity.is_closed(), "an expired deadline leaves the connection open");
     assert!(stdin.try_lock().is_ok(), "an expired deadline never touches the stdin writer");
-    let later = write_stdin_line(&stdin, "later", None, &activity, None).await;
+    let later = write_stdin_line(&stdin, "later", None, &activity, None, None).await;
     assert_eq!(later, Ok(()), "a later write succeeds on the open connection");
     let _ = child.kill().await;
     let _ = child.wait().await;
@@ -1959,7 +1959,7 @@ async fn a_held_stdin_mutex_times_out_without_closing_the_connection() {
     let started = std::time::Instant::now();
     let result = tokio::time::timeout(
         Duration::from_secs(2),
-        write_stdin_line(&stdin, "x", Some(deadline), &activity, None),
+        write_stdin_line(&stdin, "x", Some(deadline), &activity, None, None),
     )
     .await
     .expect("the lock wait is bounded");
@@ -1970,7 +1970,7 @@ async fn a_held_stdin_mutex_times_out_without_closing_the_connection() {
         "an expired lock wait leaves the connection open because nothing was written"
     );
     drop(guard);
-    let later = write_stdin_line(&stdin, "later", None, &activity, None).await;
+    let later = write_stdin_line(&stdin, "later", None, &activity, None, None).await;
     assert_eq!(later, Ok(()), "the connection stays usable after the expired lock wait");
     let _ = child.kill().await;
     let _ = child.wait().await;
@@ -2095,7 +2095,7 @@ async fn dropping_a_bounded_stdin_write_aborts_its_task_and_releases_the_writer(
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     let result = tokio::time::timeout(
         Duration::from_millis(150),
-        write_stdin_line(&stdin, &huge, Some(deadline), &activity, None),
+        write_stdin_line(&stdin, &huge, Some(deadline), &activity, None, None),
     )
     .await;
     assert!(result.is_err(), "the caller times out and drops the write future");
@@ -2108,7 +2108,7 @@ async fn dropping_a_bounded_stdin_write_aborts_its_task_and_releases_the_writer(
         activity.is_closed(),
         "a started write dropped before completion tears the connection down"
     );
-    let second = write_stdin_line(&stdin, "x", None, &activity, None).await;
+    let second = write_stdin_line(&stdin, "x", None, &activity, None, None).await;
     assert_eq!(
         second,
         Err("Connection closed".to_owned()),
@@ -2367,7 +2367,7 @@ async fn write_stdin_line_stalled_pipe_closes_the_connection_and_releases_the_wr
     let started = std::time::Instant::now();
     let result = tokio::time::timeout(
         Duration::from_secs(2),
-        write_stdin_line(&stdin, &huge, Some(deadline), &activity, None),
+        write_stdin_line(&stdin, &huge, Some(deadline), &activity, None, None),
     )
     .await
     .expect("the stalled line write is bounded");
@@ -2379,7 +2379,7 @@ async fn write_stdin_line_stalled_pipe_closes_the_connection_and_releases_the_wr
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert!(stdin.try_lock().is_ok(), "the aborted write task releases the stdin guard");
-    let second = write_stdin_line(&stdin, "x", None, &activity, None).await;
+    let second = write_stdin_line(&stdin, "x", None, &activity, None, None).await;
     assert_eq!(second, Err("Connection closed".to_owned()));
     let _ = child.kill().await;
     let _ = child.wait().await;

@@ -1199,8 +1199,15 @@ pub(crate) fn spawn_answer_server_request_stdio(
         if !claim.is_aborted() {
             let reply = crate::support::json_text(&reply);
             let deadline = tokio::time::Instant::now() + connect_budget(&host).duration;
-            let _ =
-                write_stdin_line(&stdin, &reply, Some(deadline), &activity, Some(&teardown)).await;
+            let _ = write_stdin_line(
+                &stdin,
+                &reply,
+                Some(deadline),
+                &activity,
+                Some(&teardown),
+                Some(&claim),
+            )
+            .await;
         }
     });
     tracker.track_task(handle);

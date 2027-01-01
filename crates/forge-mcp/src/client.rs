@@ -175,7 +175,7 @@ pub(crate) fn stdio_cancel_handle(
             return Err("Connection closed".to_owned());
         }
         let line = stdio_cancelled_line(request_id, reason, version.as_deref());
-        write_stdin_line(&stdin, &line, Some(deadline), &activity, teardown.as_ref()).await
+        write_stdin_line(&stdin, &line, Some(deadline), &activity, teardown.as_ref(), None).await
     })
 }
 

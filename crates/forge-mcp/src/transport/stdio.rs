@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
 
-use crate::call::{CallActivity, ConnectionActivity};
+use crate::call::{CallActivity, ConnectionActivity, ServerRequestClaim};
 use crate::client::{
     CancelHandle, Client, DecodedModernResult, InputRequiredError, InputRequiredReplay,
     PendingToolCall, call_params_with_replay, decode_modern_input_required_result,
@@ -1286,7 +1286,8 @@ impl StdioClient {
         line: &str,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<(), String> {
-        write_stdin_line(&self.stdin, line, deadline, &self.activity, Some(&self.teardown)).await
+        write_stdin_line(&self.stdin, line, deadline, &self.activity, Some(&self.teardown), None)
+            .await
     }
 
     /// The cancellation handle for this connection's current protocol state
@@ -1473,13 +1474,15 @@ where
 /// A caller whose deadline expires waiting for the stdin mutex writes nothing
 /// and does not tear the connection down by itself: every write holder is
 /// itself bounded, and a holder whose own write stalls tears the connection
-/// down at its deadline.
+/// down at its deadline. An optional server-request claim suppresses the line
+/// when the handler latch fired while waiting for the writer.
 pub(crate) async fn write_stdin_line(
     stdin: &std::sync::Arc<tokio::sync::Mutex<ChildStdin>>,
     line: &str,
     deadline: Option<tokio::time::Instant>,
     activity: &std::sync::Arc<ConnectionActivity>,
     teardown: Option<&StdioTeardown>,
+    abort_check: Option<&ServerRequestClaim>,
 ) -> Result<(), String> {
     if activity.is_closed() {
         tear_down_connection(activity, teardown);
@@ -1503,6 +1506,9 @@ pub(crate) async fn write_stdin_line(
     };
     if deadline_expired(deadline) {
         return Err(MCP_TIMEOUT_SENTENCE.to_owned());
+    }
+    if abort_check.is_some_and(ServerRequestClaim::is_aborted) {
+        return Ok(());
     }
     let progress = std::sync::Arc::new(WriteProgress::new());
     let task_progress = std::sync::Arc::clone(&progress);

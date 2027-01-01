@@ -1275,10 +1275,15 @@ pub(crate) fn answer_server_request_ws(
     Box::pin(async move {
         let reply =
             answer_server_request(&host, &server, &method, &params, &id, &activity, abort).await;
-        if !claim.is_aborted() {
-            let payload = json_bytes(&reply);
-            let _ = writer.lock().await.send(0x1, &payload).await;
+        if claim.is_aborted() {
+            return;
         }
+        let payload = json_bytes(&reply);
+        let mut writer = writer.lock().await;
+        if claim.is_aborted() {
+            return;
+        }
+        let _ = writer.send(0x1, &payload).await;
     })
 }
 
