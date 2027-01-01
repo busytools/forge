@@ -942,8 +942,8 @@ mod tests {
         assert_eq!(decide("zzz-no-such-tool", &entries(), 5.0), Vec::<String>::new());
     }
 
-    /// A built-in deferred tool keeps the static search-hint table's hint
-    /// when no MCP tool of that name exists.
+    /// A built-in deferred tool keeps the static search-hint table's hint:
+    /// the hint is read because the entry is built-in.
     #[test]
     fn tool_search_keeps_a_builtin_table_hint_with_no_mcp_tool() {
         let deferred = [Entry {
