@@ -221,12 +221,12 @@ impl Analysed {
     }
 }
 
-/// The reference's non-lean WebFetch prompt, captured byte-identically from
+/// The reference's long WebFetch prompt, captured byte-identically from
 /// the tool definition (`schemas-task25.json` in the claude-headless port at
 /// 60432932~1).
 const WEB_FETCH_PROMPT: &str = include_str!("deferred/web-fetch-prompt.txt");
 
-/// The reference's non-lean WebSearch prompt; its baked month is November
+/// The reference's long WebSearch prompt; its baked month is November
 /// 2026 and is retimed to the session's advertised month at scoring time.
 const WEB_SEARCH_PROMPT: &str = include_str!("deferred/web-search-prompt.txt");
 
@@ -234,14 +234,16 @@ const WEB_SEARCH_PROMPT: &str = include_str!("deferred/web-search-prompt.txt");
 /// description through its describe cache (`Akn.describe`), which calls
 /// `tool.prompt({default permission context, tools, agents: []})`; under
 /// that default context the built-in WebFetch and WebSearch branch away from
-/// the lean session description and return their long non-lean prompts, so
+/// the short advertised description and return their long prompt text, so
 /// those two built-ins score on the long text. WebSearch's long prompt
 /// computes its `The current month is <Month> <Year>` token from the clock
-/// at prompt time, while the advertised description (`fallback`) carries the
-/// month the host retimed at request time, so the template's month is
-/// rewritten to the fallback's on the same anchor rule forge-tools'
-/// `retimed_month` uses. Every other tool scores on its session description,
-/// and a host or MCP entry never borrows a built-in prompt by name.
+/// at prompt time, while the advertised description (`fallback`, the entry's
+/// `Entry.description`) carries the month forge-tools' `WebHost::current_month`
+/// and `retimed_month` put in it when building the tool list, so the
+/// template's month is rewritten to the fallback's on the same anchor rule
+/// `retimed_month` uses. Every other entry scores on its advertised
+/// description, and a host or MCP entry never borrows a built-in prompt by
+/// name.
 fn scoring_text(name: &str, fallback: &str, origin: EntryOrigin) -> String {
     if origin != EntryOrigin::Builtin {
         return fallback.to_owned();
