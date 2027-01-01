@@ -1251,6 +1251,116 @@ async fn reopening_the_stream_retires_the_handshake_window_ask() {
 }
 
 #[tokio::test]
+async fn a_cancelled_stream_reopen_still_retires_and_sweeps() {
+    let gets = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&gets);
+    let replies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&replies);
+    let server = spawn_mock_server(move |request| {
+        if request.method == "GET" {
+            let first = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+            let frames = if first {
+                Vec::new()
+            } else {
+                vec![sse_frame(Some("message"), &elicitation_request().to_string())]
+            };
+            return MockResponse::EventStream { frames, keep_open: true };
+        }
+        let body = request.json().unwrap_or(Value::Null);
+        match body.get("method").and_then(Value::as_str) {
+            Some("initialize") => {
+                let entries = json!([elicitation_request(), initialize_result(&body["id"])]);
+                MockResponse::Json { status: 200, body: entries.to_string() }
+            }
+            Some("tools/list") => {
+                MockResponse::Json { status: 200, body: tools_list_result(&body["id"]).to_string() }
+            }
+            None => {
+                if body.get("id") == Some(&json!(900)) {
+                    recorded.lock().expect("replies").push(body);
+                }
+                MockResponse::Status(202)
+            }
+            Some(_) => MockResponse::Status(202),
+        }
+    })
+    .await;
+    let channel = RecordingControlChannel::new().with_ask_pending().with_ask_pending();
+    let test = TestHost::new()
+        .recording_control(channel.clone())
+        .env("MCP_PROTOCOL_NEGOTIATION", "legacy");
+    let spec = http_spec("srv", "user", &server.url("/mcp"));
+    let (host, activity) = connect_remote_withdraw(&test, spec).await;
+    wait_until("the handshake-window ask opens", || channel.asks().len() == 1).await;
+    assert_eq!(channel.cancel_count(), 0, "the handshake-window ask is still pending");
+    assert_eq!(
+        activity.pending_server_requests(),
+        1,
+        "the handshake-window handler latch stays claimed"
+    );
+    let client = host
+        .read_servers()
+        .iter()
+        .find(|server| server.name == "srv")
+        .and_then(|server| server.client.clone())
+        .expect("the connected client");
+    {
+        let mut guard = client.lock().await;
+        match &mut *guard {
+            crate::client::Client::Remote(remote) => {
+                let mut re_open = Box::pin(remote.open_stream());
+                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                assert!(
+                    re_open.as_mut().poll(&mut cx).is_pending(),
+                    "the re-open suspends at its first yield"
+                );
+                assert!(
+                    re_open.as_mut().poll(&mut cx).is_pending(),
+                    "the re-open parks on the retired dispatcher's completion"
+                );
+                drop(re_open);
+            }
+            _ => panic!("srv is a remote client"),
+        }
+    }
+    assert_eq!(
+        channel.cancel_count(),
+        0,
+        "the cancelled re-open leaves the retired dispatcher's sweep pending"
+    );
+    {
+        let mut guard = client.lock().await;
+        match &mut *guard {
+            crate::client::Client::Remote(remote) => remote.open_stream().await,
+            _ => panic!("srv is a remote client"),
+        }
+    }
+    wait_until("the second re-open retires the handshake-window ask", || {
+        channel.cancel_count() == 1
+    })
+    .await;
+    wait_until("the retired handler latch clears", || activity.pending_server_requests() == 0)
+        .await;
+    let replies = replies.lock().expect("replies").clone();
+    assert!(
+        replies.iter().all(|reply| reply.get("id") != Some(&json!(900))),
+        "no reply for id 900 was POSTed: {replies:?}"
+    );
+    wait_until("the new stream opens a second ask", || channel.asks().len() == 2).await;
+    assert_eq!(
+        channel.cancel_count(),
+        1,
+        "the old retirement does not sweep the new-generation ask"
+    );
+    drop(client);
+    drop(host);
+    wait_until("dropping the client withdraws the new-generation ask", || {
+        channel.cancel_count() == 2
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn http_response_stream_pre_aborted_hook_discards_the_accept_and_answers_cancel() {
     let (server, replies) = start_ac6b_server(|body| {
         let id = body["id"].clone();
