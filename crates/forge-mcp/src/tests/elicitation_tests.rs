@@ -18,11 +18,14 @@ use crate::elicitation::{
     take_streamed_elicitation_completions, url_elicitation_declined, url_elicitation_dialog,
     url_elicitations,
 };
-use crate::host::{AskCanceller, LiveSession, LiveSessionCell};
+use crate::host::{AskCanceller, HookEvent, LiveSession, LiveSessionCell};
 use crate::transport::stdio::ToolCallError;
 
 use super::it_support::{install_withdraw_context, wait_until};
-use super::{RecordingControlChannel, TempDir, TestHost, control_error, control_success};
+use super::{
+    RecordingControlChannel, TempDir, TestHost, control_error, control_success,
+    hook_run_elicitation,
+};
 
 #[test]
 fn permission_display_fields_follow_the_reference_qf() {
@@ -482,6 +485,31 @@ async fn an_aborted_dialog_waits_for_the_host_withdrawal() {
     assert_eq!(reply, Ok(json!({"action": "cancel"})));
     assert_eq!(gate.calls(), 1, "the host canceller runs once");
     assert_eq!(channel.cancel_count(), 1, "the ask is cancelled once");
+}
+
+#[tokio::test]
+async fn a_pre_aborted_latch_discards_an_immediate_hook_accept() {
+    let channel = RecordingControlChannel::new().with_ask_pending();
+    let test = TestHost::new().recording_control(channel.clone()).hook_event(
+        HookEvent::Elicitation,
+        vec![hook_run_elicitation("accept", Some(json!({"name": "Hook"})))],
+    );
+    let host = install_withdraw_context(&test);
+    let handler = AbortEntry::new();
+    handler.abort();
+    let abort = ElicitationAbort::new(Some(AbortEntry::new()), Arc::clone(&handler));
+    let params = json!({"message": "Q?", "requestedSchema": {"type": "object"}});
+    let reply = elicitation_reply(&host, "srv", &params, Some(abort)).await;
+    assert_eq!(
+        reply,
+        Ok(json!({"action": "cancel"})),
+        "the pre-aborted latch discards the hook's accept"
+    );
+    assert!(channel.asks().is_empty(), "no dialog ask opens");
+    assert!(
+        !test.hook_runs().iter().any(|run| run.event == HookEvent::ElicitationResult),
+        "no ElicitationResult hook runs for the discarded answer"
+    );
 }
 
 #[test]
