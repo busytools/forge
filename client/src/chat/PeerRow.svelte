@@ -125,10 +125,12 @@
         {#each card.seats as seat (`${seat.org}/${seat.project}/${seat.label}`)}
           <div class="kv">
             <span class="k">{seat.label}</span>
-            <!-- A project's own agent has no activity to report, so its
-                 row is two facts and no trailing separator. -->
+            <!-- A project's own agent has no activity to report and a
+                 compact thread row has no charter phrase, so each segment
+                 after the project draws its own separator and an absent one
+                 leaves none. -->
             <span class="v"
-              >{seat.project} &#183; {seat.what}{seat.liveness === ''
+              >{seat.project}{seat.what === '' ? '' : ` \u{b7} ${seat.what}`}{seat.liveness === ''
                 ? ''
                 : ` \u{b7} ${seat.liveness}`}</span
             >
