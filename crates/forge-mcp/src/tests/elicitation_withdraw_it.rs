@@ -15,9 +15,10 @@ use crate::config::McpHost;
 use crate::host::{BoxFuture, HookEvent};
 
 use super::it_support::{
-    HttpRequest, MockResponse, MockServer, accept_ws_connection, encode_server_frame, http_spec,
-    install_withdraw_context, read_client_frame, read_http_request, spawn_mock_server, sse_spec,
-    start_remote_withdraw, wait_until, wait_within, write_http_response, ws_spec,
+    HttpRequest, MockResponse, MockServer, accept_ws_connection, connect_remote_withdraw,
+    encode_server_frame, http_spec, install_withdraw_context, read_client_frame, read_http_request,
+    spawn_mock_server, sse_spec, start_remote_withdraw, wait_until, wait_within,
+    write_http_response, ws_spec,
 };
 use super::{RecordingControlChannel, TestHost, control_success, hook_run_elicitation, sse_frame};
 
@@ -316,6 +317,11 @@ impl WithdrawServer for HttpGetFixture {
 }
 
 impl HttpGetFixture {
+    /// Writes the idle `elicitation/create` id 900 on the GET stream.
+    async fn send_idle_elicitation(&self) {
+        write_stream_message(&self.get_stream, &self.get_ready, &elicitation_request()).await;
+    }
+
     async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind http get fixture");
         let address = listener.local_addr().expect("http get fixture address");
@@ -396,15 +402,131 @@ async fn dropping_the_get_stream_client_withdraws_a_pending_elicitation() {
         .recording_control(channel.clone())
         .env("MCP_PROTOCOL_NEGOTIATION", "legacy");
     let spec = http_spec("srv", "user", &fixture.url);
-    let (host, _activity, call) = start_remote_withdraw(&test, spec).await;
+    let (host, activity) = connect_remote_withdraw(&test, spec).await;
+    fixture.send_idle_elicitation().await;
     wait_for_ask("http", &channel).await;
-    call.abort();
-    let _ = call.await;
+    assert_eq!(channel.cancel_count(), 0, "the idle ask is still pending");
     drop(host);
-    wait_until("the dropped get-stream client withdraws the pending ask", || {
+    wait_until("the dropped get-stream client withdraws the idle ask", || {
         channel.cancel_count() == 1
     })
     .await;
+    wait_until("the handler latch clears", || activity.pending_server_requests() == 0).await;
+}
+
+/// A streamable-HTTP fixture whose first GET answers an event stream that
+/// sends the idle elicitation and then ends, and whose later GETs answer 500
+/// once the test releases them, so the reconnect ladder exhausts and the
+/// dispatcher stops naturally.
+struct ReconnectExhaustionFixture {
+    release: tokio::sync::watch::Sender<bool>,
+    task: tokio::task::JoinHandle<()>,
+    url: String,
+}
+
+impl Drop for ReconnectExhaustionFixture {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn serve_reconnect_exhaustion_connection(
+    socket: TcpStream,
+    gets: Arc<std::sync::atomic::AtomicUsize>,
+    mut release: tokio::sync::watch::Receiver<bool>,
+) {
+    let Some((mut socket, request)) = read_http_request(socket).await else {
+        return;
+    };
+    let path = request_path(&request);
+    if request.method == "GET" && path == "/mcp" {
+        if gets.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\nconnection: close\r\n\r\n";
+            let _ = socket.write_all(head.as_bytes()).await;
+            let frame = format!("retry: 0\n\nevent: message\ndata: {}\n\n", elicitation_request());
+            let _ = socket.write_all(frame.as_bytes()).await;
+            let _ = socket.flush().await;
+            let _ = socket.shutdown().await;
+        } else {
+            while !*release.borrow() {
+                if release.changed().await.is_err() {
+                    return;
+                }
+            }
+            write_http_response(&mut socket, 500, None, "").await;
+        }
+        return;
+    }
+    if request.method != "POST" || path != "/mcp" {
+        return;
+    }
+    let body = request.json().unwrap_or(Value::Null);
+    match body.get("method").and_then(Value::as_str) {
+        Some("initialize") => {
+            let reply = initialize_result(&body["id"]).to_string();
+            write_http_response(&mut socket, 200, Some("application/json"), &reply).await;
+        }
+        Some("tools/list") => {
+            let reply = tools_list_result(&body["id"]).to_string();
+            write_http_response(&mut socket, 200, Some("application/json"), &reply).await;
+        }
+        _ => {
+            write_http_response(&mut socket, 202, None, "").await;
+        }
+    }
+}
+
+impl ReconnectExhaustionFixture {
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind reconnect fixture");
+        let address = listener.local_addr().expect("reconnect fixture address");
+        let gets = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (release, release_rx) = tokio::sync::watch::channel(false);
+        let task = tokio::spawn({
+            let gets = Arc::clone(&gets);
+            async move {
+                loop {
+                    let Ok((socket, _)) = listener.accept().await else {
+                        return;
+                    };
+                    tokio::spawn(serve_reconnect_exhaustion_connection(
+                        socket,
+                        Arc::clone(&gets),
+                        release_rx.clone(),
+                    ));
+                }
+            }
+        });
+        Self { release, task, url: format!("http://{address}/mcp") }
+    }
+
+    /// Lets the later GETs answer 500 so the reconnect ladder can exhaust.
+    fn release_reconnects(&self) {
+        let _ = self.release.send(true);
+    }
+}
+
+#[tokio::test]
+async fn get_stream_reconnect_exhaustion_withdraws_an_idle_pending_elicitation() {
+    let fixture = ReconnectExhaustionFixture::start().await;
+    let channel = RecordingControlChannel::new().with_ask_pending();
+    let test = TestHost::new()
+        .recording_control(channel.clone())
+        .env("MCP_PROTOCOL_NEGOTIATION", "legacy");
+    let spec = http_spec("srv", "user", &fixture.url);
+    let (host, activity) = connect_remote_withdraw(&test, spec).await;
+    wait_for_ask("reconnect", &channel).await;
+    assert_eq!(channel.cancel_count(), 0, "the idle ask is still pending");
+    fixture.release_reconnects();
+    wait_until("the exhausted reconnect ladder withdraws the idle ask", || {
+        channel.cancel_count() == 1
+    })
+    .await;
+    wait_until("the dispatcher's natural exit clears the handler latch", || {
+        activity.pending_server_requests() == 0
+    })
+    .await;
+    drop(host);
 }
 
 // ---------------------------------------------------------------------------
@@ -702,6 +824,8 @@ async fn legacy_sse_handshake_window_cancel_withdraws_the_pending_elicitation() 
 enum WsCommand {
     Cancel,
     Answer(String),
+    IdleElicitation,
+    Close,
 }
 
 struct WsFixture {
@@ -781,6 +905,14 @@ async fn serve_ws_withdraw(
                             send_ws_json(&mut socket, &call_result(id, &text)).await;
                         }
                     }
+                    Some(WsCommand::IdleElicitation) => {
+                        send_ws_json(&mut socket, &elicitation_request()).await;
+                    }
+                    Some(WsCommand::Close) => {
+                        let close = encode_server_frame(0x8, &[]);
+                        let _ = socket.write_all(&close).await;
+                        return;
+                    }
                     None => return,
                 }
                 continue;
@@ -830,6 +962,14 @@ async fn serve_ws_withdraw(
 }
 
 impl WsFixture {
+    fn send_idle_elicitation(&self) {
+        let _ = self.commands.send(WsCommand::IdleElicitation);
+    }
+
+    fn close(&self) {
+        let _ = self.commands.send(WsCommand::Close);
+    }
+
     async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ws fixture");
         let address = listener.local_addr().expect("ws fixture address");
@@ -880,6 +1020,38 @@ async fn ws_host_answer_is_delivered_without_a_cancel() {
     // Kept alive for the test; dropping the host closes the connection.
     let (_keep_host, _activity, call) = start_remote_withdraw(&test, spec).await;
     withdraw_on_host_answer("ws", &fixture, &channel, call).await;
+}
+
+#[tokio::test]
+async fn ws_close_withdraws_an_idle_pending_elicitation() {
+    let fixture = WsFixture::start().await;
+    let channel = RecordingControlChannel::new().with_ask_pending();
+    let test = TestHost::new().recording_control(channel.clone());
+    let spec = ws_spec("srv", "user", &fixture.url);
+    let (host, activity) = connect_remote_withdraw(&test, spec).await;
+    fixture.send_idle_elicitation();
+    wait_for_ask("ws", &channel).await;
+    assert_eq!(channel.cancel_count(), 0, "the idle ask is still pending");
+    fixture.close();
+    wait_until("the ws close withdraws the idle ask", || channel.cancel_count() == 1).await;
+    wait_until("the handler latch clears", || activity.pending_server_requests() == 0).await;
+    drop(host);
+}
+
+#[tokio::test]
+async fn dropping_the_ws_client_withdraws_an_idle_pending_elicitation() {
+    let fixture = WsFixture::start().await;
+    let channel = RecordingControlChannel::new().with_ask_pending();
+    let test = TestHost::new().recording_control(channel.clone());
+    let spec = ws_spec("srv", "user", &fixture.url);
+    let (host, activity) = connect_remote_withdraw(&test, spec).await;
+    fixture.send_idle_elicitation();
+    wait_for_ask("ws", &channel).await;
+    assert_eq!(channel.cancel_count(), 0, "the idle ask is still pending");
+    drop(host);
+    wait_until("the dropped ws client withdraws the idle ask", || channel.cancel_count() == 1)
+        .await;
+    wait_until("the handler latch clears", || activity.pending_server_requests() == 0).await;
 }
 
 // ---------------------------------------------------------------------------

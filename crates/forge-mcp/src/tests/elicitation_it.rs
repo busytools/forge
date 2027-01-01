@@ -15,7 +15,9 @@ use crate::elicitation::{
 };
 use crate::host::{AbortHandle, HookEvent, LiveSession, LiveSessionCell};
 
-use super::it_support::{start_remote_withdraw, stdio_spec, wait_until, wait_within};
+use super::it_support::{
+    connect_remote_withdraw, start_remote_withdraw, stdio_spec, wait_until, wait_within,
+};
 use super::{
     RecordingControlChannel, TempDir, TestHost, control_success, hook_run_elicitation,
     write_python_server,
@@ -279,13 +281,19 @@ for line in sys.stdin:
 /// `MCP_TEST_GO` and answers `after-stale`; `exit` waits for `MCP_TEST_GO`,
 /// logs `{"exiting":true}` and exits; `answered-cancel` sends
 /// `notifications/cancelled` and `after-answered-cancel` once a reply for id
-/// 900 arrives. A `quiet` tool replies immediately with `quiet` for its id and
-/// logs the reply frame. Every received message is appended as one JSON line
-/// to `MCP_TEST_LOG`, carrying only the `method`, `id` and `result` fields it
-/// has.
+/// 900 arrives. The idle modes send an `elicitation/create` id 900 when
+/// `notifications/initialized` arrives, with no tool call active:
+/// `idle-exit` holds a `tools/call` silently until `MCP_TEST_GO`, then logs
+/// `{"exiting":true}` and exits; `idle` logs incoming messages and answers
+/// nothing else; `overflow` waits for `MCP_TEST_GO` on a background thread and
+/// writes a 17,000,000-byte line to stdout. A `quiet` tool replies immediately
+/// with `quiet` for its id and logs the reply frame. Every received message is
+/// appended as one JSON line to `MCP_TEST_LOG`, carrying only the `method`,
+/// `id` and `result` fields it has.
 pub const STDIO_WITHDRAW_SERVER: &str = r#"import json
 import os
 import sys
+import threading
 import time
 
 log_path = os.environ["MCP_TEST_LOG"]
@@ -323,6 +331,23 @@ def send_cancel():
     )
 
 
+def send_elicitation():
+    send(
+        {
+            "jsonrpc": "2.0",
+            "id": 900,
+            "method": "elicitation/create",
+            "params": {
+                "message": "Q?",
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": {"name": {"type": "string"}},
+                },
+            },
+        }
+    )
+
+
 def text_result(text):
     return {"content": [{"type": "text", "text": text}]}
 
@@ -333,6 +358,16 @@ def wait_for(path):
         if os.path.exists(path):
             return
         time.sleep(0.01)
+
+
+def overflow_after_go():
+    wait_for(go)
+    try:
+        sys.stdout.write("x" * 17000000)
+        sys.stdout.flush()
+    except Exception:
+        pass
+    time.sleep(30)
 
 
 call_id = None
@@ -363,6 +398,10 @@ for line in sys.stdin:
             },
         )
     elif method == "notifications/initialized":
+        if mode in ("idle-exit", "idle", "overflow"):
+            send_elicitation()
+        if mode == "overflow":
+            threading.Thread(target=overflow_after_go, daemon=True).start()
         continue
     elif method == "tools/list":
         send_result(
@@ -386,20 +425,13 @@ for line in sys.stdin:
             log_entry({"id": call_id, "result": reply})
             send_result(call_id, reply)
             continue
-        send(
-            {
-                "jsonrpc": "2.0",
-                "id": 900,
-                "method": "elicitation/create",
-                "params": {
-                    "message": "Q?",
-                    "requestedSchema": {
-                        "type": "object",
-                        "properties": {"name": {"type": "string"}},
-                    },
-                },
-            }
-        )
+        if mode == "idle-exit":
+            wait_for(go)
+            log_entry({"exiting": True})
+            os._exit(0)
+        if mode in ("idle", "overflow"):
+            continue
+        send_elicitation()
         if mode == "cancel":
             wait_for(go)
             send_cancel()
@@ -665,6 +697,41 @@ async fn start_stdio_withdraw(mode: &str, channel: RecordingControlChannel) -> S
     StdioWithdraw { _temp: temp, go, go2, log, channel, host, activity, call }
 }
 
+struct StdioIdleWithdraw {
+    _temp: TempDir,
+    go: std::path::PathBuf,
+    log: std::path::PathBuf,
+    channel: RecordingControlChannel,
+    /// Kept alive for the test duration; dropping the host closes the connection.
+    host: Arc<McpHost>,
+    activity: Arc<ConnectionActivity>,
+}
+
+async fn start_stdio_idle_withdraw(
+    mode: &str,
+    channel: RecordingControlChannel,
+) -> StdioIdleWithdraw {
+    let temp = TempDir::new("stdio-idle-withdraw-it");
+    let script = write_python_server(temp.path(), STDIO_WITHDRAW_SERVER);
+    let go = temp.join("go");
+    let log = temp.join("log.jsonl");
+    let test = TestHost::new().recording_control(channel.clone());
+    let first_go = go.to_string_lossy().into_owned();
+    let log_text = log.to_string_lossy().into_owned();
+    let spec = stdio_spec(
+        "srv",
+        "user",
+        &script,
+        &[
+            ("MCP_TEST_MODE", mode),
+            ("MCP_TEST_LOG", log_text.as_str()),
+            ("MCP_TEST_GO", first_go.as_str()),
+        ],
+    );
+    let (host, activity) = connect_remote_withdraw(&test, spec).await;
+    StdioIdleWithdraw { _temp: temp, go, log, channel, host, activity }
+}
+
 fn log_entries(path: &std::path::Path) -> Vec<Value> {
     std::fs::read_to_string(path)
         .unwrap_or_default()
@@ -753,10 +820,22 @@ async fn stdio_call_settle_withdraws_the_pending_elicitation_and_answers_cancel(
 #[tokio::test]
 async fn stdio_connection_close_withdraws_the_pending_elicitation() {
     let fixture =
-        start_stdio_withdraw("exit", RecordingControlChannel::new().with_ask_pending()).await;
+        start_stdio_idle_withdraw("idle-exit", RecordingControlChannel::new().with_ask_pending())
+            .await;
     wait_until("the stdio elicitation ask opens", || fixture.channel.asks().len() == 1).await;
+    assert_eq!(fixture.channel.asks()[0]["subtype"], json!("elicitation"));
+    assert_eq!(fixture.channel.cancel_count(), 0, "the idle ask is still pending");
+    let call_host = Arc::clone(&fixture.host);
+    let call =
+        tokio::spawn(async move { call_host.call("srv", "echo", &json!({}), "toolu-1").await });
+    wait_until("the server logs the echo call", || {
+        log_entries(&fixture.log)
+            .iter()
+            .any(|entry| entry.get("method") == Some(&json!("tools/call")))
+    })
+    .await;
     std::fs::write(&fixture.go, "").expect("write the go file");
-    let error = wait_within("the closed stdio call", fixture.call)
+    let error = wait_within("the closed stdio call", call)
         .await
         .expect("the call task")
         .expect_err("the closed connection fails the call");
@@ -764,8 +843,12 @@ async fn stdio_connection_close_withdraws_the_pending_elicitation() {
     assert_eq!(
         fixture.channel.cancel_count(),
         1,
-        "connection close withdraws the ask before the result returns"
+        "connection close withdraws the idle ask before the call settles"
     );
+    wait_until("the stdio handler latch clears", || {
+        fixture.activity.pending_server_requests() == 0
+    })
+    .await;
     let entries = log_entries(&fixture.log);
     assert!(
         entries.iter().any(|entry| entry.get("exiting") == Some(&json!(true))),
@@ -774,6 +857,43 @@ async fn stdio_connection_close_withdraws_the_pending_elicitation() {
     // The server has exited before any client write can reach it, so this
     // test cannot observe a stray reply; the no-reply suppression is covered
     // by the cancel test's barrier.
+}
+
+#[tokio::test]
+async fn dropping_the_stdio_client_withdraws_an_idle_pending_elicitation() {
+    let fixture =
+        start_stdio_idle_withdraw("idle", RecordingControlChannel::new().with_ask_pending()).await;
+    wait_until("the stdio elicitation ask opens", || fixture.channel.asks().len() == 1).await;
+    assert_eq!(fixture.channel.asks()[0]["subtype"], json!("elicitation"));
+    assert_eq!(fixture.channel.cancel_count(), 0, "the idle ask is still pending");
+    drop(fixture.host);
+    wait_until("the dropped stdio client withdraws the idle ask", || {
+        fixture.channel.cancel_count() == 1
+    })
+    .await;
+    wait_until("the stdio handler latch clears", || {
+        fixture.activity.pending_server_requests() == 0
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn stdio_reader_read_error_withdraws_an_idle_pending_elicitation() {
+    let fixture =
+        start_stdio_idle_withdraw("overflow", RecordingControlChannel::new().with_ask_pending())
+            .await;
+    wait_until("the stdio elicitation ask opens", || fixture.channel.asks().len() == 1).await;
+    assert_eq!(fixture.channel.asks()[0]["subtype"], json!("elicitation"));
+    assert_eq!(fixture.channel.cancel_count(), 0, "the idle ask is still pending");
+    std::fs::write(&fixture.go, "").expect("write the go file");
+    wait_until("the reader read error withdraws the idle ask", || {
+        fixture.channel.cancel_count() == 1
+    })
+    .await;
+    wait_until("the stdio handler latch clears", || {
+        fixture.activity.pending_server_requests() == 0
+    })
+    .await;
 }
 
 #[tokio::test]

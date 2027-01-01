@@ -119,13 +119,12 @@ pub(super) fn install_withdraw_context(test: &TestHost) -> Host {
     seam_host
 }
 
-/// Connects `spec` as server `srv` over the withdrawal context, spawns its
-/// `echo` call, and returns the host, its connection activity and the call
-/// task.
-pub(super) async fn start_remote_withdraw(
+/// Connects `spec` as server `srv` over the withdrawal context without
+/// spawning a call, returning the host and its connection activity.
+pub(super) async fn connect_remote_withdraw(
     test: &TestHost,
     spec: ServerSpec,
-) -> (Arc<McpHost>, Arc<ConnectionActivity>, tokio::task::JoinHandle<Result<Value, String>>) {
+) -> (Arc<McpHost>, Arc<ConnectionActivity>) {
     let seam_host = install_withdraw_context(test);
     let host = Arc::new(McpHost::connect(seam_host, vec![spec], "ua").await);
     assert_eq!(host.status_of("srv"), Some("connected"));
@@ -139,6 +138,17 @@ pub(super) async fn start_remote_withdraw(
         let guard = client.lock().await;
         guard.connection_activity()
     };
+    (host, activity)
+}
+
+/// Connects `spec` as server `srv` over the withdrawal context, spawns its
+/// `echo` call, and returns the host, its connection activity and the call
+/// task.
+pub(super) async fn start_remote_withdraw(
+    test: &TestHost,
+    spec: ServerSpec,
+) -> (Arc<McpHost>, Arc<ConnectionActivity>, tokio::task::JoinHandle<Result<Value, String>>) {
+    let (host, activity) = connect_remote_withdraw(test, spec).await;
     let call_host = Arc::clone(&host);
     let call =
         tokio::spawn(async move { call_host.call("srv", "echo", &json!({}), "toolu-1").await });
