@@ -348,6 +348,18 @@ fn numeric_and_string_request_ids_key_server_request_latches_separately() {
 }
 
 #[test]
+fn a_cancel_notification_without_a_request_id_is_ignored() {
+    use crate::elicitation::cancel_server_request_notification;
+
+    let activity = Arc::new(ConnectionActivity::default());
+    let claim = activity.begin_server_request("900");
+    cancel_server_request_notification(&activity, &json!({}));
+    assert!(!claim.is_aborted(), "a cancel notification without a requestId aborts nothing");
+    cancel_server_request_notification(&activity, &json!({"requestId": null}));
+    assert!(!claim.is_aborted(), "a null requestId aborts nothing");
+}
+
+#[test]
 fn call_activity_tracks_request_state() {
     let connection = Arc::new(ConnectionActivity::default());
     let activity = CallActivity::new(Arc::clone(&connection));

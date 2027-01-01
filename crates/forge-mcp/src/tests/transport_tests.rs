@@ -1298,6 +1298,56 @@ async fn closing_a_connection_aborts_a_pending_server_request_handler() {
 }
 
 #[tokio::test]
+async fn spawn_reply_skips_closed_and_modern_connections() {
+    use crate::elicitation::{
+        ElicitationContext, install_elicitation_context, spawn_answer_server_request_later,
+    };
+    use crate::host::{LiveSession, LiveSessionCell};
+
+    use super::RecordingControlChannel;
+
+    let channel = RecordingControlChannel::new().with_ask_pending();
+    let test = TestHost::new().recording_control(channel.clone());
+    let seam_host = test.host();
+    let live_session: LiveSessionCell =
+        Arc::new(Mutex::new(LiveSession::new("sess-it", "/tmp/transcript-it.jsonl")));
+    install_elicitation_context(ElicitationContext {
+        host: seam_host.clone(),
+        live_session,
+        live_cwd: Arc::new(Mutex::new(std::path::PathBuf::from("/work"))),
+        prompt_id: Arc::new(Mutex::new(String::new())),
+    });
+    let params = json!({"message": "Proceed?", "requestedSchema": {"type": "object"}});
+
+    let closed = test_remote_wire(seam_host.clone(), "http://127.0.0.1:1/mcp", RemoteKind::Http);
+    closed.activity.close();
+    spawn_answer_server_request_later(
+        &seam_host,
+        closed.clone(),
+        "elicitation/create".to_owned(),
+        params.clone(),
+        json!(900),
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(closed.activity.pending_server_requests(), 0, "a closed connection claims no latch");
+    assert!(channel.asks().is_empty(), "a closed connection opens no dialog ask");
+
+    let mut modern =
+        test_remote_wire(seam_host.clone(), "http://127.0.0.1:1/mcp", RemoteKind::Http);
+    modern.protocol = Some(DISCOVER_VERSION.to_owned());
+    spawn_answer_server_request_later(
+        &seam_host,
+        modern.clone(),
+        "elicitation/create".to_owned(),
+        params,
+        json!(901),
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(modern.activity.pending_server_requests(), 0, "a modern connection claims no latch");
+    assert!(channel.asks().is_empty(), "a modern connection opens no dialog ask");
+}
+
+#[tokio::test]
 async fn stop_reader_withdraws_pending_asks_before_closing_the_router() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 

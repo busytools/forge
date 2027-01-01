@@ -10,8 +10,7 @@ use tokio::sync::mpsc;
 use crate::call::ConnectionActivity;
 use crate::config::{DeferredToolsOwner, MCP_TIMEOUT_SENTENCE, SUBSCRIPTION_ID_META};
 use crate::elicitation::{
-    cancel_server_request_notification, elicitation_complete, handle_server_notification,
-    spawn_answer_server_request_later,
+    elicitation_complete, handle_server_notification, spawn_answer_server_request_later,
 };
 use crate::host::Host;
 use crate::list::ListFailureKind;
@@ -1123,15 +1122,13 @@ pub(crate) fn listen_message(
         {
             return ListenMessage::Cancelled;
         }
+        // The modern listen stream drops inbound server requests before any
+        // latch is claimed, so no other pending server-request id can exist
+        // to cancel here.
         if method == "notifications/tools/list_changed" {
             if let Some(tools_changed) = tools_changed {
                 tools_changed.notify(&wire.server);
             }
-        } else if method == "notifications/cancelled" {
-            cancel_server_request_notification(
-                &wire.activity,
-                message.get("params").unwrap_or(&Value::Null),
-            );
         } else if method == "notifications/progress" {
             wire.activity.progress(message.get("params").unwrap_or(&Value::Null));
         } else if method == "notifications/elicitation/complete" {
