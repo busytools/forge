@@ -368,6 +368,10 @@ impl BashHost for TestBashHost {
         false
     }
 
+    fn foreground_backgrounded(&self) -> bool {
+        false
+    }
+
     fn record_cwd_change(&self, change: CwdChange) {
         if let Ok(mut changes) = self.cwd_changes.lock() {
             changes.push(change);

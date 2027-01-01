@@ -645,6 +645,18 @@ pub trait BashHost: Send + Sync {
     /// Port `interrupt::requested()`.
     fn interrupted(&self) -> bool;
 
+    /// Port the reference foreground shell task's backgrounded state
+    /// (`sde.background()`): whether the `background_tasks` control moved
+    /// the foreground call this host serves to the background. The worker
+    /// polls it once per 10 ms loop iteration for the whole foreground run,
+    /// and once after the child exits for the trailing-frame gates, so it
+    /// must return promptly, read only this call's state, and not block on
+    /// I/O or a lock another path holds. Once true, the worker ignores its
+    /// deadline and waits for the child's own exit, and the trailing tool
+    /// heartbeat and git-operation frames are suppressed. A host that never
+    /// backgrounds a foreground call answers false.
+    fn foreground_backgrounded(&self) -> bool;
+
     /// Port `record_cwd_change(change)`: hands the read-back to the async
     /// tool wrapper, which fires `CwdChanged`.
     fn record_cwd_change(&self, change: CwdChange);

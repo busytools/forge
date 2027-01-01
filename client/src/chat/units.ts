@@ -310,7 +310,10 @@ export interface SeatRow {
   org: string;
   label: string;
   project: string;
-  /** The one clause that says what the seat is for. */
+  /**
+   * The one clause that says what the seat is for; empty for a thread row
+   * that carries no charter (the compact default).
+   */
   what: string;
   /** The thread's own activity; empty for a project's own agent, which has none. */
   liveness: string;
@@ -1864,9 +1867,12 @@ function seatFacts(result: Block | undefined): SeatFacts | null {
  * **Two row shapes arrive in one array** - a project's own agent and a
  * thread, each with its own snapshot fields - and nothing in the answer
  * labels which is which, so the slot's own label does: `orchestrator` is the
- * project's agent, and anything else is a thread and carries the charter it
- * was spawned with. A row whose slot will not read is dropped rather than
- * drawn as a nameless row.
+ * project's agent, and anything else is a thread. A thread row carries a
+ * `charter` only when the `agents__list` call asked for it
+ * (`include_charter: true`) or when the transcript predates the compact
+ * default rows, which leave `charter` out; a row with no charter has no
+ * phrase. A row whose slot will not read is dropped rather than drawn as a
+ * nameless row.
  *
  * **What a row says it is for is the reader's own address, read three
  * ways.** Only the seat the page is DRAWING names itself - the whole slot, so
@@ -1874,7 +1880,7 @@ function seatFacts(result: Block | undefined): SeatFacts | null {
  * session`. A project's own agent is the reader's if it is the seat being
  * read, the reader's own project's if only the project matches, and another
  * project's otherwise; every other row is a thread and carries the phrase of
- * its charter.
+ * its charter when the row carries one.
  *
  * **What a row is for and its liveness both depend on the shape.** A
  * project's agent has no activity to report, so its liveness is empty; a

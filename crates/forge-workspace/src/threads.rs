@@ -144,8 +144,9 @@ pub struct LiveThreadState {
 }
 
 /// In-memory entry stored in `Workspace.live_threads[project_key]`.
-/// `ThreadStatus` is the wire shape `agents__list` carries for a thread;
-/// `slot` is the routing handle, which the wire shape carries too.
+/// `ThreadStatus` is the snapshot `ThreadStatusChanged` carries, which
+/// `agents__list` projects to its row; `slot` is the routing handle, which
+/// the wire shape carries too.
 ///
 /// `needs_tag` is workspace-internal scratch state (not part of the
 /// wire shape) that tracks whether the on-disk `forge:thread:<label>`
@@ -245,7 +246,7 @@ impl ThreadEntry {
     /// consumers read `status` alone, with one exception -
     /// `Workspace::thread_status_snapshot` builds on this via
     /// struct-update syntax and overwrites `activity` with the derived
-    /// value, which is what `agents__list` returns.
+    /// value, which is the snapshot `agents__list` projects its rows from.
     pub fn to_status(&self) -> ThreadStatus {
         ThreadStatus {
             label: self.label.clone(),

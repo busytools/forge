@@ -10,17 +10,54 @@ use serde_json::{Map, Value, json};
 use crate::host::Host;
 use crate::support::{js_number_text, json_pretty};
 
+/// Where a `ToolSearch` entry comes from. Provenance is the tool's source,
+/// not its name: a host or MCP tool that shares a built-in's name is still a
+/// host or MCP entry. The built-in inputs are the long `WebFetch` and
+/// `WebSearch` prompts and the search-hint table (`search_hint`): a
+/// `Builtin` entry reads the search hint, and a `Builtin` entry named
+/// `WebFetch` or `WebSearch` scores on its long prompt (WebSearch's retimed
+/// from its advertised description). A host or MCP entry scores on its name
+/// and its advertised description (`Entry.description`) without a search
+/// hint, never on a built-in prompt. The keyword scoring pass and the
+/// `mcp__` prefix lookup read the deferred entries only; the exact-name
+/// and `select:` lookups read the whole entry list, deferred entries
+/// included. `Host` and `Mcp` score
+/// identically today and stay separate because a caller knows which source a
+/// tool came from, leaving room for per-origin rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryOrigin {
+    /// The reference CLI's own built-in tool, wherever its implementation
+    /// lives.
+    Builtin,
+    /// A tool the host declares or supplies, including a host tool that
+    /// shares a built-in's name.
+    Host,
+    /// An `mcp__server__tool` entry from an external MCP server.
+    Mcp,
+}
+
 /// One tool `ToolSearch` can see, in the session's advertised order.
 pub struct Entry<'a> {
     pub name: &'a str,
     pub description: &'a str,
+    /// The built-in search hint, read only when `origin` is
+    /// [`EntryOrigin::Builtin`]; `Host` and `Mcp` entries score without it.
     pub search_hint: &'a str,
+    /// Whether the tool is withheld from the advertised pool until
+    /// `ToolSearch` fetches it. The keyword scoring pass and the `mcp__`
+    /// prefix lookup read the deferred entries only; the exact-name and
+    /// `select:` lookups read the whole entry list, deferred entries
+    /// included.
     pub deferred: bool,
+    /// The tool's source; see [`EntryOrigin`].
+    pub origin: EntryOrigin,
 }
 
 /// The `searchHint` each deferred built-in declares in the reference's tool
-/// definitions. It does not ride the wire schema, but the matcher scores it
-/// and its `+term` prefilter reads it (measured against the reference).
+/// definitions. It does not ride the wire schema, but the matcher scores a
+/// built-in entry's hint and its `+term` prefilter reads it (measured
+/// against the reference); a `Host` or `Mcp` entry's `search_hint` is
+/// ignored.
 pub fn search_hint(name: &str) -> &'static str {
     match name {
         "EnterWorktree" => "create an isolated git worktree and switch into it",
@@ -128,8 +165,11 @@ fn keyword(query: &str, entries: &[Entry<'_>], max_results: f64) -> Vec<String> 
     let mut scored: Vec<(&str, i32)> = Vec::new();
     for entry in entries.iter().filter(|entry| entry.deferred) {
         let analysed = analyse(entry.name);
-        let description = scoring_text(entry.name, entry.description).to_lowercase();
-        let hint = entry.search_hint.to_lowercase();
+        let description = scoring_text(entry.name, entry.description, entry.origin).to_lowercase();
+        let hint = match entry.origin {
+            EntryOrigin::Builtin => entry.search_hint.to_lowercase(),
+            EntryOrigin::Host | EntryOrigin::Mcp => String::new(),
+        };
         // A `+term` must appear in the name, the description or the hint.
         if !required.is_empty()
             && !required.iter().all(|term| {
@@ -192,27 +232,33 @@ impl Analysed {
     }
 }
 
-/// The reference's non-lean WebFetch prompt, captured byte-identically from
+/// The reference's long WebFetch prompt, captured byte-identically from
 /// the tool definition (`schemas-task25.json` in the claude-headless port at
 /// 60432932~1).
 const WEB_FETCH_PROMPT: &str = include_str!("deferred/web-fetch-prompt.txt");
 
-/// The reference's non-lean WebSearch prompt; its baked month is November
+/// The reference's long WebSearch prompt; its baked month is November
 /// 2026 and is retimed to the session's advertised month at scoring time.
 const WEB_SEARCH_PROMPT: &str = include_str!("deferred/web-search-prompt.txt");
 
-/// The text the matcher scores. The reference reads each tool's description
-/// through its describe cache (`Akn.describe`), which calls
+/// The text the matcher scores. The reference reads each built-in tool's
+/// description through its describe cache (`Akn.describe`), which calls
 /// `tool.prompt({default permission context, tools, agents: []})`; under
-/// that default context WebFetch and WebSearch branch away from the lean
-/// session description and return their long non-lean prompts, so those two
-/// built-ins score on the long text. WebSearch's long prompt computes its
-/// `The current month is <Month> <Year>` token from the clock at prompt
-/// time, while the advertised description (`fallback`) carries the month the
-/// host retimed at request time, so the template's month is rewritten to the
-/// fallback's on the same anchor rule forge-tools' `retimed_month` uses.
-/// Every other tool scores on its session description.
-fn scoring_text(name: &str, fallback: &str) -> String {
+/// that default context the built-in WebFetch and WebSearch branch away from
+/// the short advertised description and return their long prompt text, so
+/// those two built-ins score on the long text. WebSearch's long prompt
+/// computes its `The current month is <Month> <Year>` token from the clock
+/// at prompt time, while the advertised description (`fallback`, the entry's
+/// `Entry.description`) carries the month forge-tools' `WebHost::current_month`
+/// and `retimed_month` put in it when building the tool list, so the
+/// template's month is rewritten to the fallback's on the same anchor rule
+/// `retimed_month` uses. Every other entry scores on its advertised
+/// description, and a host or MCP entry never borrows a built-in prompt by
+/// name.
+fn scoring_text(name: &str, fallback: &str, origin: EntryOrigin) -> String {
+    if origin != EntryOrigin::Builtin {
+        return fallback.to_owned();
+    }
     match name {
         "WebFetch" => WEB_FETCH_PROMPT.to_owned(),
         "WebSearch" => {
@@ -222,16 +268,16 @@ fn scoring_text(name: &str, fallback: &str) -> String {
     }
 }
 
-/// The `<Month> <Year>` a `The current month is ` clause carries: the baked
-/// month ends at the first em-dash-space or full-stop-space delimiter, and a
-/// trailing space stays out of the token.
+/// The `<Month> <Year>` a `The current month is ` clause carries: the
+/// clause's month ends at the first em-dash-space or full-stop-space
+/// delimiter, and a trailing space stays out of the token.
 fn advertised_month(text: &str) -> Option<&str> {
     const ANCHOR: &str = "The current month is ";
     let start = text.find(ANCHOR)? + ANCHOR.len();
     let rest = &text[start..];
     let end = rest.find("\u{2014} ").or_else(|| rest.find(". "))?;
-    let baked = &rest[..end];
-    Some(baked.strip_suffix(' ').unwrap_or(baked))
+    let month = &rest[..end];
+    Some(month.strip_suffix(' ').unwrap_or(month))
 }
 
 /// Replace the baked `<Month> <Year>` in [`WEB_SEARCH_PROMPT`] with `month`,
@@ -596,6 +642,7 @@ mod tests {
                 description,
                 search_hint: search_hint(name),
                 deferred: DEFERRED_WITH_SEARCH.contains(&name.as_str()),
+                origin: EntryOrigin::Builtin,
             })
             .collect()
     }
@@ -668,17 +715,18 @@ mod tests {
     }
 
     #[test]
-    fn the_web_tools_score_on_their_non_lean_prompts() {
+    fn the_web_tools_score_on_their_long_prompts() {
         // Measured against the reference (the keyword-scoring probe): the
-        // describe cache scores both web built-ins on their long non-lean
-        // prompts, so prompt-only terms match and lean-only terms do not.
+        // describe cache scores both web built-ins on their long prompts,
+        // so long-prompt-only terms match and short-description-only terms
+        // do not.
         assert_eq!(decide("confluence", &entries(), 5.0), vec!["WebFetch"]);
         assert_eq!(decide("hyperlinks", &entries(), 5.0), vec!["WebSearch"]);
         assert_eq!(decide("important", &entries(), 5.0), vec!["WebFetch", "WebSearch"]);
         assert_eq!(decide("url", &entries(), 5.0), vec!["WebFetch", "WebSearch"]);
         assert_eq!(decide("fetch url", &entries(), 5.0), vec!["WebFetch", "WebSearch"]);
         assert_eq!(decide("+hyperlinks", &entries(), 5.0), vec!["WebSearch"]);
-        // A term only the lean advertised description carries no longer
+        // A term only the short advertised description carries no longer
         // matches.
         assert_eq!(decide("titles", &entries(), 5.0), Vec::<String>::new());
         // Controls unchanged.
@@ -705,11 +753,11 @@ mod tests {
     fn web_search_retimes_the_long_prompts_month_from_the_advertised_description() {
         let advertised = "Search the web. Returns result blocks with titles and URLs. US-only.\n\n- The current month is March 2027 \u{2014} use this when searching for recent information.\n- `allowed_domains` / `blocked_domains` filter results.\n- After answering from results, end with a \"Sources:\" list of the URLs you used as markdown links.";
         assert_eq!(
-            scoring_text("WebSearch", advertised),
+            scoring_text("WebSearch", advertised, EntryOrigin::Builtin),
             WEB_SEARCH_PROMPT.replace("November 2026", "March 2027"),
         );
         assert_eq!(
-            scoring_text("WebSearch", "Search the web with no month clause."),
+            scoring_text("WebSearch", "Search the web with no month clause.", EntryOrigin::Builtin),
             WEB_SEARCH_PROMPT,
         );
         let march = [Entry {
@@ -717,6 +765,7 @@ mod tests {
             description: advertised,
             search_hint: search_hint("WebSearch"),
             deferred: true,
+            origin: EntryOrigin::Builtin,
         }];
         assert_eq!(decide("march", &march, 5.0), vec!["WebSearch"]);
         assert_eq!(decide("november", &march, 5.0), Vec::<String>::new());
@@ -725,10 +774,66 @@ mod tests {
             description: "Search the web with no month clause.",
             search_hint: search_hint("WebSearch"),
             deferred: true,
+            origin: EntryOrigin::Builtin,
         }];
         // With no anchor in the advertised description the template keeps
         // its own baked month.
         assert_eq!(decide("november", &unanchored, 5.0), vec!["WebSearch"]);
+    }
+
+    /// A host or MCP entry that shares a built-in's name scores on its own
+    /// advertised description, never on the built-in's long prompt.
+    #[test]
+    fn a_non_builtin_entry_named_like_a_web_builtin_scores_on_its_own_description() {
+        for origin in [EntryOrigin::Host, EntryOrigin::Mcp] {
+            let fetch = [Entry {
+                name: "WebFetch",
+                description: "probe host tool",
+                search_hint: "",
+                deferred: true,
+                origin,
+            }];
+            assert_eq!(decide("url", &fetch, 5.0), Vec::<String>::new(), "{origin:?}");
+            assert_eq!(decide("confluence", &fetch, 5.0), Vec::<String>::new(), "{origin:?}");
+            assert_eq!(decide("+url", &fetch, 5.0), Vec::<String>::new(), "{origin:?}");
+            assert_eq!(decide("host", &fetch, 5.0), vec!["WebFetch"], "{origin:?}");
+            let search = [Entry {
+                name: "WebSearch",
+                description: "probe host search",
+                search_hint: "",
+                deferred: true,
+                origin,
+            }];
+            assert_eq!(decide("hyperlinks", &search, 5.0), Vec::<String>::new(), "{origin:?}");
+            assert_eq!(decide("november", &search, 5.0), Vec::<String>::new(), "{origin:?}");
+            assert_eq!(decide("search", &search, 5.0), vec!["WebSearch"], "{origin:?}");
+            assert_eq!(decide("probe", &search, 5.0), vec!["WebSearch"], "{origin:?}");
+        }
+    }
+
+    /// A non-built-in entry never reads the built-in search-hint table, even
+    /// when its caller fills `search_hint` with the table's value.
+    #[test]
+    fn a_non_builtin_entry_ignores_the_builtin_search_hint_table() {
+        for origin in [EntryOrigin::Host, EntryOrigin::Mcp] {
+            let non_builtin = [Entry {
+                name: "EnterWorktree",
+                description: "probe host tool",
+                search_hint: search_hint("EnterWorktree"),
+                deferred: true,
+                origin,
+            }];
+            assert_eq!(decide("isolated", &non_builtin, 5.0), Vec::<String>::new(), "{origin:?}");
+            assert_eq!(decide("+isolated", &non_builtin, 5.0), Vec::<String>::new(), "{origin:?}");
+        }
+        let builtin = [Entry {
+            name: "EnterWorktree",
+            description: "probe host tool",
+            search_hint: search_hint("EnterWorktree"),
+            deferred: true,
+            origin: EntryOrigin::Builtin,
+        }];
+        assert_eq!(decide("isolated", &builtin, 5.0), vec!["EnterWorktree"]);
     }
 
     #[test]
@@ -832,6 +937,7 @@ mod tests {
             description: "echo tool",
             search_hint: "",
             deferred: true,
+            origin: EntryOrigin::Mcp,
         }];
         assert_eq!(decide("echo", &deferred, 5.0), vec!["mcp__probe__echo"]);
         assert_eq!(decide("mcp__probe__", &deferred, 5.0), vec!["mcp__probe__echo"]);
@@ -841,6 +947,7 @@ mod tests {
             description: "echo tool",
             search_hint: "",
             deferred: false,
+            origin: EntryOrigin::Mcp,
         }];
         assert_eq!(decide("echo", &eager, 5.0), Vec::<String>::new());
         assert_eq!(decide("mcp__probe__", &eager, 5.0), Vec::<String>::new());
@@ -849,22 +956,26 @@ mod tests {
         assert_eq!(decide("zzz-no-such-tool", &entries(), 5.0), Vec::<String>::new());
     }
 
-    /// A built-in deferred tool keeps the static search-hint table's hint
-    /// when no MCP tool of that name exists.
+    /// A built-in deferred tool keeps the static search-hint table's hint:
+    /// the hint is read because the entry is built-in, in both the `+term`
+    /// prefilter and scoring.
     #[test]
-    fn tool_search_keeps_a_builtin_table_hint_with_no_mcp_tool() {
+    fn a_builtin_deferred_tool_keeps_the_static_search_hint_table() {
         let deferred = [Entry {
-            name: "WebFetch",
-            description: "Fetch content",
-            search_hint: search_hint("WebFetch"),
+            name: "EnterWorktree",
+            description: "probe host tool",
+            search_hint: search_hint("EnterWorktree"),
             deferred: true,
+            origin: EntryOrigin::Builtin,
         }];
-        assert_eq!(decide("url", &deferred, 5.0), vec!["WebFetch"]);
+        assert_eq!(decide("isolated", &deferred, 5.0), vec!["EnterWorktree"]);
+        assert_eq!(decide("+isolated", &deferred, 5.0), vec!["EnterWorktree"]);
     }
 
-    /// The Anthropic-namespaced search hint is not read: an MCP tool carries
-    /// an empty search hint, never the meta text and never the built-in
-    /// table's, while the description still scores.
+    /// The Anthropic-namespaced search hint (`_meta["anthropic/searchHint"]`)
+    /// is not read: an MCP tool carries an empty search hint, never that
+    /// value and never the built-in table's, while the description still
+    /// scores.
     #[test]
     fn an_mcp_tools_meta_search_hint_no_longer_feeds_the_tool_search_entries() {
         let mcp = [Entry {
@@ -872,6 +983,7 @@ mod tests {
             description: "probe echo",
             search_hint: "",
             deferred: true,
+            origin: EntryOrigin::Mcp,
         }];
         for query in ["zorg", "widget", "confluence", "hyperlinks"] {
             assert_eq!(decide(query, &mcp, 5.0), Vec::<String>::new(), "query {query}");
