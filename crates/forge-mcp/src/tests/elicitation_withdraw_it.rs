@@ -1230,25 +1230,24 @@ async fn reopening_the_stream_retires_the_handshake_window_ask() {
 }
 
 #[tokio::test]
-async fn http_response_stream_pre_aborted_hook_batch_skips_the_dialog_and_suppresses_the_reply() {
+async fn http_response_stream_pre_aborted_hook_discards_the_accept_and_answers_cancel() {
     let (server, replies) = start_ac6b_server(|body| {
         let id = body["id"].clone();
         let frames = vec![
             sse_frame(Some("message"), &elicitation_request().to_string()),
-            sse_frame(Some("message"), &cancel_notification().to_string()),
-            sse_frame(Some("message"), &call_result(&id, "after-cancel").to_string()),
+            sse_frame(Some("message"), &call_result(&id, "after-stale").to_string()),
         ];
         MockResponse::EventStream { frames, keep_open: false }
     })
     .await;
     let channel = RecordingControlChannel::new().with_ask_pending();
-    let test = TestHost::new()
+    let base = TestHost::new()
         .recording_control(channel.clone())
-        .hook_event(
-            HookEvent::Elicitation,
-            vec![hook_run_elicitation("accept", Some(json!({"name": "Hook"})))],
-        )
         .env("MCP_PROTOCOL_NEGOTIATION", "legacy");
+    let (test, gate) = base.hook_event_gated(
+        HookEvent::Elicitation,
+        vec![hook_run_elicitation("accept", Some(json!({"name": "Hook"})))],
+    );
     let spec = http_spec("srv", "user", &server.url("/mcp"));
     // Kept alive for the test; dropping the host closes the connection.
     let (_keep_host, activity, call) = start_remote_withdraw(&test, spec).await;
@@ -1256,7 +1255,18 @@ async fn http_response_stream_pre_aborted_hook_batch_skips_the_dialog_and_suppre
         .await
         .expect("the call task")
         .expect("the call result");
-    assert_eq!(result["content"][0]["text"], json!("after-cancel"));
+    assert_eq!(result["content"][0]["text"], json!("after-stale"));
+    gate.send(()).expect("release the hook gate");
+    wait_until("the server receives the cancel reply", || {
+        replies.lock().expect("replies").iter().any(|reply| {
+            reply.get("id") == Some(&json!(900)) && reply["result"]["action"] == json!("cancel")
+        })
+    })
+    .await;
+    wait_until("the pending server-request latch clears", || {
+        activity.pending_server_requests() == 0
+    })
+    .await;
     let hook_runs: Vec<_> = test
         .hook_runs()
         .into_iter()
@@ -1267,21 +1277,26 @@ async fn http_response_stream_pre_aborted_hook_batch_skips_the_dialog_and_suppre
     assert_eq!(hook_runs.len(), 1, "the Elicitation hook ran once for srv");
     assert!(
         channel.asks().is_empty(),
-        "no dialog ask opened because the latch was already aborted at the hook branch start"
+        "no dialog ask opened because the settle abort discards the hook answer"
     );
     assert_eq!(
         channel.cancel_count(),
         0,
         "the hook branch opens no dialog ask, so no ask canceller fires"
     );
-    wait_until("the pending server-request latch clears", || {
-        activity.pending_server_requests() == 0
-    })
-    .await;
     let replies = replies.lock().expect("replies").clone();
+    let reply = replies
+        .iter()
+        .find(|reply| reply.get("id") == Some(&json!(900)))
+        .expect("the pre-aborted hook answers the server");
+    assert_eq!(
+        reply["result"]["action"],
+        json!("cancel"),
+        "the pre-aborted hook answer is discarded, not accepted"
+    );
     assert!(
-        replies.iter().all(|reply| reply.get("id") != Some(&json!(900))),
-        "no reply for id 900 was POSTed: {replies:?}"
+        !test.hook_runs().iter().any(|run| run.event == HookEvent::ElicitationResult),
+        "the discarded hook answer runs no ElicitationResult hook"
     );
 }
 
