@@ -19,8 +19,9 @@ use crate::support::{js_number_text, json_pretty};
 /// from its advertised description). A host or MCP entry scores on its name
 /// and its advertised description (`Entry.description`) without a search
 /// hint, never on a built-in prompt. The keyword scoring pass and the
-/// `mcp__` prefix lookup read deferred entries; the exact-name and
-/// `select:` lookups read the whole advertised pool. `Host` and `Mcp` score
+/// `mcp__` prefix lookup read the deferred entries only; the exact-name
+/// and `select:` lookups read the whole entry list, deferred entries
+/// included. `Host` and `Mcp` score
 /// identically today and stay separate because a caller knows which source a
 /// tool came from, leaving room for per-origin rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,8 +45,9 @@ pub struct Entry<'a> {
     pub search_hint: &'a str,
     /// Whether the tool is withheld from the advertised pool until
     /// `ToolSearch` fetches it. The keyword scoring pass and the `mcp__`
-    /// prefix lookup read deferred entries; the exact-name and `select:`
-    /// lookups read the whole advertised pool.
+    /// prefix lookup read the deferred entries only; the exact-name and
+    /// `select:` lookups read the whole entry list, deferred entries
+    /// included.
     pub deferred: bool,
     /// The tool's source; see [`EntryOrigin`].
     pub origin: EntryOrigin,
