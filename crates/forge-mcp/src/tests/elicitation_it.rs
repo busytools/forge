@@ -846,7 +846,6 @@ async fn dropping_the_stdio_client_withdraws_an_idle_pending_elicitation() {
         fixture.activity.pending_elicitations() == 0
     })
     .await;
-    assert_eq!(fixture.activity.pending_elicitations(), 0);
     wait_until("the stdio handler latch clears", || {
         fixture.activity.pending_server_requests() == 0
     })
