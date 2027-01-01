@@ -5,7 +5,7 @@ description: "Builds an HTML presentation - one deck with forge-design-system's 
 
 # forge-slides
 
-Not for a PowerPoint or .pptx file (forge-pptx), forge-dataviz, forge-ui-build, forge-brand.
+Not for a PowerPoint or .pptx file (forge-pptx), a chart outside a deck (forge-dataviz), the app's page layout (forge-ui-build), or the brand voice alone (forge-brand).
 
 Board: none.
 
