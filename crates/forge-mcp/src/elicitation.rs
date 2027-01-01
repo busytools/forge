@@ -686,6 +686,21 @@ pub(crate) fn permission_display_fields(params: &Value) -> Vec<(&'static str, St
         .collect()
 }
 
+/// A canceller wrapper shared by both abort latches of one attach: the host
+/// canceller runs at most once, whichever latch fires first.
+struct OnceCanceller {
+    canceller: std::sync::Arc<dyn AskCanceller>,
+    fired: std::sync::atomic::AtomicBool,
+}
+
+impl AskCanceller for OnceCanceller {
+    fn cancel(&self) {
+        if !self.fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            self.canceller.cancel();
+        }
+    }
+}
+
 /// The abort latches of one server-request elicitation dialog: `settle` is the
 /// active-call watchdog latch (`None` when no tool call is active) and
 /// `handler` is the reference's per-request handler controller. Either latch
@@ -705,12 +720,18 @@ impl ElicitationAbort {
     }
 
     /// Attaches the dialog's pending-ask canceller to both latches; an attach
-    /// to an already-aborted latch withdraws the ask now.
+    /// to an already-aborted latch withdraws the ask now. Both latches present
+    /// the same once-guarded wrapper, so the ask is cancelled at most once per
+    /// attach across both latches.
     pub(crate) fn attach(&self, canceller: std::sync::Arc<dyn AskCanceller>) {
+        let once: std::sync::Arc<dyn AskCanceller> = std::sync::Arc::new(OnceCanceller {
+            canceller,
+            fired: std::sync::atomic::AtomicBool::new(false),
+        });
         if let Some(settle) = &self.settle {
-            settle.attach(std::sync::Arc::clone(&canceller));
+            settle.attach(std::sync::Arc::clone(&once));
         }
-        self.handler.attach(canceller);
+        self.handler.attach(once);
     }
 
     /// Whether either latch has fired.

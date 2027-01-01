@@ -183,7 +183,9 @@ pub struct ControlAnswer {
 
 /// Withdraws a started ask when the ask is cancelled.
 pub trait AskCanceller: Send + Sync {
-    /// Cancels the pending ask if no answer resolved it yet.
+    /// Cancels the pending ask if no answer resolved it yet. Repeated calls
+    /// are allowed and must be no-ops once the ask was resolved or already
+    /// cancelled: the host canceller is idempotent.
     fn cancel(&self);
 }
 
@@ -196,7 +198,9 @@ pub trait PendingAsk: Send {
     /// Resolves `true` when the answer arrives (or the ask drains), `false`
     /// when it was cancelled or closed.
     fn wait_answer(&mut self) -> BoxFuture<'_, bool>;
-    /// Cancels the ask now if it is still pending.
+    /// Cancels the ask now if it is still pending. Repeated calls are allowed
+    /// and must be no-ops once the ask was resolved or already cancelled (the
+    /// host canceller is idempotent).
     fn cancel(&mut self);
     /// Resolves the settled [`ControlAnswer`], or `None` when the ask was
     /// closed or cancelled.
