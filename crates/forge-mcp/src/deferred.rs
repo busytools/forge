@@ -964,9 +964,10 @@ mod tests {
         assert_eq!(decide("url", &deferred, 5.0), vec!["WebFetch"]);
     }
 
-    /// The Anthropic-namespaced search hint is not read: an MCP tool carries
-    /// an empty search hint, never the meta text and never the built-in
-    /// table's, while the description still scores.
+    /// The Anthropic-namespaced search hint (`_meta["anthropic/searchHint"]`)
+    /// is not read: an MCP tool carries an empty search hint, never that
+    /// value and never the built-in table's, while the description still
+    /// scores.
     #[test]
     fn an_mcp_tools_meta_search_hint_no_longer_feeds_the_tool_search_entries() {
         let mcp = [Entry {
