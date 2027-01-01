@@ -15,7 +15,7 @@ use crate::elicitation::{
 };
 use crate::host::{AbortHandle, HookEvent, LiveSession, LiveSessionCell};
 
-use super::it_support::{stdio_spec, wait_until, wait_within};
+use super::it_support::{start_remote_withdraw, stdio_spec, wait_until, wait_within};
 use super::{
     RecordingControlChannel, TempDir, TestHost, control_success, hook_run_elicitation,
     write_python_server,
@@ -300,19 +300,30 @@ def log_entry(entry):
 
 
 def log_message(message):
-    entry = {}
-    if "method" in message:
-        entry["method"] = message["method"]
-    if "id" in message:
-        entry["id"] = message["id"]
-    if "result" in message:
-        entry["result"] = message["result"]
-    log_entry(entry)
+    log_entry({key: message[key] for key in ("method", "id", "result") if key in message})
 
 
 def send(message):
     sys.stdout.write(json.dumps(message) + "\n")
     sys.stdout.flush()
+
+
+def send_result(request_id, result):
+    send({"jsonrpc": "2.0", "id": request_id, "result": result})
+
+
+def send_cancel():
+    send(
+        {
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": {"requestId": 900, "reason": "probe cancel"},
+        }
+    )
+
+
+def text_result(text):
+    return {"content": [{"type": "text", "text": text}]}
 
 
 def wait_for(path):
@@ -338,50 +349,24 @@ for line in sys.stdin:
     request_id = message.get("id")
     if method is None:
         if request_id == 900 and mode == "answered-cancel" and call_id is not None:
-            send(
-                {
-                    "jsonrpc": "2.0",
-                    "method": "notifications/cancelled",
-                    "params": {"requestId": 900, "reason": "probe cancel"},
-                }
-            )
-            send(
-                {
-                    "jsonrpc": "2.0",
-                    "id": call_id,
-                    "result": {"content": [{"type": "text", "text": "after-answered-cancel"}]},
-                }
-            )
+            send_cancel()
+            send_result(call_id, text_result("after-answered-cancel"))
         continue
     if method == "initialize":
-        send(
+        send_result(
+            request_id,
             {
-                "jsonrpc": "2.0",
-                "id": request_id,
-                "result": {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "withdrawmock", "version": "1.0.0"},
-                },
-            }
+                "protocolVersion": "2024-11-05",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "withdrawmock", "version": "1.0.0"},
+            },
         )
     elif method == "notifications/initialized":
         continue
     elif method == "tools/list":
-        send(
-            {
-                "jsonrpc": "2.0",
-                "id": request_id,
-                "result": {
-                    "tools": [
-                        {
-                            "name": "echo",
-                            "description": "Echo",
-                            "inputSchema": {"type": "object"},
-                        }
-                    ]
-                },
-            }
+        send_result(
+            request_id,
+            {"tools": [{"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}}]},
         )
     elif method == "tools/call":
         call_id = request_id
@@ -401,36 +386,18 @@ for line in sys.stdin:
         )
         if mode == "cancel":
             wait_for(go)
-            send(
-                {
-                    "jsonrpc": "2.0",
-                    "method": "notifications/cancelled",
-                    "params": {"requestId": 900, "reason": "probe cancel"},
-                }
-            )
+            send_cancel()
             wait_for(go2)
-            send(
-                {
-                    "jsonrpc": "2.0",
-                    "id": call_id,
-                    "result": {"content": [{"type": "text", "text": "after-cancel"}]},
-                }
-            )
+            send_result(call_id, text_result("after-cancel"))
         elif mode == "stale":
             wait_for(go)
-            send(
-                {
-                    "jsonrpc": "2.0",
-                    "id": call_id,
-                    "result": {"content": [{"type": "text", "text": "after-stale"}]},
-                }
-            )
+            send_result(call_id, text_result("after-stale"))
         elif mode == "exit":
             wait_for(go)
             log_entry({"exiting": True})
             os._exit(0)
     elif request_id is not None:
-        send({"jsonrpc": "2.0", "id": request_id, "result": {}})
+        send_result(request_id, {})
 "#;
 
 fn json_text_block(result: &Value) -> Value {
@@ -644,19 +611,6 @@ async fn dropping_the_stdio_client_aborts_a_pending_server_request_handler() {
     .await;
 }
 
-fn install_withdraw_context(test: &TestHost) -> crate::host::Host {
-    let seam_host = test.host();
-    let live_session: LiveSessionCell =
-        Arc::new(Mutex::new(LiveSession::new("sess-it", "/tmp/withdraw-it.jsonl")));
-    install_elicitation_context(ElicitationContext {
-        host: seam_host.clone(),
-        live_session,
-        live_cwd: Arc::new(Mutex::new(std::path::PathBuf::from("/work"))),
-        prompt_id: Arc::new(Mutex::new(String::new())),
-    });
-    seam_host
-}
-
 struct StdioWithdraw {
     _temp: TempDir,
     go: std::path::PathBuf,
@@ -675,7 +629,6 @@ async fn start_stdio_withdraw(mode: &str, channel: RecordingControlChannel) -> S
     let go2 = temp.join("go2");
     let log = temp.join("log.jsonl");
     let test = TestHost::new().recording_control(channel.clone());
-    let seam_host = install_withdraw_context(&test);
     let first_go = go.to_string_lossy().into_owned();
     let second_go = go2.to_string_lossy().into_owned();
     let log_text = log.to_string_lossy().into_owned();
@@ -690,21 +643,7 @@ async fn start_stdio_withdraw(mode: &str, channel: RecordingControlChannel) -> S
             ("MCP_TEST_GO2", second_go.as_str()),
         ],
     );
-    let host = Arc::new(McpHost::connect(seam_host, vec![spec], "ua").await);
-    assert_eq!(host.status_of("srv"), Some("connected"));
-    let activity = {
-        let client = host
-            .read_servers()
-            .iter()
-            .find(|server| server.name == "srv")
-            .and_then(|server| server.client.clone())
-            .expect("the connected client");
-        let guard = client.lock().await;
-        guard.connection_activity()
-    };
-    let call_host = Arc::clone(&host);
-    let call =
-        tokio::spawn(async move { call_host.call("srv", "echo", &json!({}), "toolu-1").await });
+    let (host, activity, call) = start_remote_withdraw(&test, spec).await;
     StdioWithdraw { _temp: temp, go, go2, log, channel, _host: host, activity, call }
 }
 

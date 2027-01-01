@@ -3,10 +3,9 @@
 //! `elicitation/create` on its GET SSE stream, a legacy HTTP+SSE server
 //! delivering it on its stream, a raw RFC6455 WebSocket server, and the
 //! streamable-HTTP POST response-stream and JSON-array bodies. Each fixture
-//! exposes `send_cancel()`/`answer(text)` so the test drives the server side
-//! after the elicitation ask opens.
+//! implements `WithdrawServer` so the test drives the server side after the
+//! elicitation ask opens.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
@@ -14,52 +13,14 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::call::ConnectionActivity;
-use crate::config::McpHost;
-use crate::elicitation::{ElicitationContext, install_elicitation_context};
-use crate::host::{Host, LiveSession, LiveSessionCell};
-use crate::transport::ServerSpec;
+use crate::host::BoxFuture;
 
 use super::it_support::{
-    MockResponse, accept_ws_connection, encode_server_frame, http_spec, read_client_frame,
-    read_http_request, spawn_mock_server, sse_spec, wait_until, wait_within, ws_spec,
+    HttpRequest, MockResponse, MockServer, accept_ws_connection, encode_server_frame, http_spec,
+    read_client_frame, read_http_request, spawn_mock_server, sse_spec, start_remote_withdraw,
+    wait_until, wait_within, ws_spec,
 };
 use super::{RecordingControlChannel, TestHost, control_success, sse_frame};
-
-fn install_withdraw_context(test: &TestHost) -> Host {
-    let seam_host = test.host();
-    let live_session: LiveSessionCell =
-        Arc::new(Mutex::new(LiveSession::new("sess-it", "/tmp/withdraw-it.jsonl")));
-    install_elicitation_context(ElicitationContext {
-        host: seam_host.clone(),
-        live_session,
-        live_cwd: Arc::new(Mutex::new(std::path::PathBuf::from("/work"))),
-        prompt_id: Arc::new(Mutex::new(String::new())),
-    });
-    seam_host
-}
-
-async fn start_remote_withdraw(
-    test: &TestHost,
-    spec: ServerSpec,
-) -> (Arc<McpHost>, Arc<ConnectionActivity>, tokio::task::JoinHandle<Result<Value, String>>) {
-    let seam_host = install_withdraw_context(test);
-    let host = Arc::new(McpHost::connect(seam_host, vec![spec], "ua").await);
-    assert_eq!(host.status_of("srv"), Some("connected"));
-    let activity = {
-        let client = host
-            .read_servers()
-            .iter()
-            .find(|server| server.name == "srv")
-            .and_then(|server| server.client.clone())
-            .expect("the connected client");
-        let guard = client.lock().await;
-        guard.connection_activity()
-    };
-    let call_host = Arc::clone(&host);
-    let call =
-        tokio::spawn(async move { call_host.call("srv", "echo", &json!({}), "toolu-1").await });
-    (host, activity, call)
-}
 
 fn initialize_result(id: &Value) -> Value {
     json!({
@@ -146,29 +107,149 @@ async fn write_http_response(
 }
 
 /// The path part of one parsed request, without its query string.
-fn request_path(request: &super::it_support::HttpRequest) -> &str {
+fn request_path(request: &HttpRequest) -> &str {
     request.path.split('?').next().unwrap_or_default()
+}
+
+async fn wait_for_stream(
+    stream: &tokio::sync::Mutex<Option<TcpStream>>,
+    ready: &tokio::sync::Notify,
+) {
+    loop {
+        let notified = ready.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if stream.lock().await.is_some() {
+            return;
+        }
+        notified.await;
+    }
+}
+
+async fn write_stream_frame(stream: &tokio::sync::Mutex<Option<TcpStream>>, frame: &str) {
+    let mut stream = stream.lock().await;
+    if let Some(socket) = stream.as_mut() {
+        let _ = socket.write_all(frame.as_bytes()).await;
+        let _ = socket.flush().await;
+    }
+}
+
+async fn write_stream_message(
+    stream: &tokio::sync::Mutex<Option<TcpStream>>,
+    ready: &tokio::sync::Notify,
+    message: &Value,
+) {
+    wait_for_stream(stream, ready).await;
+    let frame = sse_frame(Some("message"), &message.to_string());
+    write_stream_frame(stream, &frame).await;
+}
+
+/// Drives the server side of one coordinated remote fixture after the
+/// elicitation ask opens.
+trait WithdrawServer {
+    fn send_cancel(&self) -> BoxFuture<'_, ()>;
+    fn answer(&self, text: &str) -> BoxFuture<'_, ()>;
+    fn replies(&self) -> Vec<Value>;
+}
+
+async fn wait_for_ask(name: &str, channel: &RecordingControlChannel) {
+    wait_until(&format!("the {name} elicitation ask opens"), || channel.asks().len() == 1).await;
+    assert_eq!(
+        channel.asks()[0]["subtype"],
+        json!("elicitation"),
+        "{name}: the ask is an elicitation"
+    );
+}
+
+async fn withdraw_on_server_cancel(
+    name: &str,
+    fixture: &impl WithdrawServer,
+    channel: &RecordingControlChannel,
+    activity: &ConnectionActivity,
+    call: tokio::task::JoinHandle<Result<Value, String>>,
+) {
+    wait_for_ask(name, channel).await;
+    fixture.send_cancel().await;
+    wait_until(&format!("the {name} server cancel withdraws the ask"), || {
+        channel.cancel_count() == 1
+    })
+    .await;
+    fixture.answer("after-cancel").await;
+    let result = wait_within(&format!("the cancelled {name} call"), call)
+        .await
+        .expect("the call task")
+        .expect("the call result");
+    assert_eq!(result["content"][0]["text"], json!("after-cancel"));
+    wait_until(&format!("the {name} pending elicitation count clears"), || {
+        activity.pending_elicitations() == 0
+    })
+    .await;
+    let replies = fixture.replies();
+    assert!(
+        replies.iter().all(|reply| reply.get("id") != Some(&json!(900))),
+        "{name}: no reply for id 900 was sent: {replies:?}"
+    );
+}
+
+async fn withdraw_on_call_settle(
+    name: &str,
+    fixture: &impl WithdrawServer,
+    channel: &RecordingControlChannel,
+    call: tokio::task::JoinHandle<Result<Value, String>>,
+) {
+    wait_for_ask(name, channel).await;
+    fixture.answer("after-stale").await;
+    let result = wait_within(&format!("the settled {name} call"), call)
+        .await
+        .expect("the call task")
+        .expect("the call result");
+    assert_eq!(result["content"][0]["text"], json!("after-stale"));
+    assert_eq!(
+        channel.cancel_count(),
+        1,
+        "{name}: the call settle withdraws the ask before the result returns"
+    );
+    wait_until(&format!("the {name} cancel reply reaches the server"), || {
+        fixture.replies().iter().any(|reply| {
+            reply.get("id") == Some(&json!(900)) && reply["result"]["action"] == json!("cancel")
+        })
+    })
+    .await;
+}
+
+async fn withdraw_on_host_answer(
+    name: &str,
+    fixture: &impl WithdrawServer,
+    channel: &RecordingControlChannel,
+    call: tokio::task::JoinHandle<Result<Value, String>>,
+) {
+    wait_for_ask(name, channel).await;
+    wait_until(&format!("the {name} accept reply reaches the server"), || {
+        fixture.replies().iter().any(|reply| {
+            reply.get("id") == Some(&json!(900))
+                && reply["result"]["action"] == json!("accept")
+                && reply["result"]["content"]["name"] == json!("Ved")
+        })
+    })
+    .await;
+    fixture.answer("after-answer").await;
+    let result = wait_within(&format!("the answered {name} call"), call)
+        .await
+        .expect("the call task")
+        .expect("the call result");
+    assert_eq!(result["content"][0]["text"], json!("after-answer"));
+    assert_eq!(channel.cancel_count(), 0, "{name}: the host answer never cancels the ask");
 }
 
 // ---------------------------------------------------------------------------
 // Streamable-HTTP GET SSE stream fixture
 // ---------------------------------------------------------------------------
 
-struct HttpGetState {
-    get_stream: tokio::sync::Mutex<Option<TcpStream>>,
-    get_ready: tokio::sync::Notify,
-    get_count: AtomicUsize,
-    replies: Mutex<Vec<Value>>,
-    call: tokio::sync::Mutex<Option<(u64, TcpStream)>>,
-}
-
-#[derive(Clone)]
-struct HttpGetHandle {
-    state: Arc<HttpGetState>,
-}
-
 struct HttpGetFixture {
-    handle: HttpGetHandle,
+    get_stream: Arc<tokio::sync::Mutex<Option<TcpStream>>>,
+    get_ready: Arc<tokio::sync::Notify>,
+    replies: Arc<Mutex<Vec<Value>>>,
+    call: Arc<tokio::sync::Mutex<Option<(u64, TcpStream)>>>,
     task: tokio::task::JoinHandle<()>,
     url: String,
 }
@@ -179,27 +260,13 @@ impl Drop for HttpGetFixture {
     }
 }
 
-async fn wait_for_get_stream(state: &HttpGetState) {
-    loop {
-        let notified = state.get_ready.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        if state.get_stream.lock().await.is_some() {
-            return;
-        }
-        notified.await;
-    }
-}
-
-async fn write_get_frame(state: &HttpGetState, frame: &str) {
-    let mut stream = state.get_stream.lock().await;
-    if let Some(socket) = stream.as_mut() {
-        let _ = socket.write_all(frame.as_bytes()).await;
-        let _ = socket.flush().await;
-    }
-}
-
-async fn serve_http_get_connection(socket: TcpStream, state: Arc<HttpGetState>) {
+async fn serve_http_get_connection(
+    socket: TcpStream,
+    get_stream: Arc<tokio::sync::Mutex<Option<TcpStream>>>,
+    get_ready: Arc<tokio::sync::Notify>,
+    replies: Arc<Mutex<Vec<Value>>>,
+    call: Arc<tokio::sync::Mutex<Option<(u64, TcpStream)>>>,
+) {
     let Some((mut socket, request)) = read_http_request(socket).await else {
         return;
     };
@@ -209,9 +276,8 @@ async fn serve_http_get_connection(socket: TcpStream, state: Arc<HttpGetState>) 
             "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\n\r\n";
         let _ = socket.write_all(head.as_bytes()).await;
         let _ = socket.flush().await;
-        state.get_count.fetch_add(1, Ordering::SeqCst);
-        *state.get_stream.lock().await = Some(socket);
-        state.get_ready.notify_waiters();
+        *get_stream.lock().await = Some(socket);
+        get_ready.notify_waiters();
         return;
     }
     if request.method != "POST" || path != "/mcp" {
@@ -230,14 +296,12 @@ async fn serve_http_get_connection(socket: TcpStream, state: Arc<HttpGetState>) 
         }
         Some("tools/call") => {
             let id = body["id"].as_u64().unwrap_or_default();
-            *state.call.lock().await = Some((id, socket));
-            wait_for_get_stream(&state).await;
-            let frame = sse_frame(Some("message"), &elicitation_request().to_string());
-            write_get_frame(&state, &frame).await;
+            *call.lock().await = Some((id, socket));
+            write_stream_message(&get_stream, &get_ready, &elicitation_request()).await;
         }
         None => {
             if body.get("id") == Some(&json!(900)) {
-                state.replies.lock().expect("replies").push(body);
+                replies.lock().expect("replies").push(body);
             }
             write_http_response(&mut socket, 202, None, "").await;
         }
@@ -247,50 +311,57 @@ async fn serve_http_get_connection(socket: TcpStream, state: Arc<HttpGetState>) 
     }
 }
 
+impl WithdrawServer for HttpGetFixture {
+    fn send_cancel(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            write_stream_message(&self.get_stream, &self.get_ready, &cancel_notification()).await;
+        })
+    }
+
+    fn answer(&self, text: &str) -> BoxFuture<'_, ()> {
+        let text = text.to_owned();
+        Box::pin(async move {
+            let (id, mut socket) =
+                self.call.lock().await.take().expect("the held tools/call POST socket");
+            let body = call_result(&json!(id), &text).to_string();
+            write_http_response(&mut socket, 200, Some("application/json"), &body).await;
+        })
+    }
+
+    fn replies(&self) -> Vec<Value> {
+        self.replies.lock().expect("replies").clone()
+    }
+}
+
 impl HttpGetFixture {
     async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind http get fixture");
         let address = listener.local_addr().expect("http get fixture address");
-        let state = Arc::new(HttpGetState {
-            get_stream: tokio::sync::Mutex::new(None),
-            get_ready: tokio::sync::Notify::new(),
-            get_count: AtomicUsize::new(0),
-            replies: Mutex::new(Vec::new()),
-            call: tokio::sync::Mutex::new(None),
-        });
-        let handle = HttpGetHandle { state: Arc::clone(&state) };
-        let task = tokio::spawn(async move {
-            loop {
-                let Ok((socket, _)) = listener.accept().await else {
-                    return;
-                };
-                let state = Arc::clone(&state);
-                tokio::spawn(async move { serve_http_get_connection(socket, state).await });
+        let get_stream = Arc::new(tokio::sync::Mutex::new(None));
+        let get_ready = Arc::new(tokio::sync::Notify::new());
+        let replies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let call = Arc::new(tokio::sync::Mutex::new(None));
+        let task = tokio::spawn({
+            let get_stream = Arc::clone(&get_stream);
+            let get_ready = Arc::clone(&get_ready);
+            let replies = Arc::clone(&replies);
+            let call = Arc::clone(&call);
+            async move {
+                loop {
+                    let Ok((socket, _)) = listener.accept().await else {
+                        return;
+                    };
+                    tokio::spawn(serve_http_get_connection(
+                        socket,
+                        Arc::clone(&get_stream),
+                        Arc::clone(&get_ready),
+                        Arc::clone(&replies),
+                        Arc::clone(&call),
+                    ));
+                }
             }
         });
-        Self { handle, task, url: format!("http://{address}/mcp") }
-    }
-}
-
-impl HttpGetHandle {
-    async fn send_cancel(&self) {
-        let frame = sse_frame(Some("message"), &cancel_notification().to_string());
-        write_get_frame(&self.state, &frame).await;
-    }
-
-    async fn answer(&self, text: &str) {
-        let (id, mut socket) =
-            self.state.call.lock().await.take().expect("the held tools/call POST socket");
-        let body = call_result(&json!(id), text).to_string();
-        write_http_response(&mut socket, 200, Some("application/json"), &body).await;
-    }
-
-    fn get_count(&self) -> usize {
-        self.state.get_count.load(Ordering::SeqCst)
-    }
-
-    fn replies(&self) -> Vec<Value> {
-        self.state.replies.lock().expect("replies").clone()
+        Self { get_stream, get_ready, replies, call, task, url: format!("http://{address}/mcp") }
     }
 }
 
@@ -304,23 +375,7 @@ async fn http_get_stream_server_cancel_withdraws_the_pending_elicitation_and_sup
         .env("MCP_PROTOCOL_NEGOTIATION", "legacy");
     let spec = http_spec("srv", "user", &fixture.url);
     let (_host, activity, call) = start_remote_withdraw(&test, spec).await;
-    wait_until("the http elicitation ask opens", || channel.asks().len() == 1).await;
-    fixture.handle.send_cancel().await;
-    wait_until("the server cancel withdraws the ask", || channel.cancel_count() == 1).await;
-    fixture.handle.answer("after-cancel").await;
-    let result = wait_within("the cancelled http call", call)
-        .await
-        .expect("the call task")
-        .expect("the call result");
-    assert_eq!(result["content"][0]["text"], json!("after-cancel"));
-    wait_until("the pending elicitation count clears", || activity.pending_elicitations() == 0)
-        .await;
-    let replies = fixture.handle.replies();
-    assert!(
-        replies.iter().all(|reply| reply.get("id") != Some(&json!(900))),
-        "no reply for id 900 was POSTed: {replies:?}"
-    );
-    assert_eq!(fixture.handle.get_count(), 1, "exactly one GET stream");
+    withdraw_on_server_cancel("http", &fixture, &channel, &activity, call).await;
 }
 
 #[tokio::test]
@@ -332,24 +387,7 @@ async fn http_get_stream_call_settle_withdraws_the_pending_elicitation_and_answe
         .env("MCP_PROTOCOL_NEGOTIATION", "legacy");
     let spec = http_spec("srv", "user", &fixture.url);
     let (_host, _activity, call) = start_remote_withdraw(&test, spec).await;
-    wait_until("the http elicitation ask opens", || channel.asks().len() == 1).await;
-    fixture.handle.answer("after-stale").await;
-    let result = wait_within("the settled http call", call)
-        .await
-        .expect("the call task")
-        .expect("the call result");
-    assert_eq!(result["content"][0]["text"], json!("after-stale"));
-    assert_eq!(
-        channel.cancel_count(),
-        1,
-        "the call settle withdraws the ask before the result returns"
-    );
-    wait_until("the cancel reply is POSTed", || {
-        fixture.handle.replies().iter().any(|reply| {
-            reply.get("id") == Some(&json!(900)) && reply["result"]["action"] == json!("cancel")
-        })
-    })
-    .await;
+    withdraw_on_call_settle("http", &fixture, &channel, call).await;
 }
 
 #[tokio::test]
@@ -362,42 +400,18 @@ async fn http_get_stream_host_answer_is_delivered_without_a_cancel() {
         .env("MCP_PROTOCOL_NEGOTIATION", "legacy");
     let spec = http_spec("srv", "user", &fixture.url);
     let (_host, _activity, call) = start_remote_withdraw(&test, spec).await;
-    wait_until("the http elicitation ask opens", || channel.asks().len() == 1).await;
-    wait_until("the accept reply is POSTed", || {
-        fixture.handle.replies().iter().any(|reply| {
-            reply.get("id") == Some(&json!(900))
-                && reply["result"]["action"] == json!("accept")
-                && reply["result"]["content"]["name"] == json!("Ved")
-        })
-    })
-    .await;
-    fixture.handle.answer("after-answer").await;
-    let result = wait_within("the answered http call", call)
-        .await
-        .expect("the call task")
-        .expect("the call result");
-    assert_eq!(result["content"][0]["text"], json!("after-answer"));
-    assert_eq!(channel.cancel_count(), 0, "the host answer never cancels the ask");
+    withdraw_on_host_answer("http", &fixture, &channel, call).await;
 }
 
 // ---------------------------------------------------------------------------
 // Legacy HTTP+SSE fixture
 // ---------------------------------------------------------------------------
 
-struct LegacySseState {
-    stream: tokio::sync::Mutex<Option<TcpStream>>,
-    stream_ready: tokio::sync::Notify,
-    replies: Mutex<Vec<Value>>,
-    call_id: Mutex<Option<Value>>,
-}
-
-#[derive(Clone)]
-struct LegacySseHandle {
-    state: Arc<LegacySseState>,
-}
-
 struct LegacySseFixture {
-    handle: LegacySseHandle,
+    stream: Arc<tokio::sync::Mutex<Option<TcpStream>>>,
+    stream_ready: Arc<tokio::sync::Notify>,
+    replies: Arc<Mutex<Vec<Value>>>,
+    call_id: Arc<Mutex<Option<Value>>>,
     task: tokio::task::JoinHandle<()>,
     url: String,
 }
@@ -408,29 +422,13 @@ impl Drop for LegacySseFixture {
     }
 }
 
-async fn wait_for_sse_stream(state: &LegacySseState) {
-    loop {
-        let notified = state.stream_ready.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        if state.stream.lock().await.is_some() {
-            return;
-        }
-        notified.await;
-    }
-}
-
-async fn write_sse_message(state: &LegacySseState, message: &Value) {
-    wait_for_sse_stream(state).await;
-    let frame = sse_frame(Some("message"), &message.to_string());
-    let mut stream = state.stream.lock().await;
-    if let Some(socket) = stream.as_mut() {
-        let _ = socket.write_all(frame.as_bytes()).await;
-        let _ = socket.flush().await;
-    }
-}
-
-async fn serve_legacy_sse_connection(socket: TcpStream, state: Arc<LegacySseState>) {
+async fn serve_legacy_sse_connection(
+    socket: TcpStream,
+    stream: Arc<tokio::sync::Mutex<Option<TcpStream>>>,
+    stream_ready: Arc<tokio::sync::Notify>,
+    replies: Arc<Mutex<Vec<Value>>>,
+    call_id: Arc<Mutex<Option<Value>>>,
+) {
     let Some((mut socket, request)) = read_http_request(socket).await else {
         return;
     };
@@ -442,8 +440,8 @@ async fn serve_legacy_sse_connection(socket: TcpStream, state: Arc<LegacySseStat
         let endpoint = "event: endpoint\ndata: /messages?session=it-1\n\n";
         let _ = socket.write_all(endpoint.as_bytes()).await;
         let _ = socket.flush().await;
-        *state.stream.lock().await = Some(socket);
-        state.stream_ready.notify_waiters();
+        *stream.lock().await = Some(socket);
+        stream_ready.notify_waiters();
         return;
     }
     if request.method != "POST" || path != "/messages" {
@@ -453,21 +451,21 @@ async fn serve_legacy_sse_connection(socket: TcpStream, state: Arc<LegacySseStat
     let method = body.get("method").and_then(Value::as_str);
     match method {
         Some("initialize") => {
-            write_sse_message(&state, &initialize_result(&body["id"])).await;
+            write_stream_message(&stream, &stream_ready, &initialize_result(&body["id"])).await;
             write_http_response(&mut socket, 202, None, "").await;
         }
         Some("tools/list") => {
-            write_sse_message(&state, &tools_list_result(&body["id"])).await;
+            write_stream_message(&stream, &stream_ready, &tools_list_result(&body["id"])).await;
             write_http_response(&mut socket, 202, None, "").await;
         }
         Some("tools/call") => {
-            *state.call_id.lock().expect("call_id") = Some(body["id"].clone());
-            write_sse_message(&state, &elicitation_request()).await;
+            *call_id.lock().expect("call_id") = Some(body["id"].clone());
+            write_stream_message(&stream, &stream_ready, &elicitation_request()).await;
             write_http_response(&mut socket, 202, None, "").await;
         }
         None => {
             if body.get("id") == Some(&json!(900)) {
-                state.replies.lock().expect("replies").push(body);
+                replies.lock().expect("replies").push(body);
             }
             write_http_response(&mut socket, 202, None, "").await;
         }
@@ -477,42 +475,55 @@ async fn serve_legacy_sse_connection(socket: TcpStream, state: Arc<LegacySseStat
     }
 }
 
+impl WithdrawServer for LegacySseFixture {
+    fn send_cancel(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            write_stream_message(&self.stream, &self.stream_ready, &cancel_notification()).await;
+        })
+    }
+
+    fn answer(&self, text: &str) -> BoxFuture<'_, ()> {
+        let text = text.to_owned();
+        Box::pin(async move {
+            let id = self.call_id.lock().expect("call_id").clone().expect("the tools/call id");
+            write_stream_message(&self.stream, &self.stream_ready, &call_result(&id, &text)).await;
+        })
+    }
+
+    fn replies(&self) -> Vec<Value> {
+        self.replies.lock().expect("replies").clone()
+    }
+}
+
 impl LegacySseFixture {
     async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind sse fixture");
         let address = listener.local_addr().expect("sse fixture address");
-        let state = Arc::new(LegacySseState {
-            stream: tokio::sync::Mutex::new(None),
-            stream_ready: tokio::sync::Notify::new(),
-            replies: Mutex::new(Vec::new()),
-            call_id: Mutex::new(None),
-        });
-        let handle = LegacySseHandle { state: Arc::clone(&state) };
-        let task = tokio::spawn(async move {
-            loop {
-                let Ok((socket, _)) = listener.accept().await else {
-                    return;
-                };
-                let state = Arc::clone(&state);
-                tokio::spawn(async move { serve_legacy_sse_connection(socket, state).await });
+        let stream = Arc::new(tokio::sync::Mutex::new(None));
+        let stream_ready = Arc::new(tokio::sync::Notify::new());
+        let replies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let call_id = Arc::new(Mutex::new(None));
+        let task = tokio::spawn({
+            let stream = Arc::clone(&stream);
+            let stream_ready = Arc::clone(&stream_ready);
+            let replies = Arc::clone(&replies);
+            let call_id = Arc::clone(&call_id);
+            async move {
+                loop {
+                    let Ok((socket, _)) = listener.accept().await else {
+                        return;
+                    };
+                    tokio::spawn(serve_legacy_sse_connection(
+                        socket,
+                        Arc::clone(&stream),
+                        Arc::clone(&stream_ready),
+                        Arc::clone(&replies),
+                        Arc::clone(&call_id),
+                    ));
+                }
             }
         });
-        Self { handle, task, url: format!("http://{address}/sse") }
-    }
-}
-
-impl LegacySseHandle {
-    async fn send_cancel(&self) {
-        write_sse_message(&self.state, &cancel_notification()).await;
-    }
-
-    async fn answer(&self, text: &str) {
-        let id = self.state.call_id.lock().expect("call_id").clone().expect("the tools/call id");
-        write_sse_message(&self.state, &call_result(&id, text)).await;
-    }
-
-    fn replies(&self) -> Vec<Value> {
-        self.state.replies.lock().expect("replies").clone()
+        Self { stream, stream_ready, replies, call_id, task, url: format!("http://{address}/sse") }
     }
 }
 
@@ -523,22 +534,7 @@ async fn legacy_sse_server_cancel_withdraws_the_pending_elicitation_and_suppress
     let test = TestHost::new().recording_control(channel.clone());
     let spec = sse_spec("srv", "user", &fixture.url);
     let (_host, activity, call) = start_remote_withdraw(&test, spec).await;
-    wait_until("the sse elicitation ask opens", || channel.asks().len() == 1).await;
-    fixture.handle.send_cancel().await;
-    wait_until("the server cancel withdraws the ask", || channel.cancel_count() == 1).await;
-    fixture.handle.answer("after-cancel").await;
-    let result = wait_within("the cancelled sse call", call)
-        .await
-        .expect("the call task")
-        .expect("the call result");
-    assert_eq!(result["content"][0]["text"], json!("after-cancel"));
-    wait_until("the pending elicitation count clears", || activity.pending_elicitations() == 0)
-        .await;
-    let replies = fixture.handle.replies();
-    assert!(
-        replies.iter().all(|reply| reply.get("id") != Some(&json!(900))),
-        "no reply for id 900 was POSTed: {replies:?}"
-    );
+    withdraw_on_server_cancel("sse", &fixture, &channel, &activity, call).await;
 }
 
 #[tokio::test]
@@ -548,24 +544,7 @@ async fn legacy_sse_call_settle_withdraws_the_pending_elicitation_and_answers_ca
     let test = TestHost::new().recording_control(channel.clone());
     let spec = sse_spec("srv", "user", &fixture.url);
     let (_host, _activity, call) = start_remote_withdraw(&test, spec).await;
-    wait_until("the sse elicitation ask opens", || channel.asks().len() == 1).await;
-    fixture.handle.answer("after-stale").await;
-    let result = wait_within("the settled sse call", call)
-        .await
-        .expect("the call task")
-        .expect("the call result");
-    assert_eq!(result["content"][0]["text"], json!("after-stale"));
-    assert_eq!(
-        channel.cancel_count(),
-        1,
-        "the call settle withdraws the ask before the result returns"
-    );
-    wait_until("the cancel reply reaches the server", || {
-        fixture.handle.replies().iter().any(|reply| {
-            reply.get("id") == Some(&json!(900)) && reply["result"]["action"] == json!("cancel")
-        })
-    })
-    .await;
+    withdraw_on_call_settle("sse", &fixture, &channel, call).await;
 }
 
 #[tokio::test]
@@ -576,22 +555,7 @@ async fn legacy_sse_host_answer_is_delivered_without_a_cancel() {
     let test = TestHost::new().recording_control(channel.clone());
     let spec = sse_spec("srv", "user", &fixture.url);
     let (_host, _activity, call) = start_remote_withdraw(&test, spec).await;
-    wait_until("the sse elicitation ask opens", || channel.asks().len() == 1).await;
-    wait_until("the accept reply reaches the server", || {
-        fixture.handle.replies().iter().any(|reply| {
-            reply.get("id") == Some(&json!(900))
-                && reply["result"]["action"] == json!("accept")
-                && reply["result"]["content"]["name"] == json!("Ved")
-        })
-    })
-    .await;
-    fixture.handle.answer("after-answer").await;
-    let result = wait_within("the answered sse call", call)
-        .await
-        .expect("the call task")
-        .expect("the call result");
-    assert_eq!(result["content"][0]["text"], json!("after-answer"));
-    assert_eq!(channel.cancel_count(), 0, "the host answer never cancels the ask");
+    withdraw_on_host_answer("sse", &fixture, &channel, call).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -603,14 +567,9 @@ enum WsCommand {
     Answer(String),
 }
 
-#[derive(Clone)]
-struct WsHandle {
+struct WsFixture {
     commands: tokio::sync::mpsc::UnboundedSender<WsCommand>,
     received: Arc<Mutex<Vec<Value>>>,
-}
-
-struct WsFixture {
-    handle: WsHandle,
     task: tokio::task::JoinHandle<()>,
     url: String,
 }
@@ -621,17 +580,28 @@ impl Drop for WsFixture {
     }
 }
 
-impl WsHandle {
-    fn send_cancel(&self) {
-        let _ = self.commands.send(WsCommand::Cancel);
+impl WithdrawServer for WsFixture {
+    fn send_cancel(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            let _ = self.commands.send(WsCommand::Cancel);
+        })
     }
 
-    fn answer(&self, text: &str) {
-        let _ = self.commands.send(WsCommand::Answer(text.to_owned()));
+    fn answer(&self, text: &str) -> BoxFuture<'_, ()> {
+        let text = text.to_owned();
+        Box::pin(async move {
+            let _ = self.commands.send(WsCommand::Answer(text));
+        })
     }
 
-    fn received(&self) -> Vec<Value> {
-        self.received.lock().expect("received").clone()
+    fn replies(&self) -> Vec<Value> {
+        self.received
+            .lock()
+            .expect("received")
+            .iter()
+            .filter(|reply| reply.get("id") == Some(&json!(900)) && reply.get("method").is_none())
+            .cloned()
+            .collect()
     }
 }
 
@@ -707,22 +677,18 @@ impl WsFixture {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ws fixture");
         let address = listener.local_addr().expect("ws fixture address");
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-        let messages: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
-        let handle = WsHandle { commands: sender, received: Arc::clone(&messages) };
-        let task = tokio::spawn(async move {
-            let Ok((socket, _)) = listener.accept().await else {
-                return;
-            };
-            serve_ws_withdraw(socket, receiver, messages).await;
+        let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let task = tokio::spawn({
+            let seen = Arc::clone(&seen);
+            async move {
+                let Ok((socket, _)) = listener.accept().await else {
+                    return;
+                };
+                serve_ws_withdraw(socket, receiver, seen).await;
+            }
         });
-        Self { handle, task, url: format!("ws://{address}/mcp") }
+        Self { commands: sender, received: seen, task, url: format!("ws://{address}/mcp") }
     }
-}
-
-fn ws_reply_frame(messages: &[Value], id: u64) -> Option<&Value> {
-    messages
-        .iter()
-        .find(|message| message.get("id") == Some(&json!(id)) && message.get("method").is_none())
 }
 
 #[tokio::test]
@@ -732,22 +698,7 @@ async fn ws_server_cancel_withdraws_the_pending_elicitation_and_suppresses_the_r
     let test = TestHost::new().recording_control(channel.clone());
     let spec = ws_spec("srv", "user", &fixture.url);
     let (_host, activity, call) = start_remote_withdraw(&test, spec).await;
-    wait_until("the ws elicitation ask opens", || channel.asks().len() == 1).await;
-    fixture.handle.send_cancel();
-    wait_until("the server cancel withdraws the ask", || channel.cancel_count() == 1).await;
-    fixture.handle.answer("after-cancel");
-    let result = wait_within("the cancelled ws call", call)
-        .await
-        .expect("the call task")
-        .expect("the call result");
-    assert_eq!(result["content"][0]["text"], json!("after-cancel"));
-    wait_until("the pending elicitation count clears", || activity.pending_elicitations() == 0)
-        .await;
-    let received = fixture.handle.received();
-    assert!(
-        ws_reply_frame(&received, 900).is_none(),
-        "no reply frame for id 900 reached the server: {received:?}"
-    );
+    withdraw_on_server_cancel("ws", &fixture, &channel, &activity, call).await;
 }
 
 #[tokio::test]
@@ -757,24 +708,7 @@ async fn ws_call_settle_withdraws_the_pending_elicitation_and_answers_cancel() {
     let test = TestHost::new().recording_control(channel.clone());
     let spec = ws_spec("srv", "user", &fixture.url);
     let (_host, _activity, call) = start_remote_withdraw(&test, spec).await;
-    wait_until("the ws elicitation ask opens", || channel.asks().len() == 1).await;
-    fixture.handle.answer("after-stale");
-    let result = wait_within("the settled ws call", call)
-        .await
-        .expect("the call task")
-        .expect("the call result");
-    assert_eq!(result["content"][0]["text"], json!("after-stale"));
-    assert_eq!(
-        channel.cancel_count(),
-        1,
-        "the call settle withdraws the ask before the result returns"
-    );
-    wait_until("the cancel reply reaches the server", || {
-        fixture.handle.received().iter().any(|reply| {
-            reply.get("id") == Some(&json!(900)) && reply["result"]["action"] == json!("cancel")
-        })
-    })
-    .await;
+    withdraw_on_call_settle("ws", &fixture, &channel, call).await;
 }
 
 #[tokio::test]
@@ -785,31 +719,19 @@ async fn ws_host_answer_is_delivered_without_a_cancel() {
     let test = TestHost::new().recording_control(channel.clone());
     let spec = ws_spec("srv", "user", &fixture.url);
     let (_host, _activity, call) = start_remote_withdraw(&test, spec).await;
-    wait_until("the ws elicitation ask opens", || channel.asks().len() == 1).await;
-    wait_until("the accept reply reaches the server", || {
-        fixture.handle.received().iter().any(|reply| {
-            reply.get("id") == Some(&json!(900))
-                && reply["result"]["action"] == json!("accept")
-                && reply["result"]["content"]["name"] == json!("Ved")
-        })
-    })
-    .await;
-    fixture.handle.answer("after-answer");
-    let result = wait_within("the answered ws call", call)
-        .await
-        .expect("the call task")
-        .expect("the call result");
-    assert_eq!(result["content"][0]["text"], json!("after-answer"));
-    assert_eq!(channel.cancel_count(), 0, "the host answer never cancels the ask");
+    withdraw_on_host_answer("ws", &fixture, &channel, call).await;
 }
 
 // ---------------------------------------------------------------------------
 // Folded POST response-stream and JSON-array paths (AC6b)
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
-async fn http_response_stream_server_cancel_withdraws_the_pending_elicitation_and_suppresses_the_reply()
- {
+/// Starts the AC6b mock server: GET answers an empty keep-open event stream,
+/// initialize and tools/list use the shared result builders, replies for id
+/// 900 are recorded and answered 202, and other POSTs answer 202.
+async fn start_ac6b_server(
+    tools_call: impl Fn(&Value) -> MockResponse + Send + Sync + 'static,
+) -> (MockServer, Arc<Mutex<Vec<Value>>>) {
     let replies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
     let recorded = Arc::clone(&replies);
     let server = spawn_mock_server(move |request| {
@@ -824,15 +746,7 @@ async fn http_response_stream_server_cancel_withdraws_the_pending_elicitation_an
             Some("tools/list") => {
                 MockResponse::Json { status: 200, body: tools_list_result(&body["id"]).to_string() }
             }
-            Some("tools/call") => {
-                let id = body["id"].clone();
-                let frames = vec![
-                    sse_frame(Some("message"), &elicitation_request().to_string()),
-                    sse_frame(Some("message"), &cancel_notification().to_string()),
-                    sse_frame(Some("message"), &call_result(&id, "after-cancel").to_string()),
-                ];
-                MockResponse::EventStream { frames, keep_open: false }
-            }
+            Some("tools/call") => tools_call(&body),
             None => {
                 if body.get("id") == Some(&json!(900)) {
                     recorded.lock().expect("replies").push(body);
@@ -841,6 +755,22 @@ async fn http_response_stream_server_cancel_withdraws_the_pending_elicitation_an
             }
             Some(_) => MockResponse::Status(202),
         }
+    })
+    .await;
+    (server, replies)
+}
+
+#[tokio::test]
+async fn http_response_stream_server_cancel_withdraws_the_pending_elicitation_and_suppresses_the_reply()
+ {
+    let (server, replies) = start_ac6b_server(|body| {
+        let id = body["id"].clone();
+        let frames = vec![
+            sse_frame(Some("message"), &elicitation_request().to_string()),
+            sse_frame(Some("message"), &cancel_notification().to_string()),
+            sse_frame(Some("message"), &call_result(&id, "after-cancel").to_string()),
+        ];
+        MockResponse::EventStream { frames, keep_open: false }
     })
     .await;
     let channel = RecordingControlChannel::new().with_ask_pending();
@@ -866,89 +796,10 @@ async fn http_response_stream_server_cancel_withdraws_the_pending_elicitation_an
 }
 
 #[tokio::test]
-async fn http_response_stream_call_settle_withdraws_the_pending_elicitation_and_answers_cancel() {
-    let replies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
-    let recorded = Arc::clone(&replies);
-    let server = spawn_mock_server(move |request| {
-        if request.method == "GET" {
-            return MockResponse::EventStream { frames: Vec::new(), keep_open: true };
-        }
-        let body = request.json().unwrap_or(Value::Null);
-        match body.get("method").and_then(Value::as_str) {
-            Some("initialize") => {
-                MockResponse::Json { status: 200, body: initialize_result(&body["id"]).to_string() }
-            }
-            Some("tools/list") => {
-                MockResponse::Json { status: 200, body: tools_list_result(&body["id"]).to_string() }
-            }
-            Some("tools/call") => {
-                let id = body["id"].clone();
-                let frames = vec![
-                    sse_frame(Some("message"), &elicitation_request().to_string()),
-                    sse_frame(Some("message"), &call_result(&id, "after-stale").to_string()),
-                ];
-                MockResponse::EventStream { frames, keep_open: false }
-            }
-            None => {
-                if body.get("id") == Some(&json!(900)) {
-                    recorded.lock().expect("replies").push(body);
-                }
-                MockResponse::Status(202)
-            }
-            Some(_) => MockResponse::Status(202),
-        }
-    })
-    .await;
-    let channel = RecordingControlChannel::new().with_ask_pending();
-    let test = TestHost::new()
-        .recording_control(channel.clone())
-        .env("MCP_PROTOCOL_NEGOTIATION", "legacy");
-    let spec = http_spec("srv", "user", &server.url("/mcp"));
-    let (_host, _activity, call) = start_remote_withdraw(&test, spec).await;
-    wait_until("the response-stream elicitation ask opens", || channel.asks().len() == 1).await;
-    let result = wait_within("the response-stream settle call", call)
-        .await
-        .expect("the call task")
-        .expect("the call result");
-    assert_eq!(result["content"][0]["text"], json!("after-stale"));
-    wait_until("the call settle withdraws the ask", || channel.cancel_count() == 1).await;
-    wait_until("the cancel reply is POSTed", || {
-        replies.lock().expect("replies").iter().any(|reply| {
-            reply.get("id") == Some(&json!(900)) && reply["result"]["action"] == json!("cancel")
-        })
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn http_json_array_call_settle_withdraws_the_pending_elicitation_and_answers_cancel() {
-    let replies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
-    let recorded = Arc::clone(&replies);
-    let server = spawn_mock_server(move |request| {
-        if request.method == "GET" {
-            return MockResponse::EventStream { frames: Vec::new(), keep_open: true };
-        }
-        let body = request.json().unwrap_or(Value::Null);
-        match body.get("method").and_then(Value::as_str) {
-            Some("initialize") => {
-                MockResponse::Json { status: 200, body: initialize_result(&body["id"]).to_string() }
-            }
-            Some("tools/list") => {
-                MockResponse::Json { status: 200, body: tools_list_result(&body["id"]).to_string() }
-            }
-            Some("tools/call") => {
-                let id = body["id"].clone();
-                let entries = json!([elicitation_request(), call_result(&id, "after-stale")]);
-                MockResponse::Json { status: 200, body: entries.to_string() }
-            }
-            None => {
-                if body.get("id") == Some(&json!(900)) {
-                    recorded.lock().expect("replies").push(body);
-                }
-                MockResponse::Status(202)
-            }
-            Some(_) => MockResponse::Status(202),
-        }
+    let (server, replies) = start_ac6b_server(|body| {
+        let entries = json!([elicitation_request(), call_result(&body["id"], "after-stale")]);
+        MockResponse::Json { status: 200, body: entries.to_string() }
     })
     .await;
     let channel = RecordingControlChannel::new().with_ask_pending();

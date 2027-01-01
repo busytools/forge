@@ -5,15 +5,20 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+use crate::call::ConnectionActivity;
+use crate::config::McpHost;
+use crate::elicitation::{ElicitationContext, install_elicitation_context};
+use crate::host::{Host, LiveSession, LiveSessionCell};
 use crate::transport::{ServerSpec, Transport};
 
-use super::python_server_command;
+use super::{TestHost, python_server_command};
 
 /// A stdio `ServerSpec` running a python3 `script` with `env`.
 pub fn stdio_spec(
@@ -97,6 +102,47 @@ pub fn ws_spec(name: &str, source: &'static str, url: &str) -> ServerSpec {
         timeout: None,
         always_load: false,
     }
+}
+
+/// Installs the withdrawal tests' elicitation context on `test`'s host and
+/// returns the seam host it speaks through.
+pub(super) fn install_withdraw_context(test: &TestHost) -> Host {
+    let seam_host = test.host();
+    let live_session: LiveSessionCell =
+        Arc::new(Mutex::new(LiveSession::new("sess-it", "/tmp/withdraw-it.jsonl")));
+    install_elicitation_context(ElicitationContext {
+        host: seam_host.clone(),
+        live_session,
+        live_cwd: Arc::new(Mutex::new(std::path::PathBuf::from("/work"))),
+        prompt_id: Arc::new(Mutex::new(String::new())),
+    });
+    seam_host
+}
+
+/// Connects `spec` as server `srv` over the withdrawal context, spawns its
+/// `echo` call, and returns the host, its connection activity and the call
+/// task.
+pub(super) async fn start_remote_withdraw(
+    test: &TestHost,
+    spec: ServerSpec,
+) -> (Arc<McpHost>, Arc<ConnectionActivity>, tokio::task::JoinHandle<Result<Value, String>>) {
+    let seam_host = install_withdraw_context(test);
+    let host = Arc::new(McpHost::connect(seam_host, vec![spec], "ua").await);
+    assert_eq!(host.status_of("srv"), Some("connected"));
+    let activity = {
+        let client = host
+            .read_servers()
+            .iter()
+            .find(|server| server.name == "srv")
+            .and_then(|server| server.client.clone())
+            .expect("the connected client");
+        let guard = client.lock().await;
+        guard.connection_activity()
+    };
+    let call_host = Arc::clone(&host);
+    let call =
+        tokio::spawn(async move { call_host.call("srv", "echo", &json!({}), "toolu-1").await });
+    (host, activity, call)
 }
 
 /// Awaits `future`, failing with a named panic when it exceeds ten seconds.
