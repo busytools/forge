@@ -129,14 +129,16 @@ impl AbortEntry {
         }
     }
 
-    /// Fires the latch: wake every waiter first, then withdraw the pending
-    /// dialog ask. `send_replace` updates the watch even with no receivers
-    /// subscribed. An answer that the dispatcher already resolved before the
-    /// withdrawal wins (first settlement); a later answer finds no pending
-    /// entry and is ignored, as the reference's abort listener removes it
-    /// before the control_response arrives.
+    /// Fires the latch: set the abort flag and take the pending dialog ask's
+    /// canceller under the state lock, then wake every waiter and withdraw the
+    /// ask. The abort flag and canceller are updated before the watch wake, so
+    /// a task woken by `wait_aborted` sees `is_aborted() == true`.
+    /// `send_replace` updates the watch even with no receivers subscribed. An
+    /// answer that the dispatcher already resolved before the withdrawal wins
+    /// (first settlement); a later answer finds no pending entry and is
+    /// ignored, as the reference's abort listener removes it before the
+    /// control_response arrives.
     pub(crate) fn abort(&self) {
-        self.sender.send_replace(true);
         let canceller = match self.state.lock() {
             Ok(mut state) => {
                 state.aborted = true;
@@ -144,6 +146,7 @@ impl AbortEntry {
             }
             Err(_) => None,
         };
+        self.sender.send_replace(true);
         if let Some(canceller) = canceller {
             canceller.cancel();
         }
