@@ -1865,10 +1865,11 @@ function seatFacts(result: Block | undefined): SeatFacts | null {
  * thread, each with its own snapshot fields - and nothing in the answer
  * labels which is which, so the slot's own label does: `orchestrator` is the
  * project's agent, and anything else is a thread. A thread row carries a
- * `charter` only when the call asked for it (`include_charter: true`) or when
- * the transcript predates the compact rows, and a compact row has no phrase.
- * A row whose slot will not read is dropped rather than drawn as a nameless
- * row.
+ * `charter` only when the `agents__list` call asked for it
+ * (`include_charter: true`) or when the transcript predates the compact
+ * default rows, which leave `charter` out; a row with no charter has no
+ * phrase. A row whose slot will not read is dropped rather than drawn as a
+ * nameless row.
  *
  * **What a row says it is for is the reader's own address, read three
  * ways.** Only the seat the page is DRAWING names itself - the whole slot, so

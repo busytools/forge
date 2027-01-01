@@ -126,9 +126,9 @@
           <div class="kv">
             <span class="k">{seat.label}</span>
             <!-- A project's own agent has no activity to report and a
-                 compact thread row has no charter phrase, so each segment
-                 after the project draws its own separator and an absent one
-                 leaves none. -->
+                 thread row from a default agents__list answer has no charter
+                 phrase, so each segment after the project draws its own
+                 separator and an absent one leaves none. -->
             <span class="v"
               >{seat.project}{seat.what === '' ? '' : ` \u{b7} ${seat.what}`}{seat.liveness === ''
                 ? ''
