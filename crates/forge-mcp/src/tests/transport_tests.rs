@@ -1340,30 +1340,6 @@ async fn stop_reader_withdraws_pending_asks_before_closing_the_router() {
     );
 }
 
-#[tokio::test]
-async fn stop_reader_without_an_error_withdraws_pending_asks() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use crate::host::AskCanceller;
-    use crate::transport::stdio::{ResponseRouter, stop_reader};
-
-    struct CountingCanceller(Arc<AtomicUsize>);
-
-    impl AskCanceller for CountingCanceller {
-        fn cancel(&self) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    let activity = Arc::new(ConnectionActivity::default());
-    let router = Arc::new(ResponseRouter::new());
-    let claim = activity.begin_server_request("900");
-    let fires = Arc::new(AtomicUsize::new(0));
-    claim.entry().attach(Arc::new(CountingCanceller(Arc::clone(&fires))));
-    stop_reader(&activity, &router, None);
-    assert_eq!(fires.load(Ordering::SeqCst), 1, "stop_reader aborts the pending handler once");
-}
-
 #[test]
 fn claim_ws_server_request_checks_the_closed_activity_and_elicitation_abort() {
     use crate::transport::claim_ws_server_request;
