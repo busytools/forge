@@ -93,9 +93,10 @@ what it is handing over, so the successor knows what to resume and how:
 
 - every other live thread, from `agents__list`, by label and slot - a live thread takes
   `agents__send_message`; a failed one is the orchestrator's to spawn again with
-  `agents__spawn`, reusing the charter `agents__list` reports when called with
-  `include_charter: true` - try `resume_session: true` first; a session with no transcript is
-  refused without spawning and the refusal names the fresh route, so re-issue without
+  `agents__spawn`, reusing the charter `agents__list` reports with `include_charter: true`
+  (the live thread's spawn-time copy; an `agents__update` since then lives in the transcript
+  that ran it) - try `resume_session: true` first; a session with no transcript is refused
+  without spawning and the refusal names the fresh route, so re-issue without
   `resume_session`, restating the `cwd` and `engine` the failed spawn used; `agents__list`
   shows neither, so record the `cwd` and `engine` of every thread this session spawned whose
   spawn named either, in this note when you know them, and say when you cannot know; a
