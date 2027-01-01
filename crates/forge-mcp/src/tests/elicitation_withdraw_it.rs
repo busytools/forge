@@ -1160,6 +1160,76 @@ async fn http_json_array_call_settle_withdraws_the_pending_elicitation_and_answe
 }
 
 #[tokio::test]
+async fn reopening_the_stream_retires_the_handshake_window_ask() {
+    let replies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&replies);
+    let server = spawn_mock_server(move |request| {
+        if request.method == "GET" {
+            return MockResponse::EventStream { frames: Vec::new(), keep_open: true };
+        }
+        let body = request.json().unwrap_or(Value::Null);
+        match body.get("method").and_then(Value::as_str) {
+            Some("initialize") => {
+                let entries = json!([elicitation_request(), initialize_result(&body["id"])]);
+                MockResponse::Json { status: 200, body: entries.to_string() }
+            }
+            Some("tools/list") => {
+                MockResponse::Json { status: 200, body: tools_list_result(&body["id"]).to_string() }
+            }
+            None => {
+                if body.get("id") == Some(&json!(900)) {
+                    recorded.lock().expect("replies").push(body);
+                }
+                MockResponse::Status(202)
+            }
+            Some(_) => MockResponse::Status(202),
+        }
+    })
+    .await;
+    let channel = RecordingControlChannel::new().with_ask_pending();
+    let test = TestHost::new()
+        .recording_control(channel.clone())
+        .env("MCP_PROTOCOL_NEGOTIATION", "legacy");
+    let spec = http_spec("srv", "user", &server.url("/mcp"));
+    let (host, activity) = connect_remote_withdraw(&test, spec).await;
+    wait_until("the handshake-window ask opens", || channel.asks().len() == 1).await;
+    assert_eq!(
+        channel.cancel_count(),
+        0,
+        "the first start_reader does not sweep the handshake-window ask"
+    );
+    assert_eq!(
+        activity.pending_server_requests(),
+        1,
+        "the handshake-window handler latch stays claimed"
+    );
+    let client = host
+        .read_servers()
+        .iter()
+        .find(|server| server.name == "srv")
+        .and_then(|server| server.client.clone())
+        .expect("the connected client");
+    {
+        let mut guard = client.lock().await;
+        match &mut *guard {
+            crate::client::Client::Remote(remote) => remote.open_stream().await,
+            _ => panic!("srv is a remote client"),
+        }
+    }
+    wait_until("the retired dispatcher sweeps the handshake-window ask", || {
+        channel.cancel_count() == 1
+    })
+    .await;
+    wait_until("the retired handler latch clears", || activity.pending_server_requests() == 0)
+        .await;
+    let replies = replies.lock().expect("replies").clone();
+    assert!(
+        replies.iter().all(|reply| reply.get("id") != Some(&json!(900))),
+        "no reply for id 900 was POSTed: {replies:?}"
+    );
+}
+
+#[tokio::test]
 async fn http_response_stream_pre_aborted_hook_batch_skips_the_dialog_and_suppresses_the_reply() {
     let (server, replies) = start_ac6b_server(|body| {
         let id = body["id"].clone();

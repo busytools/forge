@@ -1283,6 +1283,7 @@ struct RecordingControlState {
     emit_accepted: Option<bool>,
     next_ask_id: usize,
     cancelled_asks: Vec<usize>,
+    pending_asks: Vec<Arc<AskShared>>,
 }
 
 /// A [`ControlChannel`] test double: records every emitted event, request and
@@ -1381,6 +1382,26 @@ impl RecordingControlChannel {
     /// How many ask cancellers fired.
     pub fn cancel_count(&self) -> usize {
         self.state().cancelled_asks.len()
+    }
+
+    /// Answers the first pending ask (`start_ask` with a `Pending` script);
+    /// an ask that already resolved is left untouched.
+    pub fn answer_pending(&self, answer: ControlAnswer) {
+        let shared = {
+            let mut state = self.state();
+            if state.pending_asks.is_empty() {
+                return;
+            }
+            state.pending_asks.remove(0)
+        };
+        let _ = shared.tx.send_if_modified(|status| {
+            if matches!(status, AskStatus::Pending) {
+                *status = AskStatus::Answered(Some(answer));
+                true
+            } else {
+                false
+            }
+        });
     }
 }
 
@@ -1516,6 +1537,7 @@ impl ControlChannel for RecordingControlChannel {
             (id, state.ask_replies.pop_front())
         };
         let script = script?;
+        let pending = matches!(script, ScriptedAsk::Pending);
         let initial = match script {
             ScriptedAsk::Answer(answer) => AskStatus::Answered(Some(answer)),
             ScriptedAsk::NoAnswer => AskStatus::Answered(None),
@@ -1523,6 +1545,9 @@ impl ControlChannel for RecordingControlChannel {
         };
         let (tx, rx) = tokio::sync::watch::channel(initial);
         let shared = Arc::new(AskShared { tx, rx });
+        if pending {
+            self.state().pending_asks.push(Arc::clone(&shared));
+        }
         Some(Box::new(RecordingPendingAsk { id, shared, channel: Arc::clone(&self.inner) }))
     }
 }

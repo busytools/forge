@@ -7,10 +7,11 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
+use crate::call::AbortEntry;
 use crate::elicitation::{
-    ELICITATION_URL_TOO_LONG, ELICITATION_URL_TOO_LONG_SHORT, ElicitationContext,
+    ELICITATION_URL_TOO_LONG, ELICITATION_URL_TOO_LONG_SHORT, ElicitationAbort, ElicitationContext,
     URL_ELICITATION_REQUIRED, control_declined_message, control_required_message,
-    elicitation_complete, elicitation_complete_row, format_elicitation_urls,
+    elicitation_complete, elicitation_complete_row, elicitation_reply, format_elicitation_urls,
     hold_elicitation_complete, hold_streamed_elicitation_completion, install_elicitation_context,
     note_turn_recording, permission_display_fields, push_root, roots_list, roots_list_for,
     sanitize_elicitation_url, set_workspace_roots, take_pending_elicitation_completions,
@@ -20,6 +21,7 @@ use crate::elicitation::{
 use crate::host::{LiveSession, LiveSessionCell};
 use crate::transport::stdio::ToolCallError;
 
+use super::it_support::{install_withdraw_context, wait_until};
 use super::{RecordingControlChannel, TempDir, TestHost, control_error, control_success};
 
 #[test]
@@ -402,6 +404,40 @@ fn push_root_deduplicates_by_uri() {
     assert_eq!(roots.len(), 2);
     assert_eq!(roots[0]["uri"], json!(crate::support::file_uri(Path::new("/work"))));
     assert_eq!(roots[1]["uri"], json!(crate::support::file_uri(Path::new("/other"))));
+}
+
+#[tokio::test]
+async fn a_late_elicitation_answer_wins_over_the_abort_wake() {
+    let channel = RecordingControlChannel::new().with_ask_pending();
+    let test = TestHost::new().recording_control(channel.clone());
+    let host = install_withdraw_context(&test);
+    let settle = AbortEntry::new();
+    let handler = AbortEntry::new();
+    let task_host = host.clone();
+    let task_settle = Arc::clone(&settle);
+    let task_handler = Arc::clone(&handler);
+    let task = tokio::spawn(async move {
+        let params = json!({"message": "Q?", "requestedSchema": {"type": "object"}});
+        elicitation_reply(
+            &task_host,
+            "srv",
+            &params,
+            Some(ElicitationAbort::new(Some(task_settle), task_handler)),
+        )
+        .await
+    });
+    wait_until("the elicitation ask opens", || channel.asks().len() == 1).await;
+    channel
+        .answer_pending(control_success(json!({"action": "accept", "content": {"name": "Ved"}})));
+    settle.abort();
+    handler.abort();
+    let reply = task.await.expect("the reply task completes");
+    assert_eq!(
+        reply,
+        Ok(json!({"action": "accept", "content": {"name": "Ved"}})),
+        "the answer resolved before the abort wake, so the re-check adopts it"
+    );
+    assert_eq!(channel.cancel_count(), 0, "the answered ask never records a cancel");
 }
 
 #[test]

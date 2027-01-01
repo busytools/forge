@@ -304,6 +304,34 @@ fn a_closed_activity_answers_an_aborted_server_request_claim() {
 }
 
 #[test]
+fn the_newer_claim_keeps_its_latch_when_an_older_same_key_claim_drops() {
+    let activity = Arc::new(ConnectionActivity::default());
+    let older = activity.begin_server_request("900");
+    let newer = activity.begin_server_request("900");
+    drop(older);
+    assert_eq!(
+        activity.pending_server_requests(),
+        1,
+        "the newer claim stays registered when the older claim drops"
+    );
+    activity.cancel_server_request("900");
+    assert!(newer.is_aborted(), "cancelling the key aborts the newer claim");
+    drop(newer);
+
+    let older = activity.begin_server_request("900");
+    let newer = activity.begin_server_request("900");
+    drop(newer);
+    assert_eq!(
+        activity.pending_server_requests(),
+        0,
+        "the newer claim's own entry is released when it drops"
+    );
+    assert!(!older.is_aborted(), "dropping the newer claim leaves the older claim un-aborted");
+    activity.cancel_server_request("900");
+    assert!(!older.is_aborted(), "the shadowed older claim is no longer registered under the key");
+}
+
+#[test]
 fn numeric_and_string_request_ids_key_server_request_latches_separately() {
     use crate::transport::stdio::response_key;
 
