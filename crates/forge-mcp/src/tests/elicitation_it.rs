@@ -634,7 +634,8 @@ struct StdioWithdraw {
     go2: std::path::PathBuf,
     log: std::path::PathBuf,
     channel: RecordingControlChannel,
-    _host: Arc<McpHost>,
+    /// Kept alive for the test duration; dropping the host closes the connection.
+    host: Arc<McpHost>,
     activity: Arc<ConnectionActivity>,
     call: tokio::task::JoinHandle<Result<Value, String>>,
 }
@@ -661,7 +662,7 @@ async fn start_stdio_withdraw(mode: &str, channel: RecordingControlChannel) -> S
         ],
     );
     let (host, activity, call) = start_remote_withdraw(&test, spec).await;
-    StdioWithdraw { _temp: temp, go, go2, log, channel, _host: host, activity, call }
+    StdioWithdraw { _temp: temp, go, go2, log, channel, host, activity, call }
 }
 
 fn log_entries(path: &std::path::Path) -> Vec<Value> {
@@ -705,7 +706,7 @@ async fn stdio_server_cancel_withdraws_the_pending_elicitation_and_suppresses_th
     })
     .await;
     let quiet = fixture
-        ._host
+        .host
         .call("srv", "quiet", &json!({}), "toolu-quiet")
         .await
         .expect("the quiet call answers");

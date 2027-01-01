@@ -17,7 +17,7 @@ use crate::host::{BoxFuture, HookEvent};
 use super::it_support::{
     HttpRequest, MockResponse, MockServer, accept_ws_connection, encode_server_frame, http_spec,
     install_withdraw_context, read_client_frame, read_http_request, spawn_mock_server, sse_spec,
-    start_remote_withdraw, wait_until, wait_within, ws_spec,
+    start_remote_withdraw, wait_until, wait_within, write_http_response, ws_spec,
 };
 use super::{RecordingControlChannel, TestHost, control_success, hook_run_elicitation, sse_frame};
 
@@ -74,35 +74,6 @@ fn cancel_notification() -> Value {
         "method": "notifications/cancelled",
         "params": {"requestId": 900, "reason": "probe cancel"},
     })
-}
-
-/// Writes one HTTP response and closes the connection.
-async fn write_http_response(
-    socket: &mut TcpStream,
-    status: u16,
-    content_type: Option<&str>,
-    body: &str,
-) {
-    let reason = match status {
-        200 => "OK",
-        202 => "Accepted",
-        _ => "Status",
-    };
-    let head = match content_type {
-        Some(kind) => format!(
-            "HTTP/1.1 {status} {reason}\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-            body.len()
-        ),
-        None => format!(
-            "HTTP/1.1 {status} {reason}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-            body.len()
-        ),
-    };
-    let _ = socket.write_all(head.as_bytes()).await;
-    if !body.is_empty() {
-        let _ = socket.write_all(body.as_bytes()).await;
-    }
-    let _ = socket.shutdown().await;
 }
 
 /// The path part of one parsed request, without its query string.
@@ -377,7 +348,8 @@ async fn http_get_stream_server_cancel_withdraws_the_pending_elicitation_and_sup
         .recording_control(channel.clone())
         .env("MCP_PROTOCOL_NEGOTIATION", "legacy");
     let spec = http_spec("srv", "user", &fixture.url);
-    let (_host, activity, call) = start_remote_withdraw(&test, spec).await;
+    // Kept alive for the test; dropping the host closes the connection.
+    let (_keep_host, activity, call) = start_remote_withdraw(&test, spec).await;
     withdraw_on_server_cancel("http", &fixture, &channel, &activity, call).await;
 }
 
@@ -389,7 +361,8 @@ async fn http_get_stream_call_settle_withdraws_the_pending_elicitation_and_answe
         .recording_control(channel.clone())
         .env("MCP_PROTOCOL_NEGOTIATION", "legacy");
     let spec = http_spec("srv", "user", &fixture.url);
-    let (_host, _activity, call) = start_remote_withdraw(&test, spec).await;
+    // Kept alive for the test; dropping the host closes the connection.
+    let (_keep_host, _activity, call) = start_remote_withdraw(&test, spec).await;
     withdraw_on_call_settle("http", &fixture, &channel, call).await;
 }
 
@@ -402,7 +375,8 @@ async fn http_get_stream_host_answer_is_delivered_without_a_cancel() {
         .recording_control(channel.clone())
         .env("MCP_PROTOCOL_NEGOTIATION", "legacy");
     let spec = http_spec("srv", "user", &fixture.url);
-    let (_host, _activity, call) = start_remote_withdraw(&test, spec).await;
+    // Kept alive for the test; dropping the host closes the connection.
+    let (_keep_host, _activity, call) = start_remote_withdraw(&test, spec).await;
     withdraw_on_host_answer("http", &fixture, &channel, call).await;
 }
 
@@ -555,7 +529,8 @@ async fn legacy_sse_server_cancel_withdraws_the_pending_elicitation_and_suppress
     let channel = RecordingControlChannel::new().with_ask_pending();
     let test = TestHost::new().recording_control(channel.clone());
     let spec = sse_spec("srv", "user", &fixture.url);
-    let (_host, activity, call) = start_remote_withdraw(&test, spec).await;
+    // Kept alive for the test; dropping the host closes the connection.
+    let (_keep_host, activity, call) = start_remote_withdraw(&test, spec).await;
     withdraw_on_server_cancel("sse", &fixture, &channel, &activity, call).await;
 }
 
@@ -565,7 +540,8 @@ async fn legacy_sse_call_settle_withdraws_the_pending_elicitation_and_answers_ca
     let channel = RecordingControlChannel::new().with_ask_pending();
     let test = TestHost::new().recording_control(channel.clone());
     let spec = sse_spec("srv", "user", &fixture.url);
-    let (_host, _activity, call) = start_remote_withdraw(&test, spec).await;
+    // Kept alive for the test; dropping the host closes the connection.
+    let (_keep_host, _activity, call) = start_remote_withdraw(&test, spec).await;
     withdraw_on_call_settle("sse", &fixture, &channel, call).await;
 }
 
@@ -576,7 +552,8 @@ async fn legacy_sse_host_answer_is_delivered_without_a_cancel() {
         .with_ask_answer(control_success(json!({"action": "accept", "content": {"name": "Ved"}})));
     let test = TestHost::new().recording_control(channel.clone());
     let spec = sse_spec("srv", "user", &fixture.url);
-    let (_host, _activity, call) = start_remote_withdraw(&test, spec).await;
+    // Kept alive for the test; dropping the host closes the connection.
+    let (_keep_host, _activity, call) = start_remote_withdraw(&test, spec).await;
     withdraw_on_host_answer("sse", &fixture, &channel, call).await;
 }
 
@@ -845,7 +822,8 @@ async fn ws_server_cancel_withdraws_the_pending_elicitation_and_suppresses_the_r
     let channel = RecordingControlChannel::new().with_ask_pending();
     let test = TestHost::new().recording_control(channel.clone());
     let spec = ws_spec("srv", "user", &fixture.url);
-    let (_host, activity, call) = start_remote_withdraw(&test, spec).await;
+    // Kept alive for the test; dropping the host closes the connection.
+    let (_keep_host, activity, call) = start_remote_withdraw(&test, spec).await;
     withdraw_on_server_cancel("ws", &fixture, &channel, &activity, call).await;
 }
 
@@ -855,7 +833,8 @@ async fn ws_call_settle_withdraws_the_pending_elicitation_and_answers_cancel() {
     let channel = RecordingControlChannel::new().with_ask_pending();
     let test = TestHost::new().recording_control(channel.clone());
     let spec = ws_spec("srv", "user", &fixture.url);
-    let (_host, _activity, call) = start_remote_withdraw(&test, spec).await;
+    // Kept alive for the test; dropping the host closes the connection.
+    let (_keep_host, _activity, call) = start_remote_withdraw(&test, spec).await;
     withdraw_on_call_settle("ws", &fixture, &channel, call).await;
 }
 
@@ -866,7 +845,8 @@ async fn ws_host_answer_is_delivered_without_a_cancel() {
         .with_ask_answer(control_success(json!({"action": "accept", "content": {"name": "Ved"}})));
     let test = TestHost::new().recording_control(channel.clone());
     let spec = ws_spec("srv", "user", &fixture.url);
-    let (_host, _activity, call) = start_remote_withdraw(&test, spec).await;
+    // Kept alive for the test; dropping the host closes the connection.
+    let (_keep_host, _activity, call) = start_remote_withdraw(&test, spec).await;
     withdraw_on_host_answer("ws", &fixture, &channel, call).await;
 }
 
@@ -926,7 +906,8 @@ async fn http_response_stream_server_cancel_withdraws_the_pending_elicitation_an
         .recording_control(channel.clone())
         .env("MCP_PROTOCOL_NEGOTIATION", "legacy");
     let spec = http_spec("srv", "user", &server.url("/mcp"));
-    let (_host, activity, call) = start_remote_withdraw(&test, spec).await;
+    // Kept alive for the test; dropping the host closes the connection.
+    let (_keep_host, activity, call) = start_remote_withdraw(&test, spec).await;
     wait_until("the response-stream elicitation ask opens", || channel.asks().len() == 1).await;
     let result = wait_within("the response-stream cancel call", call)
         .await
@@ -957,7 +938,8 @@ async fn http_json_array_call_settle_withdraws_the_pending_elicitation_and_answe
         .recording_control(channel.clone())
         .env("MCP_PROTOCOL_NEGOTIATION", "legacy");
     let spec = http_spec("srv", "user", &server.url("/mcp"));
-    let (_host, _activity, call) = start_remote_withdraw(&test, spec).await;
+    // Kept alive for the test; dropping the host closes the connection.
+    let (_keep_host, _activity, call) = start_remote_withdraw(&test, spec).await;
     wait_until("the json-array elicitation ask opens", || channel.asks().len() == 1).await;
     let result = wait_within("the json-array settle call", call)
         .await
@@ -994,7 +976,8 @@ async fn http_response_stream_pre_aborted_hook_batch_skips_the_dialog_and_suppre
         )
         .env("MCP_PROTOCOL_NEGOTIATION", "legacy");
     let spec = http_spec("srv", "user", &server.url("/mcp"));
-    let (_host, activity, call) = start_remote_withdraw(&test, spec).await;
+    // Kept alive for the test; dropping the host closes the connection.
+    let (_keep_host, activity, call) = start_remote_withdraw(&test, spec).await;
     let result = wait_within("the pre-aborted hook response-stream call", call)
         .await
         .expect("the call task")
@@ -1040,7 +1023,8 @@ async fn hook_pending_at_settle_discards_the_accept_and_answers_cancel() {
         vec![hook_run_elicitation("accept", Some(json!({"name": "Hook"})))],
     );
     let spec = http_spec("srv", "user", &fixture.url);
-    let (_host, _activity, call) = start_remote_withdraw(&test, spec).await;
+    // Kept alive for the test; dropping the host closes the connection.
+    let (_keep_host, _activity, call) = start_remote_withdraw(&test, spec).await;
     wait_until("the Elicitation hook run for srv", || {
         test.hook_runs().iter().any(|run| {
             run.event == HookEvent::Elicitation && run.input["mcp_server_name"] == json!("srv")

@@ -335,6 +335,35 @@ async fn write_mock_response(
     }
 }
 
+/// Writes one HTTP response and closes the connection.
+pub(super) async fn write_http_response(
+    socket: &mut TcpStream,
+    status: u16,
+    content_type: Option<&str>,
+    body: &str,
+) {
+    let reason = match status {
+        200 => "OK",
+        202 => "Accepted",
+        _ => "Status",
+    };
+    let head = match content_type {
+        Some(kind) => format!(
+            "HTTP/1.1 {status} {reason}\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+            body.len()
+        ),
+        None => format!(
+            "HTTP/1.1 {status} {reason}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+            body.len()
+        ),
+    };
+    let _ = socket.write_all(head.as_bytes()).await;
+    if !body.is_empty() {
+        let _ = socket.write_all(body.as_bytes()).await;
+    }
+    let _ = socket.shutdown().await;
+}
+
 fn status_text(status: u16) -> &'static str {
     match status {
         200 => "OK",
