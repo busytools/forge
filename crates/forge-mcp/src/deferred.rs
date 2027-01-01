@@ -800,15 +800,17 @@ mod tests {
     /// when its caller fills `search_hint` with the table's value.
     #[test]
     fn a_non_builtin_entry_ignores_the_builtin_search_hint_table() {
-        let host = [Entry {
-            name: "EnterWorktree",
-            description: "probe host tool",
-            search_hint: search_hint("EnterWorktree"),
-            deferred: true,
-            origin: EntryOrigin::Host,
-        }];
-        assert_eq!(decide("isolated", &host, 5.0), Vec::<String>::new());
-        assert_eq!(decide("+isolated", &host, 5.0), Vec::<String>::new());
+        for origin in [EntryOrigin::Host, EntryOrigin::Mcp] {
+            let non_builtin = [Entry {
+                name: "EnterWorktree",
+                description: "probe host tool",
+                search_hint: search_hint("EnterWorktree"),
+                deferred: true,
+                origin,
+            }];
+            assert_eq!(decide("isolated", &non_builtin, 5.0), Vec::<String>::new(), "{origin:?}");
+            assert_eq!(decide("+isolated", &non_builtin, 5.0), Vec::<String>::new(), "{origin:?}");
+        }
         let builtin = [Entry {
             name: "EnterWorktree",
             description: "probe host tool",
