@@ -687,16 +687,18 @@ pub(crate) fn permission_display_fields(params: &Value) -> Vec<(&'static str, St
 }
 
 /// A canceller wrapper shared by both abort latches of one attach: the host
-/// canceller runs at most once, whichever latch fires first.
+/// canceller runs at most once, whichever latch fires first. The slot is
+/// taken under the mutex and the host cancel runs while the lock is held, so
+/// a second latch's abort blocks until the first withdrawal completed.
 struct OnceCanceller {
-    canceller: std::sync::Arc<dyn AskCanceller>,
-    fired: std::sync::atomic::AtomicBool,
+    canceller: std::sync::Mutex<Option<std::sync::Arc<dyn AskCanceller>>>,
 }
 
 impl AskCanceller for OnceCanceller {
     fn cancel(&self) {
-        if !self.fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            self.canceller.cancel();
+        let mut slot = self.canceller.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(canceller) = slot.take() {
+            canceller.cancel();
         }
     }
 }
@@ -722,11 +724,11 @@ impl ElicitationAbort {
     /// Attaches the dialog's pending-ask canceller to both latches; an attach
     /// to an already-aborted latch withdraws the ask now. Both latches present
     /// the same once-guarded wrapper, so the ask is cancelled at most once per
-    /// attach across both latches.
+    /// attach across both latches and a second abort blocks until the first
+    /// withdrawal completed.
     pub(crate) fn attach(&self, canceller: std::sync::Arc<dyn AskCanceller>) {
         let once: std::sync::Arc<dyn AskCanceller> = std::sync::Arc::new(OnceCanceller {
-            canceller,
-            fired: std::sync::atomic::AtomicBool::new(false),
+            canceller: std::sync::Mutex::new(Some(canceller)),
         });
         if let Some(settle) = &self.settle {
             settle.attach(std::sync::Arc::clone(&once));

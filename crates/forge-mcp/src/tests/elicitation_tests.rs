@@ -18,7 +18,7 @@ use crate::elicitation::{
     take_streamed_elicitation_completions, url_elicitation_declined, url_elicitation_dialog,
     url_elicitations,
 };
-use crate::host::{LiveSession, LiveSessionCell};
+use crate::host::{AskCanceller, LiveSession, LiveSessionCell};
 use crate::transport::stdio::ToolCallError;
 
 use super::it_support::{install_withdraw_context, wait_until};
@@ -438,6 +438,62 @@ async fn a_late_elicitation_answer_wins_over_the_abort_wake() {
         "the answer resolved before the abort wake, so the re-check adopts it"
     );
     assert_eq!(channel.cancel_count(), 0, "the answered ask never records a cancel");
+}
+
+#[test]
+fn a_second_abort_waits_for_the_first_withdrawal_to_finish() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct BlockingCanceller {
+        entered: std::sync::mpsc::Sender<()>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl AskCanceller for BlockingCanceller {
+        fn cancel(&self) {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let _ = self.entered.send(());
+            let release = self.release.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _ = release.recv();
+        }
+    }
+
+    let settle = AbortEntry::new();
+    let handler = AbortEntry::new();
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let canceller: Arc<dyn AskCanceller> = Arc::new(BlockingCanceller {
+        entered: entered_tx,
+        release: Mutex::new(release_rx),
+        calls: Arc::clone(&calls),
+    });
+    let abort = ElicitationAbort::new(Some(Arc::clone(&settle)), Arc::clone(&handler));
+    abort.attach(canceller);
+
+    let first_settle = Arc::clone(&settle);
+    let first = std::thread::spawn(move || first_settle.abort());
+    entered_rx.recv().expect("the first withdrawal starts");
+
+    let second_handler = Arc::clone(&handler);
+    let second_done = Arc::new(AtomicBool::new(false));
+    let second_flag = Arc::clone(&second_done);
+    let second = std::thread::spawn(move || {
+        second_handler.abort();
+        second_flag.store(true, Ordering::SeqCst);
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !handler.is_aborted() {
+        assert!(std::time::Instant::now() < deadline, "the second latch fires");
+        std::thread::yield_now();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert!(!second_done.load(Ordering::SeqCst), "the second abort waits on the first withdrawal");
+    release_tx.send(()).expect("the first withdrawal is released");
+    first.join().expect("the first abort returns");
+    second.join().expect("the second abort returns");
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "the host canceller runs once");
 }
 
 #[test]
