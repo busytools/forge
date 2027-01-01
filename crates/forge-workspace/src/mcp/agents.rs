@@ -1282,7 +1282,7 @@ impl HostTool for Despawn {
 
 /// `agents__capacity` - orchestrator-only aggregate read of the caller's
 /// project thread capacity. One JSON object rather than the per-thread
-/// snapshots `agents__list` returns.
+/// rows `agents__list` returns.
 pub(crate) struct Capacity {
     pub(crate) facade: Arc<dyn ThreadFacade>,
     pub(crate) slot: SessionSlot,
