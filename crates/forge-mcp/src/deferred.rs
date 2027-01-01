@@ -13,8 +13,9 @@ use crate::support::{js_number_text, json_pretty};
 /// Where a `ToolSearch` entry comes from, which decides the built-in tables
 /// it may score on. Provenance is the tool's source, not its name: a host
 /// or MCP tool that shares a built-in's name is still a host or MCP entry.
-/// Only `Builtin` entries score on the built-in prompt and search-hint
-/// tables; every entry still scores on its name and its advertised
+/// Only `Builtin` entries score on the built-in prompt and read a search
+/// hint (a caller-supplied `search_hint` on a `Host` or `Mcp` entry is
+/// ignored); every entry still scores on its name and its advertised
 /// description (`Entry.description`). `Host` and `Mcp` score identically
 /// today and stay separate because a caller knows which source a tool came
 /// from, leaving room for per-origin rules.
@@ -33,6 +34,8 @@ pub enum EntryOrigin {
 pub struct Entry<'a> {
     pub name: &'a str,
     pub description: &'a str,
+    /// The built-in search hint, read only when `origin` is
+    /// [`EntryOrigin::Builtin`]; `Host` and `Mcp` entries score without it.
     pub search_hint: &'a str,
     pub deferred: bool,
     /// The tool's source; see [`EntryOrigin`].
@@ -40,8 +43,10 @@ pub struct Entry<'a> {
 }
 
 /// The `searchHint` each deferred built-in declares in the reference's tool
-/// definitions. It does not ride the wire schema, but the matcher scores it
-/// and its `+term` prefilter reads it (measured against the reference).
+/// definitions. It does not ride the wire schema, but the matcher scores a
+/// built-in entry's hint and its `+term` prefilter reads it (measured
+/// against the reference); a `Host` or `Mcp` entry's `search_hint` is
+/// ignored.
 pub fn search_hint(name: &str) -> &'static str {
     match name {
         "EnterWorktree" => "create an isolated git worktree and switch into it",
