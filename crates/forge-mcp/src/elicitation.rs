@@ -1132,11 +1132,10 @@ pub(crate) fn spawn_answer_server_request_later(
             abort,
         )
         .await;
-        wire.activity.end_server_request(&key);
-        if handler.is_aborted() {
-            return;
+        if !handler.is_aborted() {
+            post_server_reply(&wire, reply).await;
         }
-        post_server_reply(&wire, reply).await;
+        wire.activity.end_server_request(&key);
     });
     activity.track_task(handle);
 }
@@ -1170,13 +1169,13 @@ pub(crate) fn spawn_answer_server_request_stdio(
     let handle = tokio::spawn(async move {
         let reply =
             answer_server_request(&host, &server, &method, &params, &id, &activity, abort).await;
-        activity.end_server_request(&key);
-        if handler.is_aborted() {
-            return;
+        if !handler.is_aborted() {
+            let reply = crate::support::json_text(&reply);
+            let deadline = tokio::time::Instant::now() + connect_budget(&host).duration;
+            let _ =
+                write_stdin_line(&stdin, &reply, Some(deadline), &activity, Some(&teardown)).await;
         }
-        let reply = crate::support::json_text(&reply);
-        let deadline = tokio::time::Instant::now() + connect_budget(&host).duration;
-        let _ = write_stdin_line(&stdin, &reply, Some(deadline), &activity, Some(&teardown)).await;
+        activity.end_server_request(&key);
     });
     tracker.track_task(handle);
 }
