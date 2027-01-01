@@ -1558,9 +1558,11 @@ impl WsClient {
     }
 
     /// Abandons the current socket generation after a stalled write: the
-    /// generation's write tasks are aborted, its reader is aborted and its
-    /// router is closed, and the writer is dropped so the socket closes and
-    /// later requests rebuild a fresh generation.
+    /// generation's write tasks are aborted, the pending server-request asks
+    /// are withdrawn before the reader is aborted and the router is closed (the
+    /// reader's `PendingRequestAbortGuard` still covers a task-aborted reader),
+    /// and the writer is dropped so the socket closes and later requests
+    /// rebuild a fresh generation.
     #[allow(
         clippy::used_underscore_binding,
         reason = "the reader guard field is only aborted so the socket reader drops with the abandoned generation; it is never read"
@@ -1572,6 +1574,7 @@ impl WsClient {
                 task.abort();
             }
         }
+        self.activity.abort_server_requests();
         self._reader.abort();
         self.router.close(WS_CONNECTION_CLOSED);
         self.writer = None;
