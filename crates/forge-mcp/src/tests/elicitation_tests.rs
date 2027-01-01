@@ -548,20 +548,30 @@ fn a_second_abort_waits_for_the_first_withdrawal_to_finish() {
     let first = std::thread::spawn(move || first_settle.abort());
     entered_rx.recv().expect("the first withdrawal starts");
 
+    let (second_entered_tx, second_entered_rx) = std::sync::mpsc::channel();
     let second_handler = Arc::clone(&handler);
     let second_done = Arc::new(AtomicBool::new(false));
     let second_flag = Arc::clone(&second_done);
     let second = std::thread::spawn(move || {
+        let _ = second_entered_tx.send(());
         second_handler.abort();
         second_flag.store(true, Ordering::SeqCst);
     });
+    second_entered_rx.recv().expect("the second abort is about to fire");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while !handler.is_aborted() {
         assert!(std::time::Instant::now() < deadline, "the second latch fires");
         std::thread::yield_now();
     }
-    std::thread::sleep(std::time::Duration::from_millis(50));
-    assert!(!second_done.load(Ordering::SeqCst), "the second abort waits on the first withdrawal");
+    // The negative is one-sided: under the fix the losing latch blocks on the
+    // held withdrawal, while a losing-latch return would finish at once.
+    for _ in 0..4000 {
+        assert!(
+            !second_done.load(Ordering::SeqCst),
+            "the second abort waits on the first withdrawal"
+        );
+        std::thread::yield_now();
+    }
     release_tx.send(()).expect("the first withdrawal is released");
     first.join().expect("the first abort returns");
     second.join().expect("the second abort returns");
