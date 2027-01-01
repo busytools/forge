@@ -953,7 +953,7 @@ mod tests {
     /// A built-in deferred tool keeps the static search-hint table's hint:
     /// the hint is read because the entry is built-in.
     #[test]
-    fn tool_search_keeps_a_builtin_table_hint_with_no_mcp_tool() {
+    fn a_builtin_deferred_tool_keeps_the_static_search_hint_table() {
         let deferred = [Entry {
             name: "WebFetch",
             description: "Fetch content",
