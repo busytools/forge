@@ -10,17 +10,19 @@ use serde_json::{Map, Value, json};
 use crate::host::Host;
 use crate::support::{js_number_text, json_pretty};
 
-/// Where a `ToolSearch` entry comes from, which decides the built-in tables
-/// it may score on. Provenance is the tool's source, not its name: a host
-/// or MCP tool that shares a built-in's name is still a host or MCP entry.
-/// Only `Builtin` entries score on the built-in prompt and read a search
-/// hint (a caller-supplied `search_hint` on a `Host` or `Mcp` entry is
-/// ignored). Keyword scoring reads deferred entries only: each scores on
-/// its name and its advertised description (`Entry.description`), except
-/// the built-in `WebFetch` and `WebSearch`, which score on their long
-/// prompts (WebSearch's retimed from its advertised description). `Host`
-/// and `Mcp` score identically today and stay separate because a caller
-/// knows which source a tool came from, leaving room for per-origin rules.
+/// Where a `ToolSearch` entry comes from. Provenance is the tool's source,
+/// not its name: a host or MCP tool that shares a built-in's name is still a
+/// host or MCP entry. The built-in inputs are the long `WebFetch` and
+/// `WebSearch` prompts and the search-hint table (`search_hint`): a
+/// `Builtin` entry reads the search hint, and a `Builtin` entry named
+/// `WebFetch` or `WebSearch` scores on its long prompt (WebSearch's retimed
+/// from its advertised description). A host or MCP entry scores on its name
+/// and its advertised description (`Entry.description`) without a search
+/// hint, never on a built-in prompt. The keyword scoring pass and the
+/// `mcp__` prefix lookup read deferred entries; the exact-name and
+/// `select:` lookups read the whole advertised pool. `Host` and `Mcp` score
+/// identically today and stay separate because a caller knows which source a
+/// tool came from, leaving room for per-origin rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntryOrigin {
     /// The reference CLI's own built-in tool, wherever its implementation
@@ -41,7 +43,9 @@ pub struct Entry<'a> {
     /// [`EntryOrigin::Builtin`]; `Host` and `Mcp` entries score without it.
     pub search_hint: &'a str,
     /// Whether the tool is withheld from the advertised pool until
-    /// `ToolSearch` fetches it; keyword scoring reads only deferred entries.
+    /// `ToolSearch` fetches it. The keyword scoring pass and the `mcp__`
+    /// prefix lookup read deferred entries; the exact-name and `select:`
+    /// lookups read the whole advertised pool.
     pub deferred: bool,
     /// The tool's source; see [`EntryOrigin`].
     pub origin: EntryOrigin,
