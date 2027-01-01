@@ -1821,27 +1821,26 @@ impl RemoteClient {
     /// transport dispatches from its one reader, so in the legacy era an idle
     /// server's request is answered while the client has none of its own in
     /// flight (measured 2026-12-01). Responses reach `read_response` through
-    /// the dispatcher's queue.
-    pub(crate) fn start_reader(&mut self) {
+    /// the dispatcher's queue. A retired dispatcher is aborted and awaited
+    /// before the pending-request sweep and before the replacement dispatcher
+    /// spawns, so the retired task's final poll cannot claim a latch or abort a
+    /// later generation. `reinitialize_session` is the production re-open path
+    /// (session-expiry recovery calls `open_stream` again): withdrawing the
+    /// old session's pending asks there matches closing the old transport,
+    /// which a fresh transport has none of.
+    pub(crate) async fn start_reader(&mut self) {
         let Some(events) = self.events.take() else {
             return;
         };
-        // A replaced stream (only a test calls `open_stream` twice on one
-        // client) retires the dispatcher that owned the old receiver: withdraw
-        // its pending server requests synchronously, then close the retired
-        // router before aborting it so a call waiting on the old router
-        // settles instead of stranding. The retired task's delayed drop can no
-        // longer touch a newer generation. The first reader after the
-        // handshake aborts nothing, so handshake-window handlers stay live.
-        let retiring = self.dispatch.is_some();
-        if retiring {
+        let previous_dispatch = self.dispatch.take();
+        let previous_responses = self.responses.take();
+        if let Some(dispatch) = previous_dispatch {
+            dispatch.abort();
+            let _ = dispatch.await;
             self.activity.abort_server_requests();
         }
-        if let Some(previous) = self.responses.take() {
+        if let Some(previous) = previous_responses {
             previous.close("Connection closed");
-        }
-        if let Some(dispatch) = self.dispatch.take() {
-            dispatch.abort();
         }
         let router = std::sync::Arc::new(ResponseRouter::new());
         let wire = RemoteWire::from_client(self);
@@ -2167,7 +2166,7 @@ impl RemoteClient {
         // dispatcher with it: any other 2xx answer cancels its body and opens
         // no stream.
         if client.kind == RemoteKind::Sse {
-            client.start_reader();
+            client.start_reader().await;
         }
         if client.kind == RemoteKind::Http
             && open_server_stream
@@ -2796,7 +2795,7 @@ impl RemoteClient {
         // The stream exists now; its reader answers server requests from here
         // on in the legacy era (dropping modern-era ones silently), whether or
         // not a request of ours is in flight.
-        self.start_reader();
+        self.start_reader().await;
     }
 
     /// Whether this connection negotiated the modern era: the request
