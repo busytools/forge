@@ -821,6 +821,22 @@ async fn dropping_the_stdio_client_withdraws_an_idle_pending_elicitation() {
     wait_until("the stdio elicitation ask opens", || fixture.channel.asks().len() == 1).await;
     assert_eq!(fixture.channel.asks()[0]["subtype"], json!("elicitation"));
     assert_eq!(fixture.channel.cancel_count(), 0, "the idle ask is still pending");
+    let quiet = fixture
+        .host
+        .call("srv", "quiet", &json!({}), "toolu-quiet")
+        .await
+        .expect("the quiet call completes");
+    assert_eq!(quiet["content"][0]["text"], json!("quiet"));
+    assert_eq!(
+        fixture.channel.cancel_count(),
+        0,
+        "the later settling call leaves the idle ask pending"
+    );
+    assert_eq!(
+        fixture.activity.pending_server_requests(),
+        1,
+        "the idle ask is still pending and was not attached to the unrelated call's settle latch"
+    );
     drop(fixture.host);
     wait_until("the dropped stdio client withdraws the idle ask", || {
         fixture.channel.cancel_count() == 1
