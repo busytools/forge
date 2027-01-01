@@ -1639,9 +1639,15 @@ fn run_foreground(
     // notification reuses it.
     let mut registered_task: Option<String> = None;
     let status = 'wait: loop {
+        // The reference's shell task clears its timeout timer and abort
+        // listener when the background_tasks control backgrounds it
+        // (`sde.background()`), so the armed deadline must not fire from
+        // then on: the child keeps running to its own exit and the worker
+        // returns its real capture.
+        let backgrounded = host.foreground_backgrounded();
         // The reference's event loop runs timers before I/O, so a deadline
         // that has fired beats a child exit observed in the same wake.
-        if started.elapsed() >= deadline {
+        if !backgrounded && started.elapsed() >= deadline {
             // The reference moves an eligible command to the background at
             // its timeout instead of killing it; the child keeps running and
             // its pipe keeps filling the sink.
@@ -1712,9 +1718,14 @@ fn run_foreground(
         }
         // Wake at the deadline itself when it is closer than the poll
         // interval, so a sub-10 ms timeout does not overshoot into the
-        // child's own exit.
-        let remaining = deadline.saturating_sub(started.elapsed());
-        std::thread::sleep(remaining.min(Duration::from_millis(10)));
+        // child's own exit. A backgrounded call has no deadline left, so it
+        // keeps the full interval instead of a zero wait.
+        let wait = if backgrounded {
+            Duration::from_millis(10)
+        } else {
+            deadline.saturating_sub(started.elapsed()).min(Duration::from_millis(10))
+        };
+        std::thread::sleep(wait);
     };
     // The command has exited: give the reader a short grace to see EOF (a
     // descendant may still hold the pipe), then snapshot what was captured.
@@ -2254,8 +2265,15 @@ fn push_foreground_frames(
     session_id: &str,
     tool_use_id: &str,
     elapsed: Duration,
+    backgrounded: bool,
     host: &dyn BashHost,
 ) {
+    // A call the background_tasks control backgrounded resolved its tool
+    // call at backgrounding, which stops the reference's tool heartbeat
+    // interval; nothing may report progress for it afterwards.
+    if backgrounded {
+        return;
+    }
     let millis = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
     if millis < 2000 {
         return;
@@ -2827,6 +2845,9 @@ fn execute_with(
             };
         }
     };
+    // Sample the backgrounded hook once: the heartbeat and git-operation
+    // trailing gates must agree on the same answer.
+    let backgrounded = host.foreground_backgrounded();
     // `<sandbox_violations>`: the proxy's denials for this call, appended to
     // the result exactly as the reference appends them (measured 2026-11-26).
     let violations = host.violation_block(tool_use_id);
@@ -2872,7 +2893,7 @@ fn execute_with(
     // The VCS events are session-level, not tool-keyed: a prompt block's
     // `git commit`/`git push` still moves the session's state.
     if !prompt_shell {
-        push_foreground_frames(session_id, tool_use_id, capture.elapsed, host);
+        push_foreground_frames(session_id, tool_use_id, capture.elapsed, backgrounded, host);
     }
     let output = if capture.timed_out {
         #[allow(
@@ -2887,9 +2908,12 @@ fn execute_with(
         shape_output(&capture.output)
     };
     let meaning = interpret_exit(command, capture.code);
-    // A failing command throws in the reference before its VCS detection runs,
-    // so an error result carries neither a frame nor a gitOperation.
-    let operation = if !meaning.is_error && !capture.timed_out {
+    // A failing command throws in the reference before its VCS detection
+    // runs, so an error result carries neither a frame nor a gitOperation.
+    // A call the background_tasks control backgrounded resolved its tool
+    // call at backgrounding, and the reference gates gitOperation on
+    // `!backgroundTaskId`, so a backgrounded child's exit reports none.
+    let operation = if !meaning.is_error && !capture.timed_out && !backgrounded {
         detect_git_operation(command, &capture.output, host.cwd(), capture.code)
     } else {
         GitOperation::default()
@@ -3106,6 +3130,9 @@ mod tests {
         home: Option<PathBuf>,
         snapshot_cleanups: Mutex<Vec<PathBuf>>,
         interrupt_after: Mutex<Option<Duration>>,
+        background_after_spawn: Mutex<Option<Duration>>,
+        spawned_at: Mutex<Option<Instant>>,
+        background_polls: AtomicUsize,
         created_at: Instant,
         ordered: Arc<Mutex<Vec<String>>>,
         rows: Mutex<HashMap<String, MockConvertedRow>>,
@@ -3183,6 +3210,9 @@ mod tests {
                 home: std::env::var_os("HOME").map(PathBuf::from),
                 snapshot_cleanups: Mutex::new(Vec::new()),
                 interrupt_after: Mutex::new(None),
+                background_after_spawn: Mutex::new(None),
+                spawned_at: Mutex::new(None),
+                background_polls: AtomicUsize::new(0),
                 created_at: Instant::now(),
                 ordered: Arc::new(Mutex::new(Vec::new())),
                 rows: Mutex::new(HashMap::new()),
@@ -3310,6 +3340,16 @@ mod tests {
                 .is_some_and(|after| self.created_at.elapsed() >= after)
         }
 
+        fn foreground_backgrounded(&self) -> bool {
+            self.background_polls.fetch_add(1, Ordering::SeqCst);
+            let after = self.background_after_spawn.lock().ok().and_then(|after| *after);
+            let spawned_at = self.spawned_at.lock().ok().and_then(|at| *at);
+            match (after, spawned_at) {
+                (Some(after), Some(spawned_at)) => spawned_at.elapsed() >= after,
+                _ => false,
+            }
+        }
+
         fn record_cwd_change(&self, _change: CwdChange) {}
 
         fn read_back_cwd(&self, _file: &Path) -> Option<CwdChange> {
@@ -3401,6 +3441,9 @@ mod tests {
             write_fd: OwnedFd,
             write_clone: OwnedFd,
         ) -> Result<Child, String> {
+            if let Ok(mut spawned_at) = self.spawned_at.lock() {
+                *spawned_at = Some(Instant::now());
+            }
             if let Ok(mut cwds) = self.spawned_cwds.lock() {
                 cwds.push(spawn.cwd.to_path_buf());
             }
@@ -5188,6 +5231,171 @@ mod tests {
         assert_eq!(capture.code, 0);
         assert_eq!(capture.output, "hi\nerr\n");
         assert!(!capture.timed_out);
+    }
+
+    /// A foreground call the background_tasks control backgrounded drops its
+    /// deadline: the child runs to its own exit and the worker returns its
+    /// real capture instead of the timeout kill (sde.background() clears the
+    /// timer). The hook flips 50 ms after spawn, before the 400 ms deadline,
+    /// and the poll count stays bounded so a zero-wait spin past the deadline
+    /// fails.
+    #[test]
+    fn a_backgrounded_foreground_call_ignores_its_deadline_kill() {
+        let root = std::env::temp_dir().join(format!("hp-bg-deadline-kill-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let session_id = format!("bg-deadline-kill-{}", Uuid::new_v4());
+        let host = MockBashHost::new(&root, &session_id);
+        *host.background_after_spawn.lock().expect("background_after_spawn") =
+            Some(Duration::from_millis(50));
+        let started = Instant::now();
+        let outcome = execute(
+            &json!({"command": "sleep 0.8; echo done", "timeout": 400}),
+            "toolu_bg_deadline_kill",
+            None,
+            &host,
+        );
+        let elapsed = started.elapsed();
+        let BashOutcome::Ok { block, .. } = outcome else {
+            panic!("a backgrounded call ignores its deadline and completes: {outcome:?}");
+        };
+        assert_eq!(block["content"], "done");
+        assert!(
+            elapsed >= Duration::from_millis(800),
+            "waited for the child's own exit: {elapsed:?}"
+        );
+        let polls = host.background_polls.load(Ordering::SeqCst);
+        assert!(polls < 300, "the backgrounded poll sleeps instead of spinning: {polls} polls");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The auto-background form: a call the control backgrounded is not
+    /// converted into a second background task at its old deadline; it runs
+    /// to its own exit and reports the foreground result once.
+    #[test]
+    fn a_backgrounded_auto_background_candidate_is_not_converted() {
+        let root = std::env::temp_dir().join(format!("hp-bg-no-convert-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let session_id = format!("bg-no-convert-{}", Uuid::new_v4());
+        let host = MockBashHost::with_env(
+            &root,
+            &session_id,
+            &[("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "0")],
+        );
+        *host.background_after_spawn.lock().expect("background_after_spawn") =
+            Some(Duration::from_millis(50));
+        let started = Instant::now();
+        let outcome = execute(
+            &json!({"command": "echo start; sleep 0.8", "timeout": 400}),
+            "toolu_bg_no_convert",
+            None,
+            &host,
+        );
+        let elapsed = started.elapsed();
+        let BashOutcome::Ok { block, tool_use_result, .. } = outcome else {
+            panic!("a backgrounded call completes in the foreground: {outcome:?}");
+        };
+        assert_eq!(block["content"], "start");
+        assert!(tool_use_result["backgroundTaskId"].is_null(), "{tool_use_result}");
+        assert!(host.rows.lock().expect("rows").is_empty(), "no converted task row");
+        assert!(
+            !host
+                .events
+                .lock()
+                .expect("events")
+                .iter()
+                .any(|(_, event)| event["subtype"] == "background_tasks_changed"),
+            "no background_tasks_changed frame"
+        );
+        assert!(
+            elapsed >= Duration::from_millis(800),
+            "waited for the child's own exit: {elapsed:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A backgrounded call pushes no vcs_state_changed frame at the child's
+    /// exit (the reference gates gitOperation on !backgroundTaskId, which
+    /// suppresses the published frame through the same gate); the same
+    /// fixture on a foreground host still pushes vcs_state_changed. The hook
+    /// flips 50 ms after spawn while the child is still running, so a gate
+    /// that cached it at call start fails.
+    #[test]
+    fn a_backgrounded_foreground_call_pushes_no_vcs_frames() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("hp-bg-vcs-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let fake_shell = root.join("push-bash");
+        std::fs::write(&fake_shell, "#!/bin/sh\nsleep 0.1\necho \"Everything up-to-date\"\n")
+            .expect("fake shell");
+        std::fs::set_permissions(&fake_shell, std::fs::Permissions::from_mode(0o755))
+            .expect("fake shell executable");
+        let input = json!({"command": "git push origin main", "timeout": 5000});
+
+        let mut backgrounded = MockBashHost::new(&root, "bg-vcs");
+        backgrounded
+            .env
+            .insert("CLAUDE_CODE_SHELL".to_owned(), fake_shell.to_string_lossy().into_owned());
+        *backgrounded.background_after_spawn.lock().expect("background_after_spawn") =
+            Some(Duration::from_millis(50));
+        let BashOutcome::Ok { .. } = execute(&input, "toolu_bg_vcs", None, &backgrounded) else {
+            panic!("the fake shell exits 0");
+        };
+        assert!(
+            !backgrounded.events.lock().expect("events").iter().any(|(_, event)| {
+                matches!(event["subtype"].as_str(), Some("vcs_state_changed"))
+            }),
+            "no vcs_state_changed frame for a backgrounded call"
+        );
+
+        let mut foreground = MockBashHost::new(&root, "fg-vcs");
+        foreground
+            .env
+            .insert("CLAUDE_CODE_SHELL".to_owned(), fake_shell.to_string_lossy().into_owned());
+        let BashOutcome::Ok { .. } = execute(&input, "toolu_fg_vcs", None, &foreground) else {
+            panic!("the fake shell exits 0");
+        };
+        assert!(
+            foreground.events.lock().expect("events").iter().any(|(_, event)| {
+                event["subtype"] == "vcs_state_changed" && event["kind"] == "push"
+            }),
+            "the control pushes vcs_state_changed"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A backgrounded call's tool call already resolved at backgrounding,
+    /// which stops the reference's heartbeat interval: the emitter pushes
+    /// nothing when the sampled flag is true and still pushes for a live one.
+    /// The emitter is unit-tested with the sampled flag passed in; the
+    /// true/false arguments here are that flag, not a host state.
+    /// `execute_with` forwards its single post-exit
+    /// `host.foreground_backgrounded()` sample into `push_foreground_frames`,
+    /// and that call-site wiring is verified by inspection because a
+    /// full-path heartbeat test would need a child running >= 30 s.
+    #[test]
+    fn a_backgrounded_foreground_call_pushes_no_heartbeats() {
+        let backgrounded = MockBashHost::new(Path::new("/tmp"), "heartbeat");
+        push_foreground_frames(
+            "heartbeat",
+            "toolu_heartbeat",
+            Duration::from_secs(31),
+            true,
+            &backgrounded,
+        );
+        assert!(backgrounded.events.lock().expect("events").is_empty());
+
+        let live = MockBashHost::new(Path::new("/tmp"), "heartbeat");
+        push_foreground_frames(
+            "heartbeat",
+            "toolu_heartbeat",
+            Duration::from_secs(31),
+            false,
+            &live,
+        );
+        let events = live.events.lock().expect("events").clone();
+        assert_eq!(events.len(), 1, "the control emits one 30 s heartbeat");
+        assert_eq!(events[0].1["type"], "tool_progress");
+        assert_eq!(events[0].1["heartbeat"], true);
     }
 
     /// An explicit background launch that fails after its sandboxed call
