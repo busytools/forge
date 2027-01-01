@@ -1,11 +1,11 @@
 ---
 name: forge-spec
-description: "Writes the spec with acceptance criteria and non-goals, then the implementation plan with file/action/acceptance steps. Use when a thread turns an agreed direction into a buildable spec or plan, or the user says spec this, requirements, acceptance criteria, plan this or break this down. Not for the brief (forge-cut-brief), not for building (forge-build), not for the project document's format, location or anchors (forge-document)."
+description: "Writes the spec with acceptance criteria and non-goals, then the implementation plan with file/action/acceptance steps. Use when a thread turns an agreed direction into a buildable spec or plan, or the user says spec this, requirements, acceptance criteria, plan this or break this down. Not for the brief (forge-cut-brief), not for building (forge-build), not for the project document's format, location, skeletons or anchors (forge-document)."
 ---
 
 # forge-spec
 
-Not for the brief (forge-cut-brief), not for building (forge-build), not for the project document's format, location or anchors (forge-document).
+Not for the brief (forge-cut-brief), not for building (forge-build), not for the project document's format, location, skeletons or anchors (forge-document).
 
 Board: the spec and plan links.
 
