@@ -3803,9 +3803,9 @@ impl Drop for RemoteClient {
     /// in-flight call ahead of the withdrawal. Dropping a tokio `JoinHandle`
     /// only detaches the task, and the reader would stay parked on the
     /// response stream (holding its socket) until its next send, so the tasks
-    /// are aborted next. The connection's tracked tasks - tail readers,
-    /// detached server-request handlers and response-stream elicitations - are
-    /// aborted for the same reason.
+    /// are aborted next. The connection's tracked tasks - tail readers and
+    /// detached server-request handlers, which the response-stream
+    /// elicitations ride - are aborted for the same reason.
     fn drop(&mut self) {
         self.activity.close();
         self.stream.abort();

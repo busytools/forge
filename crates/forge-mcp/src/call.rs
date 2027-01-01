@@ -174,9 +174,9 @@ pub(crate) const MAX_CONNECTION_TASKS: usize = 1024;
 /// tool-call watchdog set a server-request elicitation's abort rides (the
 /// reference's `activeCallWatchdogs`), the per-request handler latches (the
 /// reference's `_requestHandlerAbortControllers`), and the connection-owned
-/// tasks (response-stream tail readers, detached server-request handlers,
-/// response-stream elicitations and best-effort notification sends) the client
-/// drop aborts.
+/// tasks (tail readers, detached server-request handlers that response-stream
+/// elicitations ride, and best-effort notification sends) the client drop
+/// aborts.
 #[derive(Default)]
 pub(crate) struct ConnectionActivity {
     pending_elicitations: AtomicUsize,
