@@ -709,17 +709,18 @@ mod tests {
     }
 
     #[test]
-    fn the_web_tools_score_on_their_non_lean_prompts() {
+    fn the_web_tools_score_on_their_long_prompts() {
         // Measured against the reference (the keyword-scoring probe): the
-        // describe cache scores both web built-ins on their long non-lean
-        // prompts, so prompt-only terms match and lean-only terms do not.
+        // describe cache scores both web built-ins on their long prompts,
+        // so long-prompt-only terms match and short-description-only terms
+        // do not.
         assert_eq!(decide("confluence", &entries(), 5.0), vec!["WebFetch"]);
         assert_eq!(decide("hyperlinks", &entries(), 5.0), vec!["WebSearch"]);
         assert_eq!(decide("important", &entries(), 5.0), vec!["WebFetch", "WebSearch"]);
         assert_eq!(decide("url", &entries(), 5.0), vec!["WebFetch", "WebSearch"]);
         assert_eq!(decide("fetch url", &entries(), 5.0), vec!["WebFetch", "WebSearch"]);
         assert_eq!(decide("+hyperlinks", &entries(), 5.0), vec!["WebSearch"]);
-        // A term only the lean advertised description carries no longer
+        // A term only the short advertised description carries no longer
         // matches.
         assert_eq!(decide("titles", &entries(), 5.0), Vec::<String>::new());
         // Controls unchanged.
