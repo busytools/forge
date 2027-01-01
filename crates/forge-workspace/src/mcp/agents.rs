@@ -791,8 +791,9 @@ impl HostTool for Spawn {
          `kick` for any ad-hoc spawn you want to start now. Returns the \
          thread's \
          session_id and tag (`forge:thread:<label>`), whether the session \
-         was resumed or started fresh, the thread's own row (the same \
-         shape agents__list draws for it), and the worktree it landed in \
+         was resumed or started fresh, the thread's own row (the default \
+         compact row agents__list draws, with no `charter` - the caller \
+         supplied that in this call), and the worktree it landed in \
          when the project is a git repo. A spawned thread is \
          DURABLE: it survives forge restarts and is automatically \
          re-spawned, resuming where it left off. A thread that was \
