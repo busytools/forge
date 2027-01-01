@@ -711,6 +711,7 @@ impl AskCanceller for OnceCanceller {
 pub(crate) struct ElicitationAbort {
     settle: Option<std::sync::Arc<AbortEntry>>,
     handler: std::sync::Arc<AbortEntry>,
+    once: std::sync::OnceLock<std::sync::Arc<OnceCanceller>>,
 }
 
 impl ElicitationAbort {
@@ -718,22 +719,35 @@ impl ElicitationAbort {
         settle: Option<std::sync::Arc<AbortEntry>>,
         handler: std::sync::Arc<AbortEntry>,
     ) -> Self {
-        Self { settle, handler }
+        Self { settle, handler, once: std::sync::OnceLock::new() }
     }
 
     /// Attaches the dialog's pending-ask canceller to both latches; an attach
     /// to an already-aborted latch withdraws the ask now. Both latches present
     /// the same once-guarded wrapper, so the ask is cancelled at most once per
     /// attach across both latches and a second abort blocks until the first
-    /// withdrawal completed.
+    /// withdrawal completed. A handler answering after an abort calls
+    /// `withdraw_now` so its reply waits for the withdrawal; the host
+    /// canceller still runs at most once.
     pub(crate) fn attach(&self, canceller: std::sync::Arc<dyn AskCanceller>) {
-        let once: std::sync::Arc<dyn AskCanceller> = std::sync::Arc::new(OnceCanceller {
+        let once = std::sync::Arc::new(OnceCanceller {
             canceller: std::sync::Mutex::new(Some(canceller)),
         });
+        let _ = self.once.set(std::sync::Arc::clone(&once));
+        let once: std::sync::Arc<dyn AskCanceller> = once;
         if let Some(settle) = &self.settle {
             settle.attach(std::sync::Arc::clone(&once));
         }
         self.handler.attach(once);
+    }
+
+    /// Waits for the attached ask's withdrawal: blocks while the winning
+    /// latch's host cancel runs (or runs it when this call wins the race),
+    /// and is a no-op once the withdrawal completed.
+    pub(crate) fn withdraw_now(&self) {
+        if let Some(once) = self.once.get() {
+            once.cancel();
+        }
     }
 
     /// Whether either latch has fired.
@@ -964,7 +978,12 @@ pub(crate) async fn elicitation_reply(
                 (false, !answered)
             };
             if aborted {
-                // The latch's attached canceller already withdrew the ask.
+                // The aborting latch wakes the handler as soon as it takes the
+                // canceller; wait for the shared withdrawal so the cancel reply
+                // never precedes the host ask's withdrawal.
+                if let Some(abort) = abort.as_ref() {
+                    abort.withdraw_now();
+                }
                 return Ok(request("cancel", None));
             }
             if !closed

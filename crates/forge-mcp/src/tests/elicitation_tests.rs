@@ -440,6 +440,50 @@ async fn a_late_elicitation_answer_wins_over_the_abort_wake() {
     assert_eq!(channel.cancel_count(), 0, "the answered ask never records a cancel");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_aborted_dialog_waits_for_the_host_withdrawal() {
+    let channel = RecordingControlChannel::new().with_ask_pending();
+    let gate = channel.with_cancel_gate();
+    let test = TestHost::new().recording_control(channel.clone());
+    let host = install_withdraw_context(&test);
+    let settle = AbortEntry::new();
+    let handler = AbortEntry::new();
+    let task_host = host.clone();
+    let task_settle = Arc::clone(&settle);
+    let task_handler = Arc::clone(&handler);
+    let task = tokio::spawn(async move {
+        let params = json!({"message": "Q?", "requestedSchema": {"type": "object"}});
+        elicitation_reply(
+            &task_host,
+            "srv",
+            &params,
+            Some(ElicitationAbort::new(Some(task_settle), task_handler)),
+        )
+        .await
+    });
+    wait_until("the handler waits on the pending ask", || channel.waiting_on_ask()).await;
+    let abort_settle = Arc::clone(&settle);
+    let abort = std::thread::spawn(move || abort_settle.abort());
+    gate.wait_entered().await;
+    // The negative is one-sided: while the host canceller is held the reply
+    // cannot finish, and without `withdraw_now` it finishes as soon as its
+    // task is polled. Yield over a bounded window well above a worker wake.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(100);
+    while tokio::time::Instant::now() < deadline {
+        assert!(
+            !task.is_finished(),
+            "the aborted dialog's reply waits for the host withdrawal to finish"
+        );
+        tokio::task::yield_now().await;
+    }
+    gate.release();
+    abort.join().expect("the aborting thread returns");
+    let reply = task.await.expect("the reply task completes");
+    assert_eq!(reply, Ok(json!({"action": "cancel"})));
+    assert_eq!(gate.calls(), 1, "the host canceller runs once");
+    assert_eq!(channel.cancel_count(), 1, "the ask is cancelled once");
+}
+
 #[test]
 fn a_second_abort_waits_for_the_first_withdrawal_to_finish() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
