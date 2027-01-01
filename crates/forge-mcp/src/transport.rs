@@ -8,7 +8,7 @@ use std::net::{TcpStream, ToSocketAddrs};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::call::{CallActivity, ConnectionActivity};
+use crate::call::{CallActivity, ConnectionActivity, ServerRequestClaim};
 use crate::client::{Client, InputRequiredReplay, call_params_with_replay, ws_cancel_handle};
 use crate::config::{
     CLIENT_INFO, ConnectBudget, ConnectFailure, HeadersHelper, MCP_TIMEOUT_SENTENCE, McpHost,
@@ -18,8 +18,8 @@ use crate::config::{
 };
 use crate::control::helper_headers;
 use crate::elicitation::{
-    PendingRequestAbortGuard, answer_server_request, cancel_server_request_notification,
-    claim_server_request, elicitation_complete,
+    ElicitationAbort, PendingRequestAbortGuard, answer_server_request,
+    cancel_server_request_notification, claim_server_request, elicitation_complete,
 };
 use crate::host::{AllowRule, Host};
 use crate::list::{fetch_resource_rows, list_all_walk};
@@ -1236,6 +1236,22 @@ pub(crate) async fn dial_ws(
     Ok(WsGeneration { writer, router, reader: AbortOnDrop::new(handle) })
 }
 
+/// Claims one ws server-request handler latch after the reader's generation
+/// check: a closed activity answers `None` so the caller returns an empty
+/// future without claiming a latch; an open activity claims the latch and,
+/// for `elicitation/create`, its abort latches synchronously before the
+/// handler future is returned.
+pub(crate) fn claim_ws_server_request(
+    activity: &std::sync::Arc<ConnectionActivity>,
+    method: &str,
+    id: &Value,
+) -> Option<(ServerRequestClaim, Option<ElicitationAbort>)> {
+    if activity.is_closed() {
+        return None;
+    }
+    Some(claim_server_request(activity, method, &response_key(id)))
+}
+
 /// The future answering one server-initiated request over a ws connection:
 /// the reader spawns it on its generation's handler set, and the reply writes
 /// through the shared writer mutex so it never interleaves with a request
@@ -1253,11 +1269,9 @@ pub(crate) fn answer_server_request_ws(
     params: Value,
     id: Value,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
-    if activity.is_closed() {
+    let Some((claim, abort)) = claim_ws_server_request(&activity, &method, &id) else {
         return Box::pin(async {});
-    }
-    let key = response_key(&id);
-    let (claim, abort) = claim_server_request(&activity, &method, &key);
+    };
     Box::pin(async move {
         let reply =
             answer_server_request(&host, &server, &method, &params, &id, &activity, abort).await;

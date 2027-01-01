@@ -281,6 +281,29 @@ async fn closing_a_connection_aborts_tracked_tasks_and_refuses_later_ones() {
 }
 
 #[test]
+fn a_closed_activity_answers_an_aborted_server_request_claim() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::host::AskCanceller;
+
+    struct CountingCanceller(Arc<AtomicUsize>);
+    impl AskCanceller for CountingCanceller {
+        fn cancel(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let activity = Arc::new(ConnectionActivity::default());
+    activity.close();
+    let claim = activity.begin_server_request("900");
+    assert!(claim.is_aborted(), "a claim on a closed activity is already aborted");
+    let fires = Arc::new(AtomicUsize::new(0));
+    claim.entry().attach(Arc::new(CountingCanceller(Arc::clone(&fires))));
+    assert_eq!(fires.load(Ordering::SeqCst), 1, "attaching to the aborted claim cancels at once");
+    assert_eq!(activity.pending_server_requests(), 0, "the closed activity registers no claim");
+}
+
+#[test]
 fn call_activity_tracks_request_state() {
     let connection = Arc::new(ConnectionActivity::default());
     let activity = CallActivity::new(Arc::clone(&connection));

@@ -1366,6 +1366,31 @@ async fn stop_reader_without_an_error_withdraws_pending_asks_and_leaves_the_rout
     assert!(!router.is_closed(), "a clean end of stream leaves the router open");
 }
 
+#[test]
+fn claim_ws_server_request_checks_the_closed_activity_and_elicitation_abort() {
+    use crate::transport::claim_ws_server_request;
+
+    let closed = Arc::new(ConnectionActivity::default());
+    closed.close();
+    assert!(
+        claim_ws_server_request(&closed, "elicitation/create", &json!(900)).is_none(),
+        "a closed activity claims no ws server-request latch"
+    );
+    assert_eq!(
+        closed.pending_server_requests(),
+        0,
+        "no claim is registered on the closed activity"
+    );
+
+    let open = Arc::new(ConnectionActivity::default());
+    let (claim, abort) = claim_ws_server_request(&open, "elicitation/create", &json!(900))
+        .expect("an open activity claims the ws server-request latch");
+    assert!(abort.is_some(), "elicitation/create carries an elicitation abort");
+    assert_eq!(open.pending_server_requests(), 1, "the open activity registers the claim");
+    drop(claim);
+    assert_eq!(open.pending_server_requests(), 0, "dropping the claim removes the latch");
+}
+
 #[tokio::test]
 async fn response_tail_readers_beyond_the_cap_abort_the_oldest() {
     use std::sync::atomic::{AtomicBool, Ordering};
