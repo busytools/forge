@@ -1,10 +1,8 @@
 //! End-to-end withdrawal tests for pending server elicitation dialogs across
-//! the remote transports: a legacy streamable-HTTP server delivering
-//! `elicitation/create` on its GET SSE stream, a legacy HTTP+SSE server
-//! delivering it on its stream, a raw RFC6455 WebSocket server, and the
-//! streamable-HTTP POST response-stream and JSON-array bodies. Each fixture
-//! implements `WithdrawServer` so the test drives the server side after the
-//! elicitation ask opens.
+//! the remote transports: the HTTP GET stream, legacy SSE and ws fixtures
+//! implement `WithdrawServer` so each test drives the server side after the
+//! elicitation ask opens, and the POST response-stream and JSON-array bodies
+//! use the shared mock-server start helper (`start_ac6b_server`).
 
 use std::sync::{Arc, Mutex};
 
