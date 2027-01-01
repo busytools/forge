@@ -310,7 +310,10 @@ export interface SeatRow {
   org: string;
   label: string;
   project: string;
-  /** The one clause that says what the seat is for. */
+  /**
+   * The one clause that says what the seat is for; empty for a thread row
+   * that carries no charter (the compact default).
+   */
   what: string;
   /** The thread's own activity; empty for a project's own agent, which has none. */
   liveness: string;
