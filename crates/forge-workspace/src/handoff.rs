@@ -4323,7 +4323,8 @@ fix the parser, then the client row.";
             ("a live thread takes `agents__send_message`", "a thread's resume"),
             (
                 "a failed one is the orchestrator's to spawn again with `agents__spawn`, \
-                 reusing the charter `agents__list` reports - try `resume_session: true` first; \
+                 reusing the charter `agents__list` reports when called with `include_charter: \
+                 true` - try `resume_session: true` first; \
                  a session with no transcript is refused without spawning and the refusal \
                  names the fresh route, so re-issue without `resume_session`, restating the \
                  `cwd` and `engine` the failed spawn used; `agents__list` shows neither, so \

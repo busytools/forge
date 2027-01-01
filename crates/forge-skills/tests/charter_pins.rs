@@ -1751,6 +1751,12 @@ fn the_charter_checks_a_respawned_worktrees_lineage() {
         "the re-spawn sentence the rule hangs off is pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
     );
     assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER
+            .contains("`agents__list` with `include_charter: true` reports the stored copy"),
+        "the re-spawn sentence names where the stored charter is read from: \
+         {DEFAULT_ORCHESTRATOR_CHARTER}",
+    );
+    assert!(
         DEFAULT_ORCHESTRATOR_CHARTER.contains(
             "before trusting a resumed or recreated thread worktree, check `git -C \
              <worktree> merge-base --is-ancestor origin/main HEAD` after a fetch"
