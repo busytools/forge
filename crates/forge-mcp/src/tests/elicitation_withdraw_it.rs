@@ -11,12 +11,13 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::call::ConnectionActivity;
+use crate::config::McpHost;
 use crate::host::{BoxFuture, HookEvent};
 
 use super::it_support::{
     HttpRequest, MockResponse, MockServer, accept_ws_connection, encode_server_frame, http_spec,
-    read_client_frame, read_http_request, spawn_mock_server, sse_spec, start_remote_withdraw,
-    wait_until, wait_within, ws_spec,
+    install_withdraw_context, read_client_frame, read_http_request, spawn_mock_server, sse_spec,
+    start_remote_withdraw, wait_until, wait_within, ws_spec,
 };
 use super::{RecordingControlChannel, TestHost, control_success, hook_run_elicitation, sse_frame};
 
@@ -577,6 +578,132 @@ async fn legacy_sse_host_answer_is_delivered_without_a_cancel() {
     let spec = sse_spec("srv", "user", &fixture.url);
     let (_host, _activity, call) = start_remote_withdraw(&test, spec).await;
     withdraw_on_host_answer("sse", &fixture, &channel, call).await;
+}
+
+/// A raw legacy SSE server that cancels an elicitation inside the initialize
+/// handshake window: the initialize POST answers 202 and the stream sends the
+/// elicitation, its cancel notification, then the initialize result; the
+/// tools/list POST writes the tools/list result on the stream. Every client
+/// reply POST is recorded.
+struct HandshakeSseFixture {
+    replies: Arc<Mutex<Vec<Value>>>,
+    task: tokio::task::JoinHandle<()>,
+    url: String,
+}
+
+impl Drop for HandshakeSseFixture {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn serve_handshake_sse_connection(
+    socket: TcpStream,
+    stream: Arc<tokio::sync::Mutex<Option<TcpStream>>>,
+    stream_ready: Arc<tokio::sync::Notify>,
+    replies: Arc<Mutex<Vec<Value>>>,
+) {
+    let Some((mut socket, request)) = read_http_request(socket).await else {
+        return;
+    };
+    let path = request_path(&request);
+    if request.method == "GET" && path == "/sse" {
+        let head =
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\n\r\n";
+        let _ = socket.write_all(head.as_bytes()).await;
+        let endpoint = "event: endpoint\ndata: /messages?session=it-1\n\n";
+        let _ = socket.write_all(endpoint.as_bytes()).await;
+        let _ = socket.flush().await;
+        *stream.lock().await = Some(socket);
+        stream_ready.notify_waiters();
+        return;
+    }
+    if request.method != "POST" || path != "/messages" {
+        return;
+    }
+    let body = request.json().unwrap_or(Value::Null);
+    match body.get("method").and_then(Value::as_str) {
+        Some("initialize") => {
+            write_http_response(&mut socket, 202, None, "").await;
+            write_stream_message(&stream, &stream_ready, &elicitation_request()).await;
+            write_stream_message(&stream, &stream_ready, &cancel_notification()).await;
+            write_stream_message(&stream, &stream_ready, &initialize_result(&body["id"])).await;
+        }
+        Some("tools/list") => {
+            write_http_response(&mut socket, 202, None, "").await;
+            write_stream_message(&stream, &stream_ready, &tools_list_result(&body["id"])).await;
+        }
+        Some(_) => {
+            write_http_response(&mut socket, 202, None, "").await;
+        }
+        None => {
+            replies.lock().expect("replies").push(body);
+            write_http_response(&mut socket, 202, None, "").await;
+        }
+    }
+}
+
+impl HandshakeSseFixture {
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind handshake sse fixture");
+        let address = listener.local_addr().expect("handshake sse fixture address");
+        let stream = Arc::new(tokio::sync::Mutex::new(None));
+        let stream_ready = Arc::new(tokio::sync::Notify::new());
+        let replies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let task = tokio::spawn({
+            let stream = Arc::clone(&stream);
+            let stream_ready = Arc::clone(&stream_ready);
+            let replies = Arc::clone(&replies);
+            async move {
+                loop {
+                    let Ok((socket, _)) = listener.accept().await else {
+                        return;
+                    };
+                    tokio::spawn(serve_handshake_sse_connection(
+                        socket,
+                        Arc::clone(&stream),
+                        Arc::clone(&stream_ready),
+                        Arc::clone(&replies),
+                    ));
+                }
+            }
+        });
+        Self { replies, task, url: format!("http://{address}/sse") }
+    }
+
+    fn replies(&self) -> Vec<Value> {
+        self.replies.lock().expect("replies").clone()
+    }
+}
+
+#[tokio::test]
+async fn legacy_sse_handshake_window_cancel_withdraws_the_pending_elicitation() {
+    let fixture = HandshakeSseFixture::start().await;
+    let channel = RecordingControlChannel::new().with_ask_pending();
+    let test = TestHost::new().recording_control(channel.clone());
+    let spec = sse_spec("srv", "user", &fixture.url);
+    let seam_host = install_withdraw_context(&test);
+    let host = Arc::new(McpHost::connect(seam_host, vec![spec], "ua").await);
+    assert_eq!(host.status_of("srv"), Some("connected"));
+    let activity = {
+        let client = host
+            .read_servers()
+            .iter()
+            .find(|server| server.name == "srv")
+            .and_then(|server| server.client.clone())
+            .expect("the connected client");
+        let guard = client.lock().await;
+        guard.connection_activity()
+    };
+    wait_until("the handshake-window handler finishes", || activity.pending_server_requests() == 0)
+        .await;
+    assert_eq!(channel.cancel_count(), 1, "the handshake-window cancel withdraws the ask");
+    assert_eq!(channel.asks().len(), 1, "the handshake-window ask opened once");
+    let replies = fixture.replies();
+    assert!(
+        replies.iter().all(|reply| reply.get("id") != Some(&json!(900))),
+        "no reply for id 900 was POSTed: {replies:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------

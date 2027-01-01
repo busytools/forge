@@ -3363,11 +3363,6 @@ impl RemoteClient {
                 if message.get("id").is_none() {
                     if method == "notifications/progress" {
                         self.activity.progress(message.get("params").unwrap_or(&Value::Null));
-                    } else if method == "notifications/cancelled" {
-                        cancel_server_request_notification(
-                            &self.activity,
-                            message.get("params").unwrap_or(&Value::Null),
-                        );
                     } else if method == "notifications/elicitation/complete" {
                         elicitation_complete(
                             &self.host,
