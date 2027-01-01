@@ -15,10 +15,12 @@ use crate::support::{js_number_text, json_pretty};
 /// or MCP tool that shares a built-in's name is still a host or MCP entry.
 /// Only `Builtin` entries score on the built-in prompt and read a search
 /// hint (a caller-supplied `search_hint` on a `Host` or `Mcp` entry is
-/// ignored); every entry still scores on its name and its advertised
-/// description (`Entry.description`). `Host` and `Mcp` score identically
-/// today and stay separate because a caller knows which source a tool came
-/// from, leaving room for per-origin rules.
+/// ignored). Keyword scoring reads deferred entries only: each scores on
+/// its name and its advertised description (`Entry.description`), except
+/// the built-in `WebFetch` and `WebSearch`, which score on their long
+/// prompts (WebSearch's retimed from its advertised description). `Host`
+/// and `Mcp` score identically today and stay separate because a caller
+/// knows which source a tool came from, leaving room for per-origin rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntryOrigin {
     /// The reference engine's own built-in tool, wherever its body lives.
