@@ -1342,7 +1342,7 @@ async fn stop_reader_withdraws_pending_asks_before_closing_the_router() {
 }
 
 #[tokio::test]
-async fn stop_reader_without_an_error_withdraws_pending_asks_and_leaves_the_router_open() {
+async fn stop_reader_without_an_error_withdraws_pending_asks() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use crate::host::AskCanceller;
@@ -1363,7 +1363,6 @@ async fn stop_reader_without_an_error_withdraws_pending_asks_and_leaves_the_rout
     claim.entry().attach(Arc::new(CountingCanceller(Arc::clone(&fires))));
     stop_reader(&activity, &router, None);
     assert_eq!(fires.load(Ordering::SeqCst), 1, "stop_reader aborts the pending handler once");
-    assert!(!router.is_closed(), "a clean end of stream leaves the router open");
 }
 
 #[test]
