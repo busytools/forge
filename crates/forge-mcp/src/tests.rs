@@ -27,6 +27,7 @@ mod control_it;
 mod control_tests;
 mod elicitation_it;
 mod elicitation_tests;
+mod elicitation_withdraw_it;
 mod host_seam_it;
 mod http_cancel_it;
 mod it_support;

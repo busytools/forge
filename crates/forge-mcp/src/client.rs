@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use tokio::process::ChildStdin;
 
 use crate::call::{
-    CallActivity, ConnectionActivity, StagedStop, StagedStopSignal, WatchGuard,
+    CallActivity, CallWatchdogGuard, ConnectionActivity, StagedStop, StagedStopSignal, WatchGuard,
     abort_cancel_reason, cancelled_message, send_cancelled_notification, staged_stop_error,
     tool_call_timeout_ms,
 };
@@ -47,6 +47,7 @@ pub(crate) enum PendingToolCall {
         id: u64,
         deadline: Option<tokio::time::Instant>,
         watch: Option<WatchGuard>,
+        call: CallWatchdogGuard,
     },
     Detached(DetachedCall),
     Ready(ToolCallOutcome),
@@ -68,7 +69,7 @@ impl ToolCallOutcome {
 impl PendingToolCall {
     pub(crate) async fn finish(self) -> ToolCallOutcome {
         match self {
-            Self::Response { router, id, deadline, watch: _watch } => {
+            Self::Response { router, id, deadline, watch: _watch, call: _call } => {
                 let response = router.wait(&id.to_string(), deadline).await;
                 let result = response
                     .map_err(ToolCallError::message)

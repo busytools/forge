@@ -298,3 +298,84 @@ fn status_text(status: u16) -> &'static str {
         _ => "Status",
     }
 }
+
+/// The RFC 6455 `Sec-WebSocket-Accept` token for a client's `key`.
+pub(crate) fn ws_accept(key: &str) -> String {
+    use sha1::Digest as _;
+    let mut hasher = sha1::Sha1::new();
+    hasher.update(key.as_bytes());
+    hasher.update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+    crate::support::base64_encode(&hasher.finalize())
+}
+
+/// Encodes one unmasked server-to-client RFC 6455 frame.
+pub(crate) fn encode_server_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(payload.len() + 10);
+    frame.push(0x80 | (opcode & 0x0f));
+    if let Ok(len) = u8::try_from(payload.len()) {
+        if len < 126 {
+            frame.push(len);
+        } else {
+            frame.push(126);
+            frame.extend_from_slice(&u16::from(len).to_be_bytes());
+        }
+    } else if let Ok(len) = u16::try_from(payload.len()) {
+        frame.push(126);
+        frame.extend_from_slice(&len.to_be_bytes());
+    } else {
+        frame.push(127);
+        frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+    }
+    frame.extend_from_slice(payload);
+    frame
+}
+
+/// Reads one RFC 6455 frame from a client socket, returning its opcode, FIN
+/// flag, payload and the bytes consumed from `buffer`.
+pub(crate) async fn read_client_frame(
+    socket: &mut TcpStream,
+    buffer: &mut Vec<u8>,
+) -> Option<(u8, bool, Vec<u8>, usize)> {
+    loop {
+        if let Some(frame) = crate::websocket::frame(buffer) {
+            return Some(frame);
+        }
+        let mut chunk = [0_u8; 4096];
+        let read = socket.read(&mut chunk).await.ok()?;
+        if read == 0 {
+            return None;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+    }
+}
+
+/// Completes the WebSocket upgrade on `socket`, returning the bytes read past
+/// the request head.
+pub(crate) async fn accept_ws_connection(socket: &mut TcpStream) -> Option<Vec<u8>> {
+    let mut buffer = Vec::new();
+    let mut chunk = [0_u8; 4096];
+    let head_end = loop {
+        match socket.read(&mut chunk).await {
+            Ok(0) | Err(_) => return None,
+            Ok(read) => {
+                buffer.extend_from_slice(&chunk[..read]);
+                if let Some(position) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+                    break position + 4;
+                }
+            }
+        }
+    };
+    let head = String::from_utf8_lossy(&buffer[..head_end]).into_owned();
+    let key = head.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim().eq_ignore_ascii_case("sec-websocket-key").then(|| value.trim().to_owned())
+    })?;
+    let response = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\nSec-WebSocket-Protocol: mcp\r\n\r\n",
+        ws_accept(&key)
+    );
+    if socket.write_all(response.as_bytes()).await.is_err() {
+        return None;
+    }
+    Some(buffer.split_off(head_end))
+}

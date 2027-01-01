@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::call::ConnectionActivity;
 use crate::config::McpHost;
 use crate::elicitation::{
     ELICITATION_URL_TOO_LONG, ElicitationContext, install_elicitation_context, set_workspace_roots,
@@ -271,6 +272,167 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": request_id, "result": {}})
 "#;
 
+/// A stdio MCP server whose `echo` tool sends an `elicitation/create` request
+/// (id 900) mid-call and follows `MCP_TEST_MODE`: `cancel` waits for
+/// `MCP_TEST_GO`, sends `notifications/cancelled` for id 900, waits for
+/// `MCP_TEST_GO2` and answers the call `after-cancel`; `stale` waits for
+/// `MCP_TEST_GO` and answers `after-stale`; `exit` waits for `MCP_TEST_GO`,
+/// logs `{"exiting":true}` and exits; `answered-cancel` sends
+/// `notifications/cancelled` and `after-answered-cancel` once a reply for id
+/// 900 arrives. Every received message is appended as one JSON line to
+/// `MCP_TEST_LOG`, carrying only the `method`, `id` and `result` fields it
+/// has.
+pub const STDIO_WITHDRAW_SERVER: &str = r#"import json
+import os
+import sys
+import time
+
+log_path = os.environ["MCP_TEST_LOG"]
+mode = os.environ.get("MCP_TEST_MODE", "")
+go = os.environ.get("MCP_TEST_GO", "")
+go2 = os.environ.get("MCP_TEST_GO2", "")
+
+
+def log_entry(entry):
+    with open(log_path, "a") as handle:
+        handle.write(json.dumps(entry) + "\n")
+        handle.flush()
+
+
+def log_message(message):
+    entry = {}
+    if "method" in message:
+        entry["method"] = message["method"]
+    if "id" in message:
+        entry["id"] = message["id"]
+    if "result" in message:
+        entry["result"] = message["result"]
+    log_entry(entry)
+
+
+def send(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+
+def wait_for(path):
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        if os.path.exists(path):
+            return
+        time.sleep(0.01)
+
+
+call_id = None
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        message = json.loads(line)
+    except Exception:
+        continue
+    log_message(message)
+    method = message.get("method")
+    request_id = message.get("id")
+    if method is None:
+        if request_id == 900 and mode == "answered-cancel" and call_id is not None:
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "notifications/cancelled",
+                    "params": {"requestId": 900, "reason": "probe cancel"},
+                }
+            )
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": call_id,
+                    "result": {"content": [{"type": "text", "text": "after-answered-cancel"}]},
+                }
+            )
+        continue
+    if method == "initialize":
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "withdrawmock", "version": "1.0.0"},
+                },
+            }
+        )
+    elif method == "notifications/initialized":
+        continue
+    elif method == "tools/list":
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "tools": [
+                        {
+                            "name": "echo",
+                            "description": "Echo",
+                            "inputSchema": {"type": "object"},
+                        }
+                    ]
+                },
+            }
+        )
+    elif method == "tools/call":
+        call_id = request_id
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": 900,
+                "method": "elicitation/create",
+                "params": {
+                    "message": "Q?",
+                    "requestedSchema": {
+                        "type": "object",
+                        "properties": {"name": {"type": "string"}},
+                    },
+                },
+            }
+        )
+        if mode == "cancel":
+            wait_for(go)
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "notifications/cancelled",
+                    "params": {"requestId": 900, "reason": "probe cancel"},
+                }
+            )
+            wait_for(go2)
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": call_id,
+                    "result": {"content": [{"type": "text", "text": "after-cancel"}]},
+                }
+            )
+        elif mode == "stale":
+            wait_for(go)
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": call_id,
+                    "result": {"content": [{"type": "text", "text": "after-stale"}]},
+                }
+            )
+        elif mode == "exit":
+            wait_for(go)
+            log_entry({"exiting": True})
+            os._exit(0)
+    elif request_id is not None:
+        send({"jsonrpc": "2.0", "id": request_id, "result": {}})
+"#;
+
 fn json_text_block(result: &Value) -> Value {
     let text = result["content"][0]["text"].as_str().expect("text content block");
     serde_json::from_str(text).expect("content block carries JSON")
@@ -480,4 +642,188 @@ async fn dropping_the_stdio_client_aborts_a_pending_server_request_handler() {
         activity.pending_elicitations() == 0
     })
     .await;
+}
+
+fn install_withdraw_context(test: &TestHost) -> crate::host::Host {
+    let seam_host = test.host();
+    let live_session: LiveSessionCell =
+        Arc::new(Mutex::new(LiveSession::new("sess-it", "/tmp/withdraw-it.jsonl")));
+    install_elicitation_context(ElicitationContext {
+        host: seam_host.clone(),
+        live_session,
+        live_cwd: Arc::new(Mutex::new(std::path::PathBuf::from("/work"))),
+        prompt_id: Arc::new(Mutex::new(String::new())),
+    });
+    seam_host
+}
+
+struct StdioWithdraw {
+    _temp: TempDir,
+    go: std::path::PathBuf,
+    go2: std::path::PathBuf,
+    log: std::path::PathBuf,
+    channel: RecordingControlChannel,
+    _host: Arc<McpHost>,
+    activity: Arc<ConnectionActivity>,
+    call: tokio::task::JoinHandle<Result<Value, String>>,
+}
+
+async fn start_stdio_withdraw(mode: &str, channel: RecordingControlChannel) -> StdioWithdraw {
+    let temp = TempDir::new("stdio-withdraw-it");
+    let script = write_python_server(temp.path(), STDIO_WITHDRAW_SERVER);
+    let go = temp.join("go");
+    let go2 = temp.join("go2");
+    let log = temp.join("log.jsonl");
+    let test = TestHost::new().recording_control(channel.clone());
+    let seam_host = install_withdraw_context(&test);
+    let first_go = go.to_string_lossy().into_owned();
+    let second_go = go2.to_string_lossy().into_owned();
+    let log_text = log.to_string_lossy().into_owned();
+    let spec = stdio_spec(
+        "srv",
+        "user",
+        &script,
+        &[
+            ("MCP_TEST_MODE", mode),
+            ("MCP_TEST_LOG", log_text.as_str()),
+            ("MCP_TEST_GO", first_go.as_str()),
+            ("MCP_TEST_GO2", second_go.as_str()),
+        ],
+    );
+    let host = Arc::new(McpHost::connect(seam_host, vec![spec], "ua").await);
+    assert_eq!(host.status_of("srv"), Some("connected"));
+    let activity = {
+        let client = host
+            .read_servers()
+            .iter()
+            .find(|server| server.name == "srv")
+            .and_then(|server| server.client.clone())
+            .expect("the connected client");
+        let guard = client.lock().await;
+        guard.connection_activity()
+    };
+    let call_host = Arc::clone(&host);
+    let call =
+        tokio::spawn(async move { call_host.call("srv", "echo", &json!({}), "toolu-1").await });
+    StdioWithdraw { _temp: temp, go, go2, log, channel, _host: host, activity, call }
+}
+
+fn log_entries(path: &std::path::Path) -> Vec<Value> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .collect()
+}
+
+fn reply_frames(entries: &[Value], id: u64) -> Vec<Value> {
+    entries
+        .iter()
+        .filter(|entry| {
+            entry.get("id").and_then(Value::as_u64) == Some(id) && entry.get("method").is_none()
+        })
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn stdio_server_cancel_withdraws_the_pending_elicitation_and_suppresses_the_reply() {
+    let fixture =
+        start_stdio_withdraw("cancel", RecordingControlChannel::new().with_ask_pending()).await;
+    wait_until("the stdio elicitation ask opens", || fixture.channel.asks().len() == 1).await;
+    assert_eq!(fixture.channel.asks()[0]["subtype"], json!("elicitation"));
+    std::fs::write(&fixture.go, "").expect("write the go file");
+    wait_until("the server cancel withdraws the ask", || fixture.channel.cancel_count() == 1).await;
+    std::fs::write(&fixture.go2, "").expect("write the go2 file");
+    let result = wait_within("the cancelled stdio call", fixture.call)
+        .await
+        .expect("the call task")
+        .expect("the call result");
+    assert_eq!(result["content"][0]["text"], json!("after-cancel"));
+    wait_until("the pending elicitation count clears", || {
+        fixture.activity.pending_elicitations() == 0
+    })
+    .await;
+    let entries = log_entries(&fixture.log);
+    assert!(
+        reply_frames(&entries, 900).is_empty(),
+        "no reply frame for id 900 reaches the server: {entries:?}"
+    );
+}
+
+#[tokio::test]
+async fn stdio_call_settle_withdraws_the_pending_elicitation_and_answers_cancel() {
+    let fixture =
+        start_stdio_withdraw("stale", RecordingControlChannel::new().with_ask_pending()).await;
+    wait_until("the stdio elicitation ask opens", || fixture.channel.asks().len() == 1).await;
+    std::fs::write(&fixture.go, "").expect("write the go file");
+    let result = wait_within("the settled stdio call", fixture.call)
+        .await
+        .expect("the call task")
+        .expect("the call result");
+    assert_eq!(result["content"][0]["text"], json!("after-stale"));
+    assert_eq!(
+        fixture.channel.cancel_count(),
+        1,
+        "the call settle withdraws the ask before the result returns"
+    );
+    wait_until("the cancel reply reaches the server", || {
+        reply_frames(&log_entries(&fixture.log), 900)
+            .iter()
+            .any(|reply| reply["result"]["action"] == json!("cancel"))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn stdio_connection_close_withdraws_the_pending_elicitation() {
+    let fixture =
+        start_stdio_withdraw("exit", RecordingControlChannel::new().with_ask_pending()).await;
+    wait_until("the stdio elicitation ask opens", || fixture.channel.asks().len() == 1).await;
+    std::fs::write(&fixture.go, "").expect("write the go file");
+    let error = wait_within("the closed stdio call", fixture.call)
+        .await
+        .expect("the call task")
+        .expect_err("the closed connection fails the call");
+    assert_eq!(error, "Connection closed");
+    assert_eq!(
+        fixture.channel.cancel_count(),
+        1,
+        "connection close withdraws the ask before the result returns"
+    );
+    let entries = log_entries(&fixture.log);
+    assert!(
+        entries.iter().any(|entry| entry.get("exiting") == Some(&json!(true))),
+        "the server logged its exit: {entries:?}"
+    );
+    assert!(
+        reply_frames(&entries, 900).is_empty(),
+        "no reply frame for id 900 reaches the server: {entries:?}"
+    );
+}
+
+#[tokio::test]
+async fn stdio_host_answer_is_delivered_and_a_late_cancel_is_silent() {
+    let channel = RecordingControlChannel::new()
+        .with_ask_answer(control_success(json!({"action": "accept", "content": {"name": "Ved"}})));
+    let fixture = start_stdio_withdraw("answered-cancel", channel).await;
+    let result = wait_within("the answered stdio call", fixture.call)
+        .await
+        .expect("the call task")
+        .expect("the call result");
+    assert_eq!(result["content"][0]["text"], json!("after-answered-cancel"));
+    wait_until("the accept reply reaches the server", || {
+        reply_frames(&log_entries(&fixture.log), 900)
+            .iter()
+            .any(|reply| reply["result"]["action"] == json!("accept"))
+    })
+    .await;
+    assert_eq!(
+        fixture.channel.cancel_count(),
+        0,
+        "the late cancel never withdraws the answered ask"
+    );
+    let replies = reply_frames(&log_entries(&fixture.log), 900);
+    assert_eq!(replies.len(), 1, "exactly one reply frame for id 900: {replies:?}");
+    assert_eq!(replies[0]["result"]["content"]["name"], json!("Ved"));
 }

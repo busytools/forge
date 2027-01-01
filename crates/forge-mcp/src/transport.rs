@@ -17,7 +17,10 @@ use crate::config::{
     retryable_remote_connect_failure,
 };
 use crate::control::helper_headers;
-use crate::elicitation::{answer_server_request, elicitation_complete};
+use crate::elicitation::{
+    PendingRequestAbortGuard, answer_server_request, cancel_server_request_notification,
+    claim_server_request, elicitation_complete,
+};
 use crate::host::{AllowRule, Host};
 use crate::list::{fetch_resource_rows, list_all_walk};
 use crate::skills::{
@@ -32,7 +35,7 @@ use crate::transport::remote::{AbortOnDrop, RemoteClient, RemoteKind};
 use crate::transport::schema::{apply_tool_schema_gates, initialize_result_failure};
 use crate::transport::stdio::{
     Incoming, ResponseRouter, RouterCloseGuard, StdioClient, ToolCallError, called_result,
-    called_tool_result,
+    called_tool_result, response_key,
 };
 use crate::transport::stream::message_union_dump;
 
@@ -1247,8 +1250,18 @@ pub(crate) fn answer_server_request_ws(
     params: Value,
     id: Value,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
+    if activity.is_closed() {
+        return Box::pin(async {});
+    }
+    let key = response_key(&id);
+    let (handler, abort) = claim_server_request(&activity, &method, &key);
     Box::pin(async move {
-        let reply = answer_server_request(&host, &server, &method, &params, &id, &activity).await;
+        let reply =
+            answer_server_request(&host, &server, &method, &params, &id, &activity, abort).await;
+        activity.end_server_request(&key);
+        if handler.is_aborted() {
+            return;
+        }
         let payload = json_bytes(&reply);
         let _ = writer.lock().await.send(0x1, &payload).await;
     })
@@ -1274,6 +1287,9 @@ pub(crate) async fn ws_reader(
     // aborts the reader, and dropping the set cancels the pending handlers so
     // their elicitation guard and writer handle go with the old socket.
     let mut handlers: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
+    // Dropped first, so a stopping reader withdraws every pending
+    // server-request handler before the handler set and the router close.
+    let _pending = PendingRequestAbortGuard(std::sync::Arc::clone(&activity));
     let mut fragments: Option<Vec<u8>> = None;
     loop {
         let (opcode, fin, payload) = match reader.read().await {
@@ -1375,6 +1391,8 @@ pub(crate) async fn ws_reader(
                 while handlers.try_join_next().is_some() {}
             } else if method == "notifications/progress" {
                 activity.progress(&params);
+            } else if method == "notifications/cancelled" {
+                cancel_server_request_notification(&activity, &params);
             } else if method == "notifications/elicitation/complete" {
                 elicitation_complete(&host, &server, &params);
             } else if method == "notifications/tools/list_changed"
@@ -1851,6 +1869,7 @@ impl WsClient {
         activity: Option<std::sync::Arc<CallActivity>>,
         replay: Option<&InputRequiredReplay>,
     ) -> Result<Value, ToolCallError> {
+        let _call = self.activity.call_watchdog();
         let progress_token = self.next_id;
         if let Some(activity) = activity.as_ref() {
             activity.set_request_id(progress_token);

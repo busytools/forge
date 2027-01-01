@@ -8,7 +8,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::sync::watch;
 
 use crate::client::CancelHandle;
 use crate::config::{
@@ -73,10 +72,12 @@ pub(crate) fn tool_idle_timeout_sentence(server: &str, tool: &str, seconds: u64)
     )
 }
 
-/// One response-stream elicitation's settle abort: the watch wakes its
-/// handler and the pending dialog ask is withdrawn (removed and answered
-/// with `control_cancel_request`) when the last active tool call clears.
-pub(crate) struct CallAbortEntry {
+/// One abort latch shared by the active-call watchdog set and the
+/// connection's per-request handler controllers (the reference's
+/// `activeCallWatchdogs` and `_requestHandlerAbortControllers` entries): the
+/// watch wakes a handler racing it, and the attached pending-ask canceller
+/// withdraws the dialog synchronously on abort.
+pub(crate) struct AbortEntry {
     sender: tokio::sync::watch::Sender<bool>,
     state: std::sync::Mutex<CallAbortState>,
 }
@@ -86,9 +87,34 @@ pub(crate) struct CallAbortState {
     canceller: Option<std::sync::Arc<dyn AskCanceller>>,
 }
 
-impl CallAbortEntry {
-    /// Attaches the dialog's pending-ask canceller; when the call set has
-    /// already cleared, withdraws the ask now.
+impl AbortEntry {
+    pub(crate) fn new() -> std::sync::Arc<Self> {
+        let (sender, _) = tokio::sync::watch::channel(false);
+        std::sync::Arc::new(Self {
+            sender,
+            state: std::sync::Mutex::new(CallAbortState { aborted: false, canceller: None }),
+        })
+    }
+
+    /// Whether the latch has fired.
+    pub(crate) fn is_aborted(&self) -> bool {
+        match self.state.lock() {
+            Ok(state) => state.aborted,
+            Err(poisoned) => poisoned.into_inner().aborted,
+        }
+    }
+
+    /// Waits until the latch fires, returning at once when it already has.
+    pub(crate) async fn wait_aborted(&self) {
+        let mut receiver = self.sender.subscribe();
+        if *receiver.borrow() {
+            return;
+        }
+        let _ = receiver.changed().await;
+    }
+
+    /// Attaches the dialog's pending-ask canceller; when the latch has
+    /// already fired, withdraws the ask now.
     pub(crate) fn attach(&self, canceller: std::sync::Arc<dyn AskCanceller>) {
         let cancel_now = match self.state.lock() {
             Ok(state) if state.aborted => Some(canceller),
@@ -103,13 +129,14 @@ impl CallAbortEntry {
         }
     }
 
-    /// The last active call cleared: wake the handler first, then withdraw
-    /// the pending dialog ask. An answer that the dispatcher already resolved
-    /// before the withdrawal wins (first settlement); a later answer finds
-    /// no pending entry and is ignored, as the reference's abort listener
-    /// removes it before the control_response arrives.
+    /// Fires the latch: wake every waiter first, then withdraw the pending
+    /// dialog ask. `send_replace` updates the watch even with no receivers
+    /// subscribed. An answer that the dispatcher already resolved before the
+    /// withdrawal wins (first settlement); a later answer finds no pending
+    /// entry and is ignored, as the reference's abort listener removes it
+    /// before the control_response arrives.
     pub(crate) fn abort(&self) {
-        let _ = self.sender.send(true);
+        self.sender.send_replace(true);
         let canceller = match self.state.lock() {
             Ok(mut state) => {
                 state.aborted = true;
@@ -123,14 +150,6 @@ impl CallAbortEntry {
     }
 }
 
-/// The settle signal handed to a response-stream elicitation: the watch the
-/// handler races and the entry the dialog's pending-ask canceller attaches
-/// to.
-pub(crate) struct CallSettleAbort {
-    pub(crate) receiver: tokio::sync::watch::Receiver<bool>,
-    pub(crate) entry: std::sync::Arc<CallAbortEntry>,
-}
-
 /// The most live connection-owned tasks tracked before the oldest is
 /// aborted, so tail readers and detached server-request handlers cannot grow
 /// the set without bound.
@@ -140,17 +159,20 @@ pub(crate) const MAX_CONNECTION_TASKS: usize = 1024;
 /// reader and its server-request handlers: how many elicitations are open,
 /// when the last one closed (the reference's `transportErrorState`), the
 /// in-flight calls a `notifications/progress` resolves by progress token, the
-/// tool-call watchdog set a response-stream elicitation's abort rides, and the
-/// connection-owned tasks (response-stream tail readers, detached server-request
-/// handlers, response-stream elicitations and best-effort notification sends)
-/// the client drop aborts.
+/// tool-call watchdog set a server-request elicitation's abort rides (the
+/// reference's `activeCallWatchdogs`), the per-request handler latches (the
+/// reference's `_requestHandlerAbortControllers`), and the connection-owned
+/// tasks (response-stream tail readers, detached server-request handlers,
+/// response-stream elicitations and best-effort notification sends) the client
+/// drop aborts.
 #[derive(Default)]
 pub(crate) struct ConnectionActivity {
     pending_elicitations: AtomicUsize,
     last_elicitation_closed: Mutex<Option<tokio::time::Instant>>,
     watches: Mutex<HashMap<String, Arc<CallActivity>>>,
     active_calls: AtomicUsize,
-    call_aborts: Mutex<Vec<Arc<CallAbortEntry>>>,
+    call_aborts: Mutex<Vec<Arc<AbortEntry>>>,
+    pending_requests: Mutex<HashMap<String, Arc<AbortEntry>>>,
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
     /// Set by [`Self::close`]: a task tracked afterwards is aborted at once
     /// instead of parked, so a task spawned during teardown cannot outlive the
@@ -219,11 +241,14 @@ impl ConnectionActivity {
         self.closed.load(Ordering::SeqCst)
     }
 
-    /// Marks the connection closed and aborts every tracked task. The closed
-    /// flag is stored before the tasks lock, so a task tracked concurrently
-    /// observes it under the same lock and aborts itself instead of escaping.
+    /// Marks the connection closed, aborts every pending server request and
+    /// aborts every tracked task. The closed flag is stored before the pending
+    /// map and the tasks lock, so a close racing a handler claim or a task
+    /// tracked concurrently observes it under the same lock and aborts itself
+    /// instead of escaping.
     pub(crate) fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        self.abort_server_requests();
         let mut tasks = match self.tasks.lock() {
             Ok(tasks) => tasks,
             Err(poisoned) => poisoned.into_inner(),
@@ -233,6 +258,58 @@ impl ConnectionActivity {
             handle.abort();
         }
         tasks.clear();
+    }
+
+    /// Registers one inbound server request's handler latch under its response
+    /// key (the reference's `_requestHandlerAbortControllers` entry). A
+    /// connection already closed answers an already-aborted entry at once, so
+    /// a close landing between a spawner's `is_closed` check and this claim
+    /// still withdraws the pending dialog.
+    pub(crate) fn begin_server_request(&self, key: &str) -> Arc<AbortEntry> {
+        let entry = AbortEntry::new();
+        let mut pending =
+            self.pending_requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.closed.load(Ordering::SeqCst) {
+            entry.abort();
+            return entry;
+        }
+        pending.insert(key.to_owned(), Arc::clone(&entry));
+        entry
+    }
+
+    /// Removes one inbound server request's handler latch once its handler
+    /// returned.
+    pub(crate) fn end_server_request(&self, key: &str) {
+        let mut pending =
+            self.pending_requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        pending.remove(key);
+    }
+
+    /// Aborts one inbound server request's handler latch, withdrawing its
+    /// pending dialog ask; the entry stays registered until its handler ends.
+    pub(crate) fn cancel_server_request(&self, key: &str) {
+        let entry = {
+            let pending =
+                self.pending_requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            pending.get(key).cloned()
+        };
+        if let Some(entry) = entry {
+            entry.abort();
+        }
+    }
+
+    /// Aborts every registered inbound server request's handler latch (the
+    /// reference's `_onclose` aborting every handler controller): used when
+    /// the connection closes or the reader that owned them stops.
+    pub(crate) fn abort_server_requests(&self) {
+        let entries: Vec<Arc<AbortEntry>> = {
+            let mut pending =
+                self.pending_requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::take(&mut *pending).into_values().collect()
+        };
+        for entry in entries {
+            entry.abort();
+        }
     }
 
     pub(crate) fn begin_elicitation(&self) {
@@ -270,20 +347,16 @@ impl ConnectionActivity {
         CallWatchdogGuard { connection: Arc::clone(self) }
     }
 
-    /// Registers an abort watch for an elicitation that rides a tool call's
-    /// response body: `Some` when at least one call is active, flipped when
-    /// the last active call's watchdog clears (the reference's shared abort
-    /// set). `None` when no call is active: the elicitation is not
-    /// settle-cancelled and waits for its host or hook answer.
-    pub(crate) fn call_settle_abort(&self) -> Option<CallSettleAbort> {
+    /// Registers an abort watch for an elicitation that rides a tool call
+    /// (the reference's `activeCallWatchdogs` set): `Some` when at least one
+    /// call is active, flipped when the last active call's watchdog clears.
+    /// `None` when no call is active: the elicitation is not settle-cancelled
+    /// and waits for its host or hook answer.
+    pub(crate) fn call_settle_abort(&self) -> Option<Arc<AbortEntry>> {
         if self.active_calls.load(Ordering::SeqCst) == 0 {
             return None;
         }
-        let (sender, receiver) = watch::channel(false);
-        let entry = Arc::new(CallAbortEntry {
-            sender,
-            state: Mutex::new(CallAbortState { aborted: false, canceller: None }),
-        });
+        let entry = AbortEntry::new();
         let Ok(mut aborts) = self.call_aborts.lock() else {
             return None;
         };
@@ -292,7 +365,7 @@ impl ConnectionActivity {
         } else {
             aborts.push(Arc::clone(&entry));
         }
-        Some(CallSettleAbort { receiver, entry })
+        Some(entry)
     }
 
     /// One `notifications/progress`: the call owning `progressToken` counts
@@ -323,8 +396,9 @@ impl Drop for WatchGuard {
     }
 }
 
-/// Clears one active tool call's watchdog and aborts the response-stream
-/// elicitations waiting on the call set when the last call settles.
+/// Clears one active tool call's watchdog and aborts the pending
+/// server-request elicitations waiting on the call set when the last call
+/// settles.
 pub(crate) struct CallWatchdogGuard {
     connection: Arc<ConnectionActivity>,
 }

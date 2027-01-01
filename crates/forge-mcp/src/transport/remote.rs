@@ -17,7 +17,8 @@ use crate::config::{
     PROTOCOL_VERSION, RemoteAuth, connect_budget, modern_listen_timeout, modern_protocol,
 };
 use crate::elicitation::{
-    elicitation_complete, handle_server_notification, spawn_answer_server_request_later,
+    PendingRequestAbortGuard, cancel_server_request_notification, elicitation_complete,
+    handle_server_notification, spawn_answer_server_request_later,
 };
 use crate::host::{Host, TunnelStatus};
 use crate::list::{
@@ -44,7 +45,7 @@ use crate::transport::stream::{
     InitialListenAck, ListenLadder, MAX_MCP_EVENTS, MCP_TIMEOUT, ResponseStreamDispatch,
     capped_body, delivered_jsonrpc_error, json_depth_refusal_sentence, json_parse_sentence,
     message_union_dump, modern_listen_watcher, probe_timeout_sentence, read_response_frames,
-    read_sse, spawn_response_stream_elicitation,
+    read_sse,
 };
 use crate::transport::{
     Handshake, NegotiatedEra, Negotiation, listen_denylisted, negotiation_env,
@@ -935,6 +936,10 @@ async fn remote_dispatcher(
     tools_changed: Option<ToolsChanged>,
 ) {
     let _close = RouterCloseGuard(std::sync::Arc::clone(&responses));
+    // Dropped before the router close guard, so a stopping dispatcher
+    // withdraws every pending server-request handler before the close settles
+    // an in-flight call.
+    let _pending = PendingRequestAbortGuard(std::sync::Arc::clone(&wire.activity));
     let host = wire.host.clone();
     while let Some(event) = events.recv().await {
         if event.event != "message" {
@@ -1671,24 +1676,20 @@ impl RemoteExchange {
                     // awaiting it (`Promise.resolve().then(...)` in
                     // `_onrequest`), so the matching response later in the
                     // same body settles the pending request concurrently. The
-                    // abort is tied to the connection's active tool-call
-                    // watchdogs: an array body carrying the matching response
-                    // settles the call right after `exchange` returns, aborting
-                    // the elicitation; a deferred body keeps the call pending so
-                    // the elicitation waits for its answer; a non-tool-call
-                    // request has no watchdog and waits.
-                    if method == "elicitation/create" {
-                        let abort = self.activity.call_settle_abort();
-                        spawn_response_stream_elicitation(self.wire(), params, request_id, abort);
-                    } else {
-                        spawn_answer_server_request_later(
-                            &self.host,
-                            self.wire(),
-                            method,
-                            params,
-                            request_id,
-                        );
-                    }
+                    // handler claims its per-request latch and, for an
+                    // elicitation, the active-call settle latch synchronously,
+                    // so the matching response that settles the call right
+                    // after `exchange` returns withdraws the pending dialog
+                    // and answers `cancel`, while a deferred body keeps the
+                    // call pending so the elicitation waits for its answer; a
+                    // non-tool-call request has no watchdog and waits.
+                    spawn_answer_server_request_later(
+                        &self.host,
+                        self.wire(),
+                        method,
+                        params,
+                        request_id,
+                    );
                     continue;
                 }
                 // Every element is dispatched in order: the first matching
@@ -3032,10 +3033,16 @@ impl RemoteClient {
                 && message.get("id").is_none()
             {
                 // Server notifications ride the same stream; progress keeps
-                // the call's idle watchdog alive, and the elicitation
-                // completion is the one the handler needs.
+                // the call's idle watchdog alive, a cancel aborts the named
+                // pending server request, and the elicitation completion is
+                // the one the handler needs.
                 if method == "notifications/progress" {
                     self.activity.progress(message.get("params").unwrap_or(&Value::Null));
+                } else if method == "notifications/cancelled" {
+                    cancel_server_request_notification(
+                        &self.activity,
+                        message.get("params").unwrap_or(&Value::Null),
+                    );
                 } else if method == "notifications/elicitation/complete" {
                     elicitation_complete(
                         &self.host,
@@ -3349,6 +3356,11 @@ impl RemoteClient {
                 if message.get("id").is_none() {
                     if method == "notifications/progress" {
                         self.activity.progress(message.get("params").unwrap_or(&Value::Null));
+                    } else if method == "notifications/cancelled" {
+                        cancel_server_request_notification(
+                            &self.activity,
+                            message.get("params").unwrap_or(&Value::Null),
+                        );
                     } else if method == "notifications/elicitation/complete" {
                         elicitation_complete(
                             &self.host,

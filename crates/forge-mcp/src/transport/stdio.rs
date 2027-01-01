@@ -23,7 +23,10 @@ use crate::config::{
     connect_budget, modern_protocol,
 };
 use crate::control::staged::CONTROL_RESOURCE_MAX_CHARS;
-use crate::elicitation::{elicitation_complete, spawn_answer_server_request_stdio};
+use crate::elicitation::{
+    PendingRequestAbortGuard, cancel_server_request_notification, elicitation_complete,
+    spawn_answer_server_request_stdio,
+};
 use crate::host::Host;
 use crate::list::{
     fetch_resource_rows, list_all_walk, list_modern_tools_checked, list_walk_checked,
@@ -439,6 +442,7 @@ pub(crate) struct StdioTeardown {
 
 impl StdioTeardown {
     pub(crate) fn tear_down(&self) {
+        self.activity.abort_server_requests();
         self.router.close("Connection closed");
         if let Some(reader) = self.reader.get() {
             reader.abort();
@@ -1348,9 +1352,10 @@ impl StdioClient {
         let request = DeepJson::new(Value::Object(request));
         // The host's tool timeout and idle watchdog bound the call; the
         // transport itself imposes none.
+        let call = self.activity.call_watchdog();
         self.write_line(&json_text(request.value()), deadline).await?;
         let watch = activity.map(|activity| self.activity.watch(&id.to_string(), activity));
-        Ok(PendingToolCall::Response { router: self.router.clone(), id, deadline, watch })
+        Ok(PendingToolCall::Response { router: self.router.clone(), id, deadline, watch, call })
     }
 
     /// The modern `tools/call` outputSchema compile: the tool's newest
@@ -1729,6 +1734,10 @@ pub(crate) async fn stdio_reader(
     // reader.
     let _ = start.await;
     let _close = RouterCloseGuard(std::sync::Arc::clone(&router));
+    // Dropped before the router close guard, so a stopping reader withdraws
+    // every pending server-request handler before the close settles an
+    // in-flight call.
+    let _pending = PendingRequestAbortGuard(std::sync::Arc::clone(&activity));
     let mut line: Vec<u8> = Vec::new();
     loop {
         match read_line_capped(&mut stdout, &mut line).await {
@@ -1737,6 +1746,7 @@ pub(crate) async fn stdio_reader(
             Err(error) => {
                 // The waiting request reports the read's own error, as the
                 // polled reader did before the reader was split out.
+                activity.abort_server_requests();
                 router.route(Incoming::Closed(error));
                 return;
             }
@@ -1772,11 +1782,17 @@ pub(crate) async fn stdio_reader(
             && message.get("id").is_none()
         {
             // A server notification: progress keeps the call's idle
-            // watchdog alive, the completion row is the one the elicitation
-            // flow needs, and a tools list change asks the host to refetch
-            // this server's tools; every other is dropped as before.
+            // watchdog alive, a cancel aborts the named pending server
+            // request, the completion row is the one the elicitation flow
+            // needs, and a tools list change asks the host to refetch this
+            // server's tools; every other is dropped as before.
             if method == "notifications/progress" {
                 activity.progress(message.get("params").unwrap_or(&Value::Null));
+            } else if method == "notifications/cancelled" {
+                cancel_server_request_notification(
+                    &activity,
+                    message.get("params").unwrap_or(&Value::Null),
+                );
             } else if method == "notifications/elicitation/complete" {
                 elicitation_complete(&host, &server, message.get("params").unwrap_or(&Value::Null));
             } else if method == "notifications/tools/list_changed"
