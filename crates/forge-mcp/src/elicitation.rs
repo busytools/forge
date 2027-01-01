@@ -964,9 +964,7 @@ pub(crate) async fn elicitation_reply(
                 (false, !answered)
             };
             if aborted {
-                // Dropping the guard withdraws the dialog with the reference's
-                // cancel frame.
-                started_ask.cancel();
+                // The latch's attached canceller already withdrew the ask.
                 return Ok(request("cancel", None));
             }
             if !closed
