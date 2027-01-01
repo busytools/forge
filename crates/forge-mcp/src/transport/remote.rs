@@ -722,6 +722,9 @@ pub(crate) struct RemoteWire {
     pub(crate) user_agent: String,
     pub(crate) server: String,
     pub(crate) protocol: Option<String>,
+    /// The connection's legacy SSE state, cloned from the client so the
+    /// dispatcher's router closes with the endpoint error's sentence.
+    pub(crate) legacy_state: SharedCell<LegacySseState>,
     pub(crate) kind: RemoteKind,
     pub(crate) session_id: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     pub(crate) last_status: std::sync::Arc<std::sync::Mutex<Option<u16>>>,
@@ -743,6 +746,7 @@ impl RemoteWire {
             user_agent: client.user_agent.clone(),
             server: client.server.clone(),
             protocol: client.protocol.get(),
+            legacy_state: client.legacy_state.clone(),
             kind: client.kind,
             session_id: client.session_id.clone(),
             last_status: client.last_status.clone(),
@@ -927,11 +931,13 @@ fn stream_closed_sentence(legacy_state: &SharedCell<LegacySseState>) -> String {
 /// forwards responses to the client's queue. The reference's transport runs a
 /// single reader for the whole connection, so in the legacy era an idle
 /// server's request is answered even while the client has none of its own in
-/// flight (measured 2026-12-01). The pending-request guard is declared after
-/// the router close guard, so its drop withdraws pending asks before the
-/// router close settles an in-flight call; `start_reader` awaits the retired
-/// dispatcher before spawning a replacement and `RemoteClient::drop` closes
-/// the activity before aborting it, so the guard cannot touch a newer
+/// flight (measured 2026-12-01). The natural exit sweeps the connection's
+/// pending server-request handlers and closes the router with the stream's
+/// recorded sentence; the pending-request guard is declared after the router
+/// close guard, so its drop covers abort and unwind exits with the same
+/// sweep-then-close order, and `start_reader` awaits the retired dispatcher
+/// before spawning a replacement while `RemoteClient::drop` closes the
+/// activity before aborting it, so the guard cannot touch a newer
 /// generation.
 async fn remote_dispatcher(
     mut events: mpsc::Receiver<SseEvent>,
@@ -991,6 +997,12 @@ async fn remote_dispatcher(
         }
         responses.route(Incoming::Message(message));
     }
+    // A dispatcher that stops naturally withdraws its connection's pending
+    // server-request handlers before closing the router with the stream's
+    // recorded sentence (the first close sentence wins; the guards keep the
+    // same sweep-then-close order on abort and unwind exits).
+    wire.activity.abort_server_requests();
+    responses.close(stream_closed_sentence(&wire.legacy_state));
 }
 
 /// Records one response's status on the connection's cell: the connect's
@@ -1400,6 +1412,7 @@ impl RemoteExchange {
             user_agent: self.user_agent.clone(),
             server: self.server.clone(),
             protocol: self.protocol.clone(),
+            legacy_state: SharedCell::new(LegacySseState::default()),
             kind: RemoteKind::Http,
             session_id: self.session_id.clone(),
             last_status: self.last_status.clone(),

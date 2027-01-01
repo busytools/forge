@@ -691,6 +691,27 @@ async fn legacy_sse_host_answer_is_delivered_without_a_cancel() {
     withdraw_on_host_answer("sse", &fixture, &channel, call).await;
 }
 
+#[tokio::test]
+async fn legacy_sse_invalid_endpoint_fails_the_in_flight_call_with_the_endpoint_sentence() {
+    let fixture = LegacySseFixture::start().await;
+    let channel = RecordingControlChannel::new().with_ask_pending();
+    let test = TestHost::new().recording_control(channel.clone());
+    let spec = sse_spec("srv", "user", &fixture.url);
+    // Kept alive for the test; dropping the host closes the connection.
+    let (_keep_host, _activity, call) = start_remote_withdraw(&test, spec).await;
+    wait_for_ask("sse", &channel).await;
+    write_stream_frame(&fixture.stream, "event: endpoint\ndata: http://evil.invalid/messages\n\n")
+        .await;
+    let failure = wait_within("the invalid-endpoint call", call)
+        .await
+        .expect("the call task")
+        .expect_err("the in-flight call fails when the reader stops on the invalid endpoint");
+    assert_eq!(
+        failure, "Endpoint origin does not match connection origin: http://evil.invalid",
+        "the dispatcher's natural exit closes the router with the recorded endpoint sentence"
+    );
+}
+
 /// A raw legacy SSE server that cancels an elicitation inside the initialize
 /// handshake window: the initialize POST answers 202 and the stream sends the
 /// elicitation, its cancel notification, then the initialize result; the
