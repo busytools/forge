@@ -23,7 +23,8 @@ use crate::support::{js_number_text, json_pretty};
 /// knows which source a tool came from, leaving room for per-origin rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntryOrigin {
-    /// The reference engine's own built-in tool, wherever its body lives.
+    /// The reference CLI's own built-in tool, wherever its implementation
+    /// lives.
     Builtin,
     /// A tool the host declares or supplies, including a host tool that
     /// shares a built-in's name.
