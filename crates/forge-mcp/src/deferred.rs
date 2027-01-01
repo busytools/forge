@@ -10,13 +10,22 @@ use serde_json::{Map, Value, json};
 use crate::host::Host;
 use crate::support::{js_number_text, json_pretty};
 
-/// Where a `ToolSearch` entry comes from. Only a built-in scores on the
-/// built-in prompt and search-hint tables; a host or MCP tool that shares a
-/// built-in's name scores on its own advertised description.
+/// Where a `ToolSearch` entry comes from, which decides the built-in tables
+/// it may score on. Provenance is the tool's source, not its name: a host
+/// or MCP tool that shares a built-in's name is still a host or MCP entry.
+/// Only `Builtin` entries score on the built-in prompt and search-hint
+/// tables; every entry still scores on its name and its advertised
+/// description (`Entry.description`). `Host` and `Mcp` score identically
+/// today and stay separate because a caller knows which source a tool came
+/// from, leaving room for per-origin rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntryOrigin {
+    /// The reference engine's own built-in tool, wherever its body lives.
     Builtin,
+    /// A tool the host declares or supplies, including a host tool that
+    /// shares a built-in's name.
     Host,
+    /// An `mcp__server__tool` entry from an external MCP server.
     Mcp,
 }
 
@@ -26,6 +35,7 @@ pub struct Entry<'a> {
     pub description: &'a str,
     pub search_hint: &'a str,
     pub deferred: bool,
+    /// The tool's source; see [`EntryOrigin`].
     pub origin: EntryOrigin,
 }
 
