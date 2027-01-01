@@ -279,8 +279,9 @@ for line in sys.stdin:
 /// `MCP_TEST_GO` and answers `after-stale`; `exit` waits for `MCP_TEST_GO`,
 /// logs `{"exiting":true}` and exits; `answered-cancel` sends
 /// `notifications/cancelled` and `after-answered-cancel` once a reply for id
-/// 900 arrives. Every received message is appended as one JSON line to
-/// `MCP_TEST_LOG`, carrying only the `method`, `id` and `result` fields it
+/// 900 arrives. A `quiet` tool replies immediately with `quiet` for its id and
+/// logs the reply frame. Every received message is appended as one JSON line
+/// to `MCP_TEST_LOG`, carrying only the `method`, `id` and `result` fields it
 /// has.
 pub const STDIO_WITHDRAW_SERVER: &str = r#"import json
 import os
@@ -366,10 +367,25 @@ for line in sys.stdin:
     elif method == "tools/list":
         send_result(
             request_id,
-            {"tools": [{"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}}]},
+            {
+                "tools": [
+                    {"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}},
+                    {
+                        "name": "quiet",
+                        "description": "Reply quietly",
+                        "inputSchema": {"type": "object"},
+                    },
+                ]
+            },
         )
     elif method == "tools/call":
         call_id = request_id
+        params = message.get("params") or {}
+        if params.get("name") == "quiet":
+            reply = text_result("quiet")
+            log_entry({"id": call_id, "result": reply})
+            send_result(call_id, reply)
+            continue
         send(
             {
                 "jsonrpc": "2.0",
@@ -681,6 +697,24 @@ async fn stdio_server_cancel_withdraws_the_pending_elicitation_and_suppresses_th
     assert_eq!(result["content"][0]["text"], json!("after-cancel"));
     wait_until("the pending elicitation count clears", || {
         fixture.activity.pending_elicitations() == 0
+    })
+    .await;
+    wait_until("the stdio handler latch clears", || {
+        fixture.activity.pending_server_requests() == 0
+    })
+    .await;
+    let quiet = fixture
+        ._host
+        .call("srv", "quiet", &json!({}), "toolu-quiet")
+        .await
+        .expect("the quiet call answers");
+    assert_eq!(quiet["content"][0]["text"], json!("quiet"));
+    wait_until("the quiet reply is logged", || {
+        log_entries(&fixture.log).iter().any(|entry| {
+            entry.get("method").is_none()
+                && entry.get("id").is_some()
+                && entry["result"]["content"][0]["text"] == json!("quiet")
+        })
     })
     .await;
     let entries = log_entries(&fixture.log);

@@ -182,6 +182,10 @@ async fn withdraw_on_server_cancel(
         activity.pending_elicitations() == 0
     })
     .await;
+    wait_until(&format!("the {name} handler latch clears"), || {
+        activity.pending_server_requests() == 0
+    })
+    .await;
     let replies = fixture.replies();
     assert!(
         replies.iter().all(|reply| reply.get("id") != Some(&json!(900))),
@@ -784,8 +788,10 @@ async fn http_response_stream_server_cancel_withdraws_the_pending_elicitation_an
         .expect("the call result");
     assert_eq!(result["content"][0]["text"], json!("after-cancel"));
     wait_until("the server cancel withdraws the ask", || channel.cancel_count() == 1).await;
-    wait_until("the pending elicitation count clears", || activity.pending_elicitations() == 0)
-        .await;
+    wait_until("the pending server-request latch clears", || {
+        activity.pending_server_requests() == 0
+    })
+    .await;
     let replies = replies.lock().expect("replies").clone();
     assert!(
         replies.iter().all(|reply| reply.get("id") != Some(&json!(900))),

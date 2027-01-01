@@ -303,6 +303,13 @@ impl ConnectionActivity {
         }
     }
 
+    /// How many inbound server-request handler latches are registered, used by
+    /// tests to wait for a handler task and its claim to finish.
+    #[cfg(test)]
+    pub(crate) fn pending_server_requests(&self) -> usize {
+        self.pending_requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len()
+    }
+
     /// Aborts one inbound server request's handler latch, withdrawing its
     /// pending dialog ask; the entry stays registered until its handler ends.
     pub(crate) fn cancel_server_request(&self, key: &str) {
@@ -361,8 +368,7 @@ impl ConnectionActivity {
     /// Registers one active tool call - the reference's `activeCallWatchdogs`
     /// entry - and returns the guard that clears it when the call settles.
     pub(crate) fn call_watchdog(self: &Arc<Self>) -> CallWatchdogGuard {
-        let mut call_set =
-            self.call_set.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut call_set = self.call_set.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         call_set.active += 1;
         CallWatchdogGuard { connection: Arc::clone(self) }
     }
@@ -373,8 +379,7 @@ impl ConnectionActivity {
     /// `None` when no call is active: the elicitation is not settle-cancelled
     /// and waits for its host or hook answer.
     pub(crate) fn call_settle_abort(&self) -> Option<Arc<AbortEntry>> {
-        let mut call_set =
-            self.call_set.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut call_set = self.call_set.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if call_set.active == 0 {
             return None;
         }
@@ -450,11 +455,8 @@ pub(crate) struct CallWatchdogGuard {
 impl Drop for CallWatchdogGuard {
     fn drop(&mut self) {
         let aborts = {
-            let mut call_set = self
-                .connection
-                .call_set
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut call_set =
+                self.connection.call_set.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             call_set.active -= 1;
             if call_set.active == 0 { std::mem::take(&mut call_set.aborts) } else { Vec::new() }
         };
