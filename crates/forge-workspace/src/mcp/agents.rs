@@ -1374,9 +1374,9 @@ impl HostTool for Update {
          system prompt and tool list are fixed when the session spawns, so \
          a running thread keeps what it started with; use \
          agents__send_message to redirect it now. agents__list called with \
-         `include_charter: true` shows the running session's spawn-time \
-         copy, not this stored record, so a charter it prints can be older \
-         than what was stored; before \
+         `include_charter: true` shows the thread's spawn-time copy \
+         (running or failed), not this stored record, so a charter it \
+         prints can be older than what was stored; before \
          rewriting a charter that looks stale, recover the stored text from \
          the transcript that ran the update - your own session's, or an \
          earlier orchestrator session's, found by the thread's label - the `charter` \
@@ -3235,8 +3235,8 @@ mod tests {
             Update { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
         for (clause, why) in [
             (
-                "agents__list called with `include_charter: true` shows the running \
-                 session's spawn-time copy, not this stored record",
+                "agents__list called with `include_charter: true` shows the thread's \
+                 spawn-time copy (running or failed), not this stored record",
                 "the list is not the store",
             ),
             (
