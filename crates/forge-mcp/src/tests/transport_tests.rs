@@ -1299,6 +1299,74 @@ async fn closing_a_connection_aborts_a_pending_server_request_handler() {
 }
 
 #[tokio::test]
+async fn stop_reader_withdraws_pending_asks_before_closing_the_router() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use crate::host::AskCanceller;
+    use crate::transport::stdio::{ResponseRouter, stop_reader};
+
+    struct CountingCanceller {
+        fires: Arc<AtomicUsize>,
+        router: Arc<ResponseRouter>,
+        router_closed_at_cancel: Arc<AtomicBool>,
+    }
+
+    impl AskCanceller for CountingCanceller {
+        fn cancel(&self) {
+            self.fires.fetch_add(1, Ordering::SeqCst);
+            self.router_closed_at_cancel.store(self.router.is_closed(), Ordering::SeqCst);
+        }
+    }
+
+    let activity = Arc::new(ConnectionActivity::default());
+    let router = Arc::new(ResponseRouter::new());
+    let claim = activity.begin_server_request("900");
+    let fires = Arc::new(AtomicUsize::new(0));
+    let closed_at_cancel = Arc::new(AtomicBool::new(false));
+    claim.entry().attach(Arc::new(CountingCanceller {
+        fires: Arc::clone(&fires),
+        router: Arc::clone(&router),
+        router_closed_at_cancel: Arc::clone(&closed_at_cancel),
+    }));
+    stop_reader(&activity, &router, Some("boom".to_owned()));
+    assert_eq!(fires.load(Ordering::SeqCst), 1, "stop_reader aborts the pending handler once");
+    assert!(
+        !closed_at_cancel.load(Ordering::SeqCst),
+        "the abort runs before the router reports the close"
+    );
+    assert_eq!(
+        router.wait("900", None).await,
+        Err("boom".to_owned()),
+        "the closed router reports the read error"
+    );
+}
+
+#[tokio::test]
+async fn stop_reader_without_an_error_withdraws_pending_asks_and_leaves_the_router_open() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::host::AskCanceller;
+    use crate::transport::stdio::{ResponseRouter, stop_reader};
+
+    struct CountingCanceller(Arc<AtomicUsize>);
+
+    impl AskCanceller for CountingCanceller {
+        fn cancel(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let activity = Arc::new(ConnectionActivity::default());
+    let router = Arc::new(ResponseRouter::new());
+    let claim = activity.begin_server_request("900");
+    let fires = Arc::new(AtomicUsize::new(0));
+    claim.entry().attach(Arc::new(CountingCanceller(Arc::clone(&fires))));
+    stop_reader(&activity, &router, None);
+    assert_eq!(fires.load(Ordering::SeqCst), 1, "stop_reader aborts the pending handler once");
+    assert!(!router.is_closed(), "a clean end of stream leaves the router open");
+}
+
+#[tokio::test]
 async fn response_tail_readers_beyond_the_cap_abort_the_oldest() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::task::{Context, Poll};

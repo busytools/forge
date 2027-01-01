@@ -1708,6 +1708,20 @@ pub(crate) fn write_error_sentence(error: std::io::Error) -> String {
     }
 }
 
+/// Stops the connection's reader: withdraws every pending server-request
+/// handler before the router reports the close, so a pending dialog ask is
+/// withdrawn before an in-flight call settles with the close sentence.
+pub(crate) fn stop_reader(
+    activity: &ConnectionActivity,
+    router: &ResponseRouter,
+    error: Option<String>,
+) {
+    activity.abort_server_requests();
+    if let Some(error) = error {
+        router.route(Incoming::Closed(error));
+    }
+}
+
 /// Reads the server's lines for the life of the connection: notifications
 /// reach their handler, server-initiated requests are answered as they
 /// arrive (dropped silently while the modern-era probe is in flight and in
@@ -1734,20 +1748,22 @@ pub(crate) async fn stdio_reader(
     // reader.
     let _ = start.await;
     let _close = RouterCloseGuard(std::sync::Arc::clone(&router));
-    // Dropped before the router close guard, so a stopping reader withdraws
-    // every pending server-request handler before the close settles an
-    // in-flight call.
+    // The normal exit paths call `stop_reader` so the pending server-request
+    // handlers are withdrawn before the router reports the close; this guard
+    // covers an aborted reader task and drops before the router close guard.
     let _pending = PendingRequestAbortGuard(std::sync::Arc::clone(&activity));
     let mut line: Vec<u8> = Vec::new();
     loop {
         match read_line_capped(&mut stdout, &mut line).await {
-            Ok(0) => return,
+            Ok(0) => {
+                stop_reader(&activity, &router, None);
+                return;
+            }
             Ok(_) => {}
             Err(error) => {
                 // The waiting request reports the read's own error, as the
                 // polled reader did before the reader was split out.
-                activity.abort_server_requests();
-                router.route(Incoming::Closed(error));
+                stop_reader(&activity, &router, Some(error));
                 return;
             }
         }
