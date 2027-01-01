@@ -491,7 +491,6 @@ fn test_remote_wire(host: Host, endpoint: &str, kind: RemoteKind) -> RemoteWire 
         user_agent: "ua".to_owned(),
         server: "probe".to_owned(),
         protocol: None,
-        legacy_state: SharedCell::new(LegacySseState::default()),
         kind,
         session_id: Arc::new(Mutex::new(None)),
         last_status: Arc::new(Mutex::new(None)),

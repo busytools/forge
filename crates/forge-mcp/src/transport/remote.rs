@@ -17,8 +17,8 @@ use crate::config::{
     PROTOCOL_VERSION, RemoteAuth, connect_budget, modern_listen_timeout, modern_protocol,
 };
 use crate::elicitation::{
-    cancel_server_request_notification, elicitation_complete, handle_server_notification,
-    spawn_answer_server_request_later,
+    PendingRequestAbortGuard, cancel_server_request_notification, elicitation_complete,
+    handle_server_notification, spawn_answer_server_request_later,
 };
 use crate::host::{Host, TunnelStatus};
 use crate::list::{
@@ -245,6 +245,9 @@ pub(crate) struct RemoteClient {
     /// requests as they arrive (a modern-era connection drops them silently,
     /// with no handler and no reply) and forwards responses to `responses`.
     dispatch: Option<tokio::task::JoinHandle<()>>,
+    /// Signals when the spawned dispatcher finished, so a later `start_reader`
+    /// can await a retirement even when its own await was cancelled.
+    dispatch_done: Option<tokio::sync::watch::Receiver<bool>>,
     stream: tokio::task::JoinHandle<()>,
     /// The modern `subscriptions/listen` lifecycle task (the connect-time
     /// open plus the reopen ladder), aborted on drop so an open
@@ -719,9 +722,6 @@ pub(crate) struct RemoteWire {
     pub(crate) user_agent: String,
     pub(crate) server: String,
     pub(crate) protocol: Option<String>,
-    /// The connection's legacy SSE state, cloned from the client so the
-    /// dispatcher's router closes with the endpoint error's sentence.
-    pub(crate) legacy_state: SharedCell<LegacySseState>,
     pub(crate) kind: RemoteKind,
     pub(crate) session_id: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     pub(crate) last_status: std::sync::Arc<std::sync::Mutex<Option<u16>>>,
@@ -743,7 +743,6 @@ impl RemoteWire {
             user_agent: client.user_agent.clone(),
             server: client.server.clone(),
             protocol: client.protocol.get(),
-            legacy_state: client.legacy_state.clone(),
             kind: client.kind,
             session_id: client.session_id.clone(),
             last_status: client.last_status.clone(),
@@ -928,7 +927,12 @@ fn stream_closed_sentence(legacy_state: &SharedCell<LegacySseState>) -> String {
 /// forwards responses to the client's queue. The reference's transport runs a
 /// single reader for the whole connection, so in the legacy era an idle
 /// server's request is answered even while the client has none of its own in
-/// flight (measured 2026-12-01).
+/// flight (measured 2026-12-01). The pending-request guard is declared after
+/// the router close guard, so its drop withdraws pending asks before the
+/// router close settles an in-flight call; `start_reader` awaits the retired
+/// dispatcher before spawning a replacement and `RemoteClient::drop` closes
+/// the activity before aborting it, so the guard cannot touch a newer
+/// generation.
 async fn remote_dispatcher(
     mut events: mpsc::Receiver<SseEvent>,
     responses: std::sync::Arc<ResponseRouter>,
@@ -936,6 +940,7 @@ async fn remote_dispatcher(
     tools_changed: Option<ToolsChanged>,
 ) {
     let _close = RouterCloseGuard(std::sync::Arc::clone(&responses));
+    let _pending = PendingRequestAbortGuard(std::sync::Arc::clone(&wire.activity));
     let host = wire.host.clone();
     while let Some(event) = events.recv().await {
         if event.event != "message" {
@@ -986,11 +991,6 @@ async fn remote_dispatcher(
         }
         responses.route(Incoming::Message(message));
     }
-    // A dispatcher that stops naturally withdraws its connection's pending
-    // server-request handlers before closing the router, so a pending ask is
-    // withdrawn before the close settles an in-flight call.
-    wire.activity.abort_server_requests();
-    responses.close(stream_closed_sentence(&wire.legacy_state));
 }
 
 /// Records one response's status on the connection's cell: the connect's
@@ -1400,7 +1400,6 @@ impl RemoteExchange {
             user_agent: self.user_agent.clone(),
             server: self.server.clone(),
             protocol: self.protocol.clone(),
-            legacy_state: SharedCell::new(LegacySseState::default()),
             kind: RemoteKind::Http,
             session_id: self.session_id.clone(),
             last_status: self.last_status.clone(),
@@ -1822,34 +1821,48 @@ impl RemoteClient {
     /// server's request is answered while the client has none of its own in
     /// flight (measured 2026-12-01). Responses reach `read_response` through
     /// the dispatcher's queue. A retired dispatcher is aborted and awaited
-    /// before the pending-request sweep and before the replacement dispatcher
-    /// spawns, so the retired task's final poll cannot claim a latch or abort a
-    /// later generation. `reinitialize_session` is the production re-open path
+    /// (through the done watch) before the pending-request sweep and before
+    /// the replacement dispatcher spawns, so the retired task's final poll
+    /// cannot claim a latch or abort a later generation; the retired
+    /// dispatcher's `PendingRequestAbortGuard` sweeps its pending asks before
+    /// its router close. `reinitialize_session` is the production re-open path
     /// (session-expiry recovery calls `open_stream` again): withdrawing the
     /// old session's pending asks there matches closing the old transport,
-    /// which a fresh transport has none of.
+    /// which a fresh transport has none of. A cancelled re-open leaves the
+    /// receiver and router in place and the pending retirement recorded, so
+    /// the next re-open still waits for it before sweeping and installing the
+    /// replacement.
     pub(crate) async fn start_reader(&mut self) {
+        if let Some(done) = self.dispatch_done.clone() {
+            if let Some(dispatch) = self.dispatch.take() {
+                dispatch.abort();
+            }
+            let mut done = done;
+            while !*done.borrow() {
+                if done.changed().await.is_err() {
+                    break;
+                }
+            }
+            self.dispatch_done = None;
+            self.activity.abort_server_requests();
+        }
         let Some(events) = self.events.take() else {
             return;
         };
-        let previous_dispatch = self.dispatch.take();
-        let previous_responses = self.responses.take();
-        if let Some(dispatch) = previous_dispatch {
-            dispatch.abort();
-            let _ = dispatch.await;
-            self.activity.abort_server_requests();
-        }
-        if let Some(previous) = previous_responses {
+        if let Some(previous) = self.responses.take() {
             previous.close("Connection closed");
         }
         let router = std::sync::Arc::new(ResponseRouter::new());
+        let dispatch_router = std::sync::Arc::clone(&router);
         let wire = RemoteWire::from_client(self);
-        self.dispatch = Some(tokio::spawn(remote_dispatcher(
-            events,
-            std::sync::Arc::clone(&router),
-            wire,
-            self.tools_changed.clone(),
-        )));
+        let tools_changed = self.tools_changed.clone();
+        let (done_tx, done_rx) = tokio::sync::watch::channel(false);
+        let handle = tokio::spawn(async move {
+            remote_dispatcher(events, dispatch_router, wire, tools_changed).await;
+            let _ = done_tx.send(true);
+        });
+        self.dispatch = Some(handle);
+        self.dispatch_done = Some(done_rx);
         self.responses = Some(router);
     }
 
@@ -1982,6 +1995,7 @@ impl RemoteClient {
                 responses: None,
                 activity: std::sync::Arc::new(ConnectionActivity::default()),
                 dispatch: None,
+                dispatch_done: None,
                 stream: tokio::spawn(async {}),
                 listen: None,
                 ladder: std::sync::Arc::new(std::sync::Mutex::new(RetryLadder::default())),
@@ -2453,6 +2467,7 @@ impl RemoteClient {
             responses: None,
             activity: std::sync::Arc::new(ConnectionActivity::default()),
             dispatch: None,
+            dispatch_done: None,
             stream: stream.take().unwrap_or_else(|| tokio::spawn(async {})),
             listen: None,
             ladder: std::sync::Arc::new(std::sync::Mutex::new(RetryLadder::default())),

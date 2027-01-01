@@ -785,11 +785,12 @@ pub(crate) fn cancel_server_request_notification(activity: &ConnectionActivity, 
 
 /// Aborts pending server-request handlers when the owning reader stops (the
 /// reference's `_onclose` aborting every handler controller); held by
-/// `stdio_reader` and `ws_reader`, declared after the owner's router close
-/// guard so a stopping reader withdraws pending asks before the router close
-/// settles an in-flight call. The remote dispatcher carries no guard: it
-/// aborts explicitly at natural exit and `start_reader` aborts synchronously
-/// when retiring it, so a retired dispatcher cannot touch a newer generation.
+/// `stdio_reader`, `ws_reader` and the remote dispatcher, declared after the
+/// owner's router close guard so a stopping reader withdraws pending asks
+/// before the router close settles an in-flight call. `start_reader` awaits
+/// the retired dispatcher before spawning a replacement and
+/// `RemoteClient::drop` closes the activity before aborting it, so a retired
+/// dispatcher cannot touch a newer generation.
 pub(crate) struct PendingRequestAbortGuard(pub(crate) std::sync::Arc<ConnectionActivity>);
 
 impl Drop for PendingRequestAbortGuard {
