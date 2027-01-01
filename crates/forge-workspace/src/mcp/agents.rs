@@ -3226,9 +3226,9 @@ mod tests {
         );
     }
 
-    /// The listing serves the running session's spawn-time charter, not
-    /// the stored record, so an orchestrator rewriting a charter that looks stale
-    /// must not read the stored text off the list view.
+    /// The listing serves the thread's spawn-time charter while its row is
+    /// listed, not the stored record, so an orchestrator rewriting a charter
+    /// that looks stale must not read the stored text off the list view.
     #[test]
     fn update_description_says_the_list_is_the_spawn_time_copy() {
         let host = host();
