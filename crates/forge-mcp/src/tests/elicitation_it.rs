@@ -588,7 +588,7 @@ async fn dropping_the_stdio_client_aborts_a_pending_server_request_handler() {
     let temp = TempDir::new("stdio-handler-drop-it");
     let script = write_python_server(temp.path(), STDIO_ELICIT_SERVER);
     let channel = RecordingControlChannel::new().with_ask_pending();
-    let test = TestHost::new().recording_control(channel);
+    let test = TestHost::new().recording_control(channel.clone());
     let seam_host = test.host();
     let live_session: LiveSessionCell =
         Arc::new(Mutex::new(LiveSession::new("sess-it", "/tmp/handler-drop-it.jsonl")));
@@ -625,6 +625,7 @@ async fn dropping_the_stdio_client_aborts_a_pending_server_request_handler() {
         activity.pending_elicitations() == 0
     })
     .await;
+    assert_eq!(channel.cancel_count(), 1, "the dropped stdio client withdraws the pending ask");
 }
 
 struct StdioWithdraw {

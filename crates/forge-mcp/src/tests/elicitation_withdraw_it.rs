@@ -405,6 +405,25 @@ async fn http_get_stream_host_answer_is_delivered_without_a_cancel() {
     withdraw_on_host_answer("http", &fixture, &channel, call).await;
 }
 
+#[tokio::test]
+async fn dropping_the_get_stream_client_withdraws_a_pending_elicitation() {
+    let fixture = HttpGetFixture::start().await;
+    let channel = RecordingControlChannel::new().with_ask_pending();
+    let test = TestHost::new()
+        .recording_control(channel.clone())
+        .env("MCP_PROTOCOL_NEGOTIATION", "legacy");
+    let spec = http_spec("srv", "user", &fixture.url);
+    let (host, _activity, call) = start_remote_withdraw(&test, spec).await;
+    wait_for_ask("http", &channel).await;
+    call.abort();
+    let _ = call.await;
+    drop(host);
+    wait_until("the dropped get-stream client withdraws the pending ask", || {
+        channel.cancel_count() == 1
+    })
+    .await;
+}
+
 // ---------------------------------------------------------------------------
 // Legacy HTTP+SSE fixture
 // ---------------------------------------------------------------------------

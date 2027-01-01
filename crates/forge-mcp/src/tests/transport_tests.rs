@@ -1260,7 +1260,8 @@ async fn closing_a_connection_aborts_a_pending_server_request_handler() {
 
     use super::RecordingControlChannel;
 
-    let test = TestHost::new().recording_control(RecordingControlChannel::new().with_ask_pending());
+    let channel = RecordingControlChannel::new().with_ask_pending();
+    let test = TestHost::new().recording_control(channel.clone());
     let seam_host = test.host();
     let live_session: LiveSessionCell =
         Arc::new(Mutex::new(LiveSession::new("sess-it", "/tmp/transcript-it.jsonl")));
@@ -1294,6 +1295,7 @@ async fn closing_a_connection_aborts_a_pending_server_request_handler() {
         0,
         "closing the connection aborts the detached handler"
     );
+    assert_eq!(channel.cancel_count(), 1, "closing the connection withdraws the pending ask");
 }
 
 #[tokio::test]
