@@ -44,8 +44,9 @@ pub enum ThreadLiveness {
     Restarting,
 }
 
-/// Snapshot of one thread. Carried by `agents__list` and threaded
-/// through `SessionUpdate::ThreadStatusChanged` for a view to render.
+/// Snapshot of one thread. Read by `agents__list`, which projects it to its
+/// row shape, and threaded through `SessionUpdate::ThreadStatusChanged` for
+/// a view to render.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadStatus {
     pub label: String,
