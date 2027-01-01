@@ -955,17 +955,19 @@ mod tests {
     }
 
     /// A built-in deferred tool keeps the static search-hint table's hint:
-    /// the hint is read because the entry is built-in.
+    /// the hint is read because the entry is built-in, in both the `+term`
+    /// prefilter and scoring.
     #[test]
     fn a_builtin_deferred_tool_keeps_the_static_search_hint_table() {
         let deferred = [Entry {
-            name: "WebFetch",
-            description: "Fetch content",
-            search_hint: search_hint("WebFetch"),
+            name: "EnterWorktree",
+            description: "probe host tool",
+            search_hint: search_hint("EnterWorktree"),
             deferred: true,
             origin: EntryOrigin::Builtin,
         }];
-        assert_eq!(decide("url", &deferred, 5.0), vec!["WebFetch"]);
+        assert_eq!(decide("isolated", &deferred, 5.0), vec!["EnterWorktree"]);
+        assert_eq!(decide("+isolated", &deferred, 5.0), vec!["EnterWorktree"]);
     }
 
     /// The Anthropic-namespaced search hint (`_meta["anthropic/searchHint"]`)
