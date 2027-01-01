@@ -1,11 +1,11 @@
 ---
 name: forge-slides
-description: "Builds an HTML presentation - one deck with the design system's tokens, a layout per slide kind, charts where data is shown and a presentable export. Use when the user says deck, slides or presentation. Not for a chart outside a deck (forge-dataviz), not for the app's page layout (forge-ui-build), not for the brand voice alone (forge-brand)."
+description: "Builds an HTML presentation - one deck with the design system's tokens, a layout per slide kind, charts where data is shown and a presentable export. Use when the user says deck, slides or presentation. Not for a PowerPoint or .pptx file (forge-pptx), not for a chart outside a deck (forge-dataviz), not for the app's page layout (forge-ui-build), not for the brand voice alone (forge-brand)."
 ---
 
 # forge-slides
 
-Not for forge-dataviz, forge-ui-build, forge-brand.
+Not for a PowerPoint or .pptx file (forge-pptx), forge-dataviz, forge-ui-build, forge-brand.
 
 Board: none.
 
