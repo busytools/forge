@@ -1326,7 +1326,7 @@ async fn a_cancelled_stream_reopen_still_retires_and_sweeps() {
     assert_eq!(
         channel.cancel_count(),
         0,
-        "the cancelled re-open leaves the retired dispatcher's sweep pending"
+        "the aborted dispatcher has not been polled yet, so its sweep is still pending"
     );
     {
         let mut guard = client.lock().await;
