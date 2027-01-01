@@ -1349,6 +1349,83 @@ async fn spawn_reply_skips_closed_and_modern_connections() {
 }
 
 #[tokio::test]
+async fn ws_reply_skips_the_frame_when_the_handler_aborts_while_the_writer_lock_is_held() {
+    use std::time::Duration;
+
+    use tokio::net::TcpListener;
+
+    use crate::transport::answer_server_request_ws;
+    use crate::websocket::{Connection, MAX_MESSAGE_BYTES};
+
+    use super::it_support::{accept_ws_connection, install_withdraw_context, read_client_frame};
+    use super::{RecordingControlChannel, control_success};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ws acceptor");
+    let address = listener.local_addr().expect("ws acceptor address");
+    let acceptor = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept ws dial");
+        let Some(mut frames) = accept_ws_connection(&mut socket).await else {
+            return Vec::new();
+        };
+        let mut received = Vec::new();
+        while let Some((opcode, _fin, payload, consumed)) =
+            read_client_frame(&mut socket, &mut frames).await
+        {
+            frames.drain(..consumed);
+            if opcode == 0x1 {
+                received.push(payload);
+            }
+        }
+        received
+    });
+
+    let channel = RecordingControlChannel::new().with_ask_pending();
+    let test = TestHost::new().recording_control(channel.clone());
+    let host = install_withdraw_context(&test);
+
+    let connection = Connection::dial(
+        &format!("ws://{address}/mcp"),
+        &[("Sec-WebSocket-Protocol".to_owned(), "mcp".to_owned())],
+    )
+    .await
+    .expect("dial the ws acceptor");
+    let (reader, writer) = connection.split(MAX_MESSAGE_BYTES);
+    let writer = Arc::new(tokio::sync::Mutex::new(writer));
+    let activity = Arc::new(ConnectionActivity::default());
+    let guard = writer.lock().await;
+    let mut handler = answer_server_request_ws(
+        host,
+        "srv".to_owned(),
+        Arc::clone(&writer),
+        Arc::clone(&activity),
+        "elicitation/create".to_owned(),
+        json!({"message": "Proceed?", "requestedSchema": {"type": "object"}}),
+        json!(900),
+    );
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(handler.as_mut().poll(&mut cx).is_pending(), "the handler waits on the pending ask");
+    assert_eq!(channel.asks().len(), 1, "the handler opened the dialog ask");
+    channel
+        .answer_pending(control_success(json!({"action": "accept", "content": {"name": "Ved"}})));
+    assert!(
+        handler.as_mut().poll(&mut cx).is_pending(),
+        "the answered handler parks on the held writer"
+    );
+    activity.cancel_server_request("900");
+    drop(guard);
+    tokio::time::timeout(Duration::from_secs(2), handler)
+        .await
+        .expect("the aborted handler returns");
+    drop(writer);
+    drop(reader);
+    let received = tokio::time::timeout(Duration::from_secs(2), acceptor)
+        .await
+        .expect("the acceptor finishes")
+        .expect("the acceptor task returns");
+    assert!(received.is_empty(), "an aborted reply sends no frame");
+}
+
+#[tokio::test]
 async fn stop_reader_withdraws_pending_asks_before_closing_the_router() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 

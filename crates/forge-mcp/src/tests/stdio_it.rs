@@ -1976,6 +1976,52 @@ async fn a_held_stdin_mutex_times_out_without_closing_the_connection() {
     let _ = child.wait().await;
 }
 
+#[tokio::test]
+async fn an_aborted_reply_waits_for_the_writer_and_never_reaches_it() {
+    use std::task::Poll;
+
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    use crate::call::ConnectionActivity;
+    use crate::transport::stdio::write_stdin_line;
+
+    let mut child = tokio::process::Command::new("/bin/cat")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("spawn cat");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+    let stdin = Arc::new(tokio::sync::Mutex::new(child.stdin.take().expect("stdin")));
+    let activity = Arc::new(ConnectionActivity::default());
+    let claim = activity.begin_server_request("900");
+    let guard = stdin.lock().await;
+    let mut write =
+        Box::pin(write_stdin_line(&stdin, "aborted", None, &activity, None, Some(&claim)));
+    futures_util::future::poll_fn(|cx| {
+        assert!(write.as_mut().poll(cx).is_pending(), "the write parks on the held writer");
+        Poll::Ready(())
+    })
+    .await;
+    activity.cancel_server_request("900");
+    drop(guard);
+    let aborted = tokio::time::timeout(Duration::from_secs(2), write)
+        .await
+        .expect("the aborted write settles");
+    assert_eq!(aborted, Ok(()), "the aborted reply reports success without writing");
+    let later = write_stdin_line(&stdin, "later", None, &activity, None, None).await;
+    assert_eq!(later, Ok(()), "the later line writes on the open connection");
+    let mut line = String::new();
+    let read = tokio::time::timeout(Duration::from_secs(2), stdout.read_line(&mut line))
+        .await
+        .expect("cat echoes the later line");
+    assert_eq!(read.expect("the echoed line reads"), 6);
+    assert_eq!(line, "later\n", "the aborted line never reached the writer");
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn dropping_an_unpolled_stdio_write_leaves_the_connection_open() {
     use std::future::Future;
