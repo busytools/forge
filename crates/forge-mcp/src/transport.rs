@@ -1285,14 +1285,16 @@ pub(crate) async fn ws_reader(
     // aborts the reader, and dropping the set cancels the pending handlers so
     // their elicitation guard and writer handle go with the old socket.
     let mut handlers: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
-    // Dropped first, so a stopping reader withdraws every pending
-    // server-request handler before the handler set and the router close.
+    // Explicit aborts on each close branch withdraw the pending server-request
+    // handlers before the router reports the close; the guard covers a reader
+    // task aborted from outside, whose drop withdraws the handlers instead.
     let _pending = PendingRequestAbortGuard(std::sync::Arc::clone(&activity));
     let mut fragments: Option<Vec<u8>> = None;
     loop {
         let (opcode, fin, payload) = match reader.read().await {
             Ok(Some(frame)) => frame,
             Ok(None) => {
+                activity.abort_server_requests();
                 router.route(Incoming::Closed(WS_CONNECTION_CLOSED.to_owned()));
                 return;
             }
@@ -1301,6 +1303,7 @@ pub(crate) async fn ws_reader(
                 // its close sentence when the socket ends, whatever the read
                 // failure; the in-flight request takes that sentence and the
                 // transport rebuilds.
+                activity.abort_server_requests();
                 router.route(Incoming::Closed(WS_CONNECTION_CLOSED.to_owned()));
                 return;
             }
@@ -1326,6 +1329,7 @@ pub(crate) async fn ws_reader(
                     if buffer.len().saturating_add(payload.len())
                         > crate::websocket::MAX_MESSAGE_BYTES
                     {
+                        activity.abort_server_requests();
                         router.route(Incoming::Closed(WS_CONNECTION_CLOSED.to_owned()));
                         return;
                     }
@@ -1336,6 +1340,7 @@ pub(crate) async fn ws_reader(
                 }
             }
             0x8 => {
+                activity.abort_server_requests();
                 router.route(Incoming::Closed(WS_CONNECTION_CLOSED.to_owned()));
                 return;
             }
