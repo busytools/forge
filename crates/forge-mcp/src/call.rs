@@ -153,6 +153,15 @@ impl AbortEntry {
     }
 }
 
+/// The connection's active tool-call set and the settle latches riding it: one
+/// critical section keeps the active count and its abort entries consistent,
+/// so registering a call and the last call's settle cannot race.
+#[derive(Default)]
+struct CallSet {
+    active: usize,
+    aborts: Vec<Arc<AbortEntry>>,
+}
+
 /// The most live connection-owned tasks tracked before the oldest is
 /// aborted, so tail readers and detached server-request handlers cannot grow
 /// the set without bound.
@@ -173,8 +182,7 @@ pub(crate) struct ConnectionActivity {
     pending_elicitations: AtomicUsize,
     last_elicitation_closed: Mutex<Option<tokio::time::Instant>>,
     watches: Mutex<HashMap<String, Arc<CallActivity>>>,
-    active_calls: AtomicUsize,
-    call_aborts: Mutex<Vec<Arc<AbortEntry>>>,
+    call_set: Mutex<CallSet>,
     pending_requests: Mutex<HashMap<String, Arc<AbortEntry>>>,
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
     /// Set by [`Self::close`]: a task tracked afterwards is aborted at once
@@ -353,7 +361,9 @@ impl ConnectionActivity {
     /// Registers one active tool call - the reference's `activeCallWatchdogs`
     /// entry - and returns the guard that clears it when the call settles.
     pub(crate) fn call_watchdog(self: &Arc<Self>) -> CallWatchdogGuard {
-        self.active_calls.fetch_add(1, Ordering::SeqCst);
+        let mut call_set =
+            self.call_set.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        call_set.active += 1;
         CallWatchdogGuard { connection: Arc::clone(self) }
     }
 
@@ -363,18 +373,13 @@ impl ConnectionActivity {
     /// `None` when no call is active: the elicitation is not settle-cancelled
     /// and waits for its host or hook answer.
     pub(crate) fn call_settle_abort(&self) -> Option<Arc<AbortEntry>> {
-        if self.active_calls.load(Ordering::SeqCst) == 0 {
+        let mut call_set =
+            self.call_set.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if call_set.active == 0 {
             return None;
         }
         let entry = AbortEntry::new();
-        let Ok(mut aborts) = self.call_aborts.lock() else {
-            return None;
-        };
-        if self.active_calls.load(Ordering::SeqCst) == 0 {
-            entry.abort();
-        } else {
-            aborts.push(Arc::clone(&entry));
-        }
+        call_set.aborts.push(Arc::clone(&entry));
         Some(entry)
     }
 
@@ -444,18 +449,17 @@ pub(crate) struct CallWatchdogGuard {
 
 impl Drop for CallWatchdogGuard {
     fn drop(&mut self) {
-        if self.connection.active_calls.fetch_sub(1, Ordering::SeqCst) == 1 {
-            let entries = self
+        let aborts = {
+            let mut call_set = self
                 .connection
-                .call_aborts
+                .call_set
                 .lock()
-                .ok()
-                .map(|mut aborts| std::mem::take(&mut *aborts));
-            if let Some(entries) = entries {
-                for entry in entries {
-                    entry.abort();
-                }
-            }
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            call_set.active -= 1;
+            if call_set.active == 0 { std::mem::take(&mut call_set.aborts) } else { Vec::new() }
+        };
+        for entry in aborts {
+            entry.abort();
         }
     }
 }
