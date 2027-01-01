@@ -5,7 +5,7 @@ description: "The project document format, location, skeletons and anchor contra
 
 # forge-document
 
-Not for the spec content (forge-spec) or the plan steps (forge-writing-plans); a spec or plan document still takes its file format, location and anchors from this skill; carries the format, location and anchors for a cut's documents - brief, brainstorm, spec, plan, decision journal, report, round hand-off, mockup. Documents for a cut's hand-off or record follow this skill; a skill with its own stated output (forge-improve-animations' animation-plan directory, under `plans/` or `animation-plans/` when `plans/` already exists for something else; a forge-fix-layout-shift report at `out/layout-shift/<label>/report.md`) keeps its own path and format.
+Not for the spec content (forge-spec) or the plan steps (forge-writing-plans); a spec or plan document still takes its file format, location and anchors from this skill. This skill carries the format, location and anchors for a cut's documents - brief, brainstorm, spec, plan, decision journal, report, round hand-off, mockup. Documents for a cut's hand-off or record follow this skill; a skill with its own stated output (forge-improve-animations' animation-plan directory, under `plans/` or `animation-plans/` when `plans/` already exists for something else; a forge-fix-layout-shift report at `out/layout-shift/<label>/report.md`) keeps its own path and format.
 
 Board: none.
 
