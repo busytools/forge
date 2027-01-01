@@ -264,28 +264,35 @@ impl ConnectionActivity {
     }
 
     /// Registers one inbound server request's handler latch under its response
-    /// key (the reference's `_requestHandlerAbortControllers` entry). A
-    /// connection already closed answers an already-aborted entry at once, so
-    /// a close landing between a spawner's `is_closed` check and this claim
-    /// still withdraws the pending dialog.
-    pub(crate) fn begin_server_request(&self, key: &str) -> Arc<AbortEntry> {
+    /// key (the reference's `_requestHandlerAbortControllers` entry) and
+    /// returns the claim that ties the latch to the handler task's lifetime. A
+    /// newer request reusing the key keeps its own latch: an older claim's
+    /// drop leaves the newer entry registered. A connection already closed
+    /// answers an already-aborted claim at once, so a close landing between a
+    /// spawner's `is_closed` check and this claim still withdraws the pending
+    /// dialog.
+    pub(crate) fn begin_server_request(self: &Arc<Self>, key: &str) -> ServerRequestClaim {
         let entry = AbortEntry::new();
         let mut pending =
             self.pending_requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.closed.load(Ordering::SeqCst) {
             entry.abort();
-            return entry;
+        } else {
+            pending.insert(key.to_owned(), Arc::clone(&entry));
         }
-        pending.insert(key.to_owned(), Arc::clone(&entry));
-        entry
+        ServerRequestClaim { activity: Arc::clone(self), key: key.to_owned(), entry }
     }
 
-    /// Removes one inbound server request's handler latch once its handler
-    /// returned.
-    pub(crate) fn end_server_request(&self, key: &str) {
+    /// Removes one inbound server request's handler latch when its handler task
+    /// ends: only the claim's own entry is removed, so a newer request reusing
+    /// the key keeps its own latch. A claim that was never registered because
+    /// the connection closed leaves the map alone.
+    fn release_server_request(&self, key: &str, entry: &Arc<AbortEntry>) {
         let mut pending =
             self.pending_requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        pending.remove(key);
+        if pending.get(key).is_some_and(|stored| Arc::ptr_eq(stored, entry)) {
+            pending.remove(key);
+        }
     }
 
     /// Aborts one inbound server request's handler latch, withdrawing its
@@ -382,6 +389,35 @@ impl ConnectionActivity {
         if let Some(activity) = activity {
             activity.touch();
         }
+    }
+}
+
+/// Holds one inbound server request's handler latch for the lifetime of its
+/// handler task: dropping the claim removes the latch from the connection, so
+/// the map stays tied to the task that owns the reply (including on abort or
+/// eviction). A newer request reusing the id keeps its own latch, and a claim
+/// made on a closed connection drops without touching the map.
+pub(crate) struct ServerRequestClaim {
+    activity: Arc<ConnectionActivity>,
+    key: String,
+    entry: Arc<AbortEntry>,
+}
+
+impl ServerRequestClaim {
+    /// The handler latch tied to this claim's lifetime.
+    pub(crate) fn entry(&self) -> Arc<AbortEntry> {
+        Arc::clone(&self.entry)
+    }
+
+    /// Whether the handler latch fired.
+    pub(crate) fn is_aborted(&self) -> bool {
+        self.entry.is_aborted()
+    }
+}
+
+impl Drop for ServerRequestClaim {
+    fn drop(&mut self) {
+        self.activity.release_server_request(&self.key, &self.entry);
     }
 }
 

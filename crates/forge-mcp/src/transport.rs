@@ -1254,15 +1254,14 @@ pub(crate) fn answer_server_request_ws(
         return Box::pin(async {});
     }
     let key = response_key(&id);
-    let (handler, abort) = claim_server_request(&activity, &method, &key);
+    let (claim, abort) = claim_server_request(&activity, &method, &key);
     Box::pin(async move {
         let reply =
             answer_server_request(&host, &server, &method, &params, &id, &activity, abort).await;
-        if !handler.is_aborted() {
+        if !claim.is_aborted() {
             let payload = json_bytes(&reply);
             let _ = writer.lock().await.send(0x1, &payload).await;
         }
-        activity.end_server_request(&key);
     })
 }
 

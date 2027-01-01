@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use tokio::process::ChildStdin;
 
-use crate::call::{AbortEntry, ConnectionActivity, StagedStopSignal};
+use crate::call::{AbortEntry, ConnectionActivity, ServerRequestClaim, StagedStopSignal};
 use crate::config::connect_budget;
 use crate::host::{
     AskCanceller, ElicitationHook, ElicitationResultHook, HookCancel, HookEvent, Host, LiveSession,
@@ -735,20 +735,22 @@ impl ElicitationAbort {
 
 /// Claims one inbound server request (the reference's
 /// `_requestHandlerAbortControllers` entry and, for `elicitation/create`, the
-/// `activeCallWatchdogs` latch): the handler latch is always registered and
+/// `activeCallWatchdogs` latch): the handler claim is the one registered and
 /// returned, and the elicitation abort is `Some` only for `elicitation/create`.
+/// The claim ties the handler latch to the handler task's lifetime; a newer
+/// request reusing an id keeps its own latch.
 pub(crate) fn claim_server_request(
     activity: &std::sync::Arc<ConnectionActivity>,
     method: &str,
     key: &str,
-) -> (std::sync::Arc<AbortEntry>, Option<ElicitationAbort>) {
-    let handler = activity.begin_server_request(key);
+) -> (ServerRequestClaim, Option<ElicitationAbort>) {
+    let claim = activity.begin_server_request(key);
     if method == "elicitation/create" {
         let settle = activity.call_settle_abort();
-        let abort = ElicitationAbort::new(settle, std::sync::Arc::clone(&handler));
-        (handler, Some(abort))
+        let abort = ElicitationAbort::new(settle, claim.entry());
+        (claim, Some(abort))
     } else {
-        (handler, None)
+        (claim, None)
     }
 }
 
@@ -1118,7 +1120,7 @@ pub(crate) fn spawn_answer_server_request_later(
         return;
     }
     let key = response_key(&id);
-    let (handler, abort) = claim_server_request(&wire.activity, &method, &key);
+    let (claim, abort) = claim_server_request(&wire.activity, &method, &key);
     let host = host.clone();
     let activity = std::sync::Arc::clone(&wire.activity);
     let handle = tokio::spawn(async move {
@@ -1132,10 +1134,9 @@ pub(crate) fn spawn_answer_server_request_later(
             abort,
         )
         .await;
-        if !handler.is_aborted() {
+        if !claim.is_aborted() {
             post_server_reply(&wire, reply).await;
         }
-        wire.activity.end_server_request(&key);
     });
     activity.track_task(handle);
 }
@@ -1163,19 +1164,18 @@ pub(crate) fn spawn_answer_server_request_stdio(
         return;
     }
     let key = response_key(&id);
-    let (handler, abort) = claim_server_request(&activity, &method, &key);
+    let (claim, abort) = claim_server_request(&activity, &method, &key);
     let host = host.clone();
     let tracker = std::sync::Arc::clone(&activity);
     let handle = tokio::spawn(async move {
         let reply =
             answer_server_request(&host, &server, &method, &params, &id, &activity, abort).await;
-        if !handler.is_aborted() {
+        if !claim.is_aborted() {
             let reply = crate::support::json_text(&reply);
             let deadline = tokio::time::Instant::now() + connect_budget(&host).duration;
             let _ =
                 write_stdin_line(&stdin, &reply, Some(deadline), &activity, Some(&teardown)).await;
         }
-        activity.end_server_request(&key);
     });
     tracker.track_task(handle);
 }
