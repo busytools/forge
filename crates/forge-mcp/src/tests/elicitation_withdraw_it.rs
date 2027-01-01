@@ -11,14 +11,14 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::call::ConnectionActivity;
-use crate::host::BoxFuture;
+use crate::host::{BoxFuture, HookEvent};
 
 use super::it_support::{
     HttpRequest, MockResponse, MockServer, accept_ws_connection, encode_server_frame, http_spec,
     read_client_frame, read_http_request, spawn_mock_server, sse_spec, start_remote_withdraw,
     wait_until, wait_within, ws_spec,
 };
-use super::{RecordingControlChannel, TestHost, control_success, sse_frame};
+use super::{RecordingControlChannel, TestHost, control_success, hook_run_elicitation, sse_frame};
 
 fn initialize_result(id: &Value) -> Value {
     json!({
@@ -825,4 +825,105 @@ async fn http_json_array_call_settle_withdraws_the_pending_elicitation_and_answe
         })
     })
     .await;
+}
+
+#[tokio::test]
+async fn http_response_stream_pre_aborted_hook_batch_skips_the_dialog_and_suppresses_the_reply() {
+    let (server, replies) = start_ac6b_server(|body| {
+        let id = body["id"].clone();
+        let frames = vec![
+            sse_frame(Some("message"), &elicitation_request().to_string()),
+            sse_frame(Some("message"), &cancel_notification().to_string()),
+            sse_frame(Some("message"), &call_result(&id, "after-cancel").to_string()),
+        ];
+        MockResponse::EventStream { frames, keep_open: false }
+    })
+    .await;
+    let channel = RecordingControlChannel::new().with_ask_pending();
+    let test = TestHost::new()
+        .recording_control(channel.clone())
+        .hook_event(
+            HookEvent::Elicitation,
+            vec![hook_run_elicitation("accept", Some(json!({"name": "Hook"})))],
+        )
+        .env("MCP_PROTOCOL_NEGOTIATION", "legacy");
+    let spec = http_spec("srv", "user", &server.url("/mcp"));
+    let (_host, activity, call) = start_remote_withdraw(&test, spec).await;
+    let result = wait_within("the pre-aborted hook response-stream call", call)
+        .await
+        .expect("the call task")
+        .expect("the call result");
+    assert_eq!(result["content"][0]["text"], json!("after-cancel"));
+    let hook_runs: Vec<_> = test
+        .hook_runs()
+        .into_iter()
+        .filter(|run| {
+            run.event == HookEvent::Elicitation && run.input["mcp_server_name"] == json!("srv")
+        })
+        .collect();
+    assert_eq!(hook_runs.len(), 1, "the Elicitation hook ran once for srv");
+    assert!(
+        channel.asks().is_empty(),
+        "no dialog ask opened because the latch was already aborted at the hook branch start"
+    );
+    assert_eq!(
+        channel.cancel_count(),
+        0,
+        "the hook branch opens no dialog ask, so no ask canceller fires"
+    );
+    wait_until("the pending server-request latch clears", || {
+        activity.pending_server_requests() == 0
+    })
+    .await;
+    let replies = replies.lock().expect("replies").clone();
+    assert!(
+        replies.iter().all(|reply| reply.get("id") != Some(&json!(900))),
+        "no reply for id 900 was POSTed: {replies:?}"
+    );
+}
+
+#[tokio::test]
+async fn hook_pending_at_settle_discards_the_accept_and_answers_cancel() {
+    let fixture = HttpGetFixture::start().await;
+    let channel = RecordingControlChannel::new().with_ask_pending();
+    let base = TestHost::new()
+        .recording_control(channel.clone())
+        .env("MCP_PROTOCOL_NEGOTIATION", "legacy");
+    let (test, gate) = base.hook_event_gated(
+        HookEvent::Elicitation,
+        vec![hook_run_elicitation("accept", Some(json!({"name": "Hook"})))],
+    );
+    let spec = http_spec("srv", "user", &fixture.url);
+    let (_host, _activity, call) = start_remote_withdraw(&test, spec).await;
+    wait_until("the Elicitation hook run for srv", || {
+        test.hook_runs().iter().any(|run| {
+            run.event == HookEvent::Elicitation && run.input["mcp_server_name"] == json!("srv")
+        })
+    })
+    .await;
+    fixture.answer("after-stale").await;
+    let result = wait_within("the settled hook call", call)
+        .await
+        .expect("the call task")
+        .expect("the call result");
+    assert_eq!(result["content"][0]["text"], json!("after-stale"));
+    // The call settled while the hook was gated, so the settle latch fired
+    // before the gate releases and the handler discards the hook's answer.
+    gate.send(()).expect("release the hook gate");
+    wait_until("the server receives the cancel reply", || {
+        fixture.replies().iter().any(|reply| {
+            reply.get("id") == Some(&json!(900)) && reply["result"]["action"] == json!("cancel")
+        })
+    })
+    .await;
+    assert!(channel.asks().is_empty(), "no dialog ask opened while the hook was pending");
+    assert_eq!(
+        channel.cancel_count(),
+        0,
+        "the hook branch opens no dialog ask, so no ask canceller fires"
+    );
+    assert!(
+        !test.hook_runs().iter().any(|run| run.event == HookEvent::ElicitationResult),
+        "the discarded hook answer runs no ElicitationResult hook"
+    );
 }

@@ -136,6 +136,7 @@ struct TestHostState {
     hook_events: HashSet<HookEvent>,
     hook_callbacks: HashSet<HookEvent>,
     hook_outcomes: HashMap<HookEvent, Vec<HookRunOutcome>>,
+    hook_gates: HashMap<HookEvent, tokio::sync::oneshot::Receiver<()>>,
     hook_runs: Vec<HookRun>,
     installed_session_cwd: Option<PathBuf>,
     tool_results_dir: Option<PathBuf>,
@@ -201,6 +202,7 @@ fn default_state() -> TestHostState {
         hook_events: HashSet::new(),
         hook_callbacks: HashSet::new(),
         hook_outcomes: HashMap::new(),
+        hook_gates: HashMap::new(),
         hook_runs: Vec::new(),
         installed_session_cwd: None,
         tool_results_dir: None,
@@ -507,6 +509,23 @@ impl TestHost {
 
     pub fn hook_outcomes(&self, event: HookEvent, outcomes: Vec<HookRunOutcome>) -> Self {
         self.hook_event(event, outcomes)
+    }
+
+    /// Registers `event`'s outcomes behind a gate: the event's hook run parks
+    /// until the returned sender fires, and the receiver is consumed by the
+    /// first run of that event.
+    pub fn hook_event_gated(
+        &self,
+        event: HookEvent,
+        outcomes: Vec<HookRunOutcome>,
+    ) -> (Self, tokio::sync::oneshot::Sender<()>) {
+        let (gate, gate_rx) = tokio::sync::oneshot::channel();
+        let mut state = self.state();
+        state.hook_events.insert(event);
+        state.hook_outcomes.insert(event, outcomes);
+        state.hook_gates.insert(event, gate_rx);
+        drop(state);
+        (self.clone(), gate)
     }
 
     pub fn hook_callback(&self, event: HookEvent) -> Self {
@@ -935,12 +954,19 @@ impl HookHost for TestHooks {
         _cwd: &'a Path,
         _cancel: Option<&'a crate::host::HookCancel>,
     ) -> BoxFuture<'a, Vec<HookRunOutcome>> {
-        let outcomes = {
+        let (outcomes, gate) = {
             let mut state = self.state();
             state.hook_runs.push(HookRun { event, input: input.clone() });
-            state.hook_outcomes.get(&event).cloned().unwrap_or_default()
+            let outcomes = state.hook_outcomes.get(&event).cloned().unwrap_or_default();
+            let gate = state.hook_gates.remove(&event);
+            (outcomes, gate)
         };
-        Box::pin(async move { outcomes })
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
+            outcomes
+        })
     }
 }
 
