@@ -40,6 +40,8 @@ pub struct Entry<'a> {
     /// The built-in search hint, read only when `origin` is
     /// [`EntryOrigin::Builtin`]; `Host` and `Mcp` entries score without it.
     pub search_hint: &'a str,
+    /// Whether the tool is withheld from the advertised pool until
+    /// `ToolSearch` fetches it; keyword scoring reads only deferred entries.
     pub deferred: bool,
     /// The tool's source; see [`EntryOrigin`].
     pub origin: EntryOrigin,
