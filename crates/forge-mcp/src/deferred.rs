@@ -793,6 +793,7 @@ mod tests {
             assert_eq!(decide("hyperlinks", &search, 5.0), Vec::<String>::new(), "{origin:?}");
             assert_eq!(decide("november", &search, 5.0), Vec::<String>::new(), "{origin:?}");
             assert_eq!(decide("search", &search, 5.0), vec!["WebSearch"], "{origin:?}");
+            assert_eq!(decide("probe", &search, 5.0), vec!["WebSearch"], "{origin:?}");
         }
     }
 
