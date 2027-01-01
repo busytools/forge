@@ -65,9 +65,9 @@ pub use config::{
 pub use control::staged::{StagedOutcome, control_sanitize};
 pub use control::{ControlCallError, ToolDisplay};
 pub use deferred::{
-    Entry, SearchMcp, TOOL_SEARCH_SCHEMA_JSON, decide, search_hint, search_max_results,
-    tool_search_empty_message, tool_search_empty_message_with_gate, tool_search_schema,
-    tool_search_validation,
+    Entry, EntryOrigin, SearchMcp, TOOL_SEARCH_SCHEMA_JSON, decide, search_hint,
+    search_max_results, tool_search_empty_message, tool_search_empty_message_with_gate,
+    tool_search_schema, tool_search_validation,
 };
 pub use elicitation::{
     ElicitationContext, elicitation_complete_row, install_elicitation_context, note_turn_recording,
