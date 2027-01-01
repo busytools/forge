@@ -415,7 +415,7 @@ impl HostTool for List {
                 },
                 "include_charter": {
                     "type": "boolean",
-                    "description": "Optional. Set true to add each thread's full `charter` text to its row. Off by default: rows are compact because each charter is 1-4 KB, and a wide list of them overflows the read. Narrow with `project` when you need charters.",
+                    "description": "Optional. Set true to add each thread's full `charter` text to its row. Off by default: rows are compact because each charter is 1-4 KB, and a wide list of them overflows the tool-result limit. Narrow with `project` when you need charters.",
                 },
             },
             "additionalProperties": false,
