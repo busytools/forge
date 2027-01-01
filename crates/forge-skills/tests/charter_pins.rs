@@ -1751,9 +1751,11 @@ fn the_charter_checks_a_respawned_worktrees_lineage() {
         "the re-spawn sentence the rule hangs off is pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
     );
     assert!(
-        DEFAULT_ORCHESTRATOR_CHARTER
-            .contains("`agents__list` with `include_charter: true` reports the stored copy"),
-        "the re-spawn sentence names where the stored charter is read from: \
+        DEFAULT_ORCHESTRATOR_CHARTER.contains(
+            "`agents__list` with `include_charter: true` reports a live thread's spawn-time \
+             copy (not the stored record once `agents__update` has revised it)"
+        ),
+        "the re-spawn sentence states which charter copy the list reports: \
          {DEFAULT_ORCHESTRATOR_CHARTER}",
     );
     assert!(
