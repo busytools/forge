@@ -514,33 +514,49 @@ async fn a_pre_aborted_latch_discards_an_immediate_hook_accept() {
 
 #[test]
 fn a_second_abort_waits_for_the_first_withdrawal_to_finish() {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Condvar;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct GateState {
+        released: bool,
+        calls: usize,
+    }
+
+    struct Gate {
+        state: Mutex<GateState>,
+        released: Condvar,
+    }
 
     struct BlockingCanceller {
         entered: std::sync::mpsc::Sender<()>,
-        release: Mutex<std::sync::mpsc::Receiver<()>>,
-        calls: Arc<AtomicUsize>,
+        gate: Arc<Gate>,
     }
 
     impl AskCanceller for BlockingCanceller {
         fn cancel(&self) {
-            self.calls.fetch_add(1, Ordering::SeqCst);
+            let mut state =
+                self.gate.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.calls += 1;
             let _ = self.entered.send(());
-            let release = self.release.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _ = release.recv();
+            while !state.released {
+                state = self
+                    .gate
+                    .released
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
         }
     }
 
     let settle = AbortEntry::new();
     let handler = AbortEntry::new();
     let (entered_tx, entered_rx) = std::sync::mpsc::channel();
-    let (release_tx, release_rx) = std::sync::mpsc::channel();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let canceller: Arc<dyn AskCanceller> = Arc::new(BlockingCanceller {
-        entered: entered_tx,
-        release: Mutex::new(release_rx),
-        calls: Arc::clone(&calls),
+    let gate = Arc::new(Gate {
+        state: Mutex::new(GateState { released: false, calls: 0 }),
+        released: Condvar::new(),
     });
+    let canceller: Arc<dyn AskCanceller> =
+        Arc::new(BlockingCanceller { entered: entered_tx, gate: Arc::clone(&gate) });
     let abort = ElicitationAbort::new(Some(Arc::clone(&settle)), Arc::clone(&handler));
     abort.attach(canceller);
 
@@ -572,10 +588,15 @@ fn a_second_abort_waits_for_the_first_withdrawal_to_finish() {
         );
         std::thread::yield_now();
     }
-    release_tx.send(()).expect("the first withdrawal is released");
+    {
+        let mut state = gate.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.released = true;
+        gate.released.notify_all();
+    }
     first.join().expect("the first abort returns");
     second.join().expect("the second abort returns");
-    assert_eq!(calls.load(Ordering::SeqCst), 1, "the host canceller runs once");
+    let calls = gate.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).calls;
+    assert_eq!(calls, 1, "the host canceller runs once");
 }
 
 #[test]
