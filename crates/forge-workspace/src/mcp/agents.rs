@@ -8,7 +8,9 @@ pub mod facade;
 pub mod target;
 
 use std::sync::Arc;
+use std::time::SystemTime;
 
+use forge_primitives::{SessionLifecycleState, ThreadLiveness, ThreadStatus};
 use forge_tools::native::host::{HostTool, HostToolOutput};
 use futures::future::BoxFuture;
 use serde_json::Value;
@@ -68,6 +70,55 @@ fn row(slot: &SessionSlot, detail: &impl serde::Serialize) -> Result<serde_json:
         obj.insert("slot".to_owned(), slot_json(slot));
     }
     Ok(body)
+}
+
+/// One thread's row as `agents__list` emits it: every field of the
+/// [`ThreadStatus`] snapshot in declaration order, with `charter` carried
+/// only when the caller asks with `include_charter: true` (it is 1-4 KB per
+/// thread and was the bulk of the 1 Jan 2027 overflow, 123,489 chars /
+/// 41 rows). The default roster is what a first orientation call must fit.
+///
+/// The fields mirror [`ThreadStatus`] and the opt-in row serializes to the
+/// same value and key order as the pre-change whole-row serialization; the
+/// test
+/// `the_opt_in_row_is_the_whole_status_and_the_default_row_just_drops_the_charter`
+/// pins the two together, so a new always-serialized field on
+/// `ThreadStatus` (or a new optional field set in that fixture) fails here
+/// until it is projected.
+#[derive(serde::Serialize)]
+struct ThreadRow<'a> {
+    label: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    charter: Option<&'a str>,
+    status: ThreadLiveness,
+    session_id: &'a str,
+    slot: &'a SessionSlot,
+    spawned_at: SystemTime,
+    spawned_by: &'a SessionSlot,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diagnostic: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    heal_attempt: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    heal_next_at: Option<SystemTime>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    activity: Option<SessionLifecycleState>,
+}
+
+fn thread_row(status: &ThreadStatus, include_charter: bool) -> ThreadRow<'_> {
+    ThreadRow {
+        label: status.label.as_str(),
+        charter: include_charter.then_some(status.charter.as_str()),
+        status: status.status,
+        session_id: status.session_id.as_str(),
+        slot: &status.slot,
+        spawned_at: status.spawned_at,
+        spawned_by: &status.spawned_by,
+        diagnostic: status.diagnostic.as_deref(),
+        heal_attempt: status.heal_attempt,
+        heal_next_at: status.heal_next_at,
+        activity: status.activity,
+    }
 }
 
 /// LLM-facing explanation of a target that did not resolve. Names the
@@ -268,6 +319,8 @@ struct ListArgs {
     project: Option<String>,
     #[serde(default)]
     all_projects: bool,
+    #[serde(default)]
+    include_charter: bool,
 }
 
 impl HostTool for List {
@@ -290,10 +343,14 @@ impl HostTool for List {
          this. A thread row must be live for the message to land. \
          \
          Rows differ in what they carry - a project's agent reports its \
-         path and liveness; a thread reports its charter, status, \
-         activity, spawned_at, session_id and spawned_by (the spawner's \
-         slot), plus `diagnostic` (the reason when it failed) and \
-         `heal_attempt`/`heal_next_at` when a heal is scheduled. `status` \
+         path and liveness; a thread reports its status, activity, \
+         spawned_at, session_id and spawned_by (the spawner's slot), plus \
+         `diagnostic` (the reason when it failed) and \
+         `heal_attempt`/`heal_next_at` when a heal is scheduled. Rows are \
+         compact by default: a thread row leaves `charter` out (1-4 KB per \
+         thread), and `include_charter: true` adds each thread's full \
+         `charter` text - heavy on a wide list, so narrow with `project` \
+         first for it. `status` \
          is the spawn \
          outcome, not the live activity: a connected thread reads Running \
          even while idle; a death after connect moves it to Restarting \
@@ -334,8 +391,9 @@ impl HostTool for List {
          this run could not read the roster. \
          \
          Takes no arguments for your own project; pass `project` to name \
-         one project, or `all_projects: true` for every configured \
-         project. They are mutually exclusive."
+         one project, `all_projects: true` for every configured project, or \
+         `include_charter: true` to add each thread's full `charter` text. \
+         `project` and `all_projects` are mutually exclusive."
     }
 
     fn input_schema(&self) -> Value {
@@ -348,7 +406,11 @@ impl HostTool for List {
                 },
                 "all_projects": {
                     "type": "boolean",
-                    "description": "Optional. Set true to list every configured project instead of your own. Off by default: your own project's agent and threads are the set a session acts with, and every project at once is more than a first read fits.",
+                    "description": "Optional. Set true to list every configured project instead of your own. Off by default: your own project's agent and threads are the set a session acts with.",
+                },
+                "include_charter": {
+                    "type": "boolean",
+                    "description": "Optional. Set true to add each thread's full `charter` text to its row. Off by default: rows are compact because each charter is 1-4 KB, and a wide list of them overflows the read. Narrow with `project` when you need charters.",
                 },
             },
             "additionalProperties": false,
@@ -378,6 +440,7 @@ impl HostTool for List {
             } else {
                 Some(args.project.as_deref().unwrap_or(self.slot.project()))
             };
+            let include_charter = args.include_charter;
 
             let mut rows = Vec::new();
             for project in self.dispatcher.peers().list_peers() {
@@ -394,7 +457,7 @@ impl HostTool for List {
                 if filter.is_some_and(|name| name != thread.slot.project()) {
                     continue;
                 }
-                match row(&thread.slot, &thread) {
+                match row(&thread.slot, &thread_row(&thread, include_charter)) {
                     Ok(row) => rows.push(row),
                     Err(err) => return tool_error(err),
                 }
@@ -1021,7 +1084,9 @@ impl HostTool for Spawn {
                     // The row `agents__list` draws for this thread, so a caller
                     // reads the spawn's own record rather than making a second
                     // call to learn the same fields. A row the registry has not
-                    // landed yet is simply absent.
+                    // landed yet is simply absent. The echo is the default
+                    // compact row: the caller supplied the charter in this
+                    // call.
                     //
                     // Matched by the session id the reply carries, not by the
                     // label alone: a Failed row is deliberately kept under its
@@ -1033,7 +1098,7 @@ impl HostTool for Spawn {
                         self.facade.list_threads(&self.slot).into_iter().find(|thread| {
                             thread.label == label && thread.session_id == reply.session_id
                         })
-                        && let Ok(thread) = row(&status.slot, &status)
+                        && let Ok(thread) = row(&status.slot, &thread_row(&status, false))
                     {
                         body["worker"] = thread;
                     }
@@ -1302,14 +1367,15 @@ impl HostTool for Update {
          EFFECT ON THE THREAD'S NEXT RESPAWN, NOT IMMEDIATELY - a session's \
          system prompt and tool list are fixed when the session spawns, so \
          a running thread keeps what it started with; use \
-         agents__send_message to redirect it now. agents__list shows the \
-         running session's spawn-time copy, not this stored record, so a \
-         charter it prints can be older than what was stored; before \
+         agents__send_message to redirect it now. agents__list called with \
+         `include_charter: true` shows the running session's spawn-time \
+         copy, not this stored record, so a charter it prints can be older \
+         than what was stored; before \
          rewriting a charter that looks stale, recover the stored text from \
          the transcript that ran the update - your own session's, or an \
          earlier orchestrator session's, found by the thread's label - the `charter` \
          argument of the last `agents__update` call for that label that \
-         supplied one - and edit from that, never from the list view. A charter set only at spawn has no update \
+         supplied one - and edit from that, never from the list's charter. A charter set only at spawn has no update \
          call: the spawn's `charter` argument is then the record. \
          The thread must already exist: this never creates one, so spawn \
          it with agents__spawn first (which takes the same three texts). \
@@ -1621,6 +1687,19 @@ mod tests {
         let output = tool.call(args).await;
         assert!(!output.is_error, "list must not error: {:?}", output.blocks);
         serde_json::from_str(text_of(&output)).expect("list returns a JSON array")
+    }
+
+    async fn call_list_args(
+        host: &Host,
+        slot: SessionSlot,
+        args: serde_json::Value,
+    ) -> (String, Vec<serde_json::Value>) {
+        let tool = List { dispatcher: Arc::clone(&host.dispatcher), slot };
+        let output = tool.call(args).await;
+        assert!(!output.is_error, "list must not error: {:?}", output.blocks);
+        let text = text_of(&output).to_owned();
+        let parsed = serde_json::from_str(&text).expect("list returns a JSON array");
+        (text, parsed)
     }
 
     /// The despawn trigger is shipped text a session reads at the moment it
@@ -2491,6 +2570,119 @@ mod tests {
         }
     }
 
+    /// The 1 Jan 2027 overflow: a 41-thread all-projects roster whose rows
+    /// carried 3 KB charters returned 123,489 chars and spilled to a file.
+    /// The default read carries no charter text and fits; the opt-in
+    /// returns every charter.
+    #[tokio::test]
+    async fn a_large_roster_of_long_charters_fits_the_default_read() {
+        let host = host();
+        // host() adds a synthetic peer named after the thread caller so the
+        // mock resolves its identity; drop it so the roster is exactly the
+        // two configured projects plus 41 threads.
+        host.peers.peers.lock().retain(|peer| peer.name != "w2");
+        let filler = "x".repeat(3_000);
+        let padded = |org: &str, project: &str, prefix: &str, n: usize| -> Vec<ThreadStatus> {
+            (0..n)
+                .map(|i| {
+                    let mut status = thread_status(org, project, &format!("{prefix}{i}"));
+                    status.charter = format!("{prefix}{i}: {filler}");
+                    status
+                })
+                .collect()
+        };
+        host.threads.threads.lock().insert("core".to_owned(), padded("acme", "core", "t", 20));
+        host.threads.threads.lock().insert("proj".to_owned(), padded("other", "proj", "o", 21));
+
+        let (default, rows) =
+            call_list_args(&host, caller(), serde_json::json!({ "all_projects": true })).await;
+        assert_eq!(rows.len(), 43, "two project rows and 41 thread rows: {}", rows.len());
+        assert!(
+            default.len() < 30_000,
+            "a 41-thread roster with 3 KB charters fits the default read (was 123,489 chars): \
+             {} chars",
+            default.len(),
+        );
+        assert!(!default.contains(&filler), "no charter text rides the default row: {default}");
+
+        let (opted, opted_rows) = call_list_args(
+            &host,
+            caller(),
+            serde_json::json!({ "all_projects": true, "include_charter": true }),
+        )
+        .await;
+        assert_eq!(opted_rows.len(), 43, "the opt-in keeps the same rows");
+        for status in host.threads.threads.lock().values().flatten() {
+            assert!(opted.contains(status.charter.as_str()), "the opt-in returns {}", status.label);
+        }
+        assert!(
+            opted.len() > default.len() * 4,
+            "the opted-in answer ({}) carries the charter text the default ({}) leaves out",
+            opted.len(),
+            default.len(),
+        );
+    }
+
+    /// The compact projection is the old whole row minus `charter`: the
+    /// opt-in row equals the pre-change serialization (value and key order)
+    /// for every optional field shape, and the default row equals that
+    /// object with the one key removed. A new always-serialized field on
+    /// `ThreadStatus`, or a new optional field set in this fixture, fails
+    /// here until `ThreadRow` projects it.
+    #[tokio::test]
+    async fn the_opt_in_row_is_the_whole_status_and_the_default_row_just_drops_the_charter() {
+        let host = host();
+        let next_at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_790_000_000);
+        let mut billed = thread_status("acme", "core", "billed");
+        billed.diagnostic = Some("spawn died".to_owned());
+        billed.heal_attempt = Some(2);
+        billed.heal_next_at = Some(next_at);
+        billed.activity = Some(forge_primitives::SessionLifecycleState::Idle);
+        let bare = thread_status("acme", "core", "bare");
+        host.threads.threads.lock().insert("core".to_owned(), vec![billed.clone(), bare.clone()]);
+
+        let listed = call_list(&host, caller(), None, false).await;
+        let (_, opted) =
+            call_list_args(&host, caller(), serde_json::json!({ "include_charter": true })).await;
+
+        let project = listed
+            .iter()
+            .find(|row| row["slot"]["label"] == "orchestrator")
+            .expect("the project row stays");
+        assert_eq!(project["name"], "core", "the project row is unchanged: {project}");
+        assert!(project.get("charter").is_none(), "a project row has no charter: {project}");
+
+        for status in [&billed, &bare] {
+            let old = row(&status.slot, status).expect("the pre-change whole row serializes");
+            let full = opted
+                .iter()
+                .find(|row| row["slot"]["label"] == status.label.as_str())
+                .unwrap_or_else(|| panic!("the opt-in lists {}: {opted:?}", status.label));
+            assert_eq!(
+                *full, old,
+                "include_charter: true returns the whole pre-change row for {}",
+                status.label,
+            );
+            assert_eq!(
+                serde_json::to_string(full).expect("the opt-in row serializes"),
+                serde_json::to_string(&old).expect("the old row serializes"),
+                "the opt-in row keeps the pre-change key order for {}",
+                status.label,
+            );
+            let compact = listed
+                .iter()
+                .find(|row| row["slot"]["label"] == status.label.as_str())
+                .unwrap_or_else(|| panic!("the default lists {}: {listed:?}", status.label));
+            let mut expected = old.clone();
+            expected.as_object_mut().expect("a status serializes to an object").remove("charter");
+            assert_eq!(
+                *compact, expected,
+                "the default row is the old row with only charter removed for {}",
+                status.label,
+            );
+        }
+    }
+
     /// The two scopes answer different questions, so asking for both in
     /// one call is refused by name rather than one silently winning.
     #[tokio::test]
@@ -2550,9 +2742,11 @@ mod tests {
         let host = host();
         let tool = List { dispatcher: Arc::clone(&host.dispatcher), slot: caller() };
         for clause in [
-            "a thread reports its charter, status, activity, spawned_at, session_id and \
-             spawned_by (the spawner's slot), plus `diagnostic` (the reason when it failed) \
-             and `heal_attempt`/`heal_next_at` when a heal is scheduled",
+            "a thread reports its status, activity, spawned_at, session_id and spawned_by \
+             (the spawner's slot), plus `diagnostic` (the reason when it failed) and \
+             `heal_attempt`/`heal_next_at` when a heal is scheduled",
+            "Rows are compact by default: a thread row leaves `charter` out (1-4 KB per \
+             thread), and `include_charter: true` adds each thread's full `charter` text",
             "`status` is the spawn outcome, not the live activity: a connected thread reads \
              Running even while idle; a death after connect moves it to Restarting while a \
              heal has attempts left and to Failed when it does not, and a failed resume moves \
@@ -2573,6 +2767,18 @@ mod tests {
                 tool.description()
             );
         }
+        let schema = tool.input_schema();
+        assert_eq!(
+            schema["properties"]["include_charter"]["type"], "boolean",
+            "include_charter is a boolean opt-in: {schema}",
+        );
+        let include_charter = schema["properties"]["include_charter"]["description"]
+            .as_str()
+            .expect("include_charter carries a description");
+        assert!(
+            include_charter.contains("1-4 KB") && include_charter.contains("Off by default"),
+            "the opt-in says what it adds and that it is off by default: {include_charter}",
+        );
     }
 
     #[tokio::test]
@@ -2613,7 +2819,11 @@ mod tests {
             .iter()
             .find(|row| row["slot"]["label"] == "w1" && row["slot"]["project"] == "core")
             .unwrap_or_else(|| panic!("the caller's own thread is a row: {rows:?}"));
-        assert_eq!(row["charter"], "w1's charter", "a thread row carries its snapshot");
+        assert_eq!(row["status"], "Running", "a thread row carries its snapshot");
+        assert!(
+            row.get("charter").is_none(),
+            "the default row is compact: no charter rides it: {row}"
+        );
     }
 
     /// The row the issue measured as missing: another project's live thread
@@ -2633,7 +2843,10 @@ mod tests {
                     })
             })
             .unwrap_or_else(|| panic!("another project's thread is a row: {rows:?}"));
-        assert_eq!(row["charter"], "w1's charter", "a thread row carries its snapshot");
+        assert!(
+            row.get("charter").is_none(),
+            "a thread row in another project is compact too: {row}"
+        );
     }
 
     /// A Failed row is the only trace that a label exists, so the listing
@@ -2771,6 +2984,10 @@ mod tests {
         assert_eq!(
             parsed["worker"], *row,
             "the echo is the whole row agents__list draws, slot included",
+        );
+        assert!(
+            parsed["worker"].get("charter").is_none(),
+            "the spawn echo is the default compact row: no charter: {parsed}",
         );
         assert_eq!(parsed["session_id"], "reviewer-session", "the id stays where callers read it");
         assert!(
@@ -2996,15 +3213,15 @@ mod tests {
             Update { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
         for (clause, why) in [
             (
-                "agents__list shows the running session's spawn-time copy, not this stored \
-                 record",
+                "agents__list called with `include_charter: true` shows the running \
+                 session's spawn-time copy, not this stored record",
                 "the list is not the store",
             ),
             (
                 "recover the stored text from the transcript that ran the update - your own \
                  session's, or an earlier orchestrator session's, found by the thread's label - the \
                  `charter` argument of the last `agents__update` call for that label that \
-                 supplied one - and edit from that, never from the list view",
+                 supplied one - and edit from that, never from the list's charter",
                 "the stored text's recovery route names the transcript that ran the update and \
                  the argument that supplied a charter",
             ),
