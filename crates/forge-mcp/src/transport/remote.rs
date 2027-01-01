@@ -17,8 +17,8 @@ use crate::config::{
     PROTOCOL_VERSION, RemoteAuth, connect_budget, modern_listen_timeout, modern_protocol,
 };
 use crate::elicitation::{
-    PendingRequestAbortGuard, cancel_server_request_notification, elicitation_complete,
-    handle_server_notification, spawn_answer_server_request_later,
+    cancel_server_request_notification, elicitation_complete, handle_server_notification,
+    spawn_answer_server_request_later,
 };
 use crate::host::{Host, TunnelStatus};
 use crate::list::{
@@ -936,10 +936,6 @@ async fn remote_dispatcher(
     tools_changed: Option<ToolsChanged>,
 ) {
     let _close = RouterCloseGuard(std::sync::Arc::clone(&responses));
-    // Dropped before the router close guard, so a stopping dispatcher
-    // withdraws every pending server-request handler before the close settles
-    // an in-flight call.
-    let _pending = PendingRequestAbortGuard(std::sync::Arc::clone(&wire.activity));
     let host = wire.host.clone();
     while let Some(event) = events.recv().await {
         if event.event != "message" {
@@ -990,6 +986,10 @@ async fn remote_dispatcher(
         }
         responses.route(Incoming::Message(message));
     }
+    // A dispatcher that stops naturally withdraws its connection's pending
+    // server-request handlers before closing the router, so a pending ask is
+    // withdrawn before the close settles an in-flight call.
+    wire.activity.abort_server_requests();
     responses.close(stream_closed_sentence(&wire.legacy_state));
 }
 
@@ -1827,9 +1827,16 @@ impl RemoteClient {
             return;
         };
         // A replaced stream (only a test calls `open_stream` twice on one
-        // client) retires the dispatcher that owned the old receiver: close
-        // the retired router before aborting it so a call waiting on the old
-        // router settles instead of stranding.
+        // client) retires the dispatcher that owned the old receiver: withdraw
+        // its pending server requests synchronously, then close the retired
+        // router before aborting it so a call waiting on the old router
+        // settles instead of stranding. The retired task's delayed drop can no
+        // longer touch a newer generation. The first reader after the
+        // handshake aborts nothing, so handshake-window handlers stay live.
+        let retiring = self.dispatch.is_some();
+        if retiring {
+            self.activity.abort_server_requests();
+        }
         if let Some(previous) = self.responses.take() {
             previous.close("Connection closed");
         }
