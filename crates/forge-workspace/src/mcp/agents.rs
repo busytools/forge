@@ -2576,8 +2576,9 @@ mod tests {
         }
     }
 
-    /// The 1 Jan 2027 overflow: a 41-thread all-projects roster whose rows
-    /// carried 3 KB charters returned 123,489 chars and spilled to a file.
+    /// Approximates the 1 Jan 2027 overflow (123,489 chars across 41 rows
+    /// whose thread rows carried charters) with a 43-row fixture: 41 threads
+    /// at 3 KB per charter across two projects, plus their two project rows.
     /// The default read carries no charter text and fits; the opt-in
     /// returns every charter.
     #[tokio::test]
@@ -2605,8 +2606,8 @@ mod tests {
         assert_eq!(rows.len(), 43, "two project rows and 41 thread rows: {}", rows.len());
         assert!(
             default.len() < 30_000,
-            "a 41-thread roster with 3 KB charters fits the default read (was 123,489 chars): \
-             {} chars",
+            "a 43-row roster (41 threads at 3 KB per charter) fits the default read \
+             (the measured overflow was 123,489 chars): {} chars",
             default.len(),
         );
         assert!(!default.contains(&filler), "no charter text rides the default row: {default}");
