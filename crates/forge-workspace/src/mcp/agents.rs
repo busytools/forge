@@ -316,6 +316,7 @@ pub(crate) struct List {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ListArgs {
     #[serde(default)]
     project: Option<String>,
@@ -2700,6 +2701,22 @@ mod tests {
         assert!(
             text.contains("not both") && text.contains("all_projects"),
             "the refusal names the conflict: {text}"
+        );
+    }
+
+    /// The schema promises `additionalProperties: false`, so a misspelled
+    /// argument is refused by name instead of silently answering the default
+    /// compact read (e.g. `includeCharter` looking like an empty charter set).
+    #[tokio::test]
+    async fn list_refuses_an_unknown_argument_by_name() {
+        let host = host();
+        let tool = List { dispatcher: Arc::clone(&host.dispatcher), slot: caller() };
+        let output = tool.call(serde_json::json!({ "includeCharter": true })).await;
+        assert!(output.is_error, "an unknown argument is refused");
+        let text = text_of(&output);
+        assert!(
+            text.contains("unknown field") && text.contains("includeCharter"),
+            "the refusal names the unknown field: {text}",
         );
     }
 
