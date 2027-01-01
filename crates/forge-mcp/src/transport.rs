@@ -1239,8 +1239,11 @@ pub(crate) async fn dial_ws(
 /// The future answering one server-initiated request over a ws connection:
 /// the reader spawns it on its generation's handler set, and the reply writes
 /// through the shared writer mutex so it never interleaves with a request
-/// frame. Returning the boxed future from a synchronous helper keeps its
-/// `Send` check off the reader's async state machine.
+/// frame. A closed activity returns an empty future without claiming a latch;
+/// otherwise the latch is claimed synchronously before the future is returned
+/// so a reader-side cancel reaches it. The reply write is skipped when the
+/// handler latch fired. Returning the boxed future from a synchronous helper
+/// keeps its `Send` check off the reader's async state machine.
 pub(crate) fn answer_server_request_ws(
     host: Host,
     server: String,

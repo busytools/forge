@@ -1097,15 +1097,15 @@ pub(crate) async fn post_server_reply(wire: &RemoteWire, reply: Value) {
 /// over the remote wire, so a JSON-array body's matching response and the
 /// stream's next frame settle while the handler runs (the reference's
 /// `_onrequest` schedules the handler with `Promise.resolve().then` and never
-/// awaits it). The handler registers its per-request latch synchronously
-/// before the spawn, so a same-batch server cancel or call settle aborts it
-/// before the handler opens its dialog ask, and the reply is skipped when the
-/// handler latch fired. A modern-era connection drops the request silently -
-/// no handler runs and no reply is posted (the reference's
-/// `_shouldDropInbound`). The handler task is tracked on the connection's
-/// activity so a client drop aborts it. The spawn sits in a synchronous helper
-/// so the task's `Send` check does not recurse through the caller's async
-/// state machine.
+/// awaits it). The handler claims its per-request latch synchronously before
+/// the spawn: a pre-fired latch withdraws the dialog ask as soon as the
+/// handler opens it (the ask is opened then withdrawn through the canceller),
+/// and the reply is skipped when the handler latch fired. A modern-era
+/// connection drops the request silently - no handler runs and no reply is
+/// posted (the reference's `_shouldDropInbound`). The handler task is tracked
+/// on the connection's activity so a client drop aborts it. The spawn sits in
+/// a synchronous helper so the task's `Send` check does not recurse through
+/// the caller's async state machine.
 pub(crate) fn spawn_answer_server_request_later(
     host: &Host,
     wire: RemoteWire,
