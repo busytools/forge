@@ -1260,7 +1260,8 @@ async fn closing_a_connection_aborts_a_pending_server_request_handler() {
 
     use super::RecordingControlChannel;
 
-    let test = TestHost::new().recording_control(RecordingControlChannel::new().with_ask_pending());
+    let channel = RecordingControlChannel::new().with_ask_pending();
+    let test = TestHost::new().recording_control(channel.clone());
     let seam_host = test.host();
     let live_session: LiveSessionCell =
         Arc::new(Mutex::new(LiveSession::new("sess-it", "/tmp/transcript-it.jsonl")));
@@ -1294,6 +1295,187 @@ async fn closing_a_connection_aborts_a_pending_server_request_handler() {
         0,
         "closing the connection aborts the detached handler"
     );
+    assert_eq!(channel.cancel_count(), 1, "closing the connection withdraws the pending ask");
+}
+
+#[tokio::test]
+async fn spawn_reply_skips_a_modern_connection() {
+    use crate::elicitation::{
+        ElicitationContext, install_elicitation_context, spawn_answer_server_request_later,
+    };
+    use crate::host::{LiveSession, LiveSessionCell};
+
+    use super::RecordingControlChannel;
+
+    let channel = RecordingControlChannel::new().with_ask_pending();
+    let test = TestHost::new().recording_control(channel.clone());
+    let seam_host = test.host();
+    let live_session: LiveSessionCell =
+        Arc::new(Mutex::new(LiveSession::new("sess-it", "/tmp/transcript-it.jsonl")));
+    install_elicitation_context(ElicitationContext {
+        host: seam_host.clone(),
+        live_session,
+        live_cwd: Arc::new(Mutex::new(std::path::PathBuf::from("/work"))),
+        prompt_id: Arc::new(Mutex::new(String::new())),
+    });
+    let params = json!({"message": "Proceed?", "requestedSchema": {"type": "object"}});
+    let mut modern =
+        test_remote_wire(seam_host.clone(), "http://127.0.0.1:1/mcp", RemoteKind::Http);
+    modern.protocol = Some(DISCOVER_VERSION.to_owned());
+    spawn_answer_server_request_later(
+        &seam_host,
+        modern.clone(),
+        "elicitation/create".to_owned(),
+        params,
+        json!(901),
+    );
+    assert_eq!(modern.activity.pending_server_requests(), 0, "a modern connection claims no latch");
+    assert!(channel.asks().is_empty(), "a modern connection opens no dialog ask");
+}
+
+#[tokio::test]
+async fn ws_reply_skips_the_frame_when_the_handler_aborts_while_the_writer_lock_is_held() {
+    use std::time::Duration;
+
+    use tokio::net::TcpListener;
+
+    use crate::transport::answer_server_request_ws;
+    use crate::websocket::{Connection, MAX_MESSAGE_BYTES};
+
+    use super::it_support::{accept_ws_connection, install_withdraw_context, read_client_frame};
+    use super::{RecordingControlChannel, control_success};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ws acceptor");
+    let address = listener.local_addr().expect("ws acceptor address");
+    let acceptor = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept ws dial");
+        let Some(mut frames) = accept_ws_connection(&mut socket).await else {
+            return Vec::new();
+        };
+        let mut received = Vec::new();
+        while let Some((opcode, _fin, payload, consumed)) =
+            read_client_frame(&mut socket, &mut frames).await
+        {
+            frames.drain(..consumed);
+            if opcode == 0x1 {
+                received.push(payload);
+            }
+        }
+        received
+    });
+
+    let channel = RecordingControlChannel::new().with_ask_pending();
+    let test = TestHost::new().recording_control(channel.clone());
+    let host = install_withdraw_context(&test);
+
+    let connection = Connection::dial(
+        &format!("ws://{address}/mcp"),
+        &[("Sec-WebSocket-Protocol".to_owned(), "mcp".to_owned())],
+    )
+    .await
+    .expect("dial the ws acceptor");
+    let (reader, writer) = connection.split(MAX_MESSAGE_BYTES);
+    let writer = Arc::new(tokio::sync::Mutex::new(writer));
+    let activity = Arc::new(ConnectionActivity::default());
+    let guard = writer.lock().await;
+    let mut handler = answer_server_request_ws(
+        host,
+        "srv".to_owned(),
+        Arc::clone(&writer),
+        Arc::clone(&activity),
+        "elicitation/create".to_owned(),
+        json!({"message": "Proceed?", "requestedSchema": {"type": "object"}}),
+        json!(900),
+    );
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(handler.as_mut().poll(&mut cx).is_pending(), "the handler waits on the pending ask");
+    assert_eq!(channel.asks().len(), 1, "the handler opened the dialog ask");
+    channel
+        .answer_pending(control_success(json!({"action": "accept", "content": {"name": "Ved"}})));
+    assert!(
+        handler.as_mut().poll(&mut cx).is_pending(),
+        "the answered handler parks on the held writer"
+    );
+    activity.cancel_server_request("900");
+    drop(guard);
+    tokio::time::timeout(Duration::from_secs(2), handler)
+        .await
+        .expect("the aborted handler returns");
+    drop(writer);
+    drop(reader);
+    let received = tokio::time::timeout(Duration::from_secs(2), acceptor)
+        .await
+        .expect("the acceptor finishes")
+        .expect("the acceptor task returns");
+    assert!(received.is_empty(), "an aborted reply sends no frame");
+}
+
+#[tokio::test]
+async fn stop_reader_withdraws_pending_asks_before_closing_the_router() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use crate::host::AskCanceller;
+    use crate::transport::stdio::{ResponseRouter, stop_reader};
+
+    struct CountingCanceller {
+        fires: Arc<AtomicUsize>,
+        router: Arc<ResponseRouter>,
+        router_closed_at_cancel: Arc<AtomicBool>,
+    }
+
+    impl AskCanceller for CountingCanceller {
+        fn cancel(&self) {
+            self.fires.fetch_add(1, Ordering::SeqCst);
+            self.router_closed_at_cancel.store(self.router.is_closed(), Ordering::SeqCst);
+        }
+    }
+
+    let activity = Arc::new(ConnectionActivity::default());
+    let router = Arc::new(ResponseRouter::new());
+    let claim = activity.begin_server_request("900");
+    let fires = Arc::new(AtomicUsize::new(0));
+    let closed_at_cancel = Arc::new(AtomicBool::new(false));
+    claim.entry().attach(Arc::new(CountingCanceller {
+        fires: Arc::clone(&fires),
+        router: Arc::clone(&router),
+        router_closed_at_cancel: Arc::clone(&closed_at_cancel),
+    }));
+    stop_reader(&activity, &router, Some("boom".to_owned()));
+    assert_eq!(fires.load(Ordering::SeqCst), 1, "stop_reader aborts the pending handler once");
+    assert!(
+        !closed_at_cancel.load(Ordering::SeqCst),
+        "the abort runs before the router reports the close"
+    );
+    assert_eq!(
+        router.wait("900", None).await,
+        Err("boom".to_owned()),
+        "the closed router reports the read error"
+    );
+}
+
+#[test]
+fn claim_ws_server_request_checks_the_closed_activity_and_elicitation_abort() {
+    use crate::transport::claim_ws_server_request;
+
+    let closed = Arc::new(ConnectionActivity::default());
+    closed.close();
+    assert!(
+        claim_ws_server_request(&closed, "elicitation/create", &json!(900)).is_none(),
+        "a closed activity claims no ws server-request latch"
+    );
+    assert_eq!(
+        closed.pending_server_requests(),
+        0,
+        "no claim is registered on the closed activity"
+    );
+
+    let open = Arc::new(ConnectionActivity::default());
+    let (claim, abort) = claim_ws_server_request(&open, "elicitation/create", &json!(900))
+        .expect("an open activity claims the ws server-request latch");
+    assert!(abort.is_some(), "elicitation/create carries an elicitation abort");
+    assert_eq!(open.pending_server_requests(), 1, "the open activity registers the claim");
+    drop(claim);
+    assert_eq!(open.pending_server_requests(), 0, "dropping the claim removes the latch");
 }
 
 #[tokio::test]

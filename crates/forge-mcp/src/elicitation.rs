@@ -9,16 +9,15 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use tokio::process::ChildStdin;
 
-use crate::call::{ConnectionActivity, StagedStopSignal};
+use crate::call::{AbortEntry, ConnectionActivity, ServerRequestClaim, StagedStopSignal};
 use crate::config::connect_budget;
 use crate::host::{
-    ElicitationHook, ElicitationResultHook, HookCancel, HookEvent, Host, LiveSession,
+    AskCanceller, ElicitationHook, ElicitationResultHook, HookCancel, HookEvent, Host, LiveSession,
     LiveSessionCell, elicitation_input, elicitation_result_input,
 };
 use crate::tools::ToolsChanged;
 use crate::transport::remote::RemoteWire;
-use crate::transport::stdio::{StdioTeardown, ToolCallError, write_stdin_line};
-use crate::transport::stream::ResponseStreamElicitation;
+use crate::transport::stdio::{StdioTeardown, ToolCallError, response_key, write_stdin_line};
 
 /// The JSON-RPC error code a server answers a `tools/call` with when the user
 /// must open a URL before the call can run.
@@ -687,24 +686,149 @@ pub(crate) fn permission_display_fields(params: &Value) -> Vec<(&'static str, St
         .collect()
 }
 
+/// A canceller wrapper shared by both abort latches of one attach: the host
+/// canceller runs at most once, whichever latch fires first. The slot is
+/// taken under the mutex and the host cancel runs while the lock is held, so
+/// a second latch's abort blocks until the first withdrawal completed.
+struct OnceCanceller {
+    canceller: std::sync::Mutex<Option<std::sync::Arc<dyn AskCanceller>>>,
+}
+
+impl AskCanceller for OnceCanceller {
+    fn cancel(&self) {
+        let mut slot = self.canceller.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(canceller) = slot.take() {
+            canceller.cancel();
+        }
+    }
+}
+
+/// The abort latches of one server-request elicitation dialog: `settle` is the
+/// active-call watchdog latch (`None` when no tool call is active) and
+/// `handler` is the reference's per-request handler controller. Either latch
+/// withdraws the pending ask through its canceller; only `handler` suppresses
+/// the server reply.
+pub(crate) struct ElicitationAbort {
+    settle: Option<std::sync::Arc<AbortEntry>>,
+    handler: std::sync::Arc<AbortEntry>,
+    once: std::sync::OnceLock<std::sync::Arc<OnceCanceller>>,
+}
+
+impl ElicitationAbort {
+    pub(crate) fn new(
+        settle: Option<std::sync::Arc<AbortEntry>>,
+        handler: std::sync::Arc<AbortEntry>,
+    ) -> Self {
+        Self { settle, handler, once: std::sync::OnceLock::new() }
+    }
+
+    /// Attaches the dialog's pending-ask canceller to both latches; an attach
+    /// to an already-aborted latch withdraws the ask now. Both latches present
+    /// the same once-guarded wrapper, so the ask is cancelled at most once per
+    /// attach across both latches and a second abort blocks until the first
+    /// withdrawal completed. A handler answering after an abort calls
+    /// `withdraw_now` so its reply waits for the withdrawal; the host
+    /// canceller still runs at most once.
+    pub(crate) fn attach(&self, canceller: std::sync::Arc<dyn AskCanceller>) {
+        let once = std::sync::Arc::new(OnceCanceller {
+            canceller: std::sync::Mutex::new(Some(canceller)),
+        });
+        let _ = self.once.set(std::sync::Arc::clone(&once));
+        let once: std::sync::Arc<dyn AskCanceller> = once;
+        if let Some(settle) = &self.settle {
+            settle.attach(std::sync::Arc::clone(&once));
+        }
+        self.handler.attach(once);
+    }
+
+    /// Waits for the attached ask's withdrawal: blocks while the winning
+    /// latch's host cancel runs (or runs it when this call wins the race),
+    /// and is a no-op once the withdrawal completed.
+    pub(crate) fn withdraw_now(&self) {
+        if let Some(once) = self.once.get() {
+            once.cancel();
+        }
+    }
+
+    /// Whether either latch has fired.
+    pub(crate) fn is_aborted(&self) -> bool {
+        self.handler.is_aborted() || self.settle.as_ref().is_some_and(|settle| settle.is_aborted())
+    }
+
+    /// Waits until either latch fires; with no active call, waits on the
+    /// handler latch alone.
+    pub(crate) async fn wait_aborted(&self) {
+        match &self.settle {
+            Some(settle) => {
+                tokio::select! {
+                    () = settle.wait_aborted() => {}
+                    () = self.handler.wait_aborted() => {}
+                }
+            }
+            None => self.handler.wait_aborted().await,
+        }
+    }
+}
+
+/// Claims one inbound server request (the reference's
+/// `_requestHandlerAbortControllers` entry and, for `elicitation/create`, the
+/// `activeCallWatchdogs` latch): the handler claim is the one registered and
+/// returned, and the elicitation abort is `Some` only for `elicitation/create`.
+/// The claim ties the handler latch to the handler task's lifetime; a newer
+/// request reusing an id keeps its own latch.
+pub(crate) fn claim_server_request(
+    activity: &std::sync::Arc<ConnectionActivity>,
+    method: &str,
+    key: &str,
+) -> (ServerRequestClaim, Option<ElicitationAbort>) {
+    let claim = activity.begin_server_request(key);
+    if method == "elicitation/create" {
+        let settle = activity.call_settle_abort();
+        let abort = ElicitationAbort::new(settle, claim.entry());
+        (claim, Some(abort))
+    } else {
+        (claim, None)
+    }
+}
+
+/// Handles one inbound `notifications/cancelled`: the named server request's
+/// handler latch is aborted, withdrawing its pending dialog ask.
+pub(crate) fn cancel_server_request_notification(activity: &ConnectionActivity, params: &Value) {
+    if let Some(request_id) = params.get("requestId") {
+        activity.cancel_server_request(&response_key(request_id));
+    }
+}
+
+/// Aborts pending server-request handlers when the owning reader stops (the
+/// reference's `_onclose` aborting every handler controller); held by
+/// `stdio_reader`, `ws_reader` and the remote dispatcher, declared after the
+/// owner's router close guard so a stopping reader withdraws pending asks
+/// before the router close settles an in-flight call. `start_reader` awaits
+/// the retired dispatcher before spawning a replacement and
+/// `RemoteClient::drop` closes the activity before aborting it, so a retired
+/// dispatcher cannot touch a newer generation.
+pub(crate) struct PendingRequestAbortGuard(pub(crate) std::sync::Arc<ConnectionActivity>);
+
+impl Drop for PendingRequestAbortGuard {
+    fn drop(&mut self) {
+        self.0.abort_server_requests();
+    }
+}
+
 /// Answers a server's `elicitation/create` (measured): the Elicitation hook
 /// first, whose answer returns without firing ElicitationResult; otherwise
 /// the host dialog over `control_request` subtype `elicitation`, whose answer
 /// feeds ElicitationResult (no host answer or a closed channel resolves
 /// `cancel`). A hook's exit 2 denies (decline); an ElicitationResult exit 2
 /// turns the response into decline. URL mode is the measured protocol error,
-/// not a dialog. A request riding a POST response stream passes `stream`: the
-/// handler runs off the reader, so a settle registered by the same delivery
-/// batch is already aborted when the handler opens its dialog ask, the ask is
-/// withdrawn with `control_cancel_request` and the server gets `cancel`,
-/// skipping ElicitationResult; a hook that finished before the settle has its
-/// answer adopted, while one still running at settle (or not yet started) has
-/// its answer discarded.
+/// not a dialog. A server request racing the connection carries its abort
+/// latches through `abort`: the handler latch suppresses the reply and either
+/// latch withdraws the pending ask with `control_cancel_request`.
 pub(crate) async fn elicitation_reply(
     host: &Host,
     server: &str,
     params: &Value,
-    mut stream: Option<ResponseStreamElicitation>,
+    abort: Option<ElicitationAbort>,
 ) -> Result<Value, (i64, &'static str)> {
     if params.get("mode").and_then(Value::as_str) == Some("url") {
         return Err(URL_ELICITATION_UNSUPPORTED);
@@ -746,27 +870,27 @@ pub(crate) async fn elicitation_reply(
         });
         let mut hook_run =
             host.hooks().run_event(HookEvent::Elicitation, server, &input, &cwd, None);
-        let runs = match stream.as_mut() {
-            Some(stream) => {
-                // The enclosing call's settle may already be registered when
-                // the handler starts (the reader processed the whole delivery
-                // batch first). A hook that has not finished at the settle has
-                // its answer discarded: wait for it to finish and answer
-                // cancel without adopting its answer.
-                let mut settled = stream.is_aborted();
-                let runs = if settled {
+        let runs = match abort.as_ref() {
+            Some(abort) => {
+                // Either latch may already have fired when the handler starts
+                // (the reader processed the whole delivery batch first). A
+                // hook that has not finished at an abort has its answer
+                // discarded: wait for it to finish and answer cancel without
+                // adopting its answer.
+                let mut aborted = abort.is_aborted();
+                let runs = if aborted {
                     None
                 } else {
                     tokio::select! {
                         biased;
                         runs = &mut hook_run => Some(runs),
-                        () = stream.wait_aborted() => {
-                            settled = true;
+                        () = abort.wait_aborted() => {
+                            aborted = true;
                             None
                         }
                     }
                 };
-                if settled {
+                if aborted {
                     // The reference lets the hook finish and discards its
                     // answer, with no dialog and no ElicitationResult.
                     let _ = hook_run.await;
@@ -817,17 +941,17 @@ pub(crate) async fn elicitation_reply(
             dialog[target] = json!(value);
         }
         if let Some(mut started_ask) = channel.start_ask(dialog) {
-            if let Some(entry) = stream.as_ref().and_then(|stream| stream.call_abort.clone()) {
-                entry.attach(started_ask.canceller());
+            if let Some(abort) = abort.as_ref() {
+                abort.attach(started_ask.canceller());
             }
-            // An answer delivered before the call settles resolves the ask:
+            // An answer delivered before the dialog aborts resolves the ask:
             // re-check the receiver when the abort wakes the select, so an
             // answer that won the race is adopted even though the biased
             // select polls the abort first. A closed channel (the client
             // withdrew the dialog, or the caller's input ended) resolves with
             // no answer, and `answer` is not polled again once the receiver
             // completed.
-            let (aborted, closed) = if let Some(stream) = stream.as_mut() {
+            let (aborted, closed) = if let Some(abort) = abort.as_ref() {
                 let mut aborted = false;
                 let mut closed = false;
                 loop {
@@ -836,7 +960,7 @@ pub(crate) async fn elicitation_reply(
                     }
                     tokio::select! {
                         biased;
-                        () = stream.wait_aborted() => {
+                        () = abort.wait_aborted() => {
                             if !started_ask.answer_waiting() {
                                 aborted = true;
                                 break;
@@ -854,9 +978,12 @@ pub(crate) async fn elicitation_reply(
                 (false, !answered)
             };
             if aborted {
-                // Dropping the guard withdraws the dialog with the reference's
-                // cancel frame.
-                started_ask.cancel();
+                // The aborting latch wakes the handler as soon as it takes the
+                // canceller; wait for the shared withdrawal so the cancel reply
+                // never precedes the host ask's withdrawal.
+                if let Some(abort) = abort.as_ref() {
+                    abort.withdraw_now();
+                }
                 return Ok(request("cancel", None));
             }
             if !closed
@@ -928,9 +1055,10 @@ impl Drop for ElicitationOpenGuard<'_> {
 }
 
 /// Routes one server notification the way every remote reader does: progress
-/// keeps the call's idle watchdog alive, the elicitation completion is the
-/// one the handler needs, and a tools list change asks the host to refetch
-/// this server's tools.
+/// keeps the call's idle watchdog alive, a cancel notification aborts the
+/// named pending server request, the elicitation completion is the one the
+/// handler needs, and a tools list change asks the host to refetch this
+/// server's tools.
 pub(crate) fn handle_server_notification(
     host: &Host,
     method: &str,
@@ -941,6 +1069,8 @@ pub(crate) fn handle_server_notification(
 ) {
     if method == "notifications/progress" {
         activity.progress(params);
+    } else if method == "notifications/cancelled" {
+        cancel_server_request_notification(activity, params);
     } else if method == "notifications/elicitation/complete" {
         elicitation_complete(host, server, params);
     } else if method == "notifications/tools/list_changed"
@@ -958,11 +1088,11 @@ pub(crate) async fn answer_elicitation_request(
     params: &Value,
     id: &Value,
     activity: &ConnectionActivity,
-    stream: Option<ResponseStreamElicitation>,
+    abort: Option<ElicitationAbort>,
 ) -> Value {
     activity.begin_elicitation();
     let _open = ElicitationOpenGuard(activity);
-    server_request_reply(id, elicitation_reply(host, server, params, stream).await)
+    server_request_reply(id, elicitation_reply(host, server, params, abort).await)
 }
 
 /// The frame answering one server-to-client request: `elicitation/create`
@@ -977,9 +1107,10 @@ pub(crate) async fn answer_server_request(
     params: &Value,
     id: &Value,
     activity: &ConnectionActivity,
+    abort: Option<ElicitationAbort>,
 ) -> Value {
     if method == "elicitation/create" {
-        answer_elicitation_request(host, server, params, id, activity, None).await
+        answer_elicitation_request(host, server, params, id, activity, abort).await
     } else if method == "ping" {
         server_request_reply(id, Ok(json!({})))
     } else if method == "roots/list" {
@@ -1009,11 +1140,15 @@ pub(crate) async fn post_server_reply(wire: &RemoteWire, reply: Value) {
 /// over the remote wire, so a JSON-array body's matching response and the
 /// stream's next frame settle while the handler runs (the reference's
 /// `_onrequest` schedules the handler with `Promise.resolve().then` and never
-/// awaits it). A modern-era connection drops the request silently - no
-/// handler runs and no reply is posted (the reference's `_shouldDropInbound`).
-/// The handler task is tracked on the connection's activity so a client drop
-/// aborts it. The spawn sits in a synchronous helper so the task's `Send`
-/// check does not recurse through the caller's async state machine.
+/// awaits it). The handler claims its per-request latch synchronously before
+/// the spawn: a pre-fired latch withdraws the dialog ask as soon as the
+/// handler opens it (the ask is opened then withdrawn through the canceller),
+/// and the reply is skipped when the handler latch fired. A modern-era
+/// connection drops the request silently - no handler runs and no reply is
+/// posted (the reference's `_shouldDropInbound`). The handler task is tracked
+/// on the connection's activity so a client drop aborts it. The spawn sits in
+/// a synchronous helper so the task's `Send` check does not recurse through
+/// the caller's async state machine.
 pub(crate) fn spawn_answer_server_request_later(
     host: &Host,
     wire: RemoteWire,
@@ -1027,22 +1162,36 @@ pub(crate) fn spawn_answer_server_request_later(
     if wire.modern() || wire.activity.is_closed() {
         return;
     }
+    let key = response_key(&id);
+    let (claim, abort) = claim_server_request(&wire.activity, &method, &key);
     let host = host.clone();
     let activity = std::sync::Arc::clone(&wire.activity);
     let handle = tokio::spawn(async move {
-        let reply =
-            answer_server_request(&host, &wire.server, &method, &params, &id, &wire.activity).await;
-        post_server_reply(&wire, reply).await;
+        let reply = answer_server_request(
+            &host,
+            &wire.server,
+            &method,
+            &params,
+            &id,
+            &wire.activity,
+            abort,
+        )
+        .await;
+        if !claim.is_aborted() {
+            post_server_reply(&wire, reply).await;
+        }
     });
     activity.track_task(handle);
 }
 
 /// Spawns one server-request handler for a stdio connection: the reader keeps
 /// reading while the handler runs, and the reply writes through the shared
-/// stdin mutex so it never interleaves with a request line. The task is
-/// tracked on the connection's activity so a client drop aborts it. The reply
-/// write is bounded by the connection budget, and a timed-out or failed reply
-/// write tears the shared connection down through `teardown`.
+/// stdin mutex so it never interleaves with a request line. The handler
+/// registers its per-request latch synchronously before the spawn, and the
+/// reply is skipped when the handler latch fired. The task is tracked on the
+/// connection's activity so a client drop aborts it. The reply write is
+/// bounded by the connection budget, and a timed-out or failed reply write
+/// tears the shared connection down through `teardown`.
 pub(crate) fn spawn_answer_server_request_stdio(
     host: &Host,
     server: String,
@@ -1057,13 +1206,26 @@ pub(crate) fn spawn_answer_server_request_stdio(
         teardown.tear_down();
         return;
     }
+    let key = response_key(&id);
+    let (claim, abort) = claim_server_request(&activity, &method, &key);
     let host = host.clone();
     let tracker = std::sync::Arc::clone(&activity);
     let handle = tokio::spawn(async move {
-        let reply = answer_server_request(&host, &server, &method, &params, &id, &activity).await;
-        let reply = crate::support::json_text(&reply);
-        let deadline = tokio::time::Instant::now() + connect_budget(&host).duration;
-        let _ = write_stdin_line(&stdin, &reply, Some(deadline), &activity, Some(&teardown)).await;
+        let reply =
+            answer_server_request(&host, &server, &method, &params, &id, &activity, abort).await;
+        if !claim.is_aborted() {
+            let reply = crate::support::json_text(&reply);
+            let deadline = tokio::time::Instant::now() + connect_budget(&host).duration;
+            let _ = write_stdin_line(
+                &stdin,
+                &reply,
+                Some(deadline),
+                &activity,
+                Some(&teardown),
+                Some(&claim),
+            )
+            .await;
+        }
     });
     tracker.track_task(handle);
 }
