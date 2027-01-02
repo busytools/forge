@@ -1061,10 +1061,11 @@ impl Gateway {
 
     /// The forward client for `(org, project, session)`: the session's
     /// own client when a host is installed, built on first use and reused
-    /// after; the shared client when no host is installed. The map lock
-    /// is never held across the build: concurrent first requests may
-    /// build twice and one is stored while the other is dropped.
-    fn client_for_session(
+    /// after; the shared client when no host is installed. The build runs
+    /// on a blocking worker and the map lock is never held across it:
+    /// concurrent first requests may build twice and one is stored while
+    /// the other is dropped.
+    async fn client_for_session(
         &self,
         org: &str,
         project: &str,
@@ -1078,7 +1079,13 @@ impl Gateway {
         if let Some(client) = cached {
             return Ok(client);
         }
-        let client = host.streaming_http_client(FORWARD_CONNECT_TIMEOUT, FORWARD_IDLE_TIMEOUT)?;
+        let host = Arc::clone(host);
+        let built = tokio::task::spawn_blocking(move || {
+            host.streaming_http_client(FORWARD_CONNECT_TIMEOUT, FORWARD_IDLE_TIMEOUT)
+        })
+        .await
+        .map_err(|error| format!("the session client build task failed: {error}"))?;
+        let client = built?;
         // The release check sits inside the map lock: a release removes
         // the binding or sets the closed mark before it forgets the
         // client under this same lock, so holding it makes that ordering
@@ -2169,7 +2176,7 @@ impl RouteHandler for Gateway {
         outbound_headers.remove(CONTENT_LENGTH);
         outbound_headers.remove(hyper::header::TRANSFER_ENCODING);
 
-        let client = match self.client_for_session(org, project, session) {
+        let client = match self.client_for_session(org, project, session).await {
             Ok(client) => client,
             Err(error) => {
                 tracing::warn!(
