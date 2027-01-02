@@ -33,7 +33,7 @@ impl ProviderHost for AgentHost {
         connect_timeout: Duration,
         idle_timeout: Duration,
     ) -> Result<reqwest::Client, String> {
-        forge_env::http_trust::with_extra_roots(
+        forge_env::http_trust::with_extra_roots_cached(
             reqwest::Client::builder().connect_timeout(connect_timeout).read_timeout(idle_timeout),
         )
         .build()

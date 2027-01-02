@@ -16,6 +16,7 @@
 //! `with_extra_roots(reqwest::Client::builder().timeout(…))`.
 
 use std::fs;
+use std::sync::OnceLock;
 
 /// Extend a reqwest `ClientBuilder` with PEM certs from the
 /// `NODE_EXTRA_CA_CERTS` env var (falls back to `SSL_CERT_FILE`).
@@ -41,6 +42,60 @@ pub fn with_extra_roots(mut b: reqwest::ClientBuilder) -> reqwest::ClientBuilder
     b
 }
 
+/// Extend a reqwest `ClientBuilder` with the same extra CA roots as
+/// [`with_extra_roots`], resolved once per process behind a `OnceLock`.
+/// The env is fixed at start-up and the forward leg now builds one client
+/// per session, so the bundle is read and logged once per process rather
+/// than on every client build. Each call clones the cached certificates
+/// onto its own builder.
+pub fn with_extra_roots_cached(mut b: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    static ROOTS: OnceLock<Option<Vec<reqwest::Certificate>>> = OnceLock::new();
+    let roots = ROOTS.get_or_init(|| {
+        for var in ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"] {
+            let Ok(path) = std::env::var(var) else { continue };
+            if path.trim().is_empty() {
+                continue;
+            }
+            if let Some((added, certs)) = load_roots(&path, var)
+                && added > 0
+            {
+                return Some(certs);
+            }
+        }
+        None
+    });
+    if let Some(certs) = roots {
+        for cert in certs {
+            b = b.add_root_certificate(cert.clone());
+        }
+    }
+    b
+}
+
+/// Load one bundle from `path` (named by env `var`), returning how many
+/// certificates it holds and the certificates themselves. Unreadable or
+/// unparseable bundles add nothing.
+fn load_roots(path: &str, var: &str) -> Option<(usize, Vec<reqwest::Certificate>)> {
+    let pem = match fs::read(path) {
+        Ok(pem) => pem,
+        Err(error) => {
+            tracing::warn!(path = %path, var, %error, "extra CA bundle unreadable");
+            return None;
+        }
+    };
+    match reqwest::Certificate::from_pem_bundle(&pem) {
+        Ok(certs) => {
+            let added = certs.len();
+            tracing::info!(path = %path, var, added, "loaded extra CA roots into reqwest");
+            Some((added, certs))
+        }
+        Err(error) => {
+            tracing::warn!(path = %path, var, %error, "failed to parse CA bundle");
+            None
+        }
+    }
+}
+
 /// Load one bundle into `b`, returning the builder and how many certificates
 /// it added. Unreadable or unparseable bundles add nothing.
 fn with_roots_from(
@@ -48,27 +103,13 @@ fn with_roots_from(
     path: &str,
     var: &str,
 ) -> (reqwest::ClientBuilder, usize) {
-    let pem = match fs::read(path) {
-        Ok(pem) => pem,
-        Err(error) => {
-            tracing::warn!(path = %path, var, %error, "extra CA bundle unreadable");
-            return (b, 0);
-        }
+    let Some((added, certs)) = load_roots(path, var) else {
+        return (b, 0);
     };
-    match reqwest::Certificate::from_pem_bundle(&pem) {
-        Ok(certs) => {
-            let added = certs.len();
-            for cert in certs {
-                b = b.add_root_certificate(cert);
-            }
-            tracing::info!(path = %path, var, added, "loaded extra CA roots into reqwest");
-            (b, added)
-        }
-        Err(error) => {
-            tracing::warn!(path = %path, var, %error, "failed to parse CA bundle");
-            (b, 0)
-        }
+    for cert in certs {
+        b = b.add_root_certificate(cert);
     }
+    (b, added)
 }
 
 #[cfg(test)]
