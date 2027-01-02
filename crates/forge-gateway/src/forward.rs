@@ -2984,8 +2984,11 @@ mod tests {
         }
     }
 
-    /// Always refuses to build a client, with a fixed message.
-    struct FailingHost;
+    /// Always refuses to build a client, with a fixed message. `calls`
+    /// counts the attempts so a test can prove a failure is not cached.
+    struct FailingHost {
+        calls: Arc<AtomicUsize>,
+    }
 
     #[async_trait::async_trait]
     impl crate::ProviderHost for FailingHost {
@@ -2998,6 +3001,7 @@ mod tests {
             _connect_timeout: Duration,
             _idle_timeout: Duration,
         ) -> Result<reqwest::Client, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
             Err("client build failed for the test".to_owned())
         }
 
@@ -3438,22 +3442,35 @@ mod tests {
         use tracing_subscriber::layer::SubscriberExt;
 
         let stub = start_connection_stub().await;
-        let harness =
-            session_harness_with_host(&stub.url, Arc::new(FailingHost), &["session-1"]).await;
+        let fail_calls = Arc::new(AtomicUsize::new(0));
+        let harness = session_harness_with_host(
+            &stub.url,
+            Arc::new(FailingHost { calls: Arc::clone(&fail_calls) }),
+            &["session-1"],
+        )
+        .await;
         let caught = Caught::default();
         let subscriber = tracing_subscriber::Registry::default().with(caught.clone());
         let _guard = tracing::subscriber::set_default(subscriber);
-        let response = post_as_cli(&format!(
-            "{}/Busytools/forge/session-1/v1/messages?beta=true",
-            harness.listener_base
-        ))
-        .await;
-        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
-        let body = response.text().await.expect("a 502 body");
-        assert!(body.starts_with("upstream request failed: "), "the 502 body is unchanged: {body}");
+        let url =
+            format!("{}/Busytools/forge/session-1/v1/messages?beta=true", harness.listener_base);
+        let first = post_as_cli(&url).await;
+        assert_eq!(first.status(), StatusCode::BAD_GATEWAY);
+        let first_body = first.text().await.expect("a 502 body");
         assert!(
-            body.contains("client build failed for the test"),
-            "the 502 body carries the build failure: {body}",
+            first_body.starts_with("upstream request failed: "),
+            "the 502 body is unchanged: {first_body}",
+        );
+        assert!(
+            first_body.contains("client build failed for the test"),
+            "the 502 body carries the build failure: {first_body}",
+        );
+        let second = post_as_cli(&url).await;
+        assert_eq!(second.status(), StatusCode::BAD_GATEWAY);
+        let second_body = second.text().await.expect("a 502 body");
+        assert!(
+            second_body.contains("client build failed for the test"),
+            "the second 502 body carries the build failure: {second_body}",
         );
         assert_eq!(
             stub.connections.load(Ordering::SeqCst),
@@ -3465,14 +3482,28 @@ mod tests {
             0,
             "a failed client build sends nothing upstream",
         );
+        assert_eq!(
+            fail_calls.load(Ordering::SeqCst),
+            2,
+            "a failed client build leaves no negative cache; the next request tries the host again",
+        );
         let caught = caught.0.lock().expect("capture").clone();
         let ours: Vec<_> =
             caught.iter().filter(|(_, target, _)| *target == "forge_gateway::forward").collect();
-        assert_eq!(ours.len(), 1, "one build failure emits one record: {caught:?}");
-        let (level, _, fields) = &ours[0];
-        assert_eq!(*level, tracing::Level::WARN, "the line claims forge's own problem: {fields}");
+        assert_eq!(ours.len(), 2, "each failed request emits one record: {caught:?}");
+        for (level, _, fields) in &ours {
+            assert_eq!(
+                *level,
+                tracing::Level::WARN,
+                "the line claims forge's own problem: {fields}",
+            );
+            assert!(
+                fields.contains("event_name=\"gateway_forward_client_failed\""),
+                "the event name is on every record: {fields}",
+            );
+        }
+        let (_, _, fields) = &ours[0];
         for needle in [
-            "event_name=\"gateway_forward_client_failed\"",
             "account=OpenRouter",
             "org=Busytools",
             "project=forge",
@@ -3483,10 +3514,12 @@ mod tests {
         ] {
             assert!(fields.contains(needle), "{needle} missing from {fields}");
         }
-        assert!(
-            !fields.contains("real-openrouter-key"),
-            "the record must never carry the credential: {fields}",
-        );
+        for (_, _, fields) in &ours {
+            assert!(
+                !fields.contains("real-openrouter-key"),
+                "the record must never carry the credential: {fields}",
+            );
+        }
     }
 
     #[tokio::test]
