@@ -3888,6 +3888,10 @@ fn the_anchor_skill_tells_a_conflicted_branch_from_slow_ci() {
     for (fragment, why) in [
         ("apply Step 2's check", "Step 4 points at the conflict check"),
         (
+            "writes: the pushed SHA, the CI verdict and any conflict anchor finding",
+            "Step 4 records the conflict anchor finding on the row",
+        ),
+        (
             "runs `git fetch origin` and merges `origin/main` into the branch",
             "the merge path fetches origin before merging it",
         ),

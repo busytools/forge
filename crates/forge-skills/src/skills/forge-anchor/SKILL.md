@@ -31,7 +31,7 @@ writes: the anchor findings.
 
 Without an override, take the user's look or word, then push exactly the same SHA and read CI at it. A conflicted branch gets no workflow run there either: apply Step 2's check and raise the conflict as an anchor finding for the fix owner; the fix owner runs `git fetch origin` and merges `origin/main` into the branch, and the new head needs CI, the user's look again and a fresh bounded read.
 
-writes: the pushed SHA and the CI verdict.
+writes: the pushed SHA, the CI verdict and any conflict anchor finding.
 
 ## Step 5
 
