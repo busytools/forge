@@ -1101,8 +1101,17 @@ impl Gateway {
             // At the cap, evict one arbitrary entry: cleanup is the
             // primary bound and the cap only keeps a missed cleanup from
             // growing the map without limit.
-            if let Some(oldest) = clients.keys().next().cloned() {
-                clients.remove(&oldest);
+            if let Some(victim) = clients.keys().next().cloned() {
+                clients.remove(&victim);
+                tracing::debug!(
+                    target: "forge_gateway::forward",
+                    event_name = "gateway_forward_client_evicted",
+                    org = %victim.0,
+                    project = %victim.1,
+                    session = %victim.2,
+                    limit = MAX_SESSION_CLIENTS,
+                    "the session client map is at its cap; evicted one entry",
+                );
             }
         }
         let stored = clients.entry(key).or_insert_with(|| client.clone());
@@ -3363,6 +3372,43 @@ mod tests {
             3,
             "the replaced session builds a fresh client when re-registered",
         );
+    }
+
+    #[tokio::test]
+    async fn the_session_client_map_evicts_at_its_cap() {
+        let stub = start_connection_stub().await;
+        let (harness, calls) = session_harness(&stub.url, &["session-1"]).await;
+        for i in 0..MAX_SESSION_CLIENTS {
+            harness.gateway.seed_session_client_for_test(
+                "Busytools",
+                "forge",
+                &format!("seeded-{i}"),
+            );
+        }
+        let url =
+            format!("{}/Busytools/forge/session-1/v1/messages?beta=true", harness.listener_base);
+        let response = post_as_cli(&url).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let _ = response.bytes().await.expect("a complete response body");
+        assert!(
+            harness.gateway.has_session_client_for_test("Busytools", "forge", "session-1"),
+            "the request's own client is in the map",
+        );
+        let seeded_remaining = (0..MAX_SESSION_CLIENTS)
+            .filter(|i| {
+                harness.gateway.has_session_client_for_test(
+                    "Busytools",
+                    "forge",
+                    &format!("seeded-{i}"),
+                )
+            })
+            .count();
+        assert_eq!(
+            seeded_remaining,
+            MAX_SESSION_CLIENTS - 1,
+            "the cap evicted exactly one seeded entry",
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "the request built one client");
     }
 
     #[tokio::test]
