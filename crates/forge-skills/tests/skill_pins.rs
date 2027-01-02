@@ -3873,7 +3873,14 @@ fn the_anchor_skill_tells_a_conflicted_branch_from_slow_ci() {
             "anchor finding for the cut's fix owner",
             "the conflict is an anchor finding for the fix owner",
         ),
-        ("pushes a new head", "the fix owner pushes a new head"),
+        (
+            "the fix owner reports the new head rather than pushing it",
+            "the fix owner reports the new head rather than pushing",
+        ),
+        (
+            "its push follows the project's push policy",
+            "the new head's push follows the push policy",
+        ),
         ("needs CI", "the new head needs CI"),
         (
             "the user's look again and a fresh bounded read",
@@ -3897,6 +3904,11 @@ fn the_anchor_skill_tells_a_conflicted_branch_from_slow_ci() {
             "the merge path fetches origin before merging it",
         ),
         ("anchor finding for the fix owner", "the conflict is an anchor finding for the fix owner"),
+        ("and reports the new head", "the fix owner reports the new head"),
+        (
+            "its push follows the project's push policy",
+            "the new head's push follows the push policy",
+        ),
         ("needs CI", "the new head needs CI"),
         ("new head", "the merge produces a new head"),
         (
