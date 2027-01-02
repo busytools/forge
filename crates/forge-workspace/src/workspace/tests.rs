@@ -626,6 +626,18 @@ fn releasing_a_seat_drops_its_session_client() {
     );
 }
 
+/// The workspace gateway is built with the per-session client host
+/// installed: removing the host install reverts every forward to one
+/// shared client.
+#[test]
+fn a_workspace_gateway_installs_the_per_session_client_host() {
+    let (ws, _rx) = Workspace::testing_stub();
+    assert!(
+        ws.gateway.has_session_client_host_for_test(),
+        "the workspace gateway installs the per-session client host"
+    );
+}
+
 /// A task row for the board tests: project `proj`, test-commit evidence
 /// and epoch timestamps; callers override what a case needs.
 fn board_task(

@@ -468,12 +468,12 @@ impl Workspace {
         let config_dictate = config.dictate.clone();
         let accounts = std::sync::Arc::new(forge_gateway::AccountPool::empty_for_test());
         // A stub workspace never binds the listener, so nothing forwards
-        // through this client; the leg's own construction is covered by the
-        // gateway's tests.
-        let gateway = std::sync::Arc::new(forge_gateway::forward::Gateway::new(
+        // through this client. The gateway uses the same builder as the real
+        // boot so its host install is pinned by tests.
+        let gateway = crate::workspace::forward_gateway(
             std::sync::Arc::clone(&accounts),
             reqwest::Client::new(),
-        ));
+        );
         // `new_for_test`'s convention: the stub's whole app-support base
         // sits under the test's own config dir.
         let app_support = Some(app_support_base);

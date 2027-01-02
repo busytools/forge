@@ -1050,6 +1050,13 @@ impl Gateway {
         self
     }
 
+    /// Whether the per-session forward client host is installed. Test
+    /// visibility only.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn has_session_client_host_for_test(&self) -> bool {
+        self.session_client_host.is_some()
+    }
+
     /// The forward client for `(org, project, session)`: the session's
     /// own client when a host is installed, built on first use and reused
     /// after; the shared client when no host is installed. The map lock
