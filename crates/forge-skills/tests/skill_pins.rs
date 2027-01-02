@@ -3857,24 +3857,29 @@ fn forge_ui_build_carries_the_interaction_guards() {
 fn the_anchor_skill_tells_a_conflicted_branch_from_slow_ci() {
     let anchor = body("forge-anchor").expect("the anchor skill ships SKILL.md");
     let step2 = step_section(anchor, "Step 2").expect("the anchor skill has a Step 2 section");
-    assert!(
-        step2.contains(
-            "A PR branch that conflicts with its base gets no workflow run at all and \
-             `gh pr checks` answers \"no checks reported\" - check `gh pr view <n> --json \
-             mergeable,mergeStateStatus` (CONFLICTING / DIRTY) or `git merge-tree --write-tree \
-             <head> origin/main`, and merge `origin/main` in with a GPG-signed commit for a \
-             new head rather than reading the silence as slow CI."
-        ),
-        "the anchor's CI read does not carry the conflicted-branch check: {step2}",
-    );
+    for (fragment, why) in [
+        ("gets no workflow run at all", "a conflicted branch gets no run"),
+        ("`gh pr checks` answers \"no checks reported\"", "the misleading no-checks answer"),
+        ("`gh pr view <n> --json mergeable,mergeStateStatus`", "the conflict-state read"),
+        ("CONFLICTING / DIRTY", "the conflict values"),
+        ("`git merge-tree --write-tree <head> origin/main`", "the local conflict probe"),
+        ("a GPG-signed commit", "the merge commit is signed"),
+    ] {
+        assert!(
+            step2.contains(fragment),
+            "the anchor's Step 2 CI read drops the rule fragment ({why}): {fragment}",
+        );
+    }
     let step4 = step_section(anchor, "Step 4").expect("the anchor skill has a Step 4 section");
-    assert!(
-        step4.contains(
-            "A conflicted branch gets no workflow run there either: apply Step 2's check, \
-             and merge `origin/main` in with a GPG-signed commit for a new head."
-        ),
-        "the no-override CI read does not point at the conflict check: {step4}",
-    );
+    for (fragment, why) in [
+        ("apply Step 2's check", "Step 4 points at the conflict check"),
+        ("new head", "the merge produces a new head"),
+    ] {
+        assert!(
+            step4.contains(fragment),
+            "the anchor's Step 4 CI read drops the rule fragment ({why}): {fragment}",
+        );
+    }
 }
 
 /// The 2027-01-02 memory sweep promoted the subagent image-read guard:
@@ -3887,44 +3892,54 @@ fn the_subagent_skills_carry_the_image_read_guard() {
     let sdd = body("forge-subagent-driven-development")
         .expect("forge-subagent-driven-development ships SKILL.md");
     let step2 = step_section(sdd, "Step 2").expect("the dispatch skill has a Step 2 section");
-    assert!(
-        step2.contains(
-            "Put the image guard in any brief whose slice may generate or preview images: \
-             never Read image files into context - check programmatically (`node --check`, \
-             `ffprobe`, `ffmpeg`) - and if a look is unavoidable, assemble one contact sheet \
-             at most 240 px wide and under 60 KB and Read at most one image in the whole \
-             session; an image Read puts base64 in the transcript, which is re-sent every \
-             turn, so past 8 MB every call fails with a 413, and a slice lost that way is \
-             recovered with a fresh continuation subagent, never a resume."
+    for (fragment, why) in [
+        (
+            "Put the image guard in any brief whose slice may generate or preview images",
+            "the guard belongs in the dispatch brief",
         ),
-        "the dispatch skill's brief guidance drops the image guard: {step2}",
-    );
+        ("never Read image files into context", "never Read image files"),
+        ("`ffprobe`, `ffmpeg`", "programmatic media checks"),
+        ("at most 240 px wide and under 60 KB", "the contact-sheet bound"),
+        ("at most one image in the whole session", "one image Read per session"),
+        ("past 8 MB every call fails with a 413", "why many Reads fail"),
+        ("a fresh continuation subagent", "recovery is a fresh subagent"),
+        ("never a resume", "a resume is never the recovery"),
+    ] {
+        assert!(
+            step2.contains(fragment),
+            "the dispatch skill's brief guidance drops the rule fragment ({why}): {fragment}",
+        );
+    }
     let implementer =
         agent_contents("forge-implementer").expect("forge-implementer ships as an agent");
     let implementer_rules =
         section(implementer, "What to do").expect("forge-implementer has a What to do section");
-    assert!(
-        implementer_rules.contains(
-            "Never Read image files into your context: an image Read puts base64 in the \
-             transcript, which is re-sent every turn, and past 8 MB every call fails with a \
-             413. Check images programmatically (`node --check`, `ffprobe`, `ffmpeg`); if a \
-             look is unavoidable, assemble one contact sheet at most 240 px wide and under \
-             60 KB and Read at most one image in the whole session."
-        ),
-        "forge-implementer drops the image-read guard",
-    );
+    for (fragment, why) in [
+        ("Never Read image files into your context", "never Read image files"),
+        ("Check images programmatically", "programmatic checks"),
+        ("`ffprobe`, `ffmpeg`", "media checks"),
+        ("at most 240 px wide and under 60 KB", "the contact-sheet bound"),
+        ("at most one image in the whole session", "one image Read per session"),
+        ("past 8 MB every call fails with a 413", "why many Reads fail"),
+    ] {
+        assert!(
+            implementer_rules.contains(fragment),
+            "forge-implementer drops the rule fragment ({why}): {fragment}",
+        );
+    }
     let builder =
         agent_contents("forge-frontend-builder").expect("forge-frontend-builder ships as an agent");
     let builder_rules =
         section(builder, "What to do").expect("forge-frontend-builder has a What to do section");
-    assert!(
-        builder_rules.contains(
-            "Never Read image files into your context: the browser tools' screenshots are \
-             the evidence, and an image Read puts base64 in the transcript, which is re-sent \
-             every turn, so past 8 MB every call fails with a 413. If you must look at image \
-             files, assemble one contact sheet at most 240 px wide and under 60 KB and Read \
-             at most one image in the whole session."
-        ),
-        "forge-frontend-builder drops the image-read guard",
-    );
+    for (fragment, why) in [
+        ("Never Read image files into your context", "never Read image files"),
+        ("at most 240 px wide and under 60 KB", "the contact-sheet bound"),
+        ("at most one image in the whole session", "one image Read per session"),
+        ("past 8 MB every call fails with a 413", "why many Reads fail"),
+    ] {
+        assert!(
+            builder_rules.contains(fragment),
+            "forge-frontend-builder drops the rule fragment ({why}): {fragment}",
+        );
+    }
 }

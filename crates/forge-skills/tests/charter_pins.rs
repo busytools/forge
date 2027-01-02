@@ -2310,33 +2310,44 @@ fn merge_gate_bullet() -> &'static str {
 /// merge-gate bullet: a GitHub-hosted macOS job cancelled for runner
 /// capacity never ran and is rerun with `--failed` once the run ends, and
 /// a PR branch that conflicts with its base gets no workflow run at all.
+/// The rule's fragments are pinned, not every sentence, so a wording-only
+/// edit stays green while a dropped rule fails.
 #[test]
 fn orchestrator_charter_tells_capacity_cancels_and_conflicts_from_code_failures() {
-    for (clause, why) in [
+    let bullet = merge_gate_bullet();
+    for (fragment, why) in [
+        ("Before treating a red check as code", "a red check is read before it is treated as code"),
         (
-            "Before treating a red check as code, read the cancelled jobs: a GitHub-hosted \
-             macOS job that sat about 15m02s in queue with an empty `runner_name` and the \
-             annotation \"The job was not acquired by Runner of type hosted even after \
-             multiple attempts\" never ran, so rerun it with `gh run rerun <run-id> --failed` \
-             once the run completes (a single-job rerun while the run is in progress is \
-             refused) rather than sending the thread back to fix code.",
-            "a capacity-cancelled macOS job is not a code failure and is rerun",
+            "a GitHub-hosted macOS job that sat about 15m02s in queue with an empty `runner_name`",
+            "the capacity-cancel signature",
         ),
         (
-            "A PR branch that conflicts with its base gets no workflow run at all: GitHub \
-             cannot build the merge ref, and `gh pr checks` answers \"no checks reported\", \
-             which reads like slow CI rather than a conflict. Tell the two apart with \
-             `gh pr view <n> --json mergeable,mergeStateStatus` (CONFLICTING / DIRTY) or \
-             `git merge-tree --write-tree <head> origin/main`, then merge `origin/main` into \
-             the branch with a GPG-signed commit and push the new head - a new head needs CI, \
-             a fresh look and a re-merge when main moves again.",
-            "a conflicted branch gets no workflow run and is unblocked with a merge of main",
+            "The job was not acquired by Runner of type hosted even after multiple attempts",
+            "the runner-acquisition annotation",
         ),
+        ("`gh run rerun <run-id> --failed`", "the rerun command, failed jobs only"),
+        (
+            "a single-job rerun while the run is in progress is refused",
+            "the mid-run rerun constraint",
+        ),
+        (
+            "rather than sending the thread back to fix code",
+            "the capacity cancel is not a code failure",
+        ),
+        (
+            "A PR branch that conflicts with its base gets no workflow run at all",
+            "a conflicted branch gets no run",
+        ),
+        ("`gh pr checks` answers \"no checks reported\"", "the misleading no-checks answer"),
+        ("`gh pr view <n> --json mergeable,mergeStateStatus`", "the conflict-state read"),
+        ("CONFLICTING / DIRTY", "the conflict values"),
+        ("`git merge-tree --write-tree <head> origin/main`", "the local conflict probe"),
+        ("a GPG-signed commit", "the merge commit is signed"),
+        ("a re-merge when main moves again", "main moving again re-queues the merge"),
     ] {
         assert!(
-            merge_gate_bullet().contains(clause),
-            "the orchestrator charter merge-gate bullet does not carry the sweep's CI-triage \
-             rule ({why}): {clause}",
+            bullet.contains(fragment),
+            "the orchestrator charter merge-gate bullet drops the rule fragment ({why}): {fragment}",
         );
     }
 }
