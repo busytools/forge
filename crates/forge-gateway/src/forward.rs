@@ -2927,8 +2927,11 @@ mod tests {
 
     /// The host the harness builds its forward client through, so the
     /// leg runs against the port's own construction rather than a
-    /// hand-built client.
-    struct TestHost;
+    /// hand-built client. `calls`, when present, counts client builds for
+    /// the per-session tests.
+    struct TestHost {
+        calls: Option<Arc<AtomicUsize>>,
+    }
 
     #[async_trait::async_trait]
     impl crate::ProviderHost for TestHost {
@@ -2941,35 +2944,9 @@ mod tests {
             connect_timeout: Duration,
             idle_timeout: Duration,
         ) -> Result<reqwest::Client, String> {
-            reqwest::Client::builder()
-                .connect_timeout(connect_timeout)
-                .read_timeout(idle_timeout)
-                .build()
-                .map_err(|e| e.to_string())
-        }
-
-        async fn user_agent(&self) -> Result<String, String> {
-            unreachable!("the forward harness runs no probe")
-        }
-    }
-
-    /// Builds a plain client per call and counts the builds.
-    struct SessionHost {
-        calls: Arc<AtomicUsize>,
-    }
-
-    #[async_trait::async_trait]
-    impl crate::ProviderHost for SessionHost {
-        fn http_client(&self, _timeout: Duration) -> Result<reqwest::Client, String> {
-            unreachable!("the forward harness runs no probe")
-        }
-
-        fn streaming_http_client(
-            &self,
-            connect_timeout: Duration,
-            idle_timeout: Duration,
-        ) -> Result<reqwest::Client, String> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(calls) = self.calls.as_ref() {
+                calls.fetch_add(1, Ordering::SeqCst);
+            }
             reqwest::Client::builder()
                 .connect_timeout(connect_timeout)
                 .read_timeout(idle_timeout)
@@ -3110,7 +3087,7 @@ mod tests {
             },
         ]));
         let client = crate::ProviderHost::streaming_http_client(
-            &TestHost,
+            &TestHost { calls: None },
             FORWARD_CONNECT_TIMEOUT,
             idle_timeout,
         )
@@ -3144,8 +3121,8 @@ mod tests {
         Harness { client_url, upstream_url, gateway, requests, script, generation }
     }
 
-    /// A gateway whose forward clients come from `host`, with one
-    /// registered session per name, pointing at the upstream.
+    /// A gateway whose forward clients come from the counting test host,
+    /// with one registered session per name, pointing at the upstream.
     struct SessionHarness {
         gateway: Arc<Gateway>,
         listener_base: String,
@@ -3154,6 +3131,15 @@ mod tests {
     }
 
     async fn session_harness(
+        upstream_url: &str,
+        host_calls: Arc<AtomicUsize>,
+        sessions: &[&str],
+    ) -> SessionHarness {
+        let host = Arc::new(TestHost { calls: Some(Arc::clone(&host_calls)) });
+        session_harness_with_host(upstream_url, host, host_calls, sessions).await
+    }
+
+    async fn session_harness_with_host(
         upstream_url: &str,
         host: Arc<dyn crate::ProviderHost>,
         host_calls: Arc<AtomicUsize>,
@@ -3230,9 +3216,8 @@ mod tests {
     async fn two_sessions_forward_over_separate_connections() {
         let stub = start_connection_stub().await;
         let calls = Arc::new(AtomicUsize::new(0));
-        let host = Arc::new(SessionHost { calls: Arc::clone(&calls) });
         let harness =
-            session_harness(&stub.url, host, Arc::clone(&calls), &["session-1", "session-2"]).await;
+            session_harness(&stub.url, Arc::clone(&calls), &["session-1", "session-2"]).await;
         for session in ["session-1", "session-2"] {
             let response = post_as_cli(&format!(
                 "{}/Busytools/forge/{session}/v1/messages?beta=true",
@@ -3259,8 +3244,7 @@ mod tests {
     async fn a_session_reuses_its_client_across_requests() {
         let stub = start_connection_stub().await;
         let calls = Arc::new(AtomicUsize::new(0));
-        let host = Arc::new(SessionHost { calls: Arc::clone(&calls) });
-        let harness = session_harness(&stub.url, host, Arc::clone(&calls), &["session-1"]).await;
+        let harness = session_harness(&stub.url, Arc::clone(&calls), &["session-1"]).await;
         let url =
             format!("{}/Busytools/forge/session-1/v1/messages?beta=true", harness.listener_base);
         let first = post_as_cli(&url).await;
@@ -3282,8 +3266,7 @@ mod tests {
     async fn a_closed_session_drops_its_client() {
         let stub = start_connection_stub().await;
         let calls = Arc::new(AtomicUsize::new(0));
-        let host = Arc::new(SessionHost { calls: Arc::clone(&calls) });
-        let harness = session_harness(&stub.url, host, Arc::clone(&calls), &["session-1"]).await;
+        let harness = session_harness(&stub.url, Arc::clone(&calls), &["session-1"]).await;
         let url =
             format!("{}/Busytools/forge/session-1/v1/messages?beta=true", harness.listener_base);
         let first = post_as_cli(&url).await;
@@ -3320,8 +3303,7 @@ mod tests {
     async fn an_unbound_session_drops_its_client() {
         let stub = start_connection_stub().await;
         let calls = Arc::new(AtomicUsize::new(0));
-        let host = Arc::new(SessionHost { calls: Arc::clone(&calls) });
-        let harness = session_harness(&stub.url, host, Arc::clone(&calls), &["session-1"]).await;
+        let harness = session_harness(&stub.url, Arc::clone(&calls), &["session-1"]).await;
         let url =
             format!("{}/Busytools/forge/session-1/v1/messages?beta=true", harness.listener_base);
         let first = post_as_cli(&url).await;
@@ -3358,8 +3340,7 @@ mod tests {
     async fn a_respawn_to_a_new_session_drops_the_replaced_client() {
         let stub = start_connection_stub().await;
         let calls = Arc::new(AtomicUsize::new(0));
-        let host = Arc::new(SessionHost { calls: Arc::clone(&calls) });
-        let harness = session_harness(&stub.url, host, Arc::clone(&calls), &["session-1"]).await;
+        let harness = session_harness(&stub.url, Arc::clone(&calls), &["session-1"]).await;
         let first_url =
             format!("{}/Busytools/forge/session-1/v1/messages?beta=true", harness.listener_base);
         let first = post_as_cli(&first_url).await;
@@ -3417,9 +3398,13 @@ mod tests {
         use tracing_subscriber::layer::SubscriberExt;
 
         let stub = start_connection_stub().await;
-        let host = Arc::new(FailingHost);
-        let harness =
-            session_harness(&stub.url, host, Arc::new(AtomicUsize::new(0)), &["session-1"]).await;
+        let harness = session_harness_with_host(
+            &stub.url,
+            Arc::new(FailingHost),
+            Arc::new(AtomicUsize::new(0)),
+            &["session-1"],
+        )
+        .await;
         let caught = Caught::default();
         let subscriber = tracing_subscriber::Registry::default().with(caught.clone());
         let _guard = tracing::subscriber::set_default(subscriber);
