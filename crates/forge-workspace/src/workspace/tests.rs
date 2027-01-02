@@ -556,6 +556,101 @@ fn releasing_a_seat_drops_its_gateway_binding() {
     );
 }
 
+/// A release drops the gateway forward client of the occupant it removes,
+/// on both release doors; a superseded handle's release leaves it intact.
+#[test]
+fn releasing_a_seat_drops_its_session_client() {
+    for if_current in [false, true] {
+        let (ws, _rx) = Workspace::testing_stub();
+        let key = SessionSlot::from_str_for_test("release-client");
+        let (handle, _handle_rx) = Workspace::testing_stub_handle();
+        let handle = Arc::new(handle);
+        ws.pool.lock().insert(
+            key.clone(),
+            PooledAgent {
+                handle: Arc::clone(&handle),
+                account: AccountKey("A".to_owned()),
+                permission_mode: None,
+                registration: Some(forge_gateway::binding::Registration {
+                    org: "Org".to_owned(),
+                    project: "forge".to_owned(),
+                    session: "bound-id".to_owned(),
+                    account: AccountKey("A".to_owned()),
+                    provider: forge_primitives::account::Provider::Anthropic,
+                }),
+                session_id: "bound-id".to_owned(),
+            },
+        );
+        ws.gateway.seed_session_client_for_test("Org", "forge", "bound-id");
+        let door = if if_current { "release_session_if_current" } else { "release_session" };
+        if if_current {
+            ws.release_session_if_current(&key, &handle);
+        } else {
+            ws.release_session(&key);
+        }
+        assert!(
+            !ws.gateway.has_session_client_for_test("Org", "forge", "bound-id"),
+            "{door}: the released occupant's forward client is dropped",
+        );
+    }
+
+    // A superseded handle's release removes nothing and leaves the live
+    // occupant's forward client intact.
+    let (ws, _rx) = Workspace::testing_stub();
+    let key = SessionSlot::from_str_for_test("stale-release-client");
+    let (stale, _stale_rx) = Workspace::testing_stub_handle();
+    let stale = Arc::new(stale);
+    let (current, _current_rx) = Workspace::testing_stub_handle();
+    let current = Arc::new(current);
+    ws.pool.lock().insert(
+        key.clone(),
+        PooledAgent {
+            handle: Arc::clone(&current),
+            account: AccountKey("B".to_owned()),
+            permission_mode: None,
+            registration: Some(forge_gateway::binding::Registration {
+                org: "Org".to_owned(),
+                project: "forge".to_owned(),
+                session: "successor-id".to_owned(),
+                account: AccountKey("B".to_owned()),
+                provider: forge_primitives::account::Provider::Anthropic,
+            }),
+            session_id: "successor-id".to_owned(),
+        },
+    );
+    ws.gateway.seed_session_client_for_test("Org", "forge", "successor-id");
+    assert!(!ws.release_session_if_current(&key, &stale), "the stale handle releases nothing");
+    assert!(
+        ws.gateway.has_session_client_for_test("Org", "forge", "successor-id"),
+        "the live occupant's forward client survives a superseded release",
+    );
+}
+
+/// The workspace gateway is built with the per-session client host
+/// installed: removing the host install reverts every forward to one
+/// shared client.
+#[test]
+fn a_workspace_gateway_installs_the_per_session_client_host() {
+    let (ws, _rx) = Workspace::testing_stub();
+    assert!(
+        ws.gateway.has_session_client_host_for_test(),
+        "the workspace gateway installs the per-session client host"
+    );
+}
+
+/// A workspace built by the real constructor installs the per-session
+/// client host; the testing stub alone would not catch the boot path
+/// bypassing the shared helper.
+#[test]
+fn a_booted_workspace_installs_the_per_session_client_host() {
+    let dir = make_workspace_dir();
+    let workspace = Workspace::new_for_test(dir.path().to_owned()).expect("workspace boots");
+    assert!(
+        workspace.gateway.has_session_client_host_for_test(),
+        "the boot path installs the per-session client host",
+    );
+}
+
 /// A task row for the board tests: project `proj`, test-commit evidence
 /// and epoch timestamps; callers override what a case needs.
 fn board_task(
@@ -5978,6 +6073,7 @@ async fn a_failed_launch_reverts_the_binding_and_answers_the_teardown() {
     let (handle, agent_rx) = Workspace::testing_stub_handle();
     drop(agent_rx);
     workspace.install_test_spawn_handle(handle);
+    workspace.gateway.seed_session_client_for_test("Default", "forge", "dead-id");
 
     let outcome = workspace.get_agent_handle_at_key(
         SessionTarget::Session(key.clone()),
@@ -5993,6 +6089,10 @@ async fn a_failed_launch_reverts_the_binding_and_answers_the_teardown() {
     assert!(
         error.to_string().contains("dispatcher shut down"),
         "the launch error names the dead dispatcher: {error}",
+    );
+    assert!(
+        !workspace.gateway.has_session_client_for_test("Default", "forge", "dead-id"),
+        "the failed launch forgets the session client",
     );
     assert_eq!(
         workspace.gateway.bindings.binding_for("Default", "forge", "dead-id"),
@@ -6038,6 +6138,7 @@ async fn a_failed_launch_reverts_the_binding_and_answers_the_teardown() {
         workspace.gateway.bindings.is_closed("Default", "forge", "reopened-id"),
         "precondition: the reopened id carries a closed tombstone",
     );
+    workspace.gateway.seed_session_client_for_test("Default", "forge", "reopened-id");
     let (handle, agent_rx) = Workspace::testing_stub_handle();
     drop(agent_rx);
     workspace.install_test_spawn_handle(handle);
@@ -6056,6 +6157,10 @@ async fn a_failed_launch_reverts_the_binding_and_answers_the_teardown() {
     assert!(
         error.to_string().contains("dispatcher shut down"),
         "the launch error names the dead dispatcher: {error}",
+    );
+    assert!(
+        !workspace.gateway.has_session_client_for_test("Default", "forge", "reopened-id"),
+        "the failed reopen launch forgets the session client",
     );
     assert!(
         workspace.gateway.bindings.is_closed("Default", "forge", "reopened-id"),

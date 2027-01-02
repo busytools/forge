@@ -2401,6 +2401,20 @@ pub(crate) fn stamp_respawn_overrides_write_count() -> usize {
     STAMP_RESPAWN_OVERRIDES_WRITES.with(std::cell::Cell::get)
 }
 
+/// The workspace's forward gateway: each session gets its own streaming
+/// client through the host port, so multi-MB uploads do not queue on one
+/// shared HTTP/2 connection. One builder for the real boot and the
+/// testing stub, so a test can pin the host install.
+pub(crate) fn forward_gateway(
+    accounts: std::sync::Arc<forge_gateway::AccountPool>,
+    client: reqwest::Client,
+) -> std::sync::Arc<forge_gateway::forward::Gateway> {
+    std::sync::Arc::new(
+        forge_gateway::forward::Gateway::new(accounts, client)
+            .with_session_clients(std::sync::Arc::new(forge_agent::cloud::AgentHost)),
+    )
+}
+
 impl Workspace {
     /// The seats whose launch can resolve the built-in `forge` engine, from
     /// the live config and store. The boot's PATH warning is owed only when
@@ -3002,8 +3016,7 @@ impl Workspace {
                 path: crate::config::forge_data_dir(&config_dir).join("forge.toml"),
                 message: format!("forward-leg http client: {error}"),
             })?;
-        let gateway =
-            Arc::new(forge_gateway::forward::Gateway::new(Arc::clone(&accounts), forward_http));
+        let gateway = forward_gateway(Arc::clone(&accounts), forward_http);
         // Hand the gateway each org's walk order so an unbound session
         // can select an account from its path alone - the restart case,
         // where the bindings are gone but the config is loaded.
@@ -4706,23 +4719,18 @@ impl Workspace {
             if let Err(error) = send_launch(&arc, &session_id, settings) {
                 if let Some(registration) = registration.as_ref() {
                     if was_closed {
-                        self.gateway.bindings.close(
+                        self.gateway.close_session(
                             &registration.org,
                             &registration.project,
                             &registration.session,
                         );
                     } else {
-                        self.gateway.bindings.unbind(
+                        self.gateway.unbind_session(
                             &registration.org,
                             &registration.project,
                             &registration.session,
                         );
                     }
-                    self.gateway.clear_pending_model_rebind(
-                        &registration.org,
-                        &registration.project,
-                        &registration.session,
-                    );
                 }
                 let _ = teardown_done.send_replace(true);
                 return Err(error.into());
@@ -10501,12 +10509,7 @@ impl Workspace {
         let mut pool = self.pool.lock();
         let removed = pool.remove(session_key);
         if let Some(registration) = removed.as_ref().and_then(|entry| entry.registration.as_ref()) {
-            self.gateway.bindings.close(
-                &registration.org,
-                &registration.project,
-                &registration.session,
-            );
-            self.gateway.clear_pending_model_rebind(
+            self.gateway.close_session(
                 &registration.org,
                 &registration.project,
                 &registration.session,
@@ -10639,12 +10642,7 @@ impl Workspace {
         }
         let removed = pool.remove(session_key);
         if let Some(registration) = removed.as_ref().and_then(|entry| entry.registration.as_ref()) {
-            self.gateway.bindings.close(
-                &registration.org,
-                &registration.project,
-                &registration.session,
-            );
-            self.gateway.clear_pending_model_rebind(
+            self.gateway.close_session(
                 &registration.org,
                 &registration.project,
                 &registration.session,
