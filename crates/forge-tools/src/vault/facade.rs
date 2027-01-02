@@ -676,6 +676,69 @@ impl ProdVaultFacade {
         }
     }
 
+    /// Append a mismatch fill's tab origin to the item's URI list before the
+    /// value is typed, so the next fill on that origin is a matched fill. A
+    /// failed key check already wrote the call's audit line through
+    /// [`Approved::fail`]; every other failure is left for the fill arm to
+    /// close the call. The fresh cipher comes back with the outcome so the
+    /// fill types the value from the item as this step left it.
+    async fn remember_origin(
+        &self,
+        approved: &Approved,
+        key_source: &mut KeySource<'_>,
+        item_id: &str,
+        origin: &str,
+    ) -> Result<(Remembered, Value), RememberFailure> {
+        // **The key check runs before the read**: the body is built from the
+        // item as it stands after that check, so an edit landing while the key
+        // check was on the network is not reverted by this write.
+        let user_id = match key_source.current(self, approved, Some(item_id)).await {
+            Ok(sync) => account_user_id(&sync.profile),
+            Err(error) => return Err(RememberFailure::Audited(error)),
+        };
+        let user_id = user_id.map_err(RememberFailure::Prewrite)?;
+        let fresh = match approved.session.get_cipher(item_id).await {
+            Ok(fresh) => fresh,
+            Err(error) => {
+                return Err(RememberFailure::Prewrite(VaultToolError::Vault(error)));
+            }
+        };
+        if !is_login_item(&fresh) {
+            return Ok((Remembered::NotLogin, fresh));
+        }
+        if uris_list_origin(&approved.keys, &fresh, origin).map_err(RememberFailure::Prewrite)? {
+            return Ok((Remembered::AlreadyListed, fresh));
+        }
+        let body = append_origin_uri(&approved.keys, fresh.clone(), origin, &user_id)
+            .map_err(RememberFailure::Prewrite)?;
+        let write_cancel_audit = CancelledRememberAudit {
+            approved,
+            origin,
+            phase: CancelledRememberPhase::DuringWrite,
+            armed: true,
+        };
+        let _write_fence =
+            WriteFence::begin(&approved.session, WriteScope::Item(item_id.to_owned()));
+        let updated = match approved.session.update_cipher(item_id, &body).await {
+            Ok(updated) => {
+                write_cancel_audit.disarm();
+                updated
+            }
+            Err(error) => {
+                write_cancel_audit.disarm();
+                key_source.mark_stale(item_id);
+                return Err(RememberFailure::Write(VaultToolError::Vault(error)));
+            }
+        };
+        let copy = if updated.get("id").and_then(Value::as_str) == Some(item_id) {
+            merge_put_reply(body, &updated)
+        } else {
+            body
+        };
+        key_source.replace(item_id, copy);
+        Ok((Remembered::Wrote, fresh))
+    }
+
     /// Precondition checks every single unlock-then-run path makes before the
     /// operation: the seat's call intent is still live and no `[vault]` reload
     /// swapped the session. On failure it writes the call's audit line and
@@ -2464,12 +2527,16 @@ impl ProdVaultFacade {
                 }
                 Some(keys)
             }
-            PreparedState::Fill { item_id, field, tab, .. } => Some(vec![CacheKey::Fill {
-                seat: caller.clone(),
-                item_id: item_id.clone(),
-                field: field.clone(),
-                origin: tab.clone(),
-            }]),
+            PreparedState::Fill { item_id, field, tab, origins, .. } => {
+                origins.contains(tab).then(|| {
+                    vec![CacheKey::Fill {
+                        seat: caller.clone(),
+                        item_id: item_id.clone(),
+                        field: field.clone(),
+                        origin: tab.clone(),
+                    }]
+                })
+            }
             PreparedState::AttachmentGet {
                 item_id,
                 attachment_id,
@@ -3039,12 +3106,14 @@ impl ProdVaultFacade {
                 draft.item_id = Some(item_id.clone());
                 draft.field = Some(field.clone());
                 let mut fill_origins = Vec::new();
+                let mut mismatch_shown = false;
+                let mut remember_offered = false;
                 let (cipher, revision) = if session.is_locked() {
                     draft.summary = format!("type {field} for item {item_id} into {tab}");
                     (None, None)
                 } else {
                     // **The item's own origins are read before the card**, so the
-                    // person sees both sides and a mismatch never parks a card at all.
+                    // person sees both sides on a mismatch card.
                     let candidate = session.approvals().has_key(&CacheKey::Fill {
                         seat: caller.clone(),
                         item_id: item_id.clone(),
@@ -3076,28 +3145,51 @@ impl ProdVaultFacade {
                         decrypt_name(&keys, &cipher).map(Some),
                         None,
                     )?;
-                    let origins = self.fallback_or_lock(
-                        session.as_ref(),
-                        caller,
-                        Some(item_id.as_str()),
-                        item_uri_origins(&keys, &cipher),
-                        Vec::new(),
-                    )?;
-                    if origins.is_empty() {
-                        return Err(VaultToolError::Message(
-                            "the item has no URI, so there is nothing to check the tab against"
-                                .to_owned(),
-                        ));
+                    let origins = match item_uri_origins(&keys, &cipher) {
+                        Ok(origins) => origins,
+                        Err(VaultToolError::Vault(VaultError::MissingKey(_))) => {
+                            return Err(VaultToolError::Message(
+                                "the item's URI could not be read, so there is nothing to check the tab against"
+                                    .to_owned(),
+                            ));
+                        }
+                        Err(error) => {
+                            return Err(self.decrypt_failed(
+                                session.as_ref(),
+                                caller,
+                                Some(item_id.as_str()),
+                                error,
+                            ));
+                        }
+                    };
+                    // **A keyless item cannot be filled, whatever its URIs**:
+                    // without a URI field item_uri_origins touches no key, so
+                    // the missing-key refusal for a URI-less org item is
+                    // checked here rather than parking a card whose approval
+                    // can only fail.
+                    if origins.is_empty()
+                        && let Some(org) = missing_item_key(&keys, &cipher)
+                    {
+                        return Err(VaultToolError::Vault(VaultError::MissingKey(org)));
                     }
-                    if !origins.contains(&tab) {
-                        return Err(VaultToolError::Message(format!(
-                            "the tab is on {tab} but {}; nothing was typed",
-                            uris_phrase(&origins)
-                        )));
-                    }
+                    let mismatch = origins.is_empty() || !origins.contains(&tab);
+                    let is_login = is_login_item(&cipher);
+                    mismatch_shown = mismatch;
+                    remember_offered = mismatch && is_login;
                     draft.item_name = name;
                     let name = draft.item_name.clone();
-                    draft.summary = fill_summary(&field, name.as_deref(), &item_id, &tab, &origins);
+                    draft.summary = if mismatch {
+                        fill_mismatch_summary(
+                            &field,
+                            name.as_deref(),
+                            &item_id,
+                            &tab,
+                            &origins,
+                            is_login,
+                        )
+                    } else {
+                        fill_summary(&field, name.as_deref(), &item_id, &tab, &origins)
+                    };
                     fill_origins = origins;
                     let revision = ItemRevision::of(&cipher);
                     (Some(cipher), Some(revision))
@@ -3118,6 +3210,8 @@ impl ProdVaultFacade {
                         target,
                         tab,
                         origins: fill_origins,
+                        mismatch_shown,
+                        remember_offered,
                         revision,
                         cipher,
                     },
@@ -3771,7 +3865,17 @@ impl ProdVaultFacade {
                 key_source.mark_stale(&stale_id);
                 approved.write_done(result)
             }
-            PreparedState::Fill { item_id, field, target, tab, revision: _, cipher, .. } => {
+            PreparedState::Fill {
+                item_id,
+                field,
+                target,
+                tab,
+                revision: _,
+                cipher,
+                mismatch_shown,
+                remember_offered,
+                ..
+            } => {
                 let mut approved = approved;
                 if let Err(error) = approved.cached_guard() {
                     return approved.fail(error);
@@ -3804,7 +3908,18 @@ impl ProdVaultFacade {
                     Ok(origins) => origins,
                     Err(error) => return approved.fail(error),
                 };
-                if origins.is_empty() {
+                // **A locked card cannot check the org key**: the missing-key
+                // refusal lands here, ahead of the no-URI refusal the item
+                // would otherwise answer.
+                if origins.is_empty()
+                    && let Some(org) = missing_item_key(&approved.keys, &cipher)
+                {
+                    return approved.fail(VaultToolError::Vault(VaultError::MissingKey(org)));
+                }
+                // A card that never showed a mismatch keeps the no-URI refusal
+                // before the tab-origin read, as every card did before mismatch
+                // cards: a failed origin read must not replace that refusal.
+                if !mismatch_shown && origins.is_empty() {
                     return approved.fail(VaultToolError::Message(
                         "the item has no URI, so there is nothing to check the tab against"
                             .to_owned(),
@@ -3817,16 +3932,22 @@ impl ProdVaultFacade {
                 if cached && self.reloaded(&approved.session) {
                     return approved.fail(VaultToolError::Message(SESSION_CHANGED.to_owned()));
                 }
-                if !origins.contains(&current) {
+                if current != tab {
+                    if origins.contains(&current) || mismatch_shown {
+                        return approved.fail(VaultToolError::Message(
+                            "the tab's origin changed; nothing was typed".to_owned(),
+                        ));
+                    }
                     return approved.fail(VaultToolError::Message(format!(
                         "the tab is on {current} but {}; nothing was typed",
                         uris_phrase(&origins)
                     )));
                 }
-                if current != tab {
-                    return approved.fail(VaultToolError::Message(
-                        "the tab's origin changed; nothing was typed".to_owned(),
-                    ));
+                if !origins.contains(&current) && !mismatch_shown {
+                    return approved.fail(VaultToolError::Message(format!(
+                        "the tab is on {current} but {}; nothing was typed",
+                        uris_phrase(&origins)
+                    )));
                 }
                 if let Err(error) = approved.cached_guard() {
                     return approved.fail(error);
@@ -3837,24 +3958,102 @@ impl ProdVaultFacade {
                 if cached && self.reloaded(&approved.session) {
                     return approved.fail(VaultToolError::Message(SESSION_CHANGED.to_owned()));
                 }
+                if !mismatch_shown {
+                    // A matched fill seeds its cache key from the item as it
+                    // stands at run; a locked card whose post-unlock refill
+                    // read failed still seeds, as before the mismatch gate.
+                    let key = CacheKey::Fill {
+                        seat: approved.caller.clone(),
+                        item_id: item_id.clone(),
+                        field: field.clone(),
+                        origin: current.clone(),
+                    };
+                    approved.cache_keys = vec![key];
+                }
                 let value = match fill_value(&approved.keys, &cipher, &field) {
                     Ok(value) => value,
                     Err(error) => return approved.fail(error),
                 };
-                let caller = &approved.caller;
-                let result = async {
-                    // **The origin read after the gate rides the typing call**,
-                    // which checks it in the same page context that sets the value: a
-                    // page that navigated between the check above and the typing
-                    // takes nothing.
-                    host.browser_fill(caller, target.as_deref(), &value, &current)
-                        .await
-                        .map_err(VaultToolError::Message)?;
-                    Ok(json!({ "filled": true, "field": field }))
+                let mut remembered = Remembered::NotLogin;
+                let mut fresh_item: Option<Value> = None;
+                if remember_offered {
+                    match self.remember_origin(&approved, key_source, &item_id, &current).await {
+                        Ok((outcome, fresh)) => {
+                            remembered = outcome;
+                            fresh_item = Some(fresh);
+                        }
+                        Err(RememberFailure::Audited(error)) => return Err(did_not_run(error)),
+                        Err(RememberFailure::Prewrite(error)) => {
+                            return approved.fail(error).map_err(did_not_run);
+                        }
+                        Err(RememberFailure::Write(error)) => {
+                            return approved.write_done(Err(error));
+                        }
+                    }
                 }
-                .await;
+                // **The value typed is read from the item as the remember step left it**:
+                // a TOTP code or a field changed while the remember write ran is not
+                // typed stale.
+                let typed = match fresh_item {
+                    Some(fresh) => match fill_value(&approved.keys, &fresh, &field) {
+                        Ok(value) => value,
+                        Err(error) => {
+                            let message = if matches!(remembered, Remembered::Wrote) {
+                                format!(
+                                    "the origin {current} was added to the item's URIs, but the value could not be read: {error}"
+                                )
+                            } else {
+                                error.to_string()
+                            };
+                            approved.cache_fact = Some(fact);
+                            return approved.finish_with_class(
+                                Err(VaultToolError::Message(message)),
+                                "ok",
+                                Some(&error),
+                            );
+                        }
+                    },
+                    None => value,
+                };
+                let cancel_audit = CancelledRememberAudit {
+                    approved: &approved,
+                    origin: &current,
+                    phase: CancelledRememberPhase::AfterWrite,
+                    armed: matches!(remembered, Remembered::Wrote),
+                };
+                let caller = &approved.caller;
+                // **The origin read after the gate rides the typing call**,
+                // which checks it in the same page context that sets the value: a
+                // page that navigated between the check above and the typing
+                // takes nothing.
+                let result = match host
+                    .browser_fill(caller, target.as_deref(), &typed, &current)
+                    .await
+                {
+                    Ok(()) => {
+                        let mut payload = json!({ "filled": true, "field": field });
+                        if remembered.listed() {
+                            payload["remembered_origin"] = json!(current);
+                        }
+                        Ok(payload)
+                    }
+                    Err(browser_text) => Err(VaultToolError::Message(match remembered {
+                        Remembered::Wrote => format!(
+                            "the origin {current} was added to the item's URIs, but the value could not be typed: {browser_text}"
+                        ),
+                        Remembered::AlreadyListed => format!(
+                            "the origin {current} was already among the item's URIs, but the value could not be typed: {browser_text}"
+                        ),
+                        Remembered::NotLogin => browser_text,
+                    })),
+                };
+                cancel_audit.disarm();
+                let audit_ok = match remembered {
+                    Remembered::Wrote => format!("ok: remembered {current}"),
+                    Remembered::AlreadyListed | Remembered::NotLogin => "ok".to_owned(),
+                };
                 approved.cache_fact = Some(fact);
-                approved.done(result)
+                approved.finish(result, &audit_ok)
             }
             PreparedState::AttachmentGet {
                 item_id,
@@ -4332,6 +4531,11 @@ enum PreparedState {
         /// The item URI origins the last successful lookup decrypted: kept
         /// across a failed later lookup so the summary stays origin-bearing.
         origins: Vec<String>,
+        /// Whether the parked card's summary carried the mismatch callout.
+        mismatch_shown: bool,
+        /// Whether the parked card's summary carried the approving-also-adds
+        /// clause; only an unlocked mismatch card of a login item does.
+        remember_offered: bool,
         revision: Option<ItemRevision>,
         cipher: Option<Value>,
     },
@@ -4772,6 +4976,96 @@ const CACHED_LOST: &str = "the cached read lost its prepared item; nothing ran";
 /// call ran, and the next call asks again.
 const CACHED_INVALID: &str = "the cached approval is no longer valid; the next call asks again";
 
+/// Why a mismatch fill's remember step stopped.
+enum RememberFailure {
+    /// The approval's key check failed; [`Approved::fail`] inside
+    /// [`KeySource::current`] already wrote the call's audit line.
+    Audited(VaultToolError),
+    /// A failure before any write was sent (the fresh read, the URI checks,
+    /// the append): nothing ran, so the fill arm audits it and wraps it as
+    /// did-not-run.
+    Prewrite(VaultToolError),
+    /// The remember PUT itself failed; the fill arm closes it through
+    /// `write_done` so the write outcome class applies.
+    Write(VaultToolError),
+}
+
+/// What a mismatch fill's remember step did with the item's URI list.
+enum Remembered {
+    /// The origin was appended and the item was written.
+    Wrote,
+    /// The origin was already among the item's URIs; nothing was written.
+    AlreadyListed,
+    /// The item is no longer a login item; nothing was written.
+    NotLogin,
+}
+
+impl Remembered {
+    /// Whether the origin is now among the item's URIs (written or already
+    /// listed), so the result names it and a later fill on it matches.
+    fn listed(&self) -> bool {
+        matches!(self, Self::Wrote | Self::AlreadyListed)
+    }
+}
+
+/// What the cancelled fill had already done to the item's URI list when the
+/// call future was dropped.
+enum CancelledRememberPhase {
+    /// Dropped while the remember PUT was on the wire: the server may have
+    /// applied the append, so the audit line says so.
+    DuringWrite,
+    /// Dropped after the remember PUT returned successfully and before
+    /// [`Approved::finish`] ran.
+    AfterWrite,
+}
+
+/// Writes the call's audit line when the fill future is dropped after the
+/// remember write was sent and before [`Approved::finish`] runs, so a
+/// cancelled call that may have widened or did widen the item's URI list is
+/// still on record.
+struct CancelledRememberAudit<'a> {
+    approved: &'a Approved,
+    origin: &'a str,
+    phase: CancelledRememberPhase,
+    armed: bool,
+}
+
+impl CancelledRememberAudit<'_> {
+    /// Stand the guard down before the call closes through `finish` or
+    /// before the next phase of the remember path takes over.
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for CancelledRememberAudit<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let approved = self.approved;
+        let outcome = match self.phase {
+            CancelledRememberPhase::DuringWrite => format!(
+                "failed: cancelled while remembering {}; the origin may have been added",
+                self.origin
+            ),
+            CancelledRememberPhase::AfterWrite => {
+                format!("failed: cancelled after remembering {}", self.origin)
+            }
+        };
+        approved.session.audit(
+            &approved.caller,
+            approved.tool,
+            approved.item_id.as_deref(),
+            approved.item_name.as_deref(),
+            approved.field.as_deref(),
+            approved.decision.as_str(),
+            &outcome,
+            approved.query.as_deref(),
+        );
+    }
+}
+
 /// An approved call: the session and keys it runs with, plus the facts its
 /// audit line records. [`Approved::done`] writes that line from the
 /// operation's own result, never before it has run.
@@ -4870,12 +5164,35 @@ impl Approved {
     }
 
     fn done<T>(&self, result: Result<T, VaultToolError>) -> Result<T, VaultToolError> {
+        self.finish(result, "ok")
+    }
+
+    /// [`Self::done`] with the audit result a successful call records instead of
+    /// `ok`: a fill that remembered an origin names the origin it added.
+    fn finish<T>(
+        &self,
+        result: Result<T, VaultToolError>,
+        ok_outcome: &str,
+    ) -> Result<T, VaultToolError> {
+        self.finish_with_class(result, ok_outcome, None)
+    }
+
+    /// [`Self::finish`] with the error whose class decides the crypto lock
+    /// and the audit outcome, when the tool-facing failure wraps it in a
+    /// sentence of its own.
+    fn finish_with_class<T>(
+        &self,
+        result: Result<T, VaultToolError>,
+        ok_outcome: &str,
+        class_source: Option<&VaultToolError>,
+    ) -> Result<T, VaultToolError> {
         // A decryption failure under a key that has not changed means the
         // account rotated its keys; the stale ones are dropped so the next
         // held call asks for the master password.
+        let class_error = class_source.or(result.as_ref().err());
         if matches!(
-            &result,
-            Err(VaultToolError::Vault(VaultError::Crypto(_)) | VaultToolError::Crypto(_))
+            class_error,
+            Some(VaultToolError::Vault(VaultError::Crypto(_)) | VaultToolError::Crypto(_))
         ) {
             self.session.note_decrypt_failure(&self.caller, self.item_id.as_deref());
         }
@@ -4906,8 +5223,8 @@ impl Approved {
             }
         }
         let outcome = match &result {
-            Ok(_) => "ok".to_owned(),
-            Err(error) => audit_outcome(error),
+            Ok(_) => ok_outcome.to_owned(),
+            Err(error) => audit_outcome(class_source.unwrap_or(error)),
         };
         self.session.audit(
             &self.caller,
@@ -5872,6 +6189,16 @@ fn url_origin(value: &str) -> Option<String> {
     })
 }
 
+/// The organization whose key this session does not hold, for an
+/// organization cipher whose org key did not unlock.
+fn missing_item_key(keys: &Unlocked, cipher: &Value) -> Option<String> {
+    cipher
+        .get("organizationId")
+        .and_then(Value::as_str)
+        .filter(|org| !keys.org_keys.contains_key(*org))
+        .map(str::to_owned)
+}
+
 /// The origin of the item's first URI, or `None` when it names none.
 fn item_uri_origins(keys: &Unlocked, cipher: &Value) -> Result<Vec<String>, VaultToolError> {
     let mut uris = Vec::new();
@@ -5906,6 +6233,41 @@ fn item_uri_origins(keys: &Unlocked, cipher: &Value) -> Result<Vec<String>, Vaul
     Ok(origins)
 }
 
+/// Whether the cipher is a login item (type 1), the only type that can
+/// carry a URI.
+fn is_login_item(cipher: &Value) -> bool {
+    cipher.get("type").and_then(Value::as_u64) == Some(1)
+}
+
+/// Whether one of the item's distinct URI origins equals `origin`, using the
+/// same URI precedence the fill's check reads.
+fn uris_list_origin(keys: &Unlocked, cipher: &Value, origin: &str) -> Result<bool, VaultToolError> {
+    let mut uris = Vec::new();
+    if let Some(list) = cipher.pointer("/login/uris").and_then(Value::as_array) {
+        for entry in list {
+            if let Some(enc) = entry.get("uri").and_then(Value::as_str) {
+                let uri = keys
+                    .decrypt_item_str(cipher, enc)
+                    .map_err(|_| unreadable_entry("a URI on the item"))?;
+                if !uri.is_empty() {
+                    uris.push(uri);
+                }
+            }
+        }
+    }
+    if uris.is_empty()
+        && let Some(enc) = cipher.pointer("/login/uri").and_then(Value::as_str)
+    {
+        let uri = keys
+            .decrypt_item_str(cipher, enc)
+            .map_err(|_| unreadable_entry("the item's current URI"))?;
+        if !uri.is_empty() {
+            uris.push(uri);
+        }
+    }
+    Ok(uris.iter().any(|uri| url_origin(uri).as_deref() == Some(origin)))
+}
+
 /// How a card or a refusal names the item's side of the origin comparison.
 fn uris_phrase(origins: &[String]) -> String {
     match origins {
@@ -5934,6 +6296,33 @@ fn fill_summary(
             format!("type {field} for {item} into {tab_origin} ({})", uris_phrase(origins))
         }
     }
+}
+
+/// What an unlocked mismatch fill card draws: the field, the item, the tab
+/// origin and the origin mismatch callout, with the remember clause for a
+/// login item.
+fn fill_mismatch_summary(
+    field: &str,
+    name: Option<&str>,
+    item_id: &str,
+    tab_origin: &str,
+    item_origins: &[String],
+    remember: bool,
+) -> String {
+    let item = match name {
+        Some(name) => format!("'{name}'"),
+        None => format!("item {item_id}"),
+    };
+    let mut summary = format!(
+        "type {field} for {item} into {tab_origin} - origin mismatch: {}",
+        uris_phrase(item_origins)
+    );
+    if remember {
+        summary.push_str("; approving also adds ");
+        summary.push_str(tab_origin);
+        summary.push_str(" to the item's URIs");
+    }
+    summary
 }
 
 /// The value a fill types: a revealed field's text, or the computed TOTP
@@ -6423,6 +6812,70 @@ fn apply_patch(
 /// TOTP metadata read already refuses to do for its own field.
 fn unreadable_entry(what: &str) -> VaultToolError {
     VaultToolError::Message(format!("{what} could not be read, so the change was refused"))
+}
+
+/// Append `origin` to a login item's URI list, keeping the primary URI and
+/// the legacy primary entry listed; a login with no URI at all gains the
+/// origin as its primary. A card or note item never reaches here.
+fn append_origin_uri(
+    keys: &Unlocked,
+    mut cipher: Value,
+    origin: &str,
+    user_id: &str,
+) -> Result<Value, VaultToolError> {
+    let carried =
+        cipher.get("encryptedFor").and_then(Value::as_str).is_some_and(|owner| !owner.is_empty());
+    if !carried {
+        cipher["encryptedFor"] = json!(user_id);
+    }
+    if !cipher.get("login").is_some_and(Value::is_object) {
+        cipher["login"] = json!({});
+    }
+    let mut uris: Vec<Value> =
+        cipher.pointer("/login/uris").and_then(Value::as_array).cloned().unwrap_or_default();
+    // **Every URI is judged by its origin, as item_uri_origins reads it**:
+    // an unparseable value is no URI.
+    let mut has_uri = false;
+    for entry in &uris {
+        let Some(enc) = entry.get("uri").and_then(Value::as_str) else { continue };
+        let uri = keys
+            .decrypt_item_str(&cipher, enc)
+            .map_err(|_| unreadable_entry("a URI on the item"))?;
+        if url_origin(&uri).is_some() {
+            has_uri = true;
+        }
+    }
+    // The legacy primary stays listed when no list entry is a real URI, so
+    // the origin appended beside it does not hide it; only a primary that
+    // parses keeps its place as the primary. A primary whose own origin is
+    // the one being added needs no list entry: the origin append below
+    // covers it.
+    let mut primary_uri = false;
+    if let Some(enc) = cipher.pointer("/login/uri").and_then(Value::as_str) {
+        let uri = keys
+            .decrypt_item_str(&cipher, enc)
+            .map_err(|_| unreadable_entry("the item's current URI"))?;
+        let parsed = url_origin(&uri);
+        primary_uri = parsed.is_some();
+        let origin_matches_primary = parsed.as_deref() == Some(origin);
+        if !has_uri
+            && !uri.is_empty()
+            && !origin_matches_primary
+            && !uris.iter().any(|entry| entry.get("uri").and_then(Value::as_str) == Some(enc))
+        {
+            // The legacy primary is the item's only URI: list it so it stays
+            // an origin the fill check reads.
+            uris.push(json!({ "uri": enc, "match": Value::Null }));
+        }
+    }
+    let encrypted = keys.encrypt_item_str(&cipher, origin)?;
+    if !has_uri && !primary_uri {
+        // The item had no URI at all: the new origin becomes its primary.
+        cipher["login"]["uri"] = json!(encrypted);
+    }
+    uris.push(json!({ "uri": encrypted, "match": Value::Null }));
+    cipher["login"]["uris"] = Value::Array(uris);
+    Ok(cipher)
 }
 
 /// Set a login's primary URI and keep its other URIs: the entry that held
@@ -7484,6 +7937,8 @@ mod tests {
         /// effect and before the fill answers.
         fill_pause: tokio::sync::Mutex<Option<FillPause>>,
         fills: Arc<parking_lot::Mutex<Vec<RecordedFill>>>,
+        /// A one-shot browser_origin failure, for the refusal-order test.
+        origin_fails: std::sync::atomic::AtomicBool,
         /// A one-shot browser_fill failure, for the failed-fill cache test.
         fill_fails: std::sync::atomic::AtomicBool,
         /// How many pending-interaction notes the registry sank.
@@ -7499,6 +7954,10 @@ mod tests {
 
         fn set_cwd(&self, path: PathBuf) {
             *self.cwd.lock() = path;
+        }
+
+        fn fail_next_origin(&self) {
+            self.origin_fails.store(true, std::sync::atomic::Ordering::SeqCst);
         }
 
         fn fail_next_fill(&self) {
@@ -7548,6 +8007,9 @@ mod tests {
         }
 
         async fn browser_origin(&self, _seat: &SessionSlot) -> Result<String, String> {
+            if self.origin_fails.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                return Err("the tab's origin could not be read: no browser tab".to_owned());
+            }
             let pause = {
                 let mut held = self.origin_pause.lock().await;
                 match held.as_mut() {
@@ -7631,6 +8093,7 @@ mod tests {
                 origin_pause: tokio::sync::Mutex::new(None),
                 fill_pause: tokio::sync::Mutex::new(None),
                 fills: Arc::new(parking_lot::Mutex::new(Vec::new())),
+                origin_fails: std::sync::atomic::AtomicBool::new(false),
                 fill_fails: std::sync::atomic::AtomicBool::new(false),
                 notes,
                 seat_live: std::sync::atomic::AtomicBool::new(true),
@@ -10276,51 +10739,171 @@ mod tests {
         );
     }
 
-    /// **The tab's origin must match the item's URI.** A mismatch is refused
-    /// before the card parks, naming both origins.
+    /// **A mismatch parks the fill card with the callout**, and approving
+    /// types the value and appends the tab origin to the item's URIs,
+    /// answering remembered_origin.
     #[tokio::test]
-    async fn a_fill_refuses_a_tab_whose_origin_differs() {
-        let user_key = crate::vault::crypto::make_symmetric_key();
-        let keys = Unlocked { user_key: user_key.clone(), ..fixture_unlocked() };
-        let cipher = fill_cipher(&keys, "https://bank.example/login", "hunter2");
-        let address = serve_vault(vec![("/api/ciphers/item-1", cipher.to_string())]).await;
-        let (workspace, facade, caller, _dir, mut rx, _session) =
-            unlocked_worker_workspace(address, user_key, String::new());
-        *workspace.origin.lock() = "https://evil.example".to_owned();
+    async fn a_mismatch_fill_parks_with_a_callout_and_approval_types_and_remembers() {
+        use crate::vault::crypto::{make_symmetric_key, sha256_hex};
 
-        let error = facade
-            .fill(&caller, "item-1", "password", None)
-            .await
-            .expect_err("the tab is not the item's origin");
-        let text = error.to_string();
-        assert!(text.contains("https://evil.example"), "the tab's origin is named: {text}");
-        assert!(text.contains("https://bank.example"), "the item's origin is named: {text}");
-        assert!(workspace.fills.lock().is_empty(), "nothing was typed");
-        assert!(rx.try_recv().is_err(), "no card parked for a fill that cannot run");
+        let user_key = make_symmetric_key();
+        let keys = Unlocked { user_key: user_key.clone(), ..fixture_unlocked() };
+        let base = serde_json::json!({});
+        let uri =
+            keys.encrypt_item_str(&base, "https://www.mailerlite.com/login").expect("the uri");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys
+                .encrypt_item_str(&base, "MailerLite - Sphere Press")
+                .expect("the name"),
+            "login": {
+                "uri": uri.clone(),
+                "uris": [{ "uri": uri, "match": null }],
+                "password": keys.encrypt_item_str(&base, "hunter2").expect("the password"),
+            },
+        })
+        .to_string();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let (address, body) = serve_capture(vec![
+            ("/api/ciphers/item-1", cipher.clone()),
+            ("/api/ciphers/item-1", cipher.clone()),
+            ("/api/sync", sync),
+            ("/api/ciphers/item-1", cipher),
+            ("/api/ciphers/item-1", r#"{"id":"item-1"}"#.to_owned()),
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        *workspace.origin.lock() = "https://accounts.mailerlite.com".to_owned();
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(
+            draft.summary,
+            "type password for 'MailerLite - Sphere Press' into https://accounts.mailerlite.com - origin mismatch: the item's URI is https://www.mailerlite.com; approving also adds https://accounts.mailerlite.com to the item's URIs",
+        );
+        approve(&workspace, &caller, draft.id);
+        let result = call.await.expect("the call finishes").expect("the fill runs");
+        assert_eq!(
+            result,
+            serde_json::json!({
+                "filled": true,
+                "field": "password",
+                "remembered_origin": "https://accounts.mailerlite.com",
+            }),
+        );
+        assert_eq!(
+            workspace.fills.lock().as_slice(),
+            [(None, "hunter2".to_owned(), "https://accounts.mailerlite.com".to_owned(),)],
+        );
+        let raw = body.await.expect("the update body");
+        let put: Value = serde_json::from_str(&raw).expect("the body is JSON");
+        let primary = put.pointer("/login/uri").and_then(Value::as_str).expect("login.uri");
+        assert_eq!(
+            keys.decrypt_item_str(&put, primary).expect("the primary decrypts"),
+            "https://www.mailerlite.com/login",
+        );
+        let uris: Vec<String> = put
+            .pointer("/login/uris")
+            .and_then(Value::as_array)
+            .expect("login.uris")
+            .iter()
+            .map(|entry| {
+                let enc = entry.get("uri").and_then(Value::as_str).expect("a uri");
+                keys.decrypt_item_str(&put, enc).expect("the uri decrypts")
+            })
+            .collect();
+        assert_eq!(
+            uris,
+            [
+                "https://www.mailerlite.com/login".to_owned(),
+                "https://accounts.mailerlite.com".to_owned(),
+            ],
+        );
+        assert_eq!(put["encryptedFor"], "user-1");
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["tool"], "vault__fill");
+        assert_eq!(lines[0]["decision"], "approve");
+        assert_eq!(lines[0]["result"], "ok: remembered https://accounts.mailerlite.com");
     }
 
-    /// An item with no URI has nothing to check the tab against, so a fill is
-    /// refused rather than typing blind.
+    /// **A login item with no URI gains the tab origin as its primary URI**
+    /// on mismatch approval, listing it in login.uris.
     #[tokio::test]
-    async fn a_fill_of_an_item_without_a_uri_is_refused() {
-        let user_key = crate::vault::crypto::make_symmetric_key();
+    async fn a_mismatch_fill_on_a_login_with_no_uri_sets_the_primary_uri() {
+        use crate::vault::crypto::{make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
         let keys = Unlocked { user_key: user_key.clone(), ..fixture_unlocked() };
         let base = serde_json::json!({});
         let cipher = serde_json::json!({
             "id": "item-1",
             "type": 1,
-            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
-            "login": { "password": keys.encrypt_item_str(&base, "hunter2").expect("password") },
-        });
-        let address = serve_vault(vec![("/api/ciphers/item-1", cipher.to_string())]).await;
+            "name": keys
+                .encrypt_item_str(&base, "MailerLite - Sphere Press")
+                .expect("the name"),
+            "login": {
+                "password": keys.encrypt_item_str(&base, "hunter2").expect("the password"),
+            },
+        })
+        .to_string();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let (address, body) = serve_capture(vec![
+            ("/api/ciphers/item-1", cipher.clone()),
+            ("/api/ciphers/item-1", cipher.clone()),
+            ("/api/sync", sync),
+            ("/api/ciphers/item-1", cipher),
+            ("/api/ciphers/item-1", r#"{"id":"item-1"}"#.to_owned()),
+        ])
+        .await;
         let (workspace, facade, caller, _dir, mut rx, _session) =
-            unlocked_worker_workspace(address, user_key, String::new());
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        *workspace.origin.lock() = "https://accounts.mailerlite.com".to_owned();
 
-        let error =
-            facade.fill(&caller, "item-1", "password", None).await.expect_err("no URI, no fill");
-        assert!(error.to_string().contains("URI"), "{error}");
-        assert!(workspace.fills.lock().is_empty());
-        assert!(rx.try_recv().is_err());
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(
+            draft.summary,
+            "type password for 'MailerLite - Sphere Press' into https://accounts.mailerlite.com - origin mismatch: the item has no URI; approving also adds https://accounts.mailerlite.com to the item's URIs",
+        );
+        approve(&workspace, &caller, draft.id);
+        let result = call.await.expect("the call finishes").expect("the fill runs");
+        assert_eq!(
+            result,
+            serde_json::json!({
+                "filled": true,
+                "field": "password",
+                "remembered_origin": "https://accounts.mailerlite.com",
+            }),
+        );
+        let raw = body.await.expect("the update body");
+        let put: Value = serde_json::from_str(&raw).expect("the body is JSON");
+        let primary = put.pointer("/login/uri").and_then(Value::as_str).expect("login.uri");
+        assert_eq!(
+            keys.decrypt_item_str(&put, primary).expect("the primary decrypts"),
+            "https://accounts.mailerlite.com",
+        );
+        let uris = put["login"]["uris"].as_array().expect("login.uris");
+        assert_eq!(uris.len(), 1);
+        assert_eq!(put["login"]["uri"], uris[0]["uri"]);
+        assert!(uris[0]["match"].is_null());
+        assert_eq!(
+            keys.decrypt_item_str(&put, uris[0]["uri"].as_str().expect("the uri"))
+                .expect("the uri decrypts"),
+            "https://accounts.mailerlite.com",
+        );
     }
 
     /// **The origin is re-checked immediately before the typing**: a tab that
@@ -10535,6 +11118,2712 @@ mod tests {
             workspace.fills.lock().as_slice(),
             [(None, "hunter2".to_owned(), "https://bank.example".to_owned())],
         );
+    }
+
+    /// **Every distinct URI origin is named on a mismatch card**, and the
+    /// approval appends the tab origin to the item's URI list keeping the
+    /// primary URI.
+    #[tokio::test]
+    async fn a_mismatch_fill_names_every_uri_origin() {
+        use crate::vault::crypto::{make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let keys = Unlocked { user_key: user_key.clone(), ..fixture_unlocked() };
+        let base = serde_json::json!({});
+        let a = keys.encrypt_item_str(&base, "https://a.example/login").expect("uri a");
+        let b = keys.encrypt_item_str(&base, "https://b.example/login").expect("uri b");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
+            "login": {
+                "uri": a.clone(),
+                "uris": [
+                    { "uri": a, "match": null },
+                    { "uri": b, "match": null },
+                ],
+                "password": keys.encrypt_item_str(&base, "hunter2").expect("the password"),
+            },
+        })
+        .to_string();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let (address, body) = serve_capture(vec![
+            ("/api/ciphers/item-1", cipher.clone()),
+            ("/api/ciphers/item-1", cipher.clone()),
+            ("/api/sync", sync),
+            ("/api/ciphers/item-1", cipher),
+            ("/api/ciphers/item-1", r#"{"id":"item-1"}"#.to_owned()),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        *workspace.origin.lock() = "https://c.example".to_owned();
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(
+            draft.summary,
+            "type password for 'bank' into https://c.example - origin mismatch: the item's URIs are https://a.example, https://b.example; approving also adds https://c.example to the item's URIs",
+        );
+        approve(&workspace, &caller, draft.id);
+        let result = call.await.expect("the call finishes").expect("the fill runs");
+        assert_eq!(
+            result,
+            serde_json::json!({
+                "filled": true,
+                "field": "password",
+                "remembered_origin": "https://c.example",
+            }),
+        );
+        let raw = body.await.expect("the update body");
+        let put: Value = serde_json::from_str(&raw).expect("the body is JSON");
+        let primary = put.pointer("/login/uri").and_then(Value::as_str).expect("login.uri");
+        assert_eq!(
+            keys.decrypt_item_str(&put, primary).expect("the primary decrypts"),
+            "https://a.example/login",
+        );
+        let uris: Vec<String> = put
+            .pointer("/login/uris")
+            .and_then(Value::as_array)
+            .expect("login.uris")
+            .iter()
+            .map(|entry| {
+                let enc = entry.get("uri").and_then(Value::as_str).expect("a uri");
+                keys.decrypt_item_str(&put, enc).expect("the uri decrypts")
+            })
+            .collect();
+        assert_eq!(
+            uris,
+            [
+                "https://a.example/login".to_owned(),
+                "https://b.example/login".to_owned(),
+                "https://c.example".to_owned(),
+            ],
+        );
+    }
+
+    /// **A non-login item cannot store a URI**: its mismatch card carries the
+    /// callout without the remember clause, approval types the value and no
+    /// write is sent.
+    #[tokio::test]
+    async fn a_card_item_fill_parks_with_the_callout_and_writes_no_uri() {
+        let keys = fixture_unlocked();
+        let base = serde_json::json!({});
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 3,
+            "name": keys.encrypt_item_str(&base, "Visa").expect("the name"),
+            "card": {
+                "number": keys.encrypt_item_str(&base, "4111111111111111").expect("the number"),
+            },
+        })
+        .to_string();
+        let step = || Step {
+            path: "/api/ciphers/item-1",
+            reply: Reply::Json(cipher.clone()),
+            pause: None,
+        };
+        let (address, paths) = serve_recorded_steps(vec![step(), step()]).await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        *workspace.origin.lock() = "https://shop.example".to_owned();
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "card.number", None).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(
+            draft.summary,
+            "type card.number for 'Visa' into https://shop.example - origin mismatch: the item has no URI",
+        );
+        assert!(
+            !draft.summary.contains("approving also adds"),
+            "a card item adds no URI: {}",
+            draft.summary,
+        );
+        approve(&workspace, &caller, draft.id);
+        let result = call.await.expect("the call finishes").expect("the fill runs");
+        assert_eq!(result, serde_json::json!({ "filled": true, "field": "card.number" }));
+        assert_eq!(
+            workspace.fills.lock().as_slice(),
+            [(None, "4111111111111111".to_owned(), "https://shop.example".to_owned())],
+        );
+        assert_eq!(paths.lock().len(), 2, "{:?}", paths.lock());
+    }
+
+    /// **A mismatch fill never caches and always parks**: an approved
+    /// mismatch fill seeds nothing, so an identical repeat parks again and is
+    /// audited approve.
+    #[tokio::test]
+    async fn a_mismatch_fill_always_parks_and_never_caches() {
+        use crate::vault::crypto::{make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let keys = Unlocked { user_key: user_key.clone(), ..fixture_unlocked() };
+        let cipher = fill_cipher(&keys, "https://bank.example/login", "hunter2").to_string();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let step = |path: &'static str, reply: String| Step {
+            path,
+            reply: Reply::Json(reply),
+            pause: None,
+        };
+        let (address, _paths) = serve_recorded_steps(vec![
+            step("/api/ciphers/item-1", cipher.clone()),
+            step("/api/ciphers/item-1", cipher.clone()),
+            step("/api/sync", sync.clone()),
+            step("/api/ciphers/item-1", cipher.clone()),
+            step("/api/ciphers/item-1", r#"{"id":"item-1"}"#.to_owned()),
+            step("/api/ciphers/item-1", cipher.clone()),
+            step("/api/ciphers/item-1", cipher.clone()),
+            step("/api/sync", sync),
+            step("/api/ciphers/item-1", cipher),
+            step("/api/ciphers/item-1", r#"{"id":"item-1"}"#.to_owned()),
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        *workspace.origin.lock() = "https://evil.example".to_owned();
+
+        for _ in 0..2 {
+            let asked = caller.clone();
+            let call = {
+                let facade = Arc::clone(&facade);
+                tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+            };
+            let draft = parked_draft(&mut rx).await;
+            assert_eq!(
+                draft.summary,
+                "type password for 'bank' into https://evil.example - origin mismatch: the item's URI is https://bank.example; approving also adds https://evil.example to the item's URIs",
+            );
+            approve(&workspace, &caller, draft.id);
+            call.await.expect("the call finishes").expect("the mismatch fill runs");
+        }
+        assert_eq!(workspace.fills.lock().len(), 2);
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines.iter().all(|line| line["decision"] == "approve"), "{lines:?}");
+        assert!(!lines.iter().any(|line| line["decision"] == "cached"), "{lines:?}");
+    }
+
+    /// **A mismatch card refuses a tab that moved away before approval**,
+    /// whether it moved outside the item's URIs or onto one of them.
+    #[tokio::test]
+    async fn a_mismatch_card_refuses_a_tab_that_moved_before_approval() {
+        for moved in ["https://evil.example", "https://www.mailerlite.com"] {
+            let keys = fixture_unlocked();
+            let base = serde_json::json!({});
+            let uri =
+                keys.encrypt_item_str(&base, "https://www.mailerlite.com/login").expect("the uri");
+            let cipher = serde_json::json!({
+                "id": "item-1",
+                "type": 1,
+                "name": keys
+                    .encrypt_item_str(&base, "MailerLite - Sphere Press")
+                    .expect("the name"),
+                "login": {
+                    "uri": uri.clone(),
+                    "uris": [{ "uri": uri, "match": null }],
+                    "password": keys.encrypt_item_str(&base, "hunter2").expect("the password"),
+                },
+            })
+            .to_string();
+            let step = || Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher.clone()),
+                pause: None,
+            };
+            let (address, paths) = serve_recorded_steps(vec![step(), step()]).await;
+            let (workspace, facade, caller, _dir, mut rx, _session) =
+                unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+            *workspace.origin.lock() = "https://accounts.mailerlite.com".to_owned();
+
+            let asked = caller.clone();
+            let call = {
+                let facade = Arc::clone(&facade);
+                tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+            };
+            let draft = parked_draft(&mut rx).await;
+            *workspace.origin.lock() = moved.to_owned();
+            approve(&workspace, &caller, draft.id);
+            let error =
+                call.await.expect("the call finishes").expect_err("the moved tab is refused");
+            assert_eq!(error.to_string(), "the tab's origin changed; nothing was typed");
+            assert!(workspace.fills.lock().is_empty(), "nothing was typed");
+            assert_eq!(paths.lock().len(), 2, "{:?}", paths.lock());
+        }
+    }
+
+    /// **Declining a mismatch card types and writes nothing.**
+    #[tokio::test]
+    async fn a_declined_mismatch_fill_types_and_writes_nothing() {
+        let keys = fixture_unlocked();
+        let cipher = fill_cipher(&keys, "https://bank.example/login", "hunter2").to_string();
+        let (address, paths) = serve_recorded_steps(vec![Step {
+            path: "/api/ciphers/item-1",
+            reply: Reply::Json(cipher),
+            pause: None,
+        }])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        *workspace.origin.lock() = "https://evil.example".to_owned();
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        decline(&workspace, &caller, draft.id);
+        assert!(matches!(call.await.expect("the call finishes"), Err(VaultToolError::Rejected)));
+        assert!(workspace.fills.lock().is_empty(), "nothing was typed");
+        assert_eq!(paths.lock().len(), 1, "{:?}", paths.lock());
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["tool"], "vault__fill");
+        assert_eq!(lines[0]["decision"], "decline");
+        assert_eq!(lines[0]["result"], "not run");
+    }
+
+    /// **A locked card unlocks onto a mismatch, refuses without remembering,
+    /// and the retry parks the mismatch card.** The locked card is key-free;
+    /// the retry after the unlock reads the origins and carries the callout
+    /// and remember clause.
+    #[tokio::test]
+    async fn a_locked_mismatch_fill_refuses_without_remembering_then_retries_into_the_mismatch_card()
+     {
+        use crate::vault::crypto::encrypt_str;
+
+        let unlock = unlockable();
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &unlock.user_key).expect("the name"),
+            "login": {
+                "uri": encrypt_str("https://bank.example/login", &unlock.user_key)
+                    .expect("the uri"),
+                "password": encrypt_str("hunter2", &unlock.user_key).expect("the password"),
+            },
+        })
+        .to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let cipher_step = || Step {
+            path: "/api/ciphers/item-1",
+            reply: Reply::Json(cipher.clone()),
+            pause: None,
+        };
+        let (address, paths) = serve_recorded_steps(vec![
+            step("/identity/accounts/prelogin", Reply::Json(unlock.prelogin.clone())),
+            step("/identity/connect/token", Reply::Json(unlock.token.clone())),
+            step("/api/sync", Reply::Json(unlock.sync.clone())),
+            cipher_step(),
+            cipher_step(),
+            cipher_step(),
+        ])
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, facade, caller, session, mut rx) =
+            locked_unlockable_workspace(address, dir.path());
+        *workspace.origin.lock() = "https://shop.example".to_owned();
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let first = parked_draft(&mut rx).await;
+        assert!(first.needs_unlock, "the locked card asks for the unlock");
+        assert_eq!(first.summary, "type password for item item-1 into https://shop.example");
+        resolve_with_password(&workspace, &caller, first.id, "open sesame");
+        let error = call.await.expect("the call finishes").expect_err("the mismatch is refused");
+        assert!(
+            error.to_string().contains(
+                "the tab is on https://shop.example but the item's URI is https://bank.example; nothing was typed"
+            ),
+            "{error}",
+        );
+        assert!(workspace.fills.lock().is_empty(), "nothing was typed");
+        assert_eq!(
+            paths.lock().as_slice(),
+            [
+                "/identity/accounts/prelogin",
+                "/identity/connect/token",
+                "/api/sync",
+                "/api/ciphers/item-1",
+                "/api/ciphers/item-1",
+            ],
+            "no sync and no write follow the refused unlock-deferred check",
+        );
+        assert!(!session.is_locked(), "the unlock stands");
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let retry = parked_draft(&mut rx).await;
+        assert_eq!(
+            retry.summary,
+            "type password for 'bank' into https://shop.example - origin mismatch: the item's URI is https://bank.example; approving also adds https://shop.example to the item's URIs",
+        );
+        decline(&workspace, &caller, retry.id);
+        assert!(matches!(call.await.expect("the call finishes"), Err(VaultToolError::Rejected)));
+        assert_eq!(paths.lock().len(), 6, "{:?}", paths.lock());
+        assert!(workspace.fills.lock().is_empty(), "nothing was typed");
+    }
+
+    /// **A batch's mismatch fill row carries the callout and remembers on
+    /// approval.** The batch's shared key check serves the remember write.
+    #[tokio::test]
+    async fn a_batch_mismatch_fill_row_carries_the_callout_and_remembers_on_approval() {
+        use crate::vault::crypto::{make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let keys = Unlocked { user_key: user_key.clone(), ..fixture_unlocked() };
+        let base = serde_json::json!({});
+        let uri = keys.encrypt_item_str(&base, "https://bank.example/login").expect("the uri");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
+            "login": {
+                "uri": uri.clone(),
+                "uris": [{ "uri": uri, "match": null }],
+                "password": keys.encrypt_item_str(&base, "hunter2").expect("the password"),
+            },
+        })
+        .to_string();
+        let sync = serde_json::json!({
+            "profile": { "key": "unlocked-key", "id": "user-1" },
+            "ciphers": [],
+        })
+        .to_string();
+        let folders = r#"{"data":[],"object":"list","continuationToken":null}"#.to_owned();
+        let (address, body) = serve_capture(vec![
+            ("/api/ciphers/item-1", cipher.clone()),
+            ("/api/sync", sync.clone()),
+            ("/api/folders", folders),
+            ("/api/ciphers/item-1", cipher.clone()),
+            ("/api/sync", sync),
+            ("/api/ciphers/item-1", cipher),
+            ("/api/ciphers/item-1", r#"{"id":"item-1"}"#.to_owned()),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        *workspace.origin.lock() = "https://shop.example".to_owned();
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade
+                    .batch(
+                        &asked,
+                        vec![
+                            VaultAction::FolderList,
+                            VaultAction::Fill {
+                                item_id: "item-1".to_owned(),
+                                field: "password".to_owned(),
+                                target: None,
+                            },
+                        ],
+                    )
+                    .await
+            })
+        };
+        let draft = parked_batch(&mut rx).await;
+        assert_eq!(draft.actions.len(), 2);
+        assert_eq!(
+            draft.actions[1].summary,
+            "type password for 'bank' into https://shop.example - origin mismatch: the item's URI is https://bank.example; approving also adds https://shop.example to the item's URIs",
+        );
+        approve(&workspace, &caller, draft.id);
+        let outcome = call.await.expect("the call finishes").expect("the batch runs");
+        assert_eq!(outcome.results.len(), 2);
+        assert!(outcome.results[0].result.is_ok(), "{:?}", outcome.results[0].result);
+        assert_eq!(
+            outcome.results[1].result.as_ref().expect("the fill row applies"),
+            &serde_json::json!({
+                "filled": true,
+                "field": "password",
+                "remembered_origin": "https://shop.example",
+            }),
+        );
+        assert_eq!(
+            workspace.fills.lock().as_slice(),
+            [(None, "hunter2".to_owned(), "https://shop.example".to_owned(),)],
+        );
+        let raw = body.await.expect("the update body");
+        let put: Value = serde_json::from_str(&raw).expect("the body is JSON");
+        let uris: Vec<String> = put
+            .pointer("/login/uris")
+            .and_then(Value::as_array)
+            .expect("login.uris")
+            .iter()
+            .map(|entry| {
+                let enc = entry.get("uri").and_then(Value::as_str).expect("a uri");
+                keys.decrypt_item_str(&put, enc).expect("the uri decrypts")
+            })
+            .collect();
+        assert_eq!(
+            uris,
+            ["https://bank.example/login".to_owned(), "https://shop.example".to_owned()],
+        );
+    }
+
+    /// **A batch's later Update sees the origin an earlier mismatch fill
+    /// remembered**: the remember write replaces the batch's sync copy, so
+    /// the Update builds its body on the remembered item.
+    #[tokio::test]
+    async fn a_batched_update_row_sees_the_origin_a_prior_fill_remembered() {
+        use crate::vault::crypto::{make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let keys = Unlocked { user_key: user_key.clone(), ..fixture_unlocked() };
+        let base = serde_json::json!({});
+        let uri = keys.encrypt_item_str(&base, "https://bank.example/login").expect("the uri");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
+            "login": {
+                "uri": uri.clone(),
+                "uris": [{ "uri": uri, "match": null }],
+                "password": keys.encrypt_item_str(&base, "hunter2").expect("the password"),
+            },
+        });
+        let sync = serde_json::json!({
+            "profile": { "key": "unlocked-key", "id": "user-1" },
+            "ciphers": [cipher.clone()],
+        })
+        .to_string();
+        let cipher = cipher.to_string();
+        let (address, exchanges) = serve_recorded_exchanges(vec![
+            ("GET", "/api/ciphers/item-1", Reply::Json(cipher.clone())),
+            ("GET", "/api/ciphers/item-1", Reply::Json(cipher.clone())),
+            ("GET", "/api/ciphers/item-1", Reply::Json(cipher.clone())),
+            ("GET", "/api/sync", Reply::Json(sync)),
+            ("GET", "/api/ciphers/item-1", Reply::Json(cipher)),
+            ("PUT", "/api/ciphers/item-1", Reply::Json(r#"{"id":"item-1"}"#.to_owned())),
+            ("PUT", "/api/ciphers/item-1", Reply::Json(r#"{"id":"item-1"}"#.to_owned())),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        *workspace.origin.lock() = "https://shop.example".to_owned();
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade
+                    .batch(
+                        &asked,
+                        vec![
+                            VaultAction::Fill {
+                                item_id: "item-1".to_owned(),
+                                field: "password".to_owned(),
+                                target: None,
+                            },
+                            VaultAction::Update {
+                                id: "item-1".to_owned(),
+                                patch: PatchInput {
+                                    folder_id: Some("folder-1".to_owned()),
+                                    ..Default::default()
+                                },
+                                files: WriteFiles::default(),
+                            },
+                        ],
+                    )
+                    .await
+            })
+        };
+        let draft = parked_batch(&mut rx).await;
+        assert_eq!(draft.actions.len(), 2);
+        assert_eq!(
+            draft.actions[0].summary,
+            "type password for 'bank' into https://shop.example - origin mismatch: the item's URI is https://bank.example; approving also adds https://shop.example to the item's URIs",
+        );
+        assert_eq!(draft.actions[1].summary, "change folder on 'bank'");
+        approve(&workspace, &caller, draft.id);
+        let outcome = call.await.expect("the call finishes").expect("the batch runs");
+        assert_eq!(outcome.results.len(), 2);
+        assert_eq!(outcome.results[0].tool, VaultTool::Fill);
+        assert_eq!(
+            outcome.results[0].result.as_ref().expect("the fill row applies"),
+            &serde_json::json!({
+                "filled": true,
+                "field": "password",
+                "remembered_origin": "https://shop.example",
+            }),
+        );
+        assert_eq!(outcome.results[1].tool, VaultTool::Update);
+        assert_eq!(
+            outcome.results[1].result.as_ref().expect("the update row applies"),
+            &serde_json::json!({ "id": "item-1", "name": "bank", "updated": true }),
+        );
+        assert_eq!(
+            workspace.fills.lock().as_slice(),
+            [(None, "hunter2".to_owned(), "https://shop.example".to_owned())],
+        );
+        let exchanges = exchanges.lock();
+        let seen: Vec<&str> = exchanges.iter().map(|(line, _)| line.as_str()).collect();
+        assert_eq!(
+            seen,
+            [
+                "GET /api/ciphers/item-1",
+                "GET /api/ciphers/item-1",
+                "GET /api/ciphers/item-1",
+                "GET /api/sync",
+                "GET /api/ciphers/item-1",
+                "PUT /api/ciphers/item-1",
+                "PUT /api/ciphers/item-1",
+            ],
+        );
+        let remember: Value = serde_json::from_str(&exchanges[5].1).expect("the remember PUT body");
+        let uris_of = |body: &Value| -> Vec<String> {
+            body.pointer("/login/uris")
+                .and_then(Value::as_array)
+                .expect("login.uris")
+                .iter()
+                .map(|entry| {
+                    let enc = entry.get("uri").and_then(Value::as_str).expect("a uri");
+                    keys.decrypt_item_str(body, enc).expect("the uri decrypts")
+                })
+                .collect()
+        };
+        assert_eq!(
+            uris_of(&remember),
+            ["https://bank.example/login".to_owned(), "https://shop.example".to_owned()],
+        );
+        let update: Value = serde_json::from_str(&exchanges[6].1).expect("the update PUT body");
+        assert_eq!(update["folderId"], "folder-1", "the patch landed: {update}");
+        assert_eq!(
+            uris_of(&update),
+            ["https://bank.example/login".to_owned(), "https://shop.example".to_owned()],
+            "the update built on the remembered URIs: {update}",
+        );
+        let primary = update.pointer("/login/uri").and_then(Value::as_str).expect("login.uri");
+        assert_eq!(
+            keys.decrypt_item_str(&update, primary).expect("the primary decrypts"),
+            "https://bank.example/login",
+            "the primary URI is unchanged",
+        );
+    }
+
+    /// **An origin already listed when the fill runs skips the write** and
+    /// still answers remembered_origin.
+    #[tokio::test]
+    async fn a_mismatch_fill_skips_the_append_when_the_item_gained_the_origin_while_waiting() {
+        use crate::vault::crypto::sha256_hex;
+
+        let keys = fixture_unlocked();
+        let base = serde_json::json!({});
+        let uri =
+            keys.encrypt_item_str(&base, "https://www.mailerlite.com/login").expect("the uri");
+        let gained = keys
+            .encrypt_item_str(&base, "https://accounts.mailerlite.com/login")
+            .expect("the gained uri");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys
+                .encrypt_item_str(&base, "MailerLite - Sphere Press")
+                .expect("the name"),
+            "login": {
+                "uri": uri.clone(),
+                "uris": [{ "uri": uri.clone(), "match": null }],
+                "password": keys.encrypt_item_str(&base, "hunter2").expect("the password"),
+            },
+        })
+        .to_string();
+        let gained_cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys
+                .encrypt_item_str(&base, "MailerLite - Sphere Press")
+                .expect("the name"),
+            "login": {
+                "uri": uri.clone(),
+                "uris": [
+                    { "uri": uri, "match": null },
+                    { "uri": gained, "match": null },
+                ],
+                "password": keys.encrypt_item_str(&base, "hunter2").expect("the password"),
+            },
+        })
+        .to_string();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let (address, paths) = serve_recorded_steps(vec![
+            Step { path: "/api/ciphers/item-1", reply: Reply::Json(cipher.clone()), pause: None },
+            Step { path: "/api/ciphers/item-1", reply: Reply::Json(cipher), pause: None },
+            Step { path: "/api/sync", reply: Reply::Json(sync), pause: None },
+            Step { path: "/api/ciphers/item-1", reply: Reply::Json(gained_cipher), pause: None },
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), sha256_hex(b"unlocked-key"));
+        *workspace.origin.lock() = "https://accounts.mailerlite.com".to_owned();
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let result = call.await.expect("the call finishes").expect("the fill runs");
+        assert_eq!(
+            result,
+            serde_json::json!({
+                "filled": true,
+                "field": "password",
+                "remembered_origin": "https://accounts.mailerlite.com",
+            }),
+        );
+        assert_eq!(
+            workspace.fills.lock().as_slice(),
+            [(None, "hunter2".to_owned(), "https://accounts.mailerlite.com".to_owned(),)],
+        );
+        assert_eq!(paths.lock().len(), 4, "{:?}", paths.lock());
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["tool"], "vault__fill");
+        assert_eq!(lines[0]["decision"], "approve");
+        assert_eq!(lines[0]["result"], "ok");
+    }
+
+    /// **A failed remember write happens before typing** and returns the
+    /// write error class with one audit line.
+    #[tokio::test]
+    async fn a_mismatch_fill_reports_a_failed_remember_write_and_types_nothing() {
+        use crate::vault::crypto::{make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let keys = Unlocked { user_key: user_key.clone(), ..fixture_unlocked() };
+        let base = serde_json::json!({});
+        let uri =
+            keys.encrypt_item_str(&base, "https://www.mailerlite.com/login").expect("the uri");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys
+                .encrypt_item_str(&base, "MailerLite - Sphere Press")
+                .expect("the name"),
+            "login": {
+                "uri": uri.clone(),
+                "uris": [{ "uri": uri, "match": null }],
+                "password": keys.encrypt_item_str(&base, "hunter2").expect("the password"),
+            },
+        })
+        .to_string();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let (address, paths) = serve_recorded_steps(vec![
+            step("/api/ciphers/item-1", Reply::Json(cipher.clone())),
+            step("/api/ciphers/item-1", Reply::Json(cipher.clone())),
+            step("/api/sync", Reply::Json(sync)),
+            step("/api/ciphers/item-1", Reply::Json(cipher)),
+            step("/api/ciphers/item-1", Reply::Status { code: 500, body: "{}".to_owned() }),
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        *workspace.origin.lock() = "https://accounts.mailerlite.com".to_owned();
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let error = call.await.expect("the call finishes").expect_err("the remember write fails");
+        assert!(error.to_string().starts_with("the operation did not run: "), "{error}");
+        assert!(workspace.fills.lock().is_empty(), "the remember write happens before typing");
+        assert_eq!(
+            paths.lock().as_slice(),
+            [
+                "/api/ciphers/item-1",
+                "/api/ciphers/item-1",
+                "/api/sync",
+                "/api/ciphers/item-1",
+                "/api/ciphers/item-1",
+            ],
+        );
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["tool"], "vault__fill");
+        assert_eq!(lines[0]["decision"], "approve");
+        assert!(lines[0]["result"].as_str().expect("a result").starts_with("failed:"), "{lines:?}");
+    }
+
+    /// **A failed remember write in a batch marks the item stale**, so the
+    /// later Update re-reads the item before its own PUT.
+    #[tokio::test]
+    async fn a_batched_update_row_re_reads_after_a_failed_remember_write() {
+        use crate::vault::crypto::{make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let keys = Unlocked { user_key: user_key.clone(), ..fixture_unlocked() };
+        let base = serde_json::json!({});
+        let uri = keys.encrypt_item_str(&base, "https://bank.example/login").expect("the uri");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
+            "login": {
+                "uri": uri.clone(),
+                "uris": [{ "uri": uri, "match": null }],
+                "password": keys.encrypt_item_str(&base, "hunter2").expect("the password"),
+            },
+        });
+        let sync = serde_json::json!({
+            "profile": { "key": "unlocked-key", "id": "user-1" },
+            "ciphers": [cipher.clone()],
+        })
+        .to_string();
+        let cipher = cipher.to_string();
+        let (address, exchanges) = serve_recorded_exchanges(vec![
+            ("GET", "/api/ciphers/item-1", Reply::Json(cipher.clone())),
+            ("GET", "/api/ciphers/item-1", Reply::Json(cipher.clone())),
+            ("GET", "/api/ciphers/item-1", Reply::Json(cipher.clone())),
+            ("GET", "/api/sync", Reply::Json(sync)),
+            ("GET", "/api/ciphers/item-1", Reply::Json(cipher.clone())),
+            ("PUT", "/api/ciphers/item-1", Reply::Status { code: 500, body: "{}".to_owned() }),
+            ("GET", "/api/ciphers/item-1", Reply::Json(cipher.clone())),
+            ("PUT", "/api/ciphers/item-1", Reply::Json(r#"{"id":"item-1"}"#.to_owned())),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        *workspace.origin.lock() = "https://shop.example".to_owned();
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade
+                    .batch(
+                        &asked,
+                        vec![
+                            VaultAction::Fill {
+                                item_id: "item-1".to_owned(),
+                                field: "password".to_owned(),
+                                target: None,
+                            },
+                            VaultAction::Update {
+                                id: "item-1".to_owned(),
+                                patch: PatchInput {
+                                    folder_id: Some("folder-1".to_owned()),
+                                    ..Default::default()
+                                },
+                                files: WriteFiles::default(),
+                            },
+                        ],
+                    )
+                    .await
+            })
+        };
+        let draft = parked_batch(&mut rx).await;
+        assert_eq!(draft.actions.len(), 2);
+        approve(&workspace, &caller, draft.id);
+        let outcome = call.await.expect("the call finishes").expect("the batch runs");
+        assert_eq!(outcome.results.len(), 2);
+        assert_eq!(outcome.results[0].tool, VaultTool::Fill);
+        let failed = outcome.results[0].result.as_ref().expect_err("the remember write fails");
+        assert!(failed.starts_with("the operation did not run: "), "{failed}");
+        assert!(failed.contains("500"), "{failed}");
+        assert_eq!(outcome.results[1].tool, VaultTool::Update);
+        assert_eq!(
+            outcome.results[1].result.as_ref().expect("the update row applies"),
+            &serde_json::json!({ "id": "item-1", "name": "bank", "updated": true }),
+        );
+        assert!(workspace.fills.lock().is_empty(), "the failed remember types nothing");
+        let exchanges = exchanges.lock();
+        let seen: Vec<&str> = exchanges.iter().map(|(line, _)| line.as_str()).collect();
+        assert_eq!(
+            seen,
+            [
+                "GET /api/ciphers/item-1",
+                "GET /api/ciphers/item-1",
+                "GET /api/ciphers/item-1",
+                "GET /api/sync",
+                "GET /api/ciphers/item-1",
+                "PUT /api/ciphers/item-1",
+                "GET /api/ciphers/item-1",
+                "PUT /api/ciphers/item-1",
+            ],
+        );
+        let update: Value = serde_json::from_str(&exchanges[7].1).expect("the update PUT body");
+        assert_eq!(update["folderId"], "folder-1", "the patch landed: {update}");
+        let uris: Vec<String> = update
+            .pointer("/login/uris")
+            .and_then(Value::as_array)
+            .expect("login.uris")
+            .iter()
+            .map(|entry| {
+                let enc = entry.get("uri").and_then(Value::as_str).expect("a uri");
+                keys.decrypt_item_str(&update, enc).expect("the uri decrypts")
+            })
+            .collect();
+        assert_eq!(
+            uris,
+            ["https://bank.example/login".to_owned()],
+            "the failed remember appended nothing: {update}",
+        );
+    }
+
+    /// **A fresh read the client cannot parse fails as did-not-run**: no PUT
+    /// ran, so the call must not claim the write may have landed.
+    #[tokio::test]
+    async fn a_mismatch_fill_reports_an_unreadable_fresh_read_as_not_run() {
+        use crate::vault::crypto::{make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let keys = Unlocked { user_key: user_key.clone(), ..fixture_unlocked() };
+        let base = serde_json::json!({});
+        let uri =
+            keys.encrypt_item_str(&base, "https://www.mailerlite.com/login").expect("the uri");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys
+                .encrypt_item_str(&base, "MailerLite - Sphere Press")
+                .expect("the name"),
+            "login": {
+                "uri": uri.clone(),
+                "uris": [{ "uri": uri, "match": null }],
+                "password": keys.encrypt_item_str(&base, "hunter2").expect("the password"),
+            },
+        })
+        .to_string();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let (address, paths) = serve_recorded_steps(vec![
+            step("/api/ciphers/item-1", Reply::Json(cipher.clone())),
+            step("/api/ciphers/item-1", Reply::Json(cipher)),
+            step("/api/sync", Reply::Json(sync)),
+            step("/api/ciphers/item-1", Reply::Json("not json".to_owned())),
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        *workspace.origin.lock() = "https://accounts.mailerlite.com".to_owned();
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let error =
+            call.await.expect("the call finishes").expect_err("the unreadable fresh read fails");
+        let text = error.to_string();
+        assert!(text.starts_with("the operation did not run: "), "{text}");
+        assert!(!text.contains("check before retrying"), "{text}");
+        assert!(workspace.fills.lock().is_empty(), "nothing was typed");
+        assert_eq!(
+            paths.lock().as_slice(),
+            ["/api/ciphers/item-1", "/api/ciphers/item-1", "/api/sync", "/api/ciphers/item-1",],
+            "no PUT follows an unreadable fresh read",
+        );
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["tool"], "vault__fill");
+        assert_eq!(lines[0]["decision"], "approve");
+        let result = lines[0]["result"].as_str().expect("a result");
+        assert!(result.starts_with("failed:"), "{result}");
+        assert_eq!(result, "failed: invalid_response");
+    }
+
+    /// **An unreadable success reply to the remember write is may-have-landed**:
+    /// the append may have been applied, so the copy says to check before
+    /// retrying, nothing is typed and the audit records the class.
+    #[tokio::test]
+    async fn a_mismatch_fill_reports_an_unreadable_remember_reply_as_may_have_landed() {
+        use crate::vault::crypto::{make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let keys = Unlocked { user_key: user_key.clone(), ..fixture_unlocked() };
+        let base = serde_json::json!({});
+        let bank =
+            keys.encrypt_item_str(&base, "https://bank.example/login").expect("the bank uri");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
+            "login": {
+                "uri": bank,
+                "password": keys.encrypt_item_str(&base, "hunter2").expect("the password"),
+            },
+        })
+        .to_string();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let (address, paths) = serve_recorded_steps(vec![
+            step("/api/ciphers/item-1", Reply::Json(cipher.clone())),
+            step("/api/ciphers/item-1", Reply::Json(cipher.clone())),
+            step("/api/sync", Reply::Json(sync)),
+            step("/api/ciphers/item-1", Reply::Json(cipher)),
+            step("/api/ciphers/item-1", Reply::Json("not json".to_owned())),
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        *workspace.origin.lock() = "https://shop.example".to_owned();
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let error =
+            call.await.expect("the call finishes").expect_err("the remember reply is unreadable");
+        let text = error.to_string();
+        assert!(
+            text.starts_with(
+                "the server answered but the reply could not be read; check before retrying: "
+            ),
+            "{text}"
+        );
+        assert!(text.contains("invalid response"), "{text}");
+        assert!(workspace.fills.lock().is_empty(), "nothing was typed");
+        assert_eq!(paths.lock().len(), 5, "{:?}", paths.lock());
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["tool"], "vault__fill");
+        assert_eq!(lines[0]["decision"], "approve");
+        assert_eq!(lines[0]["result"], "failed: invalid_response");
+    }
+
+    /// **The value typed comes from the fresh item the remember step read**:
+    /// a field changed while the fill waited is the one typed, and the write
+    /// carries the same fresh field.
+    #[tokio::test]
+    async fn a_mismatch_fill_types_the_value_from_the_fresh_item() {
+        use crate::vault::crypto::{make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let keys = Unlocked { user_key: user_key.clone(), ..fixture_unlocked() };
+        let base = serde_json::json!({});
+        let name = keys.encrypt_item_str(&base, "bank").expect("the name");
+        let uri = keys.encrypt_item_str(&base, "https://bank.example/login").expect("the uri");
+        let cipher_a = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": name.clone(),
+            "login": {
+                "uri": uri.clone(),
+                "password": keys.encrypt_item_str(&base, "hunter2").expect("the password"),
+            },
+        })
+        .to_string();
+        let cipher_b = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": name,
+            "login": {
+                "uri": uri,
+                "password": keys.encrypt_item_str(&base, "newpass").expect("the new password"),
+            },
+        })
+        .to_string();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let (address, body) = serve_capture(vec![
+            ("/api/ciphers/item-1", cipher_a.clone()),
+            ("/api/ciphers/item-1", cipher_a),
+            ("/api/sync", sync),
+            ("/api/ciphers/item-1", cipher_b),
+            ("/api/ciphers/item-1", r#"{"id":"item-1"}"#.to_owned()),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        *workspace.origin.lock() = "https://shop.example".to_owned();
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let result = call.await.expect("the call finishes").expect("the fill runs");
+        assert_eq!(
+            result,
+            serde_json::json!({
+                "filled": true,
+                "field": "password",
+                "remembered_origin": "https://shop.example",
+            }),
+        );
+        assert_eq!(
+            workspace.fills.lock().as_slice(),
+            [(None, "newpass".to_owned(), "https://shop.example".to_owned())],
+        );
+        let raw = body.await.expect("the update body");
+        let put: Value = serde_json::from_str(&raw).expect("the body is JSON");
+        let password =
+            put.pointer("/login/password").and_then(Value::as_str).expect("login.password");
+        assert_eq!(
+            keys.decrypt_item_str(&put, password).expect("the password decrypts"),
+            "newpass",
+        );
+        let uris: Vec<String> = put
+            .pointer("/login/uris")
+            .and_then(Value::as_array)
+            .expect("login.uris")
+            .iter()
+            .map(|entry| {
+                let enc = entry.get("uri").and_then(Value::as_str).expect("a uri");
+                keys.decrypt_item_str(&put, enc).expect("the uri decrypts")
+            })
+            .collect();
+        assert_eq!(
+            uris,
+            ["https://bank.example/login".to_owned(), "https://shop.example".to_owned()],
+        );
+    }
+
+    /// **A value that cannot be read after the remember write names the
+    /// origin added, locks the session and audits the crypto class.**
+    #[tokio::test]
+    async fn a_mismatch_fill_reports_an_unreadable_value_after_the_remember_write() {
+        use crate::vault::crypto::{make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let keys = Unlocked { user_key: user_key.clone(), ..fixture_unlocked() };
+        let base = serde_json::json!({});
+        let name = keys.encrypt_item_str(&base, "bank").expect("the name");
+        let bank =
+            keys.encrypt_item_str(&base, "https://bank.example/login").expect("the bank uri");
+        let cipher_a = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": name.clone(),
+            "login": {
+                "uri": bank.clone(),
+                "password": keys.encrypt_item_str(&base, "hunter2").expect("the password"),
+            },
+        })
+        .to_string();
+        let cipher_b = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": name,
+            "login": {
+                "uri": bank,
+                "password": "not-an-encstring",
+            },
+        })
+        .to_string();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let (address, paths) = serve_recorded_steps(vec![
+            step("/api/ciphers/item-1", Reply::Json(cipher_a.clone())),
+            step("/api/ciphers/item-1", Reply::Json(cipher_a)),
+            step("/api/sync", Reply::Json(sync)),
+            step("/api/ciphers/item-1", Reply::Json(cipher_b)),
+            step("/api/ciphers/item-1", Reply::Json(r#"{"id":"item-1"}"#.to_owned())),
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        *workspace.origin.lock() = "https://shop.example".to_owned();
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let error = call
+            .await
+            .expect("the call finishes")
+            .expect_err("the value the remember step left cannot be read");
+        let text = error.to_string();
+        assert!(
+            text.starts_with(
+                "the origin https://shop.example was added to the item's URIs, but the value could not be read:"
+            ),
+            "{text}"
+        );
+        assert!(workspace.fills.lock().is_empty(), "nothing was typed");
+        assert!(session.is_locked(), "the decrypt failure drops the keys");
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["decision"], "approve");
+        assert_eq!(lines[0]["result"], "failed: crypto");
+        assert_eq!(
+            paths.lock().as_slice(),
+            [
+                "/api/ciphers/item-1",
+                "/api/ciphers/item-1",
+                "/api/sync",
+                "/api/ciphers/item-1",
+                "/api/ciphers/item-1",
+            ],
+            "the PUT ran before the value read failed",
+        );
+    }
+
+    /// **A skipped remember write reports the unreadable value without the
+    /// origin-added sentence**: the origin was already listed, so no PUT ran,
+    /// the crypto failure locks the session and is audited once.
+    #[tokio::test]
+    async fn a_skipped_remember_write_reports_an_unreadable_value_without_the_origin_added_sentence()
+     {
+        use crate::vault::crypto::{make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let keys = Unlocked { user_key: user_key.clone(), ..fixture_unlocked() };
+        let base = serde_json::json!({});
+        let name = keys.encrypt_item_str(&base, "bank").expect("the name");
+        let bank =
+            keys.encrypt_item_str(&base, "https://bank.example/login").expect("the bank uri");
+        let cipher_a = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": name.clone(),
+            "login": {
+                "uri": bank.clone(),
+                "uris": [{ "uri": bank.clone(), "match": null }],
+                "password": keys.encrypt_item_str(&base, "hunter2").expect("the password"),
+            },
+        })
+        .to_string();
+        let shop = keys.encrypt_item_str(&base, "https://shop.example").expect("the shop uri");
+        let cipher_b = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": name,
+            "login": {
+                "uri": bank.clone(),
+                "uris": [
+                    { "uri": bank, "match": null },
+                    { "uri": shop, "match": null },
+                ],
+                "password": "not-an-encstring",
+            },
+        })
+        .to_string();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let (address, paths) = serve_recorded_steps(vec![
+            step("/api/ciphers/item-1", Reply::Json(cipher_a.clone())),
+            step("/api/ciphers/item-1", Reply::Json(cipher_a)),
+            step("/api/sync", Reply::Json(sync)),
+            step("/api/ciphers/item-1", Reply::Json(cipher_b)),
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        *workspace.origin.lock() = "https://shop.example".to_owned();
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let error = call
+            .await
+            .expect("the call finishes")
+            .expect_err("the value the fresh item carries cannot be read");
+        let text = error.to_string();
+        assert!(text.starts_with("vault request failed: crypto error:"), "{text}");
+        assert!(
+            !text.contains("the origin https://shop.example was added"),
+            "the origin was already listed, so no origin-added sentence: {text}",
+        );
+        assert!(workspace.fills.lock().is_empty(), "nothing was typed");
+        assert!(session.is_locked(), "the decrypt failure drops the keys");
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["tool"], "vault__fill");
+        assert_eq!(lines[0]["decision"], "approve");
+        assert_eq!(lines[0]["result"], "failed: crypto");
+        assert_eq!(
+            paths.lock().as_slice(),
+            ["/api/ciphers/item-1", "/api/ciphers/item-1", "/api/sync", "/api/ciphers/item-1",],
+            "the already-listed origin skipped the remember PUT",
+        );
+    }
+
+    /// **A non-crypto fresh value failure after the remember write names the
+    /// origin added and the missing field**: the session stays unlocked and the
+    /// audit line carries the field failure's class.
+    #[tokio::test]
+    async fn a_mismatch_fill_reports_a_non_crypto_fresh_value_failure_after_the_remember_write() {
+        use crate::vault::crypto::{make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let keys = Unlocked { user_key: user_key.clone(), ..fixture_unlocked() };
+        let base = serde_json::json!({});
+        let name = keys.encrypt_item_str(&base, "bank").expect("the name");
+        let bank =
+            keys.encrypt_item_str(&base, "https://bank.example/login").expect("the bank uri");
+        let cipher_a = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": name.clone(),
+            "login": {
+                "uri": bank.clone(),
+                "uris": [{ "uri": bank.clone(), "match": null }],
+                "password": keys.encrypt_item_str(&base, "hunter2").expect("the password"),
+            },
+        })
+        .to_string();
+        let cipher_b = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": name,
+            "login": {
+                "uri": bank.clone(),
+                "uris": [{ "uri": bank, "match": null }],
+            },
+        })
+        .to_string();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let (address, paths) = serve_recorded_steps(vec![
+            step("/api/ciphers/item-1", Reply::Json(cipher_a.clone())),
+            step("/api/ciphers/item-1", Reply::Json(cipher_a)),
+            step("/api/sync", Reply::Json(sync)),
+            step("/api/ciphers/item-1", Reply::Json(cipher_b)),
+            step("/api/ciphers/item-1", Reply::Json(r#"{"id":"item-1"}"#.to_owned())),
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        *workspace.origin.lock() = "https://shop.example".to_owned();
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let error =
+            call.await.expect("the call finishes").expect_err("the fresh item carries no password");
+        let text = error.to_string();
+        assert!(
+            text.starts_with(
+                "the origin https://shop.example was added to the item's URIs, but the value could not be read:"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("the item has no password"), "{text}");
+        assert!(workspace.fills.lock().is_empty(), "nothing was typed");
+        assert!(!session.is_locked(), "a missing field is not a key failure");
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["tool"], "vault__fill");
+        assert_eq!(lines[0]["decision"], "approve");
+        assert_eq!(lines[0]["result"], "failed: the item has no password");
+        assert_eq!(
+            paths.lock().as_slice(),
+            [
+                "/api/ciphers/item-1",
+                "/api/ciphers/item-1",
+                "/api/sync",
+                "/api/ciphers/item-1",
+                "/api/ciphers/item-1",
+            ],
+            "the remember PUT ran before the fresh value read failed",
+        );
+    }
+
+    /// **A typing failure after a successful remember names the origin added
+    /// and the typing failure**, with one audit line.
+    #[tokio::test]
+    async fn a_mismatch_fill_reports_a_typing_failure_after_the_remember_write() {
+        use crate::vault::crypto::{make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let keys = Unlocked { user_key: user_key.clone(), ..fixture_unlocked() };
+        let base = serde_json::json!({});
+        let uri =
+            keys.encrypt_item_str(&base, "https://www.mailerlite.com/login").expect("the uri");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys
+                .encrypt_item_str(&base, "MailerLite - Sphere Press")
+                .expect("the name"),
+            "login": {
+                "uri": uri.clone(),
+                "uris": [{ "uri": uri, "match": null }],
+                "password": keys.encrypt_item_str(&base, "hunter2").expect("the password"),
+            },
+        })
+        .to_string();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let (address, paths) = serve_recorded_steps(vec![
+            step("/api/ciphers/item-1", Reply::Json(cipher.clone())),
+            step("/api/ciphers/item-1", Reply::Json(cipher.clone())),
+            step("/api/sync", Reply::Json(sync)),
+            step("/api/ciphers/item-1", Reply::Json(cipher)),
+            step("/api/ciphers/item-1", Reply::Json(r#"{"id":"item-1"}"#.to_owned())),
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        *workspace.origin.lock() = "https://accounts.mailerlite.com".to_owned();
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        workspace.fail_next_fill();
+        approve(&workspace, &caller, draft.id);
+        let error = call.await.expect("the call finishes").expect_err("the typing fails");
+        assert_eq!(
+            error.to_string(),
+            "the origin https://accounts.mailerlite.com was added to the item's URIs, but the value could not be typed: the page refused the typing",
+        );
+        assert!(workspace.fills.lock().is_empty(), "the refused typing records no fill");
+        assert_eq!(
+            paths.lock().as_slice(),
+            [
+                "/api/ciphers/item-1",
+                "/api/ciphers/item-1",
+                "/api/sync",
+                "/api/ciphers/item-1",
+                "/api/ciphers/item-1",
+            ],
+        );
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["decision"], "approve");
+        let result = lines[0]["result"].as_str().expect("a result");
+        assert!(result.starts_with("failed:"), "{result}");
+        assert!(result.contains("was added to the item's URIs"), "{result}");
+        assert!(result.contains("could not be typed"), "{result}");
+    }
+
+    /// **A cancelled fill after the remember write is still audited**: the
+    /// origin the call committed is on record even though the call never
+    /// reached `finish`.
+    #[tokio::test]
+    async fn a_cancelled_mismatch_fill_audits_the_remembered_origin() {
+        use crate::vault::crypto::{make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let keys = Unlocked { user_key: user_key.clone(), ..fixture_unlocked() };
+        let base = serde_json::json!({});
+        let uri =
+            keys.encrypt_item_str(&base, "https://www.mailerlite.com/login").expect("the uri");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys
+                .encrypt_item_str(&base, "MailerLite - Sphere Press")
+                .expect("the name"),
+            "login": {
+                "uri": uri.clone(),
+                "uris": [{ "uri": uri, "match": null }],
+                "password": keys.encrypt_item_str(&base, "hunter2").expect("the password"),
+            },
+        })
+        .to_string();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let address = serve_vault(vec![
+            ("/api/ciphers/item-1", cipher.clone()),
+            ("/api/ciphers/item-1", cipher.clone()),
+            ("/api/sync", sync),
+            ("/api/ciphers/item-1", cipher),
+            ("/api/ciphers/item-1", r#"{"id":"item-1"}"#.to_owned()),
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        *workspace.origin.lock() = "https://accounts.mailerlite.com".to_owned();
+        let (seen_rx, release_tx) = workspace.pause_fill().await;
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        seen_rx.await.expect("browser_fill reached");
+        call.abort();
+        let _ = release_tx.send(());
+        assert!(call.await.expect_err("cancelled").is_cancelled());
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["tool"], "vault__fill");
+        assert_eq!(lines[0]["decision"], "approve");
+        assert_eq!(
+            lines[0]["result"],
+            "failed: cancelled after remembering https://accounts.mailerlite.com",
+        );
+    }
+
+    /// **A fill cancelled while the remember PUT is on the wire still audits
+    /// the possibly added origin**: the append may have landed, so the audit
+    /// line says so.
+    #[tokio::test]
+    async fn a_cancelled_remember_write_audits_the_possibly_added_origin() {
+        use crate::vault::crypto::{make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let keys = Unlocked { user_key: user_key.clone(), ..fixture_unlocked() };
+        let base = serde_json::json!({});
+        let uri =
+            keys.encrypt_item_str(&base, "https://www.mailerlite.com/login").expect("the uri");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys
+                .encrypt_item_str(&base, "MailerLite - Sphere Press")
+                .expect("the name"),
+            "login": {
+                "uri": uri.clone(),
+                "uris": [{ "uri": uri, "match": null }],
+                "password": keys.encrypt_item_str(&base, "hunter2").expect("the password"),
+            },
+        })
+        .to_string();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let (put_seen_tx, put_seen_rx) = tokio::sync::oneshot::channel();
+        let (put_release_tx, put_release_rx) = tokio::sync::oneshot::channel();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let (address, paths) = serve_recorded_steps(vec![
+            step("/api/ciphers/item-1", Reply::Json(cipher.clone())),
+            step("/api/ciphers/item-1", Reply::Json(cipher.clone())),
+            step("/api/sync", Reply::Json(sync)),
+            step("/api/ciphers/item-1", Reply::Json(cipher)),
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json("{\"id\":\"item-1\"}".to_owned()),
+                pause: Some((put_seen_tx, put_release_rx)),
+            },
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        *workspace.origin.lock() = "https://accounts.mailerlite.com".to_owned();
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        put_seen_rx.await.expect("the remember PUT reached the server");
+        call.abort();
+        let _ = put_release_tx.send(());
+        assert!(call.await.expect_err("cancelled").is_cancelled());
+        assert!(workspace.fills.lock().is_empty(), "nothing was typed");
+        assert_eq!(
+            paths.lock().as_slice(),
+            [
+                "/api/ciphers/item-1",
+                "/api/ciphers/item-1",
+                "/api/sync",
+                "/api/ciphers/item-1",
+                "/api/ciphers/item-1",
+            ],
+            "the remember PUT was the last request",
+        );
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["tool"], "vault__fill");
+        assert_eq!(lines[0]["decision"], "approve");
+        assert_eq!(
+            lines[0]["result"],
+            "failed: cancelled while remembering https://accounts.mailerlite.com; the origin may have been added",
+        );
+    }
+
+    /// **The remember write builds on the item as it stands after the key
+    /// check**: an edit the item took while the fill waited survives the PUT.
+    #[tokio::test]
+    async fn a_mismatch_fill_writes_onto_the_item_as_it_stands_after_the_key_check() {
+        use crate::vault::crypto::{make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let keys = Unlocked { user_key: user_key.clone(), ..fixture_unlocked() };
+        let base = serde_json::json!({});
+        let name = keys.encrypt_item_str(&base, "bank").expect("the name");
+        let uri = keys.encrypt_item_str(&base, "https://bank.example/login").expect("the uri");
+        let password = keys.encrypt_item_str(&base, "hunter2").expect("the password");
+        let cipher_a = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": name.clone(),
+            "login": {
+                "uri": uri.clone(),
+                "password": password.clone(),
+            },
+        })
+        .to_string();
+        let cipher_b = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": name,
+            "login": {
+                "uri": uri,
+                "password": password,
+                "username": keys
+                    .encrypt_item_str(&base, "edited@elsewhere")
+                    .expect("the username"),
+            },
+        })
+        .to_string();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let (address, body) = serve_capture(vec![
+            ("/api/ciphers/item-1", cipher_a.clone()),
+            ("/api/ciphers/item-1", cipher_a),
+            ("/api/sync", sync),
+            ("/api/ciphers/item-1", cipher_b),
+            ("/api/ciphers/item-1", r#"{"id":"item-1"}"#.to_owned()),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        *workspace.origin.lock() = "https://shop.example".to_owned();
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let result = call.await.expect("the call finishes").expect("the fill runs");
+        assert_eq!(
+            result,
+            serde_json::json!({
+                "filled": true,
+                "field": "password",
+                "remembered_origin": "https://shop.example",
+            }),
+        );
+        assert_eq!(
+            workspace.fills.lock().as_slice(),
+            [(None, "hunter2".to_owned(), "https://shop.example".to_owned())],
+        );
+        let raw = body.await.expect("the update body");
+        let put: Value = serde_json::from_str(&raw).expect("the body is JSON");
+        let username =
+            put.pointer("/login/username").and_then(Value::as_str).expect("login.username");
+        assert_eq!(
+            keys.decrypt_item_str(&put, username).expect("the username decrypts"),
+            "edited@elsewhere",
+            "the edit the item took while the fill waited survives the remember write",
+        );
+        let primary = put.pointer("/login/uri").and_then(Value::as_str).expect("login.uri");
+        assert_eq!(
+            keys.decrypt_item_str(&put, primary).expect("the primary decrypts"),
+            "https://bank.example/login",
+        );
+        let uris: Vec<String> = put
+            .pointer("/login/uris")
+            .and_then(Value::as_array)
+            .expect("login.uris")
+            .iter()
+            .map(|entry| {
+                let enc = entry.get("uri").and_then(Value::as_str).expect("a uri");
+                keys.decrypt_item_str(&put, enc).expect("the uri decrypts")
+            })
+            .collect();
+        assert_eq!(
+            uris,
+            ["https://bank.example/login".to_owned(), "https://shop.example".to_owned()],
+        );
+    }
+
+    /// **An item that is no longer a login when the fill runs gets no URI
+    /// write**: the fill still types and answers without remembered_origin.
+    #[tokio::test]
+    async fn a_mismatch_fill_skips_the_remember_write_when_the_item_is_no_longer_a_login() {
+        use crate::vault::crypto::sha256_hex;
+
+        let keys = fixture_unlocked();
+        let base = serde_json::json!({});
+        let name = keys.encrypt_item_str(&base, "bank").expect("the name");
+        let uri = keys.encrypt_item_str(&base, "https://bank.example/login").expect("the uri");
+        let password = keys.encrypt_item_str(&base, "hunter2").expect("the password");
+        let notes = keys.encrypt_item_str(&base, "hello").expect("the notes");
+        let prepare = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": name.clone(),
+            "login": {
+                "uri": uri.clone(),
+                "password": password.clone(),
+            },
+            "notes": notes.clone(),
+        })
+        .to_string();
+        let changed = serde_json::json!({
+            "id": "item-1",
+            "type": 2,
+            "name": name,
+            "login": {
+                "uri": uri,
+                "password": password,
+            },
+            "notes": notes,
+        })
+        .to_string();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let step = |path: &'static str, reply: String| Step {
+            path,
+            reply: Reply::Json(reply),
+            pause: None,
+        };
+        let (address, paths) = serve_recorded_steps(vec![
+            step("/api/ciphers/item-1", prepare),
+            step("/api/ciphers/item-1", changed.clone()),
+            step("/api/sync", sync),
+            step("/api/ciphers/item-1", changed),
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), sha256_hex(b"unlocked-key"));
+        *workspace.origin.lock() = "https://shop.example".to_owned();
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "notes", None).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(
+            draft.summary,
+            "type notes for 'bank' into https://shop.example - origin mismatch: the item's URI is https://bank.example; approving also adds https://shop.example to the item's URIs",
+        );
+        approve(&workspace, &caller, draft.id);
+        let result = call.await.expect("the call finishes").expect("the fill runs");
+        assert_eq!(result, serde_json::json!({ "filled": true, "field": "notes" }));
+        assert_eq!(
+            workspace.fills.lock().as_slice(),
+            [(None, "hello".to_owned(), "https://shop.example".to_owned())],
+        );
+        assert_eq!(paths.lock().len(), 4, "{:?}", paths.lock());
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["tool"], "vault__fill");
+        assert_eq!(lines[0]["decision"], "approve");
+        assert_eq!(lines[0]["result"], "ok");
+    }
+
+    /// **A typing failure after a skipped remember write says the origin was
+    /// already listed**, not that it was added, with one audit line.
+    #[tokio::test]
+    async fn a_mismatch_fill_reports_a_typing_failure_after_a_skipped_write() {
+        use crate::vault::crypto::sha256_hex;
+
+        let keys = fixture_unlocked();
+        let base = serde_json::json!({});
+        let name = keys.encrypt_item_str(&base, "bank").expect("the name");
+        let bank =
+            keys.encrypt_item_str(&base, "https://bank.example/login").expect("the bank uri");
+        let shop =
+            keys.encrypt_item_str(&base, "https://shop.example/login").expect("the shop uri");
+        let password = keys.encrypt_item_str(&base, "hunter2").expect("the password");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": name.clone(),
+            "login": {
+                "uri": bank.clone(),
+                "uris": [{ "uri": bank.clone(), "match": null }],
+                "password": password.clone(),
+            },
+        })
+        .to_string();
+        let listed = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": name,
+            "login": {
+                "uri": bank.clone(),
+                "uris": [
+                    { "uri": bank, "match": null },
+                    { "uri": shop, "match": null },
+                ],
+                "password": password,
+            },
+        })
+        .to_string();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let step = |path: &'static str, reply: String| Step {
+            path,
+            reply: Reply::Json(reply),
+            pause: None,
+        };
+        let (address, paths) = serve_recorded_steps(vec![
+            step("/api/ciphers/item-1", cipher.clone()),
+            step("/api/ciphers/item-1", cipher),
+            step("/api/sync", sync),
+            step("/api/ciphers/item-1", listed),
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), sha256_hex(b"unlocked-key"));
+        *workspace.origin.lock() = "https://shop.example".to_owned();
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        workspace.fail_next_fill();
+        approve(&workspace, &caller, draft.id);
+        let error = call.await.expect("the call finishes").expect_err("the typing fails");
+        assert_eq!(
+            error.to_string(),
+            "the origin https://shop.example was already among the item's URIs, but the value could not be typed: the page refused the typing",
+        );
+        assert!(workspace.fills.lock().is_empty(), "the refused typing records no fill");
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["decision"], "approve");
+        let result = lines[0]["result"].as_str().expect("a result");
+        assert!(result.starts_with("failed:"), "{result}");
+        assert!(result.contains("was already among the item's URIs"), "{result}");
+        assert!(result.contains("could not be typed"), "{result}");
+        assert_eq!(paths.lock().len(), 4, "{:?}", paths.lock());
+    }
+
+    /// **A failed key check before the remember write types nothing, locks
+    /// the session and writes one audit line.**
+    #[tokio::test]
+    async fn a_mismatch_fill_key_check_failure_types_nothing_and_audits_once() {
+        use crate::vault::crypto::{make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let keys = Unlocked { user_key: user_key.clone(), ..fixture_unlocked() };
+        let base = serde_json::json!({});
+        let uri =
+            keys.encrypt_item_str(&base, "https://www.mailerlite.com/login").expect("the uri");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys
+                .encrypt_item_str(&base, "MailerLite - Sphere Press")
+                .expect("the name"),
+            "login": {
+                "uri": uri.clone(),
+                "uris": [{ "uri": uri, "match": null }],
+                "password": keys.encrypt_item_str(&base, "hunter2").expect("the password"),
+            },
+        })
+        .to_string();
+        let sync =
+            serde_json::json!({ "profile": { "key": "rotated-key", "id": "user-1" } }).to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let (address, paths) = serve_recorded_steps(vec![
+            step("/api/ciphers/item-1", Reply::Json(cipher.clone())),
+            step("/api/ciphers/item-1", Reply::Json(cipher)),
+            step("/api/sync", Reply::Json(sync)),
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        *workspace.origin.lock() = "https://accounts.mailerlite.com".to_owned();
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let error = call.await.expect("the call finishes").expect_err("the key check fails");
+        assert!(error.to_string().starts_with("the operation did not run: "), "{error}");
+        assert!(workspace.fills.lock().is_empty(), "nothing was typed");
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["decision"], "approve");
+        assert!(lines[0]["result"].as_str().expect("a result").starts_with("failed:"), "{lines:?}");
+        assert!(session.is_locked(), "the rotation locks the session");
+        assert_eq!(paths.lock().len(), 3, "{:?}", paths.lock());
+    }
+
+    /// **The URI append keeps an effective primary and lists only real
+    /// URIs**: a legacy primary stays the primary and is listed, a list-only
+    /// item gains no primary, and an item whose URI decrypts empty gains the
+    /// origin as its primary.
+    #[tokio::test]
+    async fn a_mismatch_fill_keeps_the_primary_uri_and_lists_only_real_uris() {
+        use crate::vault::crypto::{make_symmetric_key, sha256_hex};
+
+        #[derive(Clone, Copy, Debug)]
+        enum Case {
+            LegacyPrimaryOnly,
+            ListOnly,
+            EmptyPrimary,
+            UnparseablePrimary,
+        }
+
+        for case in
+            [Case::LegacyPrimaryOnly, Case::ListOnly, Case::EmptyPrimary, Case::UnparseablePrimary]
+        {
+            let user_key = make_symmetric_key();
+            let keys = Unlocked { user_key: user_key.clone(), ..fixture_unlocked() };
+            let base = serde_json::json!({});
+            let name = keys.encrypt_item_str(&base, "bank").expect("the name");
+            let bank =
+                keys.encrypt_item_str(&base, "https://bank.example/login").expect("the bank uri");
+            let empty = keys.encrypt_item_str(&base, "").expect("the empty uri");
+            let unparseable =
+                keys.encrypt_item_str(&base, "not a url").expect("the unparseable uri");
+            let password = keys.encrypt_item_str(&base, "hunter2").expect("the password");
+            let (login, summary) = match case {
+                Case::LegacyPrimaryOnly => (
+                    serde_json::json!({ "uri": bank, "password": password }),
+                    "type password for 'bank' into https://shop.example - origin mismatch: the item's URI is https://bank.example; approving also adds https://shop.example to the item's URIs",
+                ),
+                Case::ListOnly => (
+                    serde_json::json!({
+                        "uris": [{ "uri": bank, "match": null }],
+                        "password": password,
+                    }),
+                    "type password for 'bank' into https://shop.example - origin mismatch: the item's URI is https://bank.example; approving also adds https://shop.example to the item's URIs",
+                ),
+                Case::EmptyPrimary => (
+                    serde_json::json!({
+                        "uri": empty.clone(),
+                        "uris": [{ "uri": empty, "match": null }],
+                        "password": password,
+                    }),
+                    "type password for 'bank' into https://shop.example - origin mismatch: the item has no URI; approving also adds https://shop.example to the item's URIs",
+                ),
+                Case::UnparseablePrimary => (
+                    serde_json::json!({ "uri": unparseable, "password": password }),
+                    "type password for 'bank' into https://shop.example - origin mismatch: the item has no URI; approving also adds https://shop.example to the item's URIs",
+                ),
+            };
+            let cipher = serde_json::json!({
+                "id": "item-1",
+                "type": 1,
+                "name": name,
+                "login": login,
+            })
+            .to_string();
+            let sync = serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } })
+                .to_string();
+            let (address, body) = serve_capture(vec![
+                ("/api/ciphers/item-1", cipher.clone()),
+                ("/api/ciphers/item-1", cipher.clone()),
+                ("/api/sync", sync),
+                ("/api/ciphers/item-1", cipher),
+                ("/api/ciphers/item-1", r#"{"id":"item-1"}"#.to_owned()),
+            ])
+            .await;
+            let (workspace, facade, caller, _dir, mut rx, _session) =
+                unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+            *workspace.origin.lock() = "https://shop.example".to_owned();
+
+            let asked = caller.clone();
+            let call = {
+                let facade = Arc::clone(&facade);
+                tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+            };
+            let draft = parked_draft(&mut rx).await;
+            assert_eq!(draft.summary, summary, "{case:?}: the card summary");
+            approve(&workspace, &caller, draft.id);
+            let result = call.await.expect("the call finishes").expect("the fill runs");
+            assert_eq!(
+                result,
+                serde_json::json!({
+                    "filled": true,
+                    "field": "password",
+                    "remembered_origin": "https://shop.example",
+                }),
+                "{case:?}: the result",
+            );
+            let raw = body.await.expect("the update body");
+            let put: Value = serde_json::from_str(&raw).expect("the body is JSON");
+            let listed: Vec<String> = put
+                .pointer("/login/uris")
+                .and_then(Value::as_array)
+                .expect("login.uris")
+                .iter()
+                .map(|entry| {
+                    let enc = entry.get("uri").and_then(Value::as_str).expect("a uri");
+                    keys.decrypt_item_str(&put, enc).expect("the uri decrypts")
+                })
+                .collect();
+            match case {
+                Case::LegacyPrimaryOnly => {
+                    let primary =
+                        put.pointer("/login/uri").and_then(Value::as_str).expect("login.uri");
+                    assert_eq!(
+                        keys.decrypt_item_str(&put, primary).expect("the primary decrypts"),
+                        "https://bank.example/login",
+                        "{case:?}: the primary stays",
+                    );
+                    assert_eq!(
+                        listed,
+                        [
+                            "https://bank.example/login".to_owned(),
+                            "https://shop.example".to_owned(),
+                        ],
+                        "{case:?}: the list holds the primary and the origin",
+                    );
+                }
+                Case::ListOnly => {
+                    assert!(
+                        put.pointer("/login/uri").is_none(),
+                        "{case:?}: a list-only item gains no primary",
+                    );
+                    assert_eq!(
+                        listed,
+                        [
+                            "https://bank.example/login".to_owned(),
+                            "https://shop.example".to_owned(),
+                        ],
+                        "{case:?}: the list holds the bank URI and the origin",
+                    );
+                }
+                Case::EmptyPrimary => {
+                    let primary =
+                        put.pointer("/login/uri").and_then(Value::as_str).expect("login.uri");
+                    assert_eq!(
+                        keys.decrypt_item_str(&put, primary).expect("the primary decrypts"),
+                        "https://shop.example",
+                        "{case:?}: the origin becomes the primary",
+                    );
+                    assert_eq!(
+                        listed.last().map(String::as_str),
+                        Some("https://shop.example"),
+                        "{case:?}: the last entry is the origin",
+                    );
+                    let real: Vec<&str> =
+                        listed.iter().map(String::as_str).filter(|uri| !uri.is_empty()).collect();
+                    assert_eq!(
+                        real,
+                        ["https://shop.example"],
+                        "{case:?}: only the origin is a real URI",
+                    );
+                }
+                Case::UnparseablePrimary => {
+                    let primary =
+                        put.pointer("/login/uri").and_then(Value::as_str).expect("login.uri");
+                    assert_eq!(
+                        keys.decrypt_item_str(&put, primary).expect("the primary decrypts"),
+                        "https://shop.example",
+                        "{case:?}: the origin becomes the primary",
+                    );
+                    assert_eq!(
+                        listed,
+                        ["not a url".to_owned(), "https://shop.example".to_owned()],
+                        "{case:?}: the unparseable primary stays listed beside the origin",
+                    );
+                }
+            }
+        }
+    }
+
+    /// **A primary whose origin equals the added origin is not listed twice**:
+    /// the unparseable list entry stays, the origin is appended once, and the
+    /// primary stays the primary.
+    #[tokio::test]
+    async fn a_mismatch_fill_recovers_a_matching_primary_without_duplicating_the_origin() {
+        use crate::vault::crypto::{make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let keys = Unlocked { user_key: user_key.clone(), ..fixture_unlocked() };
+        let base = serde_json::json!({});
+        let bank =
+            keys.encrypt_item_str(&base, "https://bank.example/login").expect("the bank uri");
+        let unparseable = keys.encrypt_item_str(&base, "not a url").expect("the unparseable uri");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
+            "login": {
+                "uri": bank,
+                "uris": [{ "uri": unparseable, "match": null }],
+                "password": keys.encrypt_item_str(&base, "hunter2").expect("the password"),
+            },
+        })
+        .to_string();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let (address, body) = serve_capture(vec![
+            ("/api/ciphers/item-1", cipher.clone()),
+            ("/api/ciphers/item-1", cipher.clone()),
+            ("/api/sync", sync),
+            ("/api/ciphers/item-1", cipher),
+            ("/api/ciphers/item-1", r#"{"id":"item-1"}"#.to_owned()),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        *workspace.origin.lock() = "https://bank.example".to_owned();
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(
+            draft.summary,
+            "type password for 'bank' into https://bank.example - origin mismatch: the item has no URI; approving also adds https://bank.example to the item's URIs",
+        );
+        approve(&workspace, &caller, draft.id);
+        let result = call.await.expect("the call finishes").expect("the fill runs");
+        assert_eq!(
+            result,
+            serde_json::json!({
+                "filled": true,
+                "field": "password",
+                "remembered_origin": "https://bank.example",
+            }),
+        );
+        let raw = body.await.expect("the update body");
+        let put: Value = serde_json::from_str(&raw).expect("the body is JSON");
+        let primary = put.pointer("/login/uri").and_then(Value::as_str).expect("login.uri");
+        assert_eq!(
+            keys.decrypt_item_str(&put, primary).expect("the primary decrypts"),
+            "https://bank.example/login",
+            "the primary stays the primary",
+        );
+        let listed: Vec<String> = put
+            .pointer("/login/uris")
+            .and_then(Value::as_array)
+            .expect("login.uris")
+            .iter()
+            .map(|entry| {
+                let enc = entry.get("uri").and_then(Value::as_str).expect("a uri");
+                keys.decrypt_item_str(&put, enc).expect("the uri decrypts")
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            ["not a url".to_owned(), "https://bank.example".to_owned()],
+            "the origin is listed once beside the unparseable entry",
+        );
+    }
+
+    /// **A malformed login value does not panic the append**: a non-object
+    /// login is replaced with an object carrying the origin as its primary
+    /// and its URI list.
+    #[tokio::test]
+    async fn a_mismatch_fill_tolerates_a_malformed_login_object() {
+        use crate::vault::crypto::sha256_hex;
+
+        let keys = fixture_unlocked();
+        let base = serde_json::json!({});
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
+            "login": [],
+            "notes": keys.encrypt_item_str(&base, "hello").expect("the notes"),
+        })
+        .to_string();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let (address, body) = serve_capture(vec![
+            ("/api/ciphers/item-1", cipher.clone()),
+            ("/api/ciphers/item-1", cipher.clone()),
+            ("/api/sync", sync),
+            ("/api/ciphers/item-1", cipher),
+            ("/api/ciphers/item-1", r#"{"id":"item-1"}"#.to_owned()),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), sha256_hex(b"unlocked-key"));
+        *workspace.origin.lock() = "https://shop.example".to_owned();
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "notes", None).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(
+            draft.summary,
+            "type notes for 'bank' into https://shop.example - origin mismatch: the item has no URI; approving also adds https://shop.example to the item's URIs",
+        );
+        approve(&workspace, &caller, draft.id);
+        let result = call.await.expect("the call finishes").expect("the fill runs");
+        assert_eq!(
+            result,
+            serde_json::json!({
+                "filled": true,
+                "field": "notes",
+                "remembered_origin": "https://shop.example",
+            }),
+        );
+        assert_eq!(
+            workspace.fills.lock().as_slice(),
+            [(None, "hello".to_owned(), "https://shop.example".to_owned())],
+        );
+        let raw = body.await.expect("the update body");
+        let put: Value = serde_json::from_str(&raw).expect("the body is JSON");
+        let login = put.get("login").expect("login");
+        assert!(login.is_object(), "{login:?}: login is an object");
+        let primary = login.get("uri").and_then(Value::as_str).expect("login.uri");
+        assert_eq!(
+            keys.decrypt_item_str(&put, primary).expect("the primary decrypts"),
+            "https://shop.example",
+        );
+        let uris = login.get("uris").and_then(Value::as_array).expect("login.uris");
+        assert_eq!(uris.len(), 1);
+        assert!(uris[0]["match"].is_null());
+        assert_eq!(
+            keys.decrypt_item_str(&put, uris[0]["uri"].as_str().expect("the uri"))
+                .expect("the uri decrypts"),
+            "https://shop.example",
+        );
+    }
+
+    /// **An item whose URI cannot be read refuses before any card** with the
+    /// unreadable-URI sentence.
+    #[tokio::test]
+    async fn a_fill_with_an_unreadable_uri_is_refused_before_any_card() {
+        let keys = fixture_unlocked();
+        let base = serde_json::json!({});
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "organizationId": "org-1",
+            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
+            "login": {
+                "uri": keys
+                    .encrypt_item_str(&base, "https://bank.example/login")
+                    .expect("the uri"),
+                "password": keys.encrypt_item_str(&base, "hunter2").expect("the password"),
+            },
+        })
+        .to_string();
+        let address = serve_vault(vec![("/api/ciphers/item-1", cipher)]).await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+
+        let error = facade
+            .fill(&caller, "item-1", "password", None)
+            .await
+            .expect_err("the item's URI cannot be read");
+        assert_eq!(
+            error.to_string(),
+            "the item's URI could not be read, so there is nothing to check the tab against",
+        );
+        assert!(rx.try_recv().is_err(), "no card parked");
+        assert!(workspace.fills.lock().is_empty(), "nothing was typed");
+    }
+
+    /// **A locked fill on an item without a URI refuses at run with the no-URI
+    /// sentence**: the locked card is key-free, and after the unlock the run
+    /// types nothing and writes nothing.
+    #[tokio::test]
+    async fn a_locked_fill_on_an_item_without_a_uri_refuses_without_typing() {
+        use crate::vault::crypto::encrypt_str;
+
+        let unlock = unlockable();
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &unlock.user_key).expect("the name"),
+            "login": {
+                "password": encrypt_str("hunter2", &unlock.user_key).expect("the password"),
+            },
+        })
+        .to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let cipher_step = || Step {
+            path: "/api/ciphers/item-1",
+            reply: Reply::Json(cipher.clone()),
+            pause: None,
+        };
+        let (address, paths) = serve_recorded_steps(vec![
+            step("/identity/accounts/prelogin", Reply::Json(unlock.prelogin.clone())),
+            step("/identity/connect/token", Reply::Json(unlock.token.clone())),
+            step("/api/sync", Reply::Json(unlock.sync.clone())),
+            cipher_step(),
+            cipher_step(),
+        ])
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, facade, caller, session, mut rx) =
+            locked_unlockable_workspace(address, dir.path());
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let first = parked_draft(&mut rx).await;
+        assert!(first.needs_unlock, "the locked card asks for the unlock");
+        assert_eq!(first.summary, "type password for item item-1 into https://bank.example");
+        resolve_with_password(&workspace, &caller, first.id, "open sesame");
+        let error = call.await.expect("the call finishes").expect_err("the item has no URI");
+        assert_eq!(
+            error.to_string(),
+            "the item has no URI, so there is nothing to check the tab against",
+        );
+        assert!(workspace.fills.lock().is_empty(), "nothing was typed");
+        assert_eq!(
+            paths.lock().as_slice(),
+            [
+                "/identity/accounts/prelogin",
+                "/identity/connect/token",
+                "/api/sync",
+                "/api/ciphers/item-1",
+                "/api/ciphers/item-1",
+            ],
+        );
+        assert!(!session.is_locked(), "the unlock stands");
+    }
+
+    /// **A locked fill on a URI-less item in an organization whose key the
+    /// unlock does not carry fails at run with the missing-key error**: the
+    /// key-free card parks first, and after the unlock the run answers the
+    /// vault's missing-key error rather than the no-URI refusal, typing and
+    /// writing nothing.
+    #[tokio::test]
+    async fn a_locked_fill_on_an_unreadable_key_uri_less_item_fails_at_run_with_the_missing_key_error()
+     {
+        use crate::vault::crypto::encrypt_str;
+
+        let unlock = unlockable();
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "organizationId": "org-1",
+            "name": encrypt_str("bank", &unlock.user_key).expect("the name"),
+            "login": {
+                "password": encrypt_str("hunter2", &unlock.user_key).expect("the password"),
+            },
+        })
+        .to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let cipher_step = || Step {
+            path: "/api/ciphers/item-1",
+            reply: Reply::Json(cipher.clone()),
+            pause: None,
+        };
+        let (address, paths) = serve_recorded_steps(vec![
+            step("/identity/accounts/prelogin", Reply::Json(unlock.prelogin.clone())),
+            step("/identity/connect/token", Reply::Json(unlock.token.clone())),
+            step("/api/sync", Reply::Json(unlock.sync.clone())),
+            cipher_step(),
+            cipher_step(),
+        ])
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, facade, caller, session, mut rx) =
+            locked_unlockable_workspace(address, dir.path());
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let first = parked_draft(&mut rx).await;
+        assert!(first.needs_unlock, "the locked card asks for the unlock");
+        assert_eq!(first.summary, "type password for item item-1 into https://bank.example");
+        resolve_with_password(&workspace, &caller, first.id, "open sesame");
+        let error =
+            call.await.expect("the call finishes").expect_err("the organization key is missing");
+        assert!(
+            matches!(&error, VaultToolError::Vault(VaultError::MissingKey(org)) if org == "org-1"),
+            "{error:?}",
+        );
+        assert!(error.to_string().contains("org-1"), "{error}");
+        assert!(workspace.fills.lock().is_empty(), "nothing was typed");
+        assert_eq!(
+            paths.lock().as_slice(),
+            [
+                "/identity/accounts/prelogin",
+                "/identity/connect/token",
+                "/api/sync",
+                "/api/ciphers/item-1",
+                "/api/ciphers/item-1",
+            ],
+        );
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["tool"], "vault__fill");
+        assert_eq!(lines[0]["decision"], "approve");
+        assert_eq!(lines[0]["result"], "failed: missing_key");
+        assert!(!session.is_locked(), "the unlock stands");
+    }
+
+    /// **A locked fill on an organization item whose URI key the unlock does
+    /// not carry fails at run with the missing-key error**: the refill's
+    /// unreadable facts are ignored and the run answers the vault's class.
+    #[tokio::test]
+    async fn a_locked_fill_on_an_unreadable_key_uri_item_fails_at_run_with_the_missing_key_error() {
+        use crate::vault::crypto::encrypt_str;
+
+        let unlock = unlockable();
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "organizationId": "org-1",
+            "name": encrypt_str("bank", &unlock.user_key).expect("the name"),
+            "login": {
+                "uri": encrypt_str("https://bank.example/login", &unlock.user_key)
+                    .expect("the uri"),
+                "password": encrypt_str("hunter2", &unlock.user_key).expect("the password"),
+            },
+        })
+        .to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let cipher_step = || Step {
+            path: "/api/ciphers/item-1",
+            reply: Reply::Json(cipher.clone()),
+            pause: None,
+        };
+        let (address, paths) = serve_recorded_steps(vec![
+            step("/identity/accounts/prelogin", Reply::Json(unlock.prelogin.clone())),
+            step("/identity/connect/token", Reply::Json(unlock.token.clone())),
+            step("/api/sync", Reply::Json(unlock.sync.clone())),
+            cipher_step(),
+            cipher_step(),
+        ])
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, facade, caller, session, mut rx) =
+            locked_unlockable_workspace(address, dir.path());
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let first = parked_draft(&mut rx).await;
+        assert!(first.needs_unlock, "the locked card asks for the unlock");
+        assert_eq!(first.summary, "type password for item item-1 into https://bank.example");
+        resolve_with_password(&workspace, &caller, first.id, "open sesame");
+        let error =
+            call.await.expect("the call finishes").expect_err("the organization key is missing");
+        assert!(
+            matches!(&error, VaultToolError::Vault(VaultError::MissingKey(org)) if org == "org-1"),
+            "{error:?}",
+        );
+        assert!(workspace.fills.lock().is_empty(), "nothing was typed");
+        assert_eq!(paths.lock().len(), 5, "{:?}", paths.lock());
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["tool"], "vault__fill");
+        assert_eq!(lines[0]["decision"], "approve");
+        assert_eq!(lines[0]["result"], "failed: missing_key");
+        assert!(!session.is_locked(), "the unlock stands");
+    }
+
+    /// **A locked fill on an item without a URI refuses at run before reading
+    /// the tab's origin**: the no-URI refusal keeps its place ahead of the
+    /// origin read, so a card that never showed a mismatch still gets that
+    /// sentence when the origin read would fail. Without the hoisted check the
+    /// run would read the origin first and fail with "the tab's origin could
+    /// not be read: no browser tab", so the refusal assertion fails.
+    #[tokio::test]
+    async fn a_locked_fill_on_an_item_without_a_uri_refuses_before_reading_the_tab_origin() {
+        use crate::vault::crypto::encrypt_str;
+
+        let unlock = unlockable();
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &unlock.user_key).expect("the name"),
+            "login": {
+                "password": encrypt_str("hunter2", &unlock.user_key).expect("the password"),
+            },
+        })
+        .to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let cipher_step = || Step {
+            path: "/api/ciphers/item-1",
+            reply: Reply::Json(cipher.clone()),
+            pause: None,
+        };
+        let (address, paths) = serve_recorded_steps(vec![
+            step("/identity/accounts/prelogin", Reply::Json(unlock.prelogin.clone())),
+            step("/identity/connect/token", Reply::Json(unlock.token.clone())),
+            step("/api/sync", Reply::Json(unlock.sync.clone())),
+            cipher_step(),
+            cipher_step(),
+        ])
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, facade, caller, session, mut rx) =
+            locked_unlockable_workspace(address, dir.path());
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let first = parked_draft(&mut rx).await;
+        assert!(first.needs_unlock, "the locked card asks for the unlock");
+        assert_eq!(first.summary, "type password for item item-1 into https://bank.example");
+        workspace.fail_next_origin();
+        resolve_with_password(&workspace, &caller, first.id, "open sesame");
+        let error = call.await.expect("the call finishes").expect_err("the item has no URI");
+        assert_eq!(
+            error.to_string(),
+            "the item has no URI, so there is nothing to check the tab against",
+        );
+        assert!(workspace.fills.lock().is_empty(), "nothing was typed");
+        assert_eq!(
+            paths.lock().as_slice(),
+            [
+                "/identity/accounts/prelogin",
+                "/identity/connect/token",
+                "/api/sync",
+                "/api/ciphers/item-1",
+                "/api/ciphers/item-1",
+            ],
+        );
+        assert!(!session.is_locked(), "the unlock stands");
+    }
+
+    /// **A matched fill on a locked card seeds its cache key from the run**:
+    /// the refill read fails, the run read matches the tab, and an identical
+    /// repeat on the unlocked session runs with no card and audits cached.
+    #[tokio::test]
+    async fn a_locked_matched_fill_seeds_the_cache_after_a_failed_refill_read() {
+        use crate::vault::crypto::encrypt_str;
+
+        let unlock = unlockable();
+        let uri = encrypt_str("https://bank.example/login", &unlock.user_key).expect("the uri");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &unlock.user_key).expect("the name"),
+            "revisionDate": "rev-1",
+            "login": {
+                "uri": uri.clone(),
+                "uris": [{ "uri": uri, "match": null }],
+                "password": encrypt_str("hunter2", &unlock.user_key).expect("the password"),
+            },
+        })
+        .to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let (address, paths) = serve_recorded_steps(vec![
+            step("/identity/accounts/prelogin", Reply::Json(unlock.prelogin.clone())),
+            step("/identity/connect/token", Reply::Json(unlock.token.clone())),
+            step("/api/sync", Reply::Json(unlock.sync.clone())),
+            step("/api/ciphers/item-1", Reply::Status { code: 500, body: "{}".to_owned() }),
+            step("/api/ciphers/item-1", Reply::Json(cipher.clone())),
+            step("/api/ciphers/item-1", Reply::Json(cipher)),
+        ])
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, facade, caller, _session, mut rx) =
+            locked_unlockable_workspace(address, dir.path());
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let first = parked_draft(&mut rx).await;
+        assert!(first.needs_unlock, "the locked card asks for the unlock");
+        assert_eq!(first.summary, "type password for item item-1 into https://bank.example");
+        resolve_with_password(&workspace, &caller, first.id, "open sesame");
+        let result = call.await.expect("the call finishes").expect("the fill runs");
+        assert_eq!(result, serde_json::json!({ "filled": true, "field": "password" }));
+        assert_eq!(
+            workspace.fills.lock().as_slice(),
+            [(None, "hunter2".to_owned(), "https://bank.example".to_owned())],
+        );
+        assert_no_card_frames(&mut rx);
+
+        let second = cardless(facade.fill(&caller, "item-1", "password", None))
+            .await
+            .expect("the repeat fill runs with no card");
+        assert_eq!(second, serde_json::json!({ "filled": true, "field": "password" }));
+        assert_eq!(workspace.fills.lock().len(), 2, "the cached fill types the value again");
+        assert_no_card_frames(&mut rx);
+        assert_eq!(
+            paths.lock().as_slice(),
+            [
+                "/identity/accounts/prelogin",
+                "/identity/connect/token",
+                "/api/sync",
+                "/api/ciphers/item-1",
+                "/api/ciphers/item-1",
+                "/api/ciphers/item-1",
+            ],
+            "the repeat's prepare read is the only extra request",
+        );
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0]["tool"], "vault__fill");
+        assert_eq!(lines[0]["decision"], "approve");
+        assert_eq!(lines[0]["result"], "ok");
+        assert_eq!(lines[1]["tool"], "vault__fill");
+        assert_eq!(lines[1]["decision"], "cached");
+        assert_eq!(lines[1]["result"], "ok");
+    }
+
+    /// **A locked fill on an item whose URI is corrupt locks the session at
+    /// run**: the refill's unreadable URI is ignored and the run read drops
+    /// the keys and audits the crypto class.
+    #[tokio::test]
+    async fn a_locked_fill_on_a_corrupt_uri_locks_the_session_at_run() {
+        use crate::vault::crypto::encrypt_str;
+
+        let unlock = unlockable();
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &unlock.user_key).expect("the name"),
+            "login": {
+                "uri": "not-an-encstring",
+                "password": encrypt_str("hunter2", &unlock.user_key).expect("the password"),
+            },
+        })
+        .to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let cipher_step = || Step {
+            path: "/api/ciphers/item-1",
+            reply: Reply::Json(cipher.clone()),
+            pause: None,
+        };
+        let (address, paths) = serve_recorded_steps(vec![
+            step("/identity/accounts/prelogin", Reply::Json(unlock.prelogin.clone())),
+            step("/identity/connect/token", Reply::Json(unlock.token.clone())),
+            step("/api/sync", Reply::Json(unlock.sync.clone())),
+            cipher_step(),
+            cipher_step(),
+        ])
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, facade, caller, session, mut rx) =
+            locked_unlockable_workspace(address, dir.path());
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let first = parked_draft(&mut rx).await;
+        assert!(first.needs_unlock, "the locked card asks for the unlock");
+        assert_eq!(first.summary, "type password for item item-1 into https://bank.example");
+        resolve_with_password(&workspace, &caller, first.id, "open sesame");
+        let error = call.await.expect("the call finishes").expect_err("the URI cannot be read");
+        assert!(matches!(&error, VaultToolError::Vault(VaultError::Crypto(_))), "{error:?}");
+        assert!(workspace.fills.lock().is_empty(), "nothing was typed");
+        assert!(session.is_locked(), "the decrypt failure drops the keys");
+        assert_eq!(paths.lock().len(), 5, "{:?}", paths.lock());
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["tool"], "vault__fill");
+        assert_eq!(lines[0]["decision"], "approve");
+        assert_eq!(lines[0]["result"], "failed: crypto");
+    }
+
+    /// **A corrupt URI refuses before any card and locks the session**: the
+    /// decrypt failure drops the stale keys.
+    #[tokio::test]
+    async fn a_fill_refuses_a_corrupt_uri_before_any_card_and_locks_the_session() {
+        let keys = fixture_unlocked();
+        let base = serde_json::json!({});
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
+            "login": {
+                "uri": "not-an-encstring",
+                "password": keys.encrypt_item_str(&base, "hunter2").expect("the password"),
+            },
+        })
+        .to_string();
+        let address = serve_steps(vec![Step {
+            path: "/api/ciphers/item-1",
+            reply: Reply::Json(cipher),
+            pause: None,
+        }])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+
+        let error = facade
+            .fill(&caller, "item-1", "password", None)
+            .await
+            .expect_err("the corrupt URI is refused");
+        assert!(matches!(&error, VaultToolError::Vault(VaultError::Crypto(_))), "{error:?}");
+        assert_no_card_frames(&mut rx);
+        assert!(workspace.fills.lock().is_empty(), "nothing was typed");
+        assert!(session.is_locked(), "the decrypt failure drops the keys");
+    }
+
+    /// **A URI-less item in an organization whose key the unlock does not
+    /// carry refuses with the vault's missing-key error before any card.**
+    #[tokio::test]
+    async fn a_fill_refuses_an_unreadable_key_on_a_uri_less_item_before_any_card() {
+        let keys = fixture_unlocked();
+        let base = serde_json::json!({});
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "organizationId": "org-1",
+            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
+            "login": {
+                "password": keys.encrypt_item_str(&base, "hunter2").expect("the password"),
+            },
+        })
+        .to_string();
+        let (address, paths) = serve_recorded_steps(vec![Step {
+            path: "/api/ciphers/item-1",
+            reply: Reply::Json(cipher),
+            pause: None,
+        }])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+
+        let error = cardless(facade.fill(&caller, "item-1", "password", None))
+            .await
+            .expect_err("the organization key is missing");
+        assert!(
+            matches!(&error, VaultToolError::Vault(VaultError::MissingKey(org)) if org == "org-1"),
+            "{error:?}",
+        );
+        assert_no_card_frames(&mut rx);
+        assert!(workspace.fills.lock().is_empty(), "nothing was typed");
+        assert_eq!(paths.lock().as_slice(), ["/api/ciphers/item-1"]);
     }
 
     /// **A locked folder delete unlocks and names the folder after the run.**
@@ -16140,6 +19429,11 @@ mod tests {
             "{}",
             outcome.results[1].summary
         );
+        assert!(
+            !outcome.results[1].summary.contains("approving also adds"),
+            "a locked row's refilled summary carries no remember clause: {}",
+            outcome.results[1].summary
+        );
         assert!(workspace.fills.lock().is_empty(), "nothing was typed");
     }
 
@@ -16238,9 +19532,9 @@ mod tests {
     }
 
     /// A facade-level prepare refusal names the action's index and tool,
-    /// parks nothing and audits nothing: an unlocked fill origin mismatch, a
-    /// batch over the prepared attachment cap (a small cap or the production
-    /// cap, before a byte is read), or an empty patch.
+    /// parks nothing and audits nothing: a fill whose item URI cannot be
+    /// read, a batch over the prepared attachment cap (a small cap or the
+    /// production cap, before a byte is read), or an empty patch.
     #[tokio::test]
     async fn a_batch_prepare_refusal_names_the_refused_action_and_parks_nothing() {
         use crate::vault::crypto::{encrypt_str, make_symmetric_key};
@@ -16248,21 +19542,22 @@ mod tests {
 
         #[derive(Clone, Copy)]
         enum Case {
-            FillOriginMismatch,
+            FillUnreadableUri,
             AttachmentCap,
             ProductionCap,
             EmptyPatch,
         }
 
         for case in
-            [Case::FillOriginMismatch, Case::AttachmentCap, Case::ProductionCap, Case::EmptyPatch]
+            [Case::FillUnreadableUri, Case::AttachmentCap, Case::ProductionCap, Case::EmptyPatch]
         {
             let (workspace, facade, caller, dir, mut rx) = match case {
-                Case::FillOriginMismatch => {
+                Case::FillUnreadableUri => {
                     let user_key = make_symmetric_key();
                     let cipher = serde_json::json!({
                         "id": "item-1",
                         "type": 1,
+                        "organizationId": "org-1",
                         "name": encrypt_str("bank", &user_key).expect("the name"),
                         "login": {
                             "uri": encrypt_str("https://other.example/login", &user_key)
@@ -16293,7 +19588,7 @@ mod tests {
                 Case::EmptyPatch => locked_worker_workspace(),
             };
             let result = match case {
-                Case::FillOriginMismatch => facade
+                Case::FillUnreadableUri => facade
                     .batch(
                         &caller,
                         vec![VaultAction::Fill {
@@ -16357,8 +19652,8 @@ mod tests {
                 Ok(()) => panic!("the prepare refusal fails the batch"),
             };
             let (names_action, detail): (&str, String) = match case {
-                Case::FillOriginMismatch => {
-                    ("action 1 (vault__fill)", "nothing was typed".to_owned())
+                Case::FillUnreadableUri => {
+                    ("action 1 (vault__fill)", "the item's URI could not be read".to_owned())
                 }
                 Case::AttachmentCap => {
                     ("action 2 (vault__attachment_put)", "10 byte cap".to_owned())
@@ -22969,6 +26264,55 @@ mod tests {
         (address, recorded)
     }
 
+    /// Serve one scripted response per `(method, path, reply)` in order,
+    /// recording every request's `METHOD path` line and body so a test can
+    /// prove the exact request sequence and inspect every write body.
+    async fn serve_recorded_exchanges(
+        steps: Vec<(&'static str, &'static str, Reply)>,
+    ) -> (std::net::SocketAddr, Arc<parking_lot::Mutex<Vec<(String, String)>>>) {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let recorded = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let exchanges = Arc::clone(&recorded);
+        tokio::spawn(async move {
+            for (method, path, reply) in steps {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let request = read_test_request(&mut socket).await;
+                let mut parts = request.split_whitespace();
+                let got_method = parts.next().unwrap_or_default();
+                let got_path = parts.next().unwrap_or_default();
+                assert_eq!(
+                    (got_method, got_path),
+                    (method, path),
+                    "unexpected request: {}",
+                    request.lines().next().unwrap_or_default(),
+                );
+                let body = request
+                    .split_once("\r\n\r\n")
+                    .map(|(_, body)| body.to_owned())
+                    .unwrap_or_default();
+                exchanges.lock().push((format!("{method} {path}"), body));
+                let (status, kind, body) = match reply {
+                    Reply::Json(body) => {
+                        ("200 OK".to_owned(), "application/json", body.into_bytes())
+                    }
+                    Reply::Bytes(body) => ("200 OK".to_owned(), "application/octet-stream", body),
+                    Reply::Status { code, body } => {
+                        (format!("{code} Error"), "application/json", body.into_bytes())
+                    }
+                };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(head.as_bytes()).await;
+                let _ = socket.write_all(&body).await;
+            }
+        });
+        (address, recorded)
+    }
+
     /// A server that handles connections concurrently and holds one write:
     /// `GET /api/ciphers/item-1` returns `cipher`, `GET /api/sync` returns
     /// `sync`, and `PUT /api/ciphers/item-1` signals `put_seen`, waits for
@@ -23937,7 +27281,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_fill_on_a_different_tab_origin_parks_and_a_foreign_origin_is_refused() {
+    async fn a_fill_on_a_different_tab_origin_parks_and_a_foreign_origin_parks_a_mismatch_card() {
+        use crate::vault::crypto::sha256_hex;
+
         let keys = fixture_unlocked();
         let base = serde_json::json!({});
         let bank = keys.encrypt_item_str(&base, "https://bank.example/login").expect("uri one");
@@ -23957,16 +27303,30 @@ mod tests {
             },
         });
         let cipher_text = cipher.to_string();
-        let steps = (0..4)
-            .map(|_| Step {
+        let cipher_step = || Step {
+            path: "/api/ciphers/item-1",
+            reply: Reply::Json(cipher_text.clone()),
+            pause: None,
+        };
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let (address, paths) = serve_recorded_steps(vec![
+            cipher_step(),
+            cipher_step(),
+            cipher_step(),
+            cipher_step(),
+            cipher_step(),
+            Step { path: "/api/sync", reply: Reply::Json(sync), pause: None },
+            cipher_step(),
+            Step {
                 path: "/api/ciphers/item-1",
-                reply: Reply::Json(cipher_text.clone()),
+                reply: Reply::Json(r#"{"id":"item-1"}"#.to_owned()),
                 pause: None,
-            })
-            .collect();
-        let (address, paths) = serve_recorded_steps(steps).await;
+            },
+        ])
+        .await;
         let (workspace, facade, caller, _dir, mut rx, _session) =
-            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+            unlocked_worker_workspace(address, keys.user_key.clone(), sha256_hex(b"unlocked-key"));
 
         let f = Arc::clone(&facade);
         let c = caller.clone();
@@ -23989,16 +27349,34 @@ mod tests {
         assert_eq!(workspace.fills.lock().len(), 1, "the declined fill typed nothing");
         while rx.try_recv().is_ok() {}
 
-        // A foreign origin is refused before any card exists.
+        // A foreign origin parks a mismatch card; approval remembers it.
         *workspace.origin.lock() = "https://evil.example".to_owned();
-        let error = facade
-            .fill(&caller, "item-1", "password", None)
-            .await
-            .expect_err("a foreign origin is refused");
-        assert!(error.to_string().contains("https://evil.example"), "{error}");
-        assert_eq!(workspace.fills.lock().len(), 1, "the refused fill typed nothing");
-        assert!(rx.try_recv().is_err(), "no card parked for a foreign origin");
-        assert_eq!(paths.lock().len(), 4, "{:?}", paths.lock());
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.fill(&c, "item-1", "password", None).await });
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(
+            draft.summary,
+            "type password for 'bank' into https://evil.example - origin mismatch: the item's URIs are https://bank.example, https://other.example; approving also adds https://evil.example to the item's URIs",
+        );
+        approve(&workspace, &caller, draft.id);
+        let result = call.await.expect("finishes").expect("the foreign fill runs");
+        assert_eq!(
+            result,
+            serde_json::json!({
+                "filled": true,
+                "field": "password",
+                "remembered_origin": "https://evil.example",
+            }),
+        );
+        assert_eq!(
+            workspace.fills.lock().as_slice(),
+            [
+                (None, "hunter2".to_owned(), "https://bank.example".to_owned()),
+                (None, "hunter2".to_owned(), "https://evil.example".to_owned()),
+            ],
+        );
+        assert_eq!(paths.lock().len(), 8, "{:?}", paths.lock());
     }
 
     /// A tab that moved to the item's other origin is refused, whether the

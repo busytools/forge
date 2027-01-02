@@ -235,11 +235,14 @@ name. The item's name is decrypted after the unlock: it reaches the audit JSONL
 line in `item_name` (the line's fields are `at`, `caller`, `tool`, `item_id`, `item_name`,
 `field`, `decision` and `result`, with `query` added on a search line, so a non-search line
 keeps exactly those eight base keys; `decision` is `approve`, `cached`, `decline` or
-`send_back` and `result` is `ok`, `not run` or a failure string, so the line records the
-decrypted name, never a summary) and
+`send_back` and `result` is `ok` (`ok: remembered <origin>` when an unlocked
+fill appended the origin to the item's URIs), `not run` or a failure string, so
+the line records the decrypted name, never a summary) and
 the operation's own result where the tool returns an item name (for example `vault__get`,
 `vault__update`, `vault__trash`, `vault__restore`, `vault__search`, `vault__folder_list` and
-`vault__folder_delete` carry names; `vault__fill` returns `{filled, field}`,
+`vault__folder_delete` carry names; `vault__fill` returns `{filled, field}` (a
+locked fill never remembers; the `{filled, field, remembered_origin}` shape
+belongs to the unlocked login mismatch fill),
 `vault__attachment_get` `{path, size, sha256}` and `vault__attachment_put` the attachment
 file's own name only, so none of those three carries the item name); a batch result row's
 `summary` carries the refilled summary. A read's vault-side
@@ -251,7 +254,8 @@ counter rises for every parked ask; a cached read adds no pending entry
 and does not move it). Identity is per key: search by normalized query (trimmed and
 lowercased), effective limit (default 20, clamped 1 to 100) and
 `detail`; folder list one per seat; get metadata and each field separately; fill by item,
-field and matched tab origin; attachment_get by item, attachment and destination (the
+field and a tab origin among the item's URI origins (a mismatch fill is never cached);
+attachment_get by item, attachment and destination (the
 caller's spelling together with the resolved destination path the card draws, which shows
 the resolved path with ` (given as <spelling>)` when the spelling differs: two spellings of
 the same path are distinct keys, and a changed resolved path re-approves). Approving a
@@ -286,26 +290,78 @@ fill's tab origin), and the item's name is decrypted
 after the unlock for the audit line (its JSONL fields are `at`, `caller`, `tool`, `item_id`,
 `item_name`, `field`, `decision` and `result`, with `query` added on a search line, so a
 non-search line keeps exactly those eight base keys; `decision` is `approve`, `cached`,
-`decline` or `send_back` and `result` is `ok`, `not run` or a failure string, so the
-decrypted name reaches the audit line, never a summary) and the operation's own result where
+`decline` or `send_back` and `result` is `ok` (`ok: remembered <origin>` when an
+unlocked fill appended the origin to the item's URIs), `not run` or a failure
+string, so the decrypted name reaches the audit line, never a summary) and the
+operation's own result where
 the tool returns an item name (for
 example `vault__get`, `vault__update`, `vault__trash`, `vault__restore`, `vault__search`,
-`vault__folder_list` and `vault__folder_delete` carry names; `vault__fill` returns `{filled,
-field}`, `vault__attachment_get` `{path, size, sha256}` and `vault__attachment_put` the
+`vault__folder_list` and `vault__folder_delete` carry names; `vault__fill` returns
+`{filled, field}` (a locked fill never remembers; the `{filled, field,
+remembered_origin}` shape belongs to the unlocked login mismatch fill),
+`vault__attachment_get` `{path, size, sha256}` and `vault__attachment_put` the
 attachment file's own name only, so none of those three carries the item name); a batch
 result row's `summary` carries the refilled summary (a
 fill row's summary then also carries the item's URI origins as `(the item's URI is X)` for one
-distinct origin or `(the item's URIs are X, Y)` for several). An unlocked session refuses a
-fill origin mismatch before any card exists; on the locked path the check runs after the
-unlock before typing: a mismatch refuses with `the tab is on X but the item's URI is
-Y; nothing was typed` when the item has one distinct origin, or `the tab is on X but the
-item's URIs are Y, Z; nothing was typed` when it has several (origins are deduplicated, so
-URIs naming the same origin count once); an item with no URI refuses with `the item has no
-URI, so there is nothing to check the tab against`; a carded fill whose tab moved to
-another of the item's origins than the card named refuses with `the tab's
-origin changed; nothing was typed`, while a tab on an origin outside the item's URIs
-takes the mismatch answer above; it types nothing, leaves the session unlocked and draws
-no retry card. Where the
+distinct origin or `(the item's URIs are X, Y)` for several). An unlocked
+fill on an origin outside the item's URI origins parks its card with the
+mismatch called out: the summary reads `type <field> for <item> into <tab> -
+origin mismatch: the item's URI is X; approving also adds <tab> to the item's
+URIs` (`the item's URIs are X, Y` for several, `the item has no URI` for
+none; a non-login item, which cannot store a URI, omits the approving
+clause), where `<item>` is the item's quoted name or `item <id>`, `<field>`
+is the field name, `<tab>` is the tab's origin, and X and Y are the item's
+distinct URI origins (scheme, host and port), and approving types the value
+and appends the tab origin to a login item's URI list so a later fill on
+that origin is a matched fill (the primary URI stays; a login with no URI at
+all gains the origin as its primary), answering `{filled: true, field,
+remembered_origin}` (that origin string; an origin already listed skips the
+write and still answers it, and a non-login item (a card or note, or a login
+that stopped being one before the run) adds no URI and answers `{filled,
+field}`); a matched fill's card carries the ordinary summary
+`type <field> for <item> into <tab> (the item's URI is X)` (`the item's URIs
+are X, Y` for several) and returns `{filled, field}`, and a mismatch fill is
+never cached and seeds no cached approval. The remember write runs before
+the typing: a failed key check before the write or a failed write returns
+the write error (`the operation did not run: ...`, or `the server answered
+but the reply could not be read; check before retrying: ...` when the
+write's success reply could not be read) and types nothing; a typing failure
+after the write returns an error naming the origin added and the typing
+failure (`was added to the item's URIs`, or `was already among the item's
+URIs` when the origin was already listed and the write was skipped); the
+value typed is read from the item as the remember step left it, and when
+that read fails the call types nothing and returns `the origin <tab> was
+added to the item's URIs, but the value could not be read: ...` if the write
+added it, or the plain read error otherwise (a decrypt failure there locks
+the session). vault__update rewrites the primary URI and the URI-list entry
+that held it, so a remembered origin that became the item's primary is
+replaced by `vault__update patch.uri`; an origin appended beside an existing
+primary is removed in the Vaultwarden web interface. A carded fill whose tab
+moved away from the origin the card named refuses without typing and
+remembers nothing: `the tab's origin changed; nothing was typed` on a
+mismatch card or when the tab moved to another of the item's origins, while
+a matched or locked card's move to an origin outside the item's URIs keeps
+the mismatch answer (`the tab is on X but the item's URI is Y; nothing was
+typed`, or the no-URI refusal). A locked session defers the check until
+unlock and runs it before typing: a mismatch refuses with `the tab is on X
+but the item's URI is Y; nothing was typed` when the item has one distinct
+origin, or `the tab is on X but the item's URIs are Y, Z; nothing was typed`
+when it has several (origins are deduplicated, so URIs naming the same
+origin count once); an item with no URI whose key the session holds refuses
+with `the item has no URI, so there is nothing to check the tab against`; it
+types nothing, appends nothing, leaves the session unlocked and draws no
+retry card; a later vault__fill call on an origin outside the item's URIs
+parks the mismatch card (or the no-URI card for an item with no URI). An
+unlocked fill on an item whose organization key the session does not hold
+refuses before any card: with a URI it answers `the item's URI could not be
+read, so there is nothing to check the tab against`, and with no URI it
+answers with the vault's missing-key error; a URI that fails to decrypt (a
+corrupt value or a rotated key) refuses before any card with the crypto
+error and locks the session. On a locked session the key-free card parks
+first and the item fails at run after unlock with the vault's missing-key
+error when the item's organization key is missing (with or without a URI),
+or with the crypto error and locks the session when a URI fails to decrypt,
+typing and remembering nothing. Where the
 device holds a biometric enrolment the locked card leads with the gesture - `Unlock and
 approve with this device`, or `Unlock and approve with the device password` where the gate's
 fallback is the password - with `use the Vaultwarden password` one link beneath it; the
@@ -394,7 +450,15 @@ the fold chevron, with the count line - `N vault actions, applied in order`, or 
 action, applied in order` for one action - as its headline; the head's chevron folds the
 whole card to one bar like every other ask. A batch whose every action is an already-cached
 read by the same seat while the session stays unlocked draws no card, runs directly and
-audits every row `cached`; any other batch parks a card listing every action. Approving it
+audits every row `cached`; any other batch parks a card listing every action. An
+unlocked fill row whose tab origin is outside the item's URIs (or an item with
+no URI) still parks the batch card, with that row's summary carrying the origin
+mismatch callout and, for a login item, `; approving also adds <tab> to the
+item's URIs`; approving runs the fill and appends the tab origin to the item's
+URIs like the single tool (the row's result adds `remembered_origin`, whether
+the fill wrote the origin or found it already listed; a non-login item adds no
+URI and answers `{filled, field}`), and a mismatch fill is never cached.
+Approving it
 runs the actions in order, caches each read action that ran and succeeded under the lock
 generation captured at its prepare (a card whose wait crossed a lock runs its reads but
 seeds nothing) and never a write, and audits every row `approve`; a decline or send-back
@@ -464,7 +528,7 @@ stays the count line; a fill that fails at run - a
 tab origin that does not match the item's distinct URI origins after unlock, a tab whose
 origin moved to another of the item's origins than the card named (`the
 tab's origin changed; nothing was typed`), or an item with no URI - fails only that item
-while the rest still run. A locally refused platform gesture
+while the rest still run and remembers nothing. A locally refused platform gesture
 (cancelled or unavailable) sends nothing and leaves the batch card standing with the reason
 inside the unlock block, under the control and its link and before the helper line, and the
 password one link away; on a card that draws no unlock block a refusal or failed send

@@ -147,31 +147,80 @@ impl VaultTools {
                  in chat first."
             }
             VaultTool::Fill => {
-                "Type one of an item's values into the page the session's browser has open - \
-                 the focused element, or `target`'s selector - in process. **The value crosses \
-                 no tool result and no model context**, so a login is one card instead of a \
-                 reveal and a retype. `field` takes password, notes, totp (the computed code), \
-                 custom:<name>, card.cardholder, card.number or card.code; a card's expiry is \
-                 two values and is not a fill field. Refused when the item has no URI (`the \
-                 item has no URI, so there is nothing to check the tab against`) or when the \
-                 tab's origin differs from the item's distinct URI origins (one distinct \
-                 origin reads `the item's URI is X`; several distinct origins read `the \
-                 item's URIs are X, Y`), naming the tab origin; an unlocked session refuses before any card \
-                 exists, while a locked session defers the check until unlock and checks \
-                 before typing. Returns {filled, field}. A repeat fill of the same item, field \
-                 and tab origin by the same seat while the vault stays unlocked needs no card \
-                 (audited `cached`); a write to the item, a changed item revision or deleted \
-                 state, a different tab origin, or a vault lock re-approves it. The fill is \
-                 keyed by item, field and the tab origin the card names (the target selector \
-                 is not part of the key); a tab whose origin moved to another of the item's \
-                 origins than the card named refuses without typing (`the tab's origin \
-                 changed; nothing was typed`), while a tab on an origin outside the item's \
-                 URIs takes the mismatch answer above. The call is held unless this seat's \
-                 identical read \
-                 is already approved while the vault stays unlocked. The card names the item, \
-                 the field and the origin (for the item's name, a locked card draws only the \
-                 item id until unlock names it, while the field and the tab origin still \
-                 draw). The card is the approval for this call, so never pre-ask the same \
+                "Type one of an item's values into the page the session's browser has open - the \
+                 focused element, or `target`'s selector - in process. **The value crosses no \
+                 tool result and no model context**, so a login is one card instead of a reveal \
+                 and a retype. `field` takes password, notes, totp (the computed code), \
+                 custom:<name>, card.cardholder, card.number or card.code; a card's expiry is two \
+                 values and is not a fill field. A matched fill's card summary reads `type \
+                 <field> for <item> into <tab> (the item's URI is X)` (`the item's URIs are X, Y` \
+                 for several), where <item> is the item's quoted name or `item <id>`, <field> is \
+                 the field name, <tab> is the tab's origin, and X and Y are the item's distinct \
+                 URI origins (scheme, host and port). **An unlocked \
+                 origin mismatch still parks the card**: when the tab's origin is not among the \
+                 item's distinct URI origins, or the item has no URI, the summary reads `type \
+                 <field> for <item> into <tab> - origin mismatch: the item's URI is X` (`the \
+                 item's URIs are X, Y` for several, `the item has no URI` for none), and for a \
+                 login item it adds `; approving also adds <tab> to the item's URIs` (a non-login \
+                 item, a card or note, cannot store a URI and omits the clause); a locked fill \
+                 parks its key-free card (`type <field> for item <id> into <tab>`, no callout) \
+                 and defers the check until unlock. Approving an unlocked mismatch card types the \
+                 value and, for a login item, appends the tab origin to the item's URIs so a \
+                 later fill on that origin is a matched fill (the primary URI stays; a login with \
+                 no URI at all gains the origin as its primary) and returns {filled, field, \
+                 remembered_origin}, that origin string; an origin already among the item's URIs \
+                 when the fill runs skips the write and still answers remembered_origin, and a \
+                 non-login item (a card or note, or a login that stopped being one before the \
+                 run) adds no URI and answers {filled, field}. A matched fill returns \
+                 {filled, field}. The remember write runs before the typing: a failed key check \
+                 before the write or a failed remember write returns the write error (`the \
+                 operation did not run: ...`, or `the server answered but the reply could not be \
+                 read; check before retrying: ...` when the write's success reply could not be \
+                 read) and types nothing; a typing failure after the write returns an error naming \
+                 the origin added and the typing failure (`was added to the item's URIs`, or `was \
+                 already among the item's URIs` when the origin was already listed and the write \
+                 was skipped), and the value typed is read from the item as the remember step \
+                 left it, so a code or field changed meanwhile is the one typed (when that read \
+                 fails, the call types nothing and returns `the origin <tab> was added to the \
+                 item's URIs, but the value could not be read: ...` if the write added it, or the \
+                 plain read error otherwise; a decrypt failure there locks the session). \
+                 vault__update rewrites the primary URI and the URI-list entry that held it, so a \
+                 remembered origin that became the item's primary is replaced by \
+                 `vault__update patch.uri`; an origin appended beside an existing primary is \
+                 removed in the Vaultwarden web interface. Only a matched fill caches. A repeat \
+                 fill of the same item, field and tab origin by the same seat while the vault \
+                 stays unlocked needs no card (audited `cached`); a write to the item, a changed \
+                 item revision or deleted state, a different tab origin, or a vault lock \
+                 re-approves it. A mismatch fill has no cached approval, seeds none and always \
+                 cards. The fill is keyed by item, field and the tab origin the card names (the \
+                 target selector is not part of the key); a tab whose origin moved away from the \
+                 origin the card named refuses without typing and remembers nothing: `the tab's \
+                 origin changed; nothing was typed` when the card was a mismatch card or the tab \
+                 moved to another of the item's origins, and `the tab is on X but the item's URI \
+                 is Y; nothing was typed` (or the item's no-URI refusal) when a matched or locked \
+                 card's tab moved to an origin outside the item's URIs. A locked session defers \
+                 the origin check until unlock and checks before typing: a mismatch after unlock \
+                 refuses without typing or remembering (`the tab is on X but the item's URI is Y; \
+                 nothing was typed` when the item has one distinct origin, `the tab is on X but \
+                 the item's URIs are Y, Z; nothing was typed` when it has several, or `the item \
+                 has no URI, so there is nothing to check the tab against` when the item's key is \
+                 held), leaves the session unlocked and re-parks no card; a later vault__fill \
+                 call on an origin outside the item's URIs parks the mismatch card (or the \
+                 no-URI card for an item with no URI). \
+                 An unlocked fill on an item whose organization key the session does not hold \
+                 refuses before any card: with a URI it answers `the item's URI could not be \
+                 read, so there is nothing to check the tab against`, and with no URI it answers \
+                 with the vault's missing-key error; a URI that fails to decrypt (a corrupt value \
+                 or a rotated key) refuses before any card with the crypto error and locks the \
+                 session. On a locked session the key-free card parks first and the item fails at \
+                 run after unlock with the vault's missing-key error when the item's organization \
+                 key is missing (with or without a URI), or with the crypto error and locks the \
+                 session when a URI fails to decrypt, typing and remembering nothing. The call is \
+                 held unless this seat's \
+                 identical read is already approved while the vault stays unlocked. The card \
+                 names the item, the field and the origin (for the item's name, a locked card \
+                 draws only the item id until unlock names it, while the field and the tab origin \
+                 still draw). The card is the approval for this call, so never pre-ask the same \
                  decision in chat first."
             }
             VaultTool::AttachmentGet => {
@@ -293,11 +342,19 @@ impl VaultTools {
          and attachment. A `get` \
          with `fields` in a batch writes into its own private subdirectory under the \
          vault temp directory, so two gets in one batch keep both sets of files; the \
-         next reveal (single or batch) replaces the previous plaintext. When the \
+         next reveal (single or batch) replaces the previous plaintext. An unlocked fill row whose \
+         tab origin is outside the item's URIs (or an item with no URI) still parks the batch \
+         card, with that row's summary carrying the origin mismatch callout and, for a login \
+         item, `; approving also adds <tab> to the item's URIs`; approving the batch runs the \
+         fill and appends the tab origin to the item's URIs like the single tool (the row's \
+         result adds remembered_origin, whether the fill wrote the origin or found it already \
+         listed; a non-login item adds no URI and answers {filled, field}), and a mismatch fill \
+         is never cached. When the \
          vault is locked, checks that need the keys (item lookups, a fill's origin) \
          are deferred while the vault is locked and checked when the action runs; a \
-         deferred check that fails (a fill origin mismatch or an item with no URI \
-         among them) fails only that item while the rest still run. \
+         deferred check that fails (a fill origin mismatch, a tab whose origin moved to \
+         another of the item's origins than the card named, or an item with no URI among them) \
+         fails only that item while the rest still run and remembers nothing. \
          Approving a locked card unlocks the shared session and runs the actions in \
          one step, with no second card - except a destination confirmation when a \
          reveal destination moved. The trigger is any lock or cleared reveal root \
@@ -330,7 +387,8 @@ impl VaultTools {
          tab's origin), and after the \
          unlock the result rows' summary carries the refilled summary while each \
          action's result is that tool's own payload (carrying the item name only \
-         where that tool returns one; fill returns {filled, field}, attachment_get \
+         where that tool returns one; fill returns {filled, field} (a locked fill row never \
+         remembers, so no remembered_origin), attachment_get \
          {path, size, sha256} and attachment_put the attachment file's own name, \
          so none of those three carries the item name) and the \
          audit lines record the decrypted item name in item_name, never a summary. \
@@ -1204,6 +1262,11 @@ mod tests {
         let description = VaultTools::describe(VaultTool::Fill);
         assert!(description.contains("no tool result"), "{description}");
         assert!(description.contains("origin"), "{description}");
+        assert!(description.contains("origin mismatch: the item's URI is X"), "{description}");
+        assert!(
+            description.contains("approving also adds <tab> to the item's URIs"),
+            "{description}",
+        );
     }
 
     /// The tool hands the facade the item, the field and the selector: a
@@ -2238,10 +2301,12 @@ mod tests {
         assert!(
             fill.contains(
                 "The fill is keyed by item, field and the tab origin the card names (the \
-                 target selector is not part of the key); a tab whose origin moved to another \
-                 of the item's origins than the card named refuses without typing (`the tab's \
-                 origin changed; nothing was typed`), while a tab on an origin outside the \
-                 item's URIs takes the mismatch answer above."
+                 target selector is not part of the key); a tab whose origin moved away from \
+                 the origin the card named refuses without typing and remembers nothing: `the \
+                 tab's origin changed; nothing was typed` when the card was a mismatch card or \
+                 the tab moved to another of the item's origins, and `the tab is on X but the \
+                 item's URI is Y; nothing was typed` (or the item's no-URI refusal) when a \
+                 matched or locked card's tab moved to an origin outside the item's URIs."
             ),
             "{fill}",
         );
@@ -2306,6 +2371,13 @@ mod tests {
             batch.contains(
                 "The call is held unless every action is an already-cached read by the same \
                  seat while the vault stays unlocked"
+            ),
+            "{batch}",
+        );
+        assert!(
+            batch.contains(
+                "An unlocked fill row whose tab origin is outside the item's URIs (or an item \
+                 with no URI) still parks the batch card"
             ),
             "{batch}",
         );
