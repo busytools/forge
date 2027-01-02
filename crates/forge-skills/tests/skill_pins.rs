@@ -3862,6 +3862,7 @@ fn the_anchor_skill_tells_a_conflicted_branch_from_slow_ci() {
         ("`gh pr checks` answers \"no checks reported\"", "the misleading no-checks answer"),
         ("`gh pr view <n> --json mergeable,mergeStateStatus`", "the conflict-state read"),
         ("CONFLICTING / DIRTY", "the conflict values"),
+        ("`git fetch origin`", "the remote-tracking ref is fetched before the check"),
         ("`git merge-tree --write-tree <head> origin/main`", "the local conflict probe"),
         ("a GPG-signed commit", "the merge commit is signed"),
     ] {

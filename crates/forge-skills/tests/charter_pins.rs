@@ -2341,6 +2341,7 @@ fn orchestrator_charter_tells_capacity_cancels_and_conflicts_from_code_failures(
         ("`gh pr checks` answers \"no checks reported\"", "the misleading no-checks answer"),
         ("`gh pr view <n> --json mergeable,mergeStateStatus`", "the conflict-state read"),
         ("CONFLICTING / DIRTY", "the conflict values"),
+        ("`git fetch origin`", "the remote-tracking ref is fetched before the check"),
         ("`git merge-tree --write-tree <head> origin/main`", "the local conflict probe"),
         ("a GPG-signed commit", "the merge commit is signed"),
         ("a re-merge when main moves again", "main moving again re-queues the merge"),
