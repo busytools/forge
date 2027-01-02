@@ -4708,28 +4708,18 @@ impl Workspace {
             if let Err(error) = send_launch(&arc, &session_id, settings) {
                 if let Some(registration) = registration.as_ref() {
                     if was_closed {
-                        self.gateway.bindings.close(
+                        self.gateway.close_session(
                             &registration.org,
                             &registration.project,
                             &registration.session,
                         );
                     } else {
-                        self.gateway.bindings.unbind(
+                        self.gateway.unbind_session(
                             &registration.org,
                             &registration.project,
                             &registration.session,
                         );
                     }
-                    self.gateway.clear_pending_model_rebind(
-                        &registration.org,
-                        &registration.project,
-                        &registration.session,
-                    );
-                    self.gateway.forget_session_client(
-                        &registration.org,
-                        &registration.project,
-                        &registration.session,
-                    );
                 }
                 let _ = teardown_done.send_replace(true);
                 return Err(error.into());
@@ -10508,17 +10498,7 @@ impl Workspace {
         let mut pool = self.pool.lock();
         let removed = pool.remove(session_key);
         if let Some(registration) = removed.as_ref().and_then(|entry| entry.registration.as_ref()) {
-            self.gateway.bindings.close(
-                &registration.org,
-                &registration.project,
-                &registration.session,
-            );
-            self.gateway.clear_pending_model_rebind(
-                &registration.org,
-                &registration.project,
-                &registration.session,
-            );
-            self.gateway.forget_session_client(
+            self.gateway.close_session(
                 &registration.org,
                 &registration.project,
                 &registration.session,
@@ -10651,17 +10631,7 @@ impl Workspace {
         }
         let removed = pool.remove(session_key);
         if let Some(registration) = removed.as_ref().and_then(|entry| entry.registration.as_ref()) {
-            self.gateway.bindings.close(
-                &registration.org,
-                &registration.project,
-                &registration.session,
-            );
-            self.gateway.clear_pending_model_rebind(
-                &registration.org,
-                &registration.project,
-                &registration.session,
-            );
-            self.gateway.forget_session_client(
+            self.gateway.close_session(
                 &registration.org,
                 &registration.project,
                 &registration.session,

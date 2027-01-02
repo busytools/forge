@@ -1100,6 +1100,48 @@ impl Gateway {
         ));
     }
 
+    /// Close a session's binding and forget everything keyed on it: the
+    /// closed tombstone that stops a late request from re-binding it, its
+    /// pending `/model` rollback records and its forward client. One call
+    /// so a release cannot drop only one of the three.
+    pub fn close_session(&self, org: &str, project: &str, session: &str) {
+        self.bindings.close(org, project, session);
+        self.clear_pending_model_rebind(org, project, session);
+        self.forget_session_client(org, project, session);
+    }
+
+    /// Drop a session's binding without closing the triple, along with
+    /// its pending `/model` rollback records and its forward client: the
+    /// failed-launch revert keeps an open triple open so the next spawn
+    /// can bind it. One call so the revert cannot drop only one of the
+    /// three.
+    pub fn unbind_session(&self, org: &str, project: &str, session: &str) {
+        self.bindings.unbind(org, project, session);
+        self.clear_pending_model_rebind(org, project, session);
+        self.forget_session_client(org, project, session);
+    }
+
+    /// Insert a placeholder forward client for the session triple, so a
+    /// test can observe that a release forgets it. Test visibility only.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn seed_session_client_for_test(&self, org: &str, project: &str, session: &str) {
+        self.session_clients.lock().insert(
+            (org.to_owned(), project.to_owned(), session.to_owned()),
+            reqwest::Client::new(),
+        );
+    }
+
+    /// Whether the session client map holds an entry for the triple.
+    /// Test visibility only.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn has_session_client_for_test(&self, org: &str, project: &str, session: &str) -> bool {
+        self.session_clients.lock().contains_key(&(
+            org.to_owned(),
+            project.to_owned(),
+            session.to_owned(),
+        ))
+    }
+
     /// Shorten the generation lookup's bound for a test, so a silent
     /// generation endpoint is reachable inside one rather than after the
     /// production ten seconds. Test visibility only.
@@ -3240,8 +3282,7 @@ mod tests {
         let first = post_as_cli(&url).await;
         assert_eq!(first.status(), StatusCode::OK);
         let _ = first.bytes().await.expect("a complete response body");
-        harness.gateway.bindings.close("Busytools", "forge", "session-1");
-        harness.gateway.forget_session_client("Busytools", "forge", "session-1");
+        harness.gateway.close_session("Busytools", "forge", "session-1");
         harness.gateway.bindings.register(
             &Registration {
                 org: "Busytools".to_owned(),
@@ -3260,6 +3301,44 @@ mod tests {
             harness.host_calls.load(Ordering::SeqCst),
             2,
             "the re-registered session builds a fresh client",
+        );
+        assert_eq!(
+            stub.connections.load(Ordering::SeqCst),
+            2,
+            "the fresh client opens a fresh connection",
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unbound_session_drops_its_client() {
+        let stub = start_connection_stub().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let host = Arc::new(SessionHost { calls: Arc::clone(&calls) });
+        let harness = session_harness(&stub.url, host, Arc::clone(&calls), &["session-1"]).await;
+        let url =
+            format!("{}/Busytools/forge/session-1/v1/messages?beta=true", harness.listener_base);
+        let first = post_as_cli(&url).await;
+        assert_eq!(first.status(), StatusCode::OK);
+        let _ = first.bytes().await.expect("a complete response body");
+        harness.gateway.unbind_session("Busytools", "forge", "session-1");
+        harness.gateway.bindings.register(
+            &Registration {
+                org: "Busytools".to_owned(),
+                project: "forge".to_owned(),
+                session: "session-1".to_owned(),
+                account: AccountKey("OpenRouter".to_owned()),
+                provider: forge_primitives::account::Provider::Openrouter,
+            },
+            &harness.listener_base,
+            &harness.account_env,
+        );
+        let second = post_as_cli(&url).await;
+        assert_eq!(second.status(), StatusCode::OK);
+        let _ = second.bytes().await.expect("a complete response body");
+        assert_eq!(
+            harness.host_calls.load(Ordering::SeqCst),
+            2,
+            "the re-bound session builds a fresh client",
         );
         assert_eq!(
             stub.connections.load(Ordering::SeqCst),

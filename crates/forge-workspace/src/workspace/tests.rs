@@ -556,6 +556,76 @@ fn releasing_a_seat_drops_its_gateway_binding() {
     );
 }
 
+/// A release drops the gateway forward client of the occupant it removes,
+/// on both release doors; a superseded handle's release leaves it intact.
+#[test]
+fn releasing_a_seat_drops_its_session_client() {
+    for if_current in [false, true] {
+        let (ws, _rx) = Workspace::testing_stub();
+        let key = SessionSlot::from_str_for_test("release-client");
+        let (handle, _handle_rx) = Workspace::testing_stub_handle();
+        let handle = Arc::new(handle);
+        ws.pool.lock().insert(
+            key.clone(),
+            PooledAgent {
+                handle: Arc::clone(&handle),
+                account: AccountKey("A".to_owned()),
+                permission_mode: None,
+                registration: Some(forge_gateway::binding::Registration {
+                    org: "Org".to_owned(),
+                    project: "forge".to_owned(),
+                    session: "bound-id".to_owned(),
+                    account: AccountKey("A".to_owned()),
+                    provider: forge_primitives::account::Provider::Anthropic,
+                }),
+                session_id: "bound-id".to_owned(),
+            },
+        );
+        ws.gateway.seed_session_client_for_test("Org", "forge", "bound-id");
+        let door = if if_current { "release_session_if_current" } else { "release_session" };
+        if if_current {
+            ws.release_session_if_current(&key, &handle);
+        } else {
+            ws.release_session(&key);
+        }
+        assert!(
+            !ws.gateway.has_session_client_for_test("Org", "forge", "bound-id"),
+            "{door}: the released occupant's forward client is dropped",
+        );
+    }
+
+    // A superseded handle's release removes nothing and leaves the live
+    // occupant's forward client intact.
+    let (ws, _rx) = Workspace::testing_stub();
+    let key = SessionSlot::from_str_for_test("stale-release-client");
+    let (stale, _stale_rx) = Workspace::testing_stub_handle();
+    let stale = Arc::new(stale);
+    let (current, _current_rx) = Workspace::testing_stub_handle();
+    let current = Arc::new(current);
+    ws.pool.lock().insert(
+        key.clone(),
+        PooledAgent {
+            handle: Arc::clone(&current),
+            account: AccountKey("B".to_owned()),
+            permission_mode: None,
+            registration: Some(forge_gateway::binding::Registration {
+                org: "Org".to_owned(),
+                project: "forge".to_owned(),
+                session: "successor-id".to_owned(),
+                account: AccountKey("B".to_owned()),
+                provider: forge_primitives::account::Provider::Anthropic,
+            }),
+            session_id: "successor-id".to_owned(),
+        },
+    );
+    ws.gateway.seed_session_client_for_test("Org", "forge", "successor-id");
+    assert!(!ws.release_session_if_current(&key, &stale), "the stale handle releases nothing");
+    assert!(
+        ws.gateway.has_session_client_for_test("Org", "forge", "successor-id"),
+        "the live occupant's forward client survives a superseded release",
+    );
+}
+
 /// A task row for the board tests: project `proj`, test-commit evidence
 /// and epoch timestamps; callers override what a case needs.
 fn board_task(
