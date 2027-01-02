@@ -912,6 +912,12 @@ const MAX_PENDING_MODEL_REBIND_RECORDS: usize = 1024;
 /// loop is bounded so a triple that keeps moving cannot spin.
 const REBIND_CAS_ATTEMPTS: usize = 4;
 
+/// The most per-session forward clients the map may hold. Close, unbind
+/// and respawn forget a session's client, so this is a defensive cap: a
+/// close race can cache a client for a triple that never comes back, and
+/// a long-running server must stay bounded even when cleanup misses.
+const MAX_SESSION_CLIENTS: usize = 512;
+
 /// The account a pending `/model` switch moved a session off, kept until
 /// the CLI answers the switch so a failed model restores the previous
 /// binding. `previous` is `None` when the switch bound an open unbound
@@ -1064,7 +1070,21 @@ impl Gateway {
             return Ok(client);
         }
         let client = host.streaming_http_client(FORWARD_CONNECT_TIMEOUT, FORWARD_IDLE_TIMEOUT)?;
+        // A release that closed the triple between the lookup and the
+        // build leaves no session to reuse the client, so hand it back
+        // without caching it.
+        if self.bindings.is_closed(org, project, session) {
+            return Ok(client);
+        }
         let mut clients = self.session_clients.lock();
+        if !clients.contains_key(&key) && clients.len() >= MAX_SESSION_CLIENTS {
+            // At the cap, evict one arbitrary entry: cleanup is the
+            // primary bound and the cap only keeps a missed cleanup from
+            // growing the map without limit.
+            if let Some(oldest) = clients.keys().next().cloned() {
+                clients.remove(&oldest);
+            }
+        }
         let stored = clients.entry(key).or_insert_with(|| client.clone());
         Ok(stored.clone())
     }
