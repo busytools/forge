@@ -2859,6 +2859,11 @@ mod tests {
     /// observed record needs no generation lookup.
     const CONNECTION_STUB_BODY: &str = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"zai-org/glm-5.3-flash\",\"provider\":\"Baidu\"}}\n\n";
 
+    /// The SSE body for the generation-lookup test: a complete
+    /// `message_start` naming no provider, so only the lookup can name
+    /// the serving host.
+    const GENERATION_STUB_BODY: &str = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"content\":[]}}\n\n";
+
     /// A raw HTTP/1.1 upstream that counts the TCP connections it accepts
     /// and the requests it answers, so a test can tell how many forward
     /// clients connected.
@@ -2869,6 +2874,13 @@ mod tests {
     }
 
     async fn start_connection_stub() -> ConnectionStub {
+        start_connection_stub_with(CONNECTION_STUB_BODY, "").await
+    }
+
+    async fn start_connection_stub_with(
+        body: &'static str,
+        extra_headers: &'static str,
+    ) -> ConnectionStub {
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .expect("connection stub bind");
@@ -2918,8 +2930,8 @@ mod tests {
                         buffer.drain(..content_length);
                         served.fetch_add(1, Ordering::SeqCst);
                         let response = format!(
-                            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{CONNECTION_STUB_BODY}",
-                            CONNECTION_STUB_BODY.len(),
+                            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n{extra_headers}content-length: {}\r\n\r\n{body}",
+                            body.len(),
                         );
                         if stream.write_all(response.as_bytes()).await.is_err() {
                             return;
@@ -3418,6 +3430,128 @@ mod tests {
             stub.requests.load(Ordering::SeqCst),
             1,
             "the in-flight request still forwarded",
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unbound_sessions_first_request_caches_its_client() {
+        let stub = start_connection_stub().await;
+        let (harness, calls) = session_harness(&stub.url, &[]).await;
+        harness.gateway.set_org_pins([(
+            "Busytools".to_owned(),
+            crate::selection::OrgPin {
+                accounts: vec!["OpenRouter".to_owned()],
+                fallback_accounts: Vec::new(),
+            },
+        )]);
+        harness
+            .gateway
+            .pool
+            .set_loading(&AccountKey("OpenRouter".to_owned()), crate::LoadingState::Ready);
+        let url =
+            format!("{}/Busytools/forge/session-1/v1/messages?beta=true", harness.listener_base);
+        let first = post_as_cli(&url).await;
+        assert_eq!(first.status(), StatusCode::OK);
+        let _ = first.bytes().await.expect("a complete response body");
+        assert!(
+            harness.gateway.has_session_client_for_test("Busytools", "forge", "session-1"),
+            "an unbound session's first request caches its client",
+        );
+        let second = post_as_cli(&url).await;
+        assert_eq!(second.status(), StatusCode::OK);
+        let _ = second.bytes().await.expect("a complete response body");
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "the first request built the client once");
+        assert_eq!(
+            stub.connections.load(Ordering::SeqCst),
+            1,
+            "both requests share one connection",
+        );
+    }
+
+    #[tokio::test]
+    async fn the_generation_lookup_uses_the_session_client() {
+        let stub = start_connection_stub_with(
+            GENERATION_STUB_BODY,
+            "x-generation-id: gen-1700000000-test\r\n",
+        )
+        .await;
+        let (harness, calls) = session_harness(&stub.url, &["session-1"]).await;
+        let url =
+            format!("{}/Busytools/forge/session-1/v1/messages?beta=true", harness.listener_base);
+        let response = post_as_cli(&url).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let _ = response.bytes().await.expect("a complete response body");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while stub.requests.load(Ordering::SeqCst) < 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the generation lookup reaches the upstream");
+        assert_eq!(
+            stub.requests.load(Ordering::SeqCst),
+            2,
+            "the request and its generation lookup",
+        );
+        assert_eq!(
+            stub.connections.load(Ordering::SeqCst),
+            1,
+            "the lookup reuses the session client's connection: the shared client would open a second connection",
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "one session client was built");
+    }
+
+    #[tokio::test]
+    async fn a_concurrent_same_session_build_at_the_cap_evicts_once() {
+        let stub = start_connection_stub().await;
+        let gate = GateHost::new();
+        let host: Arc<dyn crate::ProviderHost> = gate.clone();
+        let harness = session_harness_with_host(&stub.url, host, &["session-1"]).await;
+        for i in 0..MAX_SESSION_CLIENTS {
+            harness.gateway.seed_session_client_for_test(
+                "Busytools",
+                "forge",
+                &format!("seeded-{i}"),
+            );
+        }
+        let url =
+            format!("{}/Busytools/forge/session-1/v1/messages?beta=true", harness.listener_base);
+        let first = tokio::spawn({
+            let url = url.clone();
+            async move { post_as_cli(&url).await }
+        });
+        let second = tokio::spawn(async move { post_as_cli(&url).await });
+        let _first_permit = gate.entered.acquire().await.expect("the first build started");
+        let _second_permit = gate.entered.acquire().await.expect("the second build started");
+        gate.release();
+        let first = first.await.expect("the first post task");
+        assert_eq!(first.status(), StatusCode::OK);
+        let _ = first.bytes().await.expect("a complete response body");
+        let second = second.await.expect("the second post task");
+        assert_eq!(second.status(), StatusCode::OK);
+        let _ = second.bytes().await.expect("a complete response body");
+        assert!(
+            harness.gateway.has_session_client_for_test("Busytools", "forge", "session-1"),
+            "the session's client is in the map",
+        );
+        let seeded_remaining = (0..MAX_SESSION_CLIENTS)
+            .filter(|i| {
+                harness.gateway.has_session_client_for_test(
+                    "Busytools",
+                    "forge",
+                    &format!("seeded-{i}"),
+                )
+            })
+            .count();
+        assert_eq!(
+            seeded_remaining,
+            MAX_SESSION_CLIENTS - 1,
+            "the concurrent same-key insert evicts once, not twice",
+        );
+        assert_eq!(
+            gate.calls.load(Ordering::SeqCst),
+            2,
+            "both racing first requests built a client",
         );
     }
 
