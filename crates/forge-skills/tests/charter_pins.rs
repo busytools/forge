@@ -2338,6 +2338,10 @@ fn orchestrator_charter_tells_capacity_cancels_and_conflicts_from_code_failures(
         ),
         ("`gh run rerun <run-id> --failed`", "the rerun command, failed jobs only"),
         (
+            "the run-level rerun covers the cancelled jobs and keeps the succeeded ones",
+            "the run-level rerun is used because it covers cancelled jobs and keeps successes",
+        ),
+        (
             "a single-job rerun while the run is in progress is refused",
             "the mid-run rerun constraint",
         ),
