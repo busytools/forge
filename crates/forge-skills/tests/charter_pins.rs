@@ -2316,8 +2316,8 @@ fn orchestrator_charter_tells_capacity_cancels_and_conflicts_from_code_failures(
     for (fragment, why) in [
         ("Before treating a red check as code", "a red check is read before it is treated as code"),
         (
-            "`gh api repos/{owner}/{repo}/actions/runs/<run-id>/jobs`",
-            "the read that carries runner_name",
+            "`gh api --paginate --slurp repos/{owner}/{repo}/actions/runs/<run-id>/jobs`",
+            "the paginated read that carries runner_name",
         ),
         (
             "the `started_at`/`completed_at` timings and the job's `check_run_url`",
