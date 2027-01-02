@@ -2296,6 +2296,16 @@ fn the_charter_states_the_blocker_set() {
     );
 }
 
+/// The merge-gate bullet of the charter: a `- **` split leaves the bullet
+/// starting `Merge gate**:`, so a clause pinned here cannot drift to another
+/// bullet.
+fn merge_gate_bullet() -> &'static str {
+    DEFAULT_ORCHESTRATOR_CHARTER
+        .split("\n- **")
+        .find(|bullet| bullet.starts_with("Merge gate**:"))
+        .expect("the charter carries a Merge gate bullet")
+}
+
 /// The 2027-01-02 memory sweep promoted two CI-triage rules into the
 /// merge-gate bullet: a GitHub-hosted macOS job cancelled for runner
 /// capacity never ran and is rerun with `--failed` once the run ends, and
@@ -2324,8 +2334,9 @@ fn orchestrator_charter_tells_capacity_cancels_and_conflicts_from_code_failures(
         ),
     ] {
         assert!(
-            DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
-            "the orchestrator charter does not carry the sweep's CI-triage rule ({why}): {clause}",
+            merge_gate_bullet().contains(clause),
+            "the orchestrator charter merge-gate bullet does not carry the sweep's CI-triage \
+             rule ({why}): {clause}",
         );
     }
 }
