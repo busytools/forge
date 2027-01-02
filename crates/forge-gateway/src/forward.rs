@@ -3010,6 +3010,62 @@ mod tests {
         }
     }
 
+    /// Blocks inside `streaming_http_client` until `release`, so a test can
+    /// act while a session's client build is in flight.
+    struct GateHost {
+        entered: Arc<tokio::sync::Semaphore>,
+        release: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl GateHost {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                entered: Arc::new(tokio::sync::Semaphore::new(0)),
+                release: Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new())),
+                calls: Arc::new(AtomicUsize::new(0)),
+            })
+        }
+
+        fn release(&self) {
+            let (lock, condvar) = &*self.release;
+            let mut released = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            *released = true;
+            condvar.notify_all();
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::ProviderHost for GateHost {
+        fn http_client(&self, _timeout: Duration) -> Result<reqwest::Client, String> {
+            unreachable!("the forward harness runs no probe")
+        }
+
+        fn streaming_http_client(
+            &self,
+            connect_timeout: Duration,
+            idle_timeout: Duration,
+        ) -> Result<reqwest::Client, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.entered.add_permits(1);
+            let (lock, condvar) = &*self.release;
+            let mut released = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            while !*released {
+                released =
+                    condvar.wait(released).unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            reqwest::Client::builder()
+                .connect_timeout(connect_timeout)
+                .read_timeout(idle_timeout)
+                .build()
+                .map_err(|e| e.to_string())
+        }
+
+        async fn user_agent(&self) -> Result<String, String> {
+            unreachable!("the forward harness runs no probe")
+        }
+    }
+
     /// Stub upstream + gateway listener + one registered session whose
     /// account's upstream is the stub. The pool holds one account per
     /// provider, both with the stub as their upstream, so a test that
@@ -3336,6 +3392,33 @@ mod tests {
     #[tokio::test]
     async fn an_unbound_session_drops_its_client() {
         a_release_drops_the_session_client("unbind_session").await;
+    }
+
+    #[tokio::test]
+    async fn a_release_during_the_client_build_does_not_cache_the_client() {
+        let stub = start_connection_stub().await;
+        let gate = GateHost::new();
+        let host: Arc<dyn crate::ProviderHost> = gate.clone();
+        let harness = session_harness_with_host(&stub.url, host, &["session-1"]).await;
+        let url =
+            format!("{}/Busytools/forge/session-1/v1/messages?beta=true", harness.listener_base);
+        let post = tokio::spawn(async move { post_as_cli(&url).await });
+        let _permit = gate.entered.acquire().await.expect("the client build started");
+        harness.gateway.close_session("Busytools", "forge", "session-1");
+        gate.release();
+        let response = post.await.expect("the post task");
+        assert_eq!(response.status(), StatusCode::OK);
+        let _ = response.bytes().await.expect("a complete response body");
+        assert!(
+            !harness.gateway.has_session_client_for_test("Busytools", "forge", "session-1"),
+            "a session released while its client built is not cached",
+        );
+        assert_eq!(gate.calls.load(Ordering::SeqCst), 1, "the host built the client once");
+        assert_eq!(
+            stub.requests.load(Ordering::SeqCst),
+            1,
+            "the in-flight request still forwarded",
+        );
     }
 
     #[tokio::test]
