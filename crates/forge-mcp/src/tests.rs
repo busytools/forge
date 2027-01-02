@@ -27,6 +27,7 @@ mod control_it;
 mod control_tests;
 mod elicitation_it;
 mod elicitation_tests;
+mod elicitation_withdraw_it;
 mod host_seam_it;
 mod http_cancel_it;
 mod it_support;
@@ -135,6 +136,7 @@ struct TestHostState {
     hook_events: HashSet<HookEvent>,
     hook_callbacks: HashSet<HookEvent>,
     hook_outcomes: HashMap<HookEvent, Vec<HookRunOutcome>>,
+    hook_gates: HashMap<HookEvent, tokio::sync::oneshot::Receiver<()>>,
     hook_runs: Vec<HookRun>,
     installed_session_cwd: Option<PathBuf>,
     tool_results_dir: Option<PathBuf>,
@@ -200,6 +202,7 @@ fn default_state() -> TestHostState {
         hook_events: HashSet::new(),
         hook_callbacks: HashSet::new(),
         hook_outcomes: HashMap::new(),
+        hook_gates: HashMap::new(),
         hook_runs: Vec::new(),
         installed_session_cwd: None,
         tool_results_dir: None,
@@ -506,6 +509,23 @@ impl TestHost {
 
     pub fn hook_outcomes(&self, event: HookEvent, outcomes: Vec<HookRunOutcome>) -> Self {
         self.hook_event(event, outcomes)
+    }
+
+    /// Registers `event`'s outcomes behind a gate: the event's hook run parks
+    /// until the returned sender fires, and the receiver is consumed by the
+    /// first run of that event.
+    pub fn hook_event_gated(
+        &self,
+        event: HookEvent,
+        outcomes: Vec<HookRunOutcome>,
+    ) -> (Self, tokio::sync::oneshot::Sender<()>) {
+        let (gate, gate_rx) = tokio::sync::oneshot::channel();
+        let mut state = self.state();
+        state.hook_events.insert(event);
+        state.hook_outcomes.insert(event, outcomes);
+        state.hook_gates.insert(event, gate_rx);
+        drop(state);
+        (self.clone(), gate)
     }
 
     pub fn hook_callback(&self, event: HookEvent) -> Self {
@@ -934,12 +954,19 @@ impl HookHost for TestHooks {
         _cwd: &'a Path,
         _cancel: Option<&'a crate::host::HookCancel>,
     ) -> BoxFuture<'a, Vec<HookRunOutcome>> {
-        let outcomes = {
+        let (outcomes, gate) = {
             let mut state = self.state();
             state.hook_runs.push(HookRun { event, input: input.clone() });
-            state.hook_outcomes.get(&event).cloned().unwrap_or_default()
+            let outcomes = state.hook_outcomes.get(&event).cloned().unwrap_or_default();
+            let gate = state.hook_gates.remove(&event);
+            (outcomes, gate)
         };
-        Box::pin(async move { outcomes })
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
+            outcomes
+        })
     }
 }
 
@@ -1256,6 +1283,66 @@ struct RecordingControlState {
     emit_accepted: Option<bool>,
     next_ask_id: usize,
     cancelled_asks: Vec<usize>,
+    pending_asks: Vec<Arc<AskShared>>,
+    cancel_gate: Option<CancelGate>,
+    ask_waiting: bool,
+}
+
+/// A gate that holds a [`RecordingControlChannel`] ask canceller inside
+/// `cancel` until the test releases it, so a test can assert a reply waits
+/// for the host withdrawal to finish.
+#[derive(Clone)]
+pub struct CancelGate {
+    inner: Arc<CancelGateInner>,
+}
+
+struct CancelGateInner {
+    state: Mutex<CancelGateState>,
+    released: std::sync::Condvar,
+    entered: tokio::sync::Notify,
+}
+
+struct CancelGateState {
+    released: bool,
+    calls: usize,
+}
+
+impl CancelGate {
+    fn new() -> Self {
+        Self {
+            inner: Arc::new(CancelGateInner {
+                state: Mutex::new(CancelGateState { released: false, calls: 0 }),
+                released: std::sync::Condvar::new(),
+                entered: tokio::sync::Notify::new(),
+            }),
+        }
+    }
+
+    /// Waits until a canceller call entered the gate.
+    pub async fn wait_entered(&self) {
+        self.inner.entered.notified().await;
+    }
+
+    /// Lets the held canceller call finish.
+    pub fn release(&self) {
+        let mut state = self.inner.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.released = true;
+        self.inner.released.notify_all();
+    }
+
+    /// How many canceller calls entered the gate.
+    pub fn calls(&self) -> usize {
+        self.inner.state.lock().unwrap_or_else(PoisonError::into_inner).calls
+    }
+
+    fn block(&self) {
+        let mut state = self.inner.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.calls += 1;
+        self.inner.entered.notify_one();
+        while !state.released {
+            state = self.inner.released.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
 }
 
 /// A [`ControlChannel`] test double: records every emitted event, request and
@@ -1325,6 +1412,20 @@ impl RecordingControlChannel {
         self.clone()
     }
 
+    /// Installs a [`CancelGate`] that holds every later ask canceller inside
+    /// `cancel` until the test releases it.
+    pub fn with_cancel_gate(&self) -> CancelGate {
+        let gate = CancelGate::new();
+        self.state().cancel_gate = Some(gate.clone());
+        gate
+    }
+
+    /// Whether a pending ask has been polled by its handler (`answer_waiting`
+    /// runs only after the handler attached its abort latches).
+    pub fn waiting_on_ask(&self) -> bool {
+        self.state().ask_waiting
+    }
+
     /// Sets whether `emit` reports acceptance (default `true`).
     pub fn with_emit_accepted(&self, accepted: bool) -> Self {
         self.state().emit_accepted = Some(accepted);
@@ -1355,6 +1456,26 @@ impl RecordingControlChannel {
     pub fn cancel_count(&self) -> usize {
         self.state().cancelled_asks.len()
     }
+
+    /// Answers the first pending ask (`start_ask` with a `Pending` script);
+    /// an ask that already resolved is left untouched.
+    pub fn answer_pending(&self, answer: ControlAnswer) {
+        let shared = {
+            let mut state = self.state();
+            if state.pending_asks.is_empty() {
+                return;
+            }
+            state.pending_asks.remove(0)
+        };
+        let _ = shared.tx.send_if_modified(|status| {
+            if matches!(status, AskStatus::Pending) {
+                *status = AskStatus::Answered(Some(answer));
+                true
+            } else {
+                false
+            }
+        });
+    }
 }
 
 #[derive(Clone)]
@@ -1383,6 +1504,10 @@ struct RecordingCanceller {
 
 impl AskCanceller for RecordingCanceller {
     fn cancel(&self) {
+        let gate = self.channel.lock().unwrap_or_else(PoisonError::into_inner).cancel_gate.clone();
+        if let Some(gate) = gate {
+            gate.block();
+        }
         let changed = self.shared.tx.send_if_modified(|status| {
             if matches!(status, AskStatus::Pending) {
                 *status = AskStatus::Cancelled;
@@ -1400,6 +1525,7 @@ impl AskCanceller for RecordingCanceller {
 
 impl PendingAsk for RecordingPendingAsk {
     fn answer_waiting(&mut self) -> bool {
+        self.channel.lock().unwrap_or_else(PoisonError::into_inner).ask_waiting = true;
         matches!(&*self.shared.rx.borrow(), AskStatus::Answered(Some(_)))
     }
 
@@ -1489,6 +1615,7 @@ impl ControlChannel for RecordingControlChannel {
             (id, state.ask_replies.pop_front())
         };
         let script = script?;
+        let pending = matches!(script, ScriptedAsk::Pending);
         let initial = match script {
             ScriptedAsk::Answer(answer) => AskStatus::Answered(Some(answer)),
             ScriptedAsk::NoAnswer => AskStatus::Answered(None),
@@ -1496,6 +1623,9 @@ impl ControlChannel for RecordingControlChannel {
         };
         let (tx, rx) = tokio::sync::watch::channel(initial);
         let shared = Arc::new(AskShared { tx, rx });
+        if pending {
+            self.state().pending_asks.push(Arc::clone(&shared));
+        }
         Some(Box::new(RecordingPendingAsk { id, shared, channel: Arc::clone(&self.inner) }))
     }
 }

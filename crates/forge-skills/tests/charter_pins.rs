@@ -1752,6 +1752,16 @@ fn the_charter_checks_a_respawned_worktrees_lineage() {
     );
     assert!(
         DEFAULT_ORCHESTRATOR_CHARTER.contains(
+            "`agents__list` with `include_charter: true` reports the listed thread's spawn-time \
+             copy (not the stored record once `agents__update` has revised it - that text is \
+             the update call's `charter` argument in the transcript that ran it; a despawned \
+             thread is not listed)"
+        ),
+        "the re-spawn sentence states which charter copy the list reports: \
+         {DEFAULT_ORCHESTRATOR_CHARTER}",
+    );
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER.contains(
             "before trusting a resumed or recreated thread worktree, check `git -C \
              <worktree> merge-base --is-ancestor origin/main HEAD` after a fetch"
         ),

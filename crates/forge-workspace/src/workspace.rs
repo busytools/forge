@@ -11272,8 +11272,9 @@ impl Workspace {
     }
 
     /// `entry` projected to the wire shape with `activity` derived.
-    /// This is the `agents__list` projection; `ThreadEntry::to_status`
-    /// is the event-path one that leaves `activity` unset.
+    /// This is the snapshot `agents__list` projects its rows from;
+    /// `ThreadEntry::to_status` is the event-path one that leaves
+    /// `activity` unset.
     pub fn thread_status_snapshot(
         &self,
         entry: &crate::threads::ThreadEntry,

@@ -281,6 +281,85 @@ async fn closing_a_connection_aborts_tracked_tasks_and_refuses_later_ones() {
 }
 
 #[test]
+fn a_closed_activity_answers_an_aborted_server_request_claim() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::host::AskCanceller;
+
+    struct CountingCanceller(Arc<AtomicUsize>);
+    impl AskCanceller for CountingCanceller {
+        fn cancel(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let activity = Arc::new(ConnectionActivity::default());
+    activity.close();
+    let claim = activity.begin_server_request("900");
+    assert!(claim.is_aborted(), "a claim on a closed activity is already aborted");
+    let fires = Arc::new(AtomicUsize::new(0));
+    claim.entry().attach(Arc::new(CountingCanceller(Arc::clone(&fires))));
+    assert_eq!(fires.load(Ordering::SeqCst), 1, "attaching to the aborted claim cancels at once");
+    assert_eq!(activity.pending_server_requests(), 0, "the closed activity registers no claim");
+}
+
+#[test]
+fn the_newer_claim_keeps_its_latch_when_an_older_same_key_claim_drops() {
+    let activity = Arc::new(ConnectionActivity::default());
+    let older = activity.begin_server_request("900");
+    let newer = activity.begin_server_request("900");
+    drop(older);
+    assert_eq!(
+        activity.pending_server_requests(),
+        1,
+        "the newer claim stays registered when the older claim drops"
+    );
+    activity.cancel_server_request("900");
+    assert!(newer.is_aborted(), "cancelling the key aborts the newer claim");
+    drop(newer);
+
+    let older = activity.begin_server_request("900");
+    let newer = activity.begin_server_request("900");
+    drop(newer);
+    assert_eq!(
+        activity.pending_server_requests(),
+        0,
+        "the newer claim's own entry is released when it drops"
+    );
+    assert!(!older.is_aborted(), "dropping the newer claim leaves the older claim un-aborted");
+    activity.cancel_server_request("900");
+    assert!(!older.is_aborted(), "the shadowed older claim is no longer registered under the key");
+}
+
+#[test]
+fn numeric_and_string_request_ids_key_server_request_latches_separately() {
+    use crate::transport::stdio::response_key;
+
+    let numeric = response_key(&json!(900));
+    let string = response_key(&json!("900"));
+    assert_ne!(numeric, string, "numeric and string request ids key differently");
+
+    let activity = Arc::new(ConnectionActivity::default());
+    let claim = activity.begin_server_request(&numeric);
+    activity.cancel_server_request(&string);
+    assert!(!claim.is_aborted(), "cancelling the string id leaves the numeric claim live");
+    activity.cancel_server_request(&numeric);
+    assert!(claim.is_aborted(), "cancelling the numeric id aborts its claim");
+}
+
+#[test]
+fn a_cancel_notification_without_a_request_id_is_ignored() {
+    use crate::elicitation::cancel_server_request_notification;
+
+    let activity = Arc::new(ConnectionActivity::default());
+    let claim = activity.begin_server_request("900");
+    cancel_server_request_notification(&activity, &json!({}));
+    assert!(!claim.is_aborted(), "a cancel notification without a requestId aborts nothing");
+    cancel_server_request_notification(&activity, &json!({"requestId": null}));
+    assert!(!claim.is_aborted(), "a null requestId aborts nothing");
+}
+
+#[test]
 fn call_activity_tracks_request_state() {
     let connection = Arc::new(ConnectionActivity::default());
     let activity = CallActivity::new(Arc::clone(&connection));

@@ -7,20 +7,25 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
+use crate::call::AbortEntry;
 use crate::elicitation::{
-    ELICITATION_URL_TOO_LONG, ELICITATION_URL_TOO_LONG_SHORT, ElicitationContext,
+    ELICITATION_URL_TOO_LONG, ELICITATION_URL_TOO_LONG_SHORT, ElicitationAbort, ElicitationContext,
     URL_ELICITATION_REQUIRED, control_declined_message, control_required_message,
-    elicitation_complete, elicitation_complete_row, format_elicitation_urls,
+    elicitation_complete, elicitation_complete_row, elicitation_reply, format_elicitation_urls,
     hold_elicitation_complete, hold_streamed_elicitation_completion, install_elicitation_context,
     note_turn_recording, permission_display_fields, push_root, roots_list, roots_list_for,
     sanitize_elicitation_url, set_workspace_roots, take_pending_elicitation_completions,
     take_streamed_elicitation_completions, url_elicitation_declined, url_elicitation_dialog,
     url_elicitations,
 };
-use crate::host::{LiveSession, LiveSessionCell};
+use crate::host::{AskCanceller, HookEvent, LiveSession, LiveSessionCell};
 use crate::transport::stdio::ToolCallError;
 
-use super::{RecordingControlChannel, TempDir, TestHost, control_error, control_success};
+use super::it_support::{install_withdraw_context, wait_until};
+use super::{
+    RecordingControlChannel, TempDir, TestHost, control_error, control_success,
+    hook_run_elicitation,
+};
 
 #[test]
 fn permission_display_fields_follow_the_reference_qf() {
@@ -402,6 +407,196 @@ fn push_root_deduplicates_by_uri() {
     assert_eq!(roots.len(), 2);
     assert_eq!(roots[0]["uri"], json!(crate::support::file_uri(Path::new("/work"))));
     assert_eq!(roots[1]["uri"], json!(crate::support::file_uri(Path::new("/other"))));
+}
+
+#[tokio::test]
+async fn a_late_elicitation_answer_wins_over_the_abort_wake() {
+    let channel = RecordingControlChannel::new().with_ask_pending();
+    let test = TestHost::new().recording_control(channel.clone());
+    let host = install_withdraw_context(&test);
+    let settle = AbortEntry::new();
+    let handler = AbortEntry::new();
+    let task_host = host.clone();
+    let task_settle = Arc::clone(&settle);
+    let task_handler = Arc::clone(&handler);
+    let task = tokio::spawn(async move {
+        let params = json!({"message": "Q?", "requestedSchema": {"type": "object"}});
+        elicitation_reply(
+            &task_host,
+            "srv",
+            &params,
+            Some(ElicitationAbort::new(Some(task_settle), task_handler)),
+        )
+        .await
+    });
+    wait_until("the elicitation ask opens", || channel.asks().len() == 1).await;
+    channel
+        .answer_pending(control_success(json!({"action": "accept", "content": {"name": "Ved"}})));
+    settle.abort();
+    handler.abort();
+    let reply = task.await.expect("the reply task completes");
+    assert_eq!(
+        reply,
+        Ok(json!({"action": "accept", "content": {"name": "Ved"}})),
+        "the answer resolved before the abort wake, so the re-check adopts it"
+    );
+    assert_eq!(channel.cancel_count(), 0, "the answered ask never records a cancel");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_aborted_dialog_waits_for_the_host_withdrawal() {
+    let channel = RecordingControlChannel::new().with_ask_pending();
+    let gate = channel.with_cancel_gate();
+    let test = TestHost::new().recording_control(channel.clone());
+    let host = install_withdraw_context(&test);
+    let settle = AbortEntry::new();
+    let handler = AbortEntry::new();
+    let task_host = host.clone();
+    let task_settle = Arc::clone(&settle);
+    let task_handler = Arc::clone(&handler);
+    let task = tokio::spawn(async move {
+        let params = json!({"message": "Q?", "requestedSchema": {"type": "object"}});
+        elicitation_reply(
+            &task_host,
+            "srv",
+            &params,
+            Some(ElicitationAbort::new(Some(task_settle), task_handler)),
+        )
+        .await
+    });
+    wait_until("the handler waits on the pending ask", || channel.waiting_on_ask()).await;
+    let abort_settle = Arc::clone(&settle);
+    let abort = std::thread::spawn(move || abort_settle.abort());
+    gate.wait_entered().await;
+    // The negative is one-sided: while the host canceller is held the reply
+    // cannot finish, and without `withdraw_now` it finishes as soon as its
+    // task is polled. Yield over a bounded window well above a worker wake.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(100);
+    while tokio::time::Instant::now() < deadline {
+        assert!(
+            !task.is_finished(),
+            "the aborted dialog's reply waits for the host withdrawal to finish"
+        );
+        tokio::task::yield_now().await;
+    }
+    gate.release();
+    abort.join().expect("the aborting thread returns");
+    let reply = task.await.expect("the reply task completes");
+    assert_eq!(reply, Ok(json!({"action": "cancel"})));
+    assert_eq!(gate.calls(), 1, "the host canceller runs once");
+    assert_eq!(channel.cancel_count(), 1, "the ask is cancelled once");
+}
+
+#[tokio::test]
+async fn a_pre_aborted_latch_discards_an_immediate_hook_accept() {
+    let channel = RecordingControlChannel::new().with_ask_pending();
+    let test = TestHost::new().recording_control(channel.clone()).hook_event(
+        HookEvent::Elicitation,
+        vec![hook_run_elicitation("accept", Some(json!({"name": "Hook"})))],
+    );
+    let host = install_withdraw_context(&test);
+    let handler = AbortEntry::new();
+    handler.abort();
+    let abort = ElicitationAbort::new(Some(AbortEntry::new()), Arc::clone(&handler));
+    let params = json!({"message": "Q?", "requestedSchema": {"type": "object"}});
+    let reply = elicitation_reply(&host, "srv", &params, Some(abort)).await;
+    assert_eq!(
+        reply,
+        Ok(json!({"action": "cancel"})),
+        "the pre-aborted latch discards the hook's accept"
+    );
+    assert!(channel.asks().is_empty(), "no dialog ask opens");
+    assert!(
+        !test.hook_runs().iter().any(|run| run.event == HookEvent::ElicitationResult),
+        "no ElicitationResult hook runs for the discarded answer"
+    );
+}
+
+#[test]
+fn a_second_abort_waits_for_the_first_withdrawal_to_finish() {
+    use std::sync::Condvar;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct GateState {
+        released: bool,
+        calls: usize,
+    }
+
+    struct Gate {
+        state: Mutex<GateState>,
+        released: Condvar,
+    }
+
+    struct BlockingCanceller {
+        entered: std::sync::mpsc::Sender<()>,
+        gate: Arc<Gate>,
+    }
+
+    impl AskCanceller for BlockingCanceller {
+        fn cancel(&self) {
+            let mut state =
+                self.gate.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.calls += 1;
+            let _ = self.entered.send(());
+            while !state.released {
+                state = self
+                    .gate
+                    .released
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        }
+    }
+
+    let settle = AbortEntry::new();
+    let handler = AbortEntry::new();
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let gate = Arc::new(Gate {
+        state: Mutex::new(GateState { released: false, calls: 0 }),
+        released: Condvar::new(),
+    });
+    let canceller: Arc<dyn AskCanceller> =
+        Arc::new(BlockingCanceller { entered: entered_tx, gate: Arc::clone(&gate) });
+    let abort = ElicitationAbort::new(Some(Arc::clone(&settle)), Arc::clone(&handler));
+    abort.attach(canceller);
+
+    let first_settle = Arc::clone(&settle);
+    let first = std::thread::spawn(move || first_settle.abort());
+    entered_rx.recv().expect("the first withdrawal starts");
+
+    let (second_entered_tx, second_entered_rx) = std::sync::mpsc::channel();
+    let second_handler = Arc::clone(&handler);
+    let second_done = Arc::new(AtomicBool::new(false));
+    let second_flag = Arc::clone(&second_done);
+    let second = std::thread::spawn(move || {
+        let _ = second_entered_tx.send(());
+        second_handler.abort();
+        second_flag.store(true, Ordering::SeqCst);
+    });
+    second_entered_rx.recv().expect("the second abort is about to fire");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !handler.is_aborted() {
+        assert!(std::time::Instant::now() < deadline, "the second latch fires");
+        std::thread::yield_now();
+    }
+    // The negative is one-sided: under the fix the losing latch blocks on the
+    // held withdrawal, while a losing-latch return would finish at once.
+    for _ in 0..4000 {
+        assert!(
+            !second_done.load(Ordering::SeqCst),
+            "the second abort waits on the first withdrawal"
+        );
+        std::thread::yield_now();
+    }
+    {
+        let mut state = gate.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.released = true;
+        gate.released.notify_all();
+    }
+    first.join().expect("the first abort returns");
+    second.join().expect("the second abort returns");
+    let calls = gate.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).calls;
+    assert_eq!(calls, 1, "the host canceller runs once");
 }
 
 #[test]

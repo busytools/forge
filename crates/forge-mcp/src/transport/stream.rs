@@ -7,11 +7,10 @@ use futures_util::{FutureExt, Stream, StreamExt};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::call::{CallAbortEntry, CallSettleAbort, ConnectionActivity};
+use crate::call::ConnectionActivity;
 use crate::config::{DeferredToolsOwner, MCP_TIMEOUT_SENTENCE, SUBSCRIPTION_ID_META};
 use crate::elicitation::{
-    answer_elicitation_request, elicitation_complete, handle_server_notification,
-    post_server_reply, spawn_answer_server_request_later,
+    elicitation_complete, handle_server_notification, spawn_answer_server_request_later,
 };
 use crate::host::Host;
 use crate::list::ListFailureKind;
@@ -687,71 +686,6 @@ pub(crate) struct ResponseStreamDispatch {
     pub(crate) notice_owner: Option<DeferredToolsOwner>,
 }
 
-/// One `elicitation/create` riding a POST response stream: the abort watch
-/// tells the handler the last active tool call settled, and the settle entry
-/// withdraws the pending dialog ask when it clears.
-pub(crate) struct ResponseStreamElicitation {
-    pub(crate) abort: Option<tokio::sync::watch::Receiver<bool>>,
-    /// The settle entry the dialog's pending-ask canceller attaches to, so the
-    /// last active call withdraws the pending ask when it clears.
-    pub(crate) call_abort: Option<std::sync::Arc<CallAbortEntry>>,
-}
-
-impl ResponseStreamElicitation {
-    /// Whether the enclosing call has already settled.
-    pub(crate) fn is_aborted(&self) -> bool {
-        self.abort.as_ref().is_some_and(|abort| *abort.borrow())
-    }
-
-    pub(crate) async fn wait_aborted(&mut self) {
-        let Some(abort) = self.abort.as_mut() else {
-            std::future::pending::<()>().await;
-            return;
-        };
-        let aborted = *abort.borrow();
-        if aborted {
-            return;
-        }
-        let _ = abort.changed().await;
-    }
-}
-
-/// Spawns the handler for an `elicitation/create` that rides a POST response
-/// stream. The handler runs off the reader so the whole delivery batch (and
-/// the enclosing call's settle) is processed before the handler's first poll;
-/// a settle registered by the batch is already aborted when the handler opens
-/// its dialog ask, which the attached canceller withdraws, matching the
-/// reference's same-turn handler-start and call-settle ordering.
-pub(crate) fn spawn_response_stream_elicitation(
-    wire: RemoteWire,
-    params: Value,
-    id: Value,
-    abort: Option<CallSettleAbort>,
-) {
-    if wire.activity.is_closed() {
-        return;
-    }
-    let (abort, call_abort) = match abort {
-        Some(settle) => (Some(settle.receiver), Some(settle.entry)),
-        None => (None, None),
-    };
-    let activity = std::sync::Arc::clone(&wire.activity);
-    let handle = tokio::spawn(async move {
-        let stream = ResponseStreamElicitation { abort, call_abort };
-        let reply = answer_elicitation_request(
-            &wire.host,
-            &wire.server,
-            &params,
-            &id,
-            wire.activity.as_ref(),
-            Some(stream),
-        )
-        .await;
-        post_server_reply(&wire, reply).await;
-    });
-    activity.track_task(handle);
-}
-
 /// One SSE frame read from a POST response body: parses the message and
 /// dispatches it the way the connection's reader does. Returns the matching
 /// response when this frame carries it. A legacy-era server request's handler
@@ -810,23 +744,13 @@ pub(crate) fn dispatch_response_frame(
             if let Some(dispatch) = dispatch
                 && !dispatch.wire.modern()
             {
-                if method == "elicitation/create" {
-                    let abort = dispatch.wire.activity.call_settle_abort();
-                    spawn_response_stream_elicitation(
-                        dispatch.wire.clone(),
-                        params,
-                        request_id,
-                        abort,
-                    );
-                } else {
-                    spawn_answer_server_request_later(
-                        host,
-                        dispatch.wire.clone(),
-                        method,
-                        params,
-                        request_id,
-                    );
-                }
+                spawn_answer_server_request_later(
+                    host,
+                    dispatch.wire.clone(),
+                    method,
+                    params,
+                    request_id,
+                );
             }
             return None;
         }
@@ -1198,6 +1122,9 @@ pub(crate) fn listen_message(
         {
             return ListenMessage::Cancelled;
         }
+        // The modern listen stream drops inbound server requests before any
+        // latch is claimed, so no other pending server-request id can exist
+        // to cancel here.
         if method == "notifications/tools/list_changed" {
             if let Some(tools_changed) = tools_changed {
                 tools_changed.notify(&wire.server);

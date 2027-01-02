@@ -5,15 +5,20 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+use crate::call::ConnectionActivity;
+use crate::config::McpHost;
+use crate::elicitation::{ElicitationContext, install_elicitation_context};
+use crate::host::{Host, LiveSession, LiveSessionCell};
 use crate::transport::{ServerSpec, Transport};
 
-use super::python_server_command;
+use super::{TestHost, python_server_command};
 
 /// A stdio `ServerSpec` running a python3 `script` with `env`.
 pub fn stdio_spec(
@@ -97,6 +102,57 @@ pub fn ws_spec(name: &str, source: &'static str, url: &str) -> ServerSpec {
         timeout: None,
         always_load: false,
     }
+}
+
+/// Installs the withdrawal tests' elicitation context on `test`'s host and
+/// returns the seam host it speaks through.
+pub(super) fn install_withdraw_context(test: &TestHost) -> Host {
+    let seam_host = test.host();
+    let live_session: LiveSessionCell =
+        Arc::new(Mutex::new(LiveSession::new("sess-it", "/tmp/withdraw-it.jsonl")));
+    install_elicitation_context(ElicitationContext {
+        host: seam_host.clone(),
+        live_session,
+        live_cwd: Arc::new(Mutex::new(std::path::PathBuf::from("/work"))),
+        prompt_id: Arc::new(Mutex::new(String::new())),
+    });
+    seam_host
+}
+
+/// Connects `spec` as server `srv` over the withdrawal context without
+/// spawning a call, returning the host and its connection activity.
+pub(super) async fn connect_remote_withdraw(
+    test: &TestHost,
+    spec: ServerSpec,
+) -> (Arc<McpHost>, Arc<ConnectionActivity>) {
+    let seam_host = install_withdraw_context(test);
+    let host = Arc::new(McpHost::connect(seam_host, vec![spec], "ua").await);
+    assert_eq!(host.status_of("srv"), Some("connected"));
+    let activity = {
+        let client = host
+            .read_servers()
+            .iter()
+            .find(|server| server.name == "srv")
+            .and_then(|server| server.client.clone())
+            .expect("the connected client");
+        let guard = client.lock().await;
+        guard.connection_activity()
+    };
+    (host, activity)
+}
+
+/// Connects `spec` as server `srv` over the withdrawal context, spawns its
+/// `echo` call, and returns the host, its connection activity and the call
+/// task.
+pub(super) async fn start_remote_withdraw(
+    test: &TestHost,
+    spec: ServerSpec,
+) -> (Arc<McpHost>, Arc<ConnectionActivity>, tokio::task::JoinHandle<Result<Value, String>>) {
+    let (host, activity) = connect_remote_withdraw(test, spec).await;
+    let call_host = Arc::clone(&host);
+    let call =
+        tokio::spawn(async move { call_host.call("srv", "echo", &json!({}), "toolu-1").await });
+    (host, activity, call)
 }
 
 /// Awaits `future`, failing with a named panic when it exceeds ten seconds.
@@ -289,6 +345,35 @@ async fn write_mock_response(
     }
 }
 
+/// Writes one HTTP response and closes the connection.
+pub(super) async fn write_http_response(
+    socket: &mut TcpStream,
+    status: u16,
+    content_type: Option<&str>,
+    body: &str,
+) {
+    let reason = match status {
+        200 => "OK",
+        202 => "Accepted",
+        _ => "Status",
+    };
+    let head = match content_type {
+        Some(kind) => format!(
+            "HTTP/1.1 {status} {reason}\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+            body.len()
+        ),
+        None => format!(
+            "HTTP/1.1 {status} {reason}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+            body.len()
+        ),
+    };
+    let _ = socket.write_all(head.as_bytes()).await;
+    if !body.is_empty() {
+        let _ = socket.write_all(body.as_bytes()).await;
+    }
+    let _ = socket.shutdown().await;
+}
+
 fn status_text(status: u16) -> &'static str {
     match status {
         200 => "OK",
@@ -297,4 +382,85 @@ fn status_text(status: u16) -> &'static str {
         500 => "Internal Server Error",
         _ => "Status",
     }
+}
+
+/// The RFC 6455 `Sec-WebSocket-Accept` token for a client's `key`.
+pub(crate) fn ws_accept(key: &str) -> String {
+    use sha1::Digest as _;
+    let mut hasher = sha1::Sha1::new();
+    hasher.update(key.as_bytes());
+    hasher.update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+    crate::support::base64_encode(&hasher.finalize())
+}
+
+/// Encodes one unmasked server-to-client RFC 6455 frame.
+pub(crate) fn encode_server_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(payload.len() + 10);
+    frame.push(0x80 | (opcode & 0x0f));
+    if let Ok(len) = u8::try_from(payload.len()) {
+        if len < 126 {
+            frame.push(len);
+        } else {
+            frame.push(126);
+            frame.extend_from_slice(&u16::from(len).to_be_bytes());
+        }
+    } else if let Ok(len) = u16::try_from(payload.len()) {
+        frame.push(126);
+        frame.extend_from_slice(&len.to_be_bytes());
+    } else {
+        frame.push(127);
+        frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+    }
+    frame.extend_from_slice(payload);
+    frame
+}
+
+/// Reads one RFC 6455 frame from a client socket, returning its opcode, FIN
+/// flag, payload and the bytes consumed from `buffer`.
+pub(crate) async fn read_client_frame(
+    socket: &mut TcpStream,
+    buffer: &mut Vec<u8>,
+) -> Option<(u8, bool, Vec<u8>, usize)> {
+    loop {
+        if let Some(frame) = crate::websocket::frame(buffer) {
+            return Some(frame);
+        }
+        let mut chunk = [0_u8; 4096];
+        let read = socket.read(&mut chunk).await.ok()?;
+        if read == 0 {
+            return None;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+    }
+}
+
+/// Completes the WebSocket upgrade on `socket`, returning the bytes read past
+/// the request head.
+pub(crate) async fn accept_ws_connection(socket: &mut TcpStream) -> Option<Vec<u8>> {
+    let mut buffer = Vec::new();
+    let mut chunk = [0_u8; 4096];
+    let head_end = loop {
+        match socket.read(&mut chunk).await {
+            Ok(0) | Err(_) => return None,
+            Ok(read) => {
+                buffer.extend_from_slice(&chunk[..read]);
+                if let Some(position) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+                    break position + 4;
+                }
+            }
+        }
+    };
+    let head = String::from_utf8_lossy(&buffer[..head_end]).into_owned();
+    let key = head.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim().eq_ignore_ascii_case("sec-websocket-key").then(|| value.trim().to_owned())
+    })?;
+    let response = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\nSec-WebSocket-Protocol: mcp\r\n\r\n",
+        ws_accept(&key)
+    );
+    if socket.write_all(response.as_bytes()).await.is_err() {
+        return None;
+    }
+    Some(buffer.split_off(head_end))
 }
