@@ -942,9 +942,11 @@ pub struct Gateway {
     client: reqwest::Client,
     /// One forward client per session triple when `session_client_host`
     /// is installed, so sessions do not share one HTTP/2 connection and
-    /// queue their multi-MB uploads behind each other. Leaf lock: no
-    /// other lock is taken while it is held; it may be taken under
-    /// `model_switch_lock` or the workspace pool lock.
+    /// queue their multi-MB uploads behind each other. Lock order: this
+    /// may be taken under `model_switch_lock` or the workspace pool
+    /// lock, and while it is held the code reads `bindings`; no path
+    /// takes this lock while the bindings lock is held (bindings methods
+    /// release it before returning).
     session_clients: parking_lot::Mutex<HashMap<(String, String, String), reqwest::Client>>,
     /// The host port that builds a session's client on first use. `None`
     /// keeps every forward on the shared `client`, as before.
@@ -1077,13 +1079,17 @@ impl Gateway {
             return Ok(client);
         }
         let client = host.streaming_http_client(FORWARD_CONNECT_TIMEOUT, FORWARD_IDLE_TIMEOUT)?;
-        // A release that closed the triple between the lookup and the
-        // build leaves no session to reuse the client, so hand it back
-        // without caching it.
-        if self.bindings.is_closed(org, project, session) {
+        // The release check sits inside the map lock: a release removes
+        // the binding or sets the closed mark before it forgets the
+        // client under this same lock, so holding it makes that ordering
+        // conclusive - either this check sees the release, or the
+        // release's forget removes the insert that follows.
+        let mut clients = self.session_clients.lock();
+        if self.bindings.is_closed(org, project, session)
+            || self.bindings.binding_for(org, project, session).is_none()
+        {
             return Ok(client);
         }
-        let mut clients = self.session_clients.lock();
         if !clients.contains_key(&key) && clients.len() >= MAX_SESSION_CLIENTS {
             // At the cap, evict one arbitrary entry: cleanup is the
             // primary bound and the cap only keeps a missed cleanup from
