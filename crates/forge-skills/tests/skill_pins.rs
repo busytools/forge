@@ -3914,6 +3914,10 @@ fn the_subagent_skills_carry_the_image_read_guard() {
         ),
         ("never Read image files into context", "never Read image files"),
         ("`ffprobe`, `ffmpeg`", "programmatic media checks"),
+        (
+            "one contact sheet (a single thumbnail-grid image)",
+            "the contact sheet is a thumbnail-grid image",
+        ),
         ("at most 240 px wide and under 60 KB", "the contact-sheet bound"),
         ("at most one image in the whole session", "one image Read per session"),
         ("past 8 MB every call fails with a 413", "why many Reads fail"),
@@ -3933,6 +3937,10 @@ fn the_subagent_skills_carry_the_image_read_guard() {
         ("Never Read image files into your context", "never Read image files"),
         ("Check images programmatically", "programmatic checks"),
         ("`ffprobe`, `ffmpeg`", "media checks"),
+        (
+            "one contact sheet (a single thumbnail-grid image)",
+            "the contact sheet is a thumbnail-grid image",
+        ),
         ("at most 240 px wide and under 60 KB", "the contact-sheet bound"),
         ("at most one image in the whole session", "one image Read per session"),
         ("past 8 MB every call fails with a 413", "why many Reads fail"),
@@ -3948,6 +3956,10 @@ fn the_subagent_skills_carry_the_image_read_guard() {
         section(builder, "What to do").expect("forge-frontend-builder has a What to do section");
     for (fragment, why) in [
         ("Never Read image files into your context", "never Read image files"),
+        (
+            "one contact sheet (a single thumbnail-grid image)",
+            "the contact sheet is a thumbnail-grid image",
+        ),
         ("at most 240 px wide and under 60 KB", "the contact-sheet bound"),
         ("at most one image in the whole session", "one image Read per session"),
         ("past 8 MB every call fails with a 413", "why many Reads fail"),
