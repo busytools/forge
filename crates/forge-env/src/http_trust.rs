@@ -78,18 +78,27 @@ fn with_extra_roots_cached_lookup(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> reqwest::ClientBuilder {
     static ROOTS: OnceLock<Option<Vec<reqwest::Certificate>>> = OnceLock::new();
+    static RESOLVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let roots = if let Some(roots) = ROOTS.get() {
         roots.clone()
     } else {
-        let (resolved, configured) = first_extra_roots(lookup);
-        // Cache a found bundle, and cache the absence of any configured
-        // path so an unconfigured host does not re-read the env on every
-        // build. A configured path whose bundle failed to load stays
-        // uncached so the next build retries.
-        if resolved.is_some() || !configured {
-            let _ = ROOTS.set(resolved.clone());
+        // A concurrent build waits for the one resolution and reads the
+        // same outcome, so a transient failure cannot leave it building
+        // a client without the cached roots.
+        let _resolving = RESOLVE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(roots) = ROOTS.get() {
+            roots.clone()
+        } else {
+            let (resolved, configured) = first_extra_roots(lookup);
+            // Cache a found bundle, and cache the absence of any configured
+            // path so an unconfigured host does not re-read the env on every
+            // build. A configured path whose bundle failed to load stays
+            // uncached so the next build retries.
+            if resolved.is_some() || !configured {
+                let _ = ROOTS.set(resolved.clone());
+            }
+            resolved
         }
-        resolved
     };
     if let Some(certs) = roots {
         for cert in certs {
