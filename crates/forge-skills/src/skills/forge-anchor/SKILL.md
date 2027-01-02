@@ -17,7 +17,7 @@ writes: the push state on the row.
 
 ## Step 2
 
-Do the bounded look on the head: read the diff once, check the ledger closed, check CI green at the SHA where a push happened, and the deferred list accounted for.
+Do the bounded look on the head: read the diff once, check the ledger closed, check CI green at the SHA where a push happened, and the deferred list accounted for. A PR branch that conflicts with its base gets no workflow run at all and `gh pr checks` answers "no checks reported" - check `gh pr view <n> --json mergeable,mergeStateStatus` (CONFLICTING / DIRTY) or `git merge-tree --write-tree <head> origin/main`, and merge `origin/main` in with a GPG-signed commit for a new head rather than reading the silence as slow CI.
 
 writes: the read note.
 
@@ -29,7 +29,7 @@ writes: the anchor findings.
 
 ## Step 4
 
-Without an override, take the user's look or word, then push exactly the same SHA and read CI at it.
+Without an override, take the user's look or word, then push exactly the same SHA and read CI at it. A conflicted branch gets no workflow run there either: apply Step 2's check, and merge `origin/main` in with a GPG-signed commit for a new head.
 
 writes: the pushed SHA and the CI verdict.
 
