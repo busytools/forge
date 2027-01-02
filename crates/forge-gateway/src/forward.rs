@@ -3134,28 +3134,46 @@ mod tests {
         Harness { client_url, upstream_url, gateway, requests, script, generation }
     }
 
-    /// A gateway whose forward clients come from the counting test host,
-    /// with one registered session per name, pointing at the upstream.
+    /// A gateway whose forward clients come from the test host, with one
+    /// registered session per name, pointing at the upstream.
     struct SessionHarness {
         gateway: Arc<Gateway>,
         listener_base: String,
         account_env: HashMap<String, String>,
-        host_calls: Arc<AtomicUsize>,
+    }
+
+    /// Register one fixture session bound to the OpenRouter account.
+    fn register_session(
+        gateway: &Gateway,
+        listener_base: &str,
+        account_env: &HashMap<String, String>,
+        session: &str,
+    ) {
+        gateway.bindings.register(
+            &Registration {
+                org: "Busytools".to_owned(),
+                project: "forge".to_owned(),
+                session: session.to_owned(),
+                account: AccountKey("OpenRouter".to_owned()),
+                provider: forge_primitives::account::Provider::Openrouter,
+            },
+            listener_base,
+            account_env,
+        );
     }
 
     async fn session_harness(
         upstream_url: &str,
-        host_calls: Arc<AtomicUsize>,
         sessions: &[&str],
-    ) -> SessionHarness {
-        let host = Arc::new(TestHost { calls: Some(Arc::clone(&host_calls)) });
-        session_harness_with_host(upstream_url, host, host_calls, sessions).await
+    ) -> (SessionHarness, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let host = Arc::new(TestHost { calls: Some(Arc::clone(&calls)) });
+        (session_harness_with_host(upstream_url, host, sessions).await, calls)
     }
 
     async fn session_harness_with_host(
         upstream_url: &str,
         host: Arc<dyn crate::ProviderHost>,
-        host_calls: Arc<AtomicUsize>,
         sessions: &[&str],
     ) -> SessionHarness {
         let account_env = HashMap::from([
@@ -3187,19 +3205,9 @@ mod tests {
         let gateway_handler: Arc<dyn RouteHandler> = gateway.clone();
         tokio::spawn(async move { listener.run(gateway_handler).await });
         for session in sessions {
-            gateway.bindings.register(
-                &Registration {
-                    org: "Busytools".to_owned(),
-                    project: "forge".to_owned(),
-                    session: (*session).to_owned(),
-                    account: AccountKey("OpenRouter".to_owned()),
-                    provider: forge_primitives::account::Provider::Openrouter,
-                },
-                &listener_base,
-                &account_env,
-            );
+            register_session(&gateway, &listener_base, &account_env, session);
         }
-        SessionHarness { gateway, listener_base, account_env, host_calls }
+        SessionHarness { gateway, listener_base, account_env }
     }
 
     /// A CLI-shaped POST: the dummy credential in the auth variable's
@@ -3228,9 +3236,7 @@ mod tests {
     #[tokio::test]
     async fn two_sessions_forward_over_separate_connections() {
         let stub = start_connection_stub().await;
-        let calls = Arc::new(AtomicUsize::new(0));
-        let harness =
-            session_harness(&stub.url, Arc::clone(&calls), &["session-1", "session-2"]).await;
+        let (harness, calls) = session_harness(&stub.url, &["session-1", "session-2"]).await;
         for session in ["session-1", "session-2"] {
             let response = post_as_cli(&format!(
                 "{}/Busytools/forge/{session}/v1/messages?beta=true",
@@ -3240,11 +3246,7 @@ mod tests {
             assert_eq!(response.status(), StatusCode::OK);
             let _ = response.bytes().await.expect("a complete response body");
         }
-        assert_eq!(
-            harness.host_calls.load(Ordering::SeqCst),
-            2,
-            "the host builds one client per session",
-        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "the host builds one client per session");
         assert_eq!(
             stub.connections.load(Ordering::SeqCst),
             2,
@@ -3256,8 +3258,7 @@ mod tests {
     #[tokio::test]
     async fn a_session_reuses_its_client_across_requests() {
         let stub = start_connection_stub().await;
-        let calls = Arc::new(AtomicUsize::new(0));
-        let harness = session_harness(&stub.url, Arc::clone(&calls), &["session-1"]).await;
+        let (harness, calls) = session_harness(&stub.url, &["session-1"]).await;
         let url =
             format!("{}/Busytools/forge/session-1/v1/messages?beta=true", harness.listener_base);
         let first = post_as_cli(&url).await;
@@ -3266,7 +3267,7 @@ mod tests {
         let second = post_as_cli(&url).await;
         assert_eq!(second.status(), StatusCode::OK);
         let _ = second.bytes().await.expect("a complete response body");
-        assert_eq!(harness.host_calls.load(Ordering::SeqCst), 1, "the host builds the client once");
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "the host builds the client once");
         assert_eq!(
             stub.connections.load(Ordering::SeqCst),
             1,
@@ -3275,95 +3276,62 @@ mod tests {
         assert_eq!(stub.requests.load(Ordering::SeqCst), 2, "both requests reached the upstream");
     }
 
-    #[tokio::test]
-    async fn a_closed_session_drops_its_client() {
+    /// A release forgets the session's forward client on either door: the
+    /// next request builds a fresh client and opens a fresh connection.
+    async fn a_release_drops_the_session_client(door: &str) {
         let stub = start_connection_stub().await;
-        let calls = Arc::new(AtomicUsize::new(0));
-        let harness = session_harness(&stub.url, Arc::clone(&calls), &["session-1"]).await;
+        let (harness, calls) = session_harness(&stub.url, &["session-1"]).await;
         let url =
             format!("{}/Busytools/forge/session-1/v1/messages?beta=true", harness.listener_base);
         let first = post_as_cli(&url).await;
-        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(first.status(), StatusCode::OK, "{door}: the first request forwards");
         let _ = first.bytes().await.expect("a complete response body");
-        harness.gateway.close_session("Busytools", "forge", "session-1");
-        harness.gateway.bindings.register(
-            &Registration {
-                org: "Busytools".to_owned(),
-                project: "forge".to_owned(),
-                session: "session-1".to_owned(),
-                account: AccountKey("OpenRouter".to_owned()),
-                provider: forge_primitives::account::Provider::Openrouter,
-            },
+        match door {
+            "close_session" => harness.gateway.close_session("Busytools", "forge", "session-1"),
+            "unbind_session" => harness.gateway.unbind_session("Busytools", "forge", "session-1"),
+            other => panic!("unknown release door: {other}"),
+        }
+        register_session(
+            &harness.gateway,
             &harness.listener_base,
             &harness.account_env,
+            "session-1",
         );
         let second = post_as_cli(&url).await;
-        assert_eq!(second.status(), StatusCode::OK);
+        assert_eq!(second.status(), StatusCode::OK, "{door}: the second request forwards");
         let _ = second.bytes().await.expect("a complete response body");
         assert_eq!(
-            harness.host_calls.load(Ordering::SeqCst),
+            calls.load(Ordering::SeqCst),
             2,
-            "the re-registered session builds a fresh client",
+            "{door}: the re-registered session builds a fresh client",
         );
         assert_eq!(
             stub.connections.load(Ordering::SeqCst),
             2,
-            "the fresh client opens a fresh connection",
+            "{door}: the fresh client opens a fresh connection",
         );
     }
 
     #[tokio::test]
+    async fn a_closed_session_drops_its_client() {
+        a_release_drops_the_session_client("close_session").await;
+    }
+
+    #[tokio::test]
     async fn an_unbound_session_drops_its_client() {
-        let stub = start_connection_stub().await;
-        let calls = Arc::new(AtomicUsize::new(0));
-        let harness = session_harness(&stub.url, Arc::clone(&calls), &["session-1"]).await;
-        let url =
-            format!("{}/Busytools/forge/session-1/v1/messages?beta=true", harness.listener_base);
-        let first = post_as_cli(&url).await;
-        assert_eq!(first.status(), StatusCode::OK);
-        let _ = first.bytes().await.expect("a complete response body");
-        harness.gateway.unbind_session("Busytools", "forge", "session-1");
-        harness.gateway.bindings.register(
-            &Registration {
-                org: "Busytools".to_owned(),
-                project: "forge".to_owned(),
-                session: "session-1".to_owned(),
-                account: AccountKey("OpenRouter".to_owned()),
-                provider: forge_primitives::account::Provider::Openrouter,
-            },
-            &harness.listener_base,
-            &harness.account_env,
-        );
-        let second = post_as_cli(&url).await;
-        assert_eq!(second.status(), StatusCode::OK);
-        let _ = second.bytes().await.expect("a complete response body");
-        assert_eq!(
-            harness.host_calls.load(Ordering::SeqCst),
-            2,
-            "the re-bound session builds a fresh client",
-        );
-        assert_eq!(
-            stub.connections.load(Ordering::SeqCst),
-            2,
-            "the fresh client opens a fresh connection",
-        );
+        a_release_drops_the_session_client("unbind_session").await;
     }
 
     #[tokio::test]
     async fn a_respawn_to_a_new_session_drops_the_replaced_client() {
         let stub = start_connection_stub().await;
-        let calls = Arc::new(AtomicUsize::new(0));
-        let harness = session_harness(&stub.url, Arc::clone(&calls), &["session-1"]).await;
+        let (harness, calls) = session_harness(&stub.url, &["session-1"]).await;
         let first_url =
             format!("{}/Busytools/forge/session-1/v1/messages?beta=true", harness.listener_base);
         let first = post_as_cli(&first_url).await;
         assert_eq!(first.status(), StatusCode::OK);
         let _ = first.bytes().await.expect("a complete response body");
-        assert_eq!(
-            harness.host_calls.load(Ordering::SeqCst),
-            1,
-            "the first session built its client",
-        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "the first session built its client");
         let respawned = harness.gateway.respawn_binding(
             "Busytools",
             "forge",
@@ -3380,27 +3348,18 @@ mod tests {
         let second = post_as_cli(&second_url).await;
         assert_eq!(second.status(), StatusCode::OK);
         let _ = second.bytes().await.expect("a complete response body");
-        assert_eq!(
-            harness.host_calls.load(Ordering::SeqCst),
-            2,
-            "the new session builds its own client",
-        );
-        harness.gateway.bindings.register(
-            &Registration {
-                org: "Busytools".to_owned(),
-                project: "forge".to_owned(),
-                session: "session-1".to_owned(),
-                account: AccountKey("OpenRouter".to_owned()),
-                provider: forge_primitives::account::Provider::Openrouter,
-            },
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "the new session builds its own client");
+        register_session(
+            &harness.gateway,
             &harness.listener_base,
             &harness.account_env,
+            "session-1",
         );
         let third = post_as_cli(&first_url).await;
         assert_eq!(third.status(), StatusCode::OK);
         let _ = third.bytes().await.expect("a complete response body");
         assert_eq!(
-            harness.host_calls.load(Ordering::SeqCst),
+            calls.load(Ordering::SeqCst),
             3,
             "the replaced session builds a fresh client when re-registered",
         );
@@ -3411,13 +3370,8 @@ mod tests {
         use tracing_subscriber::layer::SubscriberExt;
 
         let stub = start_connection_stub().await;
-        let harness = session_harness_with_host(
-            &stub.url,
-            Arc::new(FailingHost),
-            Arc::new(AtomicUsize::new(0)),
-            &["session-1"],
-        )
-        .await;
+        let harness =
+            session_harness_with_host(&stub.url, Arc::new(FailingHost), &["session-1"]).await;
         let caught = Caught::default();
         let subscriber = tracing_subscriber::Registry::default().with(caught.clone());
         let _guard = tracing::subscriber::set_default(subscriber);
