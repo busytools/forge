@@ -1046,8 +1046,9 @@ impl Gateway {
 
     /// The forward client for `(org, project, session)`: the session's
     /// own client when a host is installed, built on first use and reused
-    /// after; the shared client when no host is installed. Concurrent
-    /// first requests build it once under the map lock.
+    /// after; the shared client when no host is installed. The map lock
+    /// is never held across the build: concurrent first requests may
+    /// build twice and one is stored while the other is dropped.
     fn client_for_session(
         &self,
         org: &str,
@@ -1058,13 +1059,14 @@ impl Gateway {
             return Ok(self.client.clone());
         };
         let key = (org.to_owned(), project.to_owned(), session.to_owned());
-        let mut clients = self.session_clients.lock();
-        if let Some(client) = clients.get(&key) {
-            return Ok(client.clone());
+        let cached = self.session_clients.lock().get(&key).cloned();
+        if let Some(client) = cached {
+            return Ok(client);
         }
         let client = host.streaming_http_client(FORWARD_CONNECT_TIMEOUT, FORWARD_IDLE_TIMEOUT)?;
-        clients.insert(key, client.clone());
-        Ok(client)
+        let mut clients = self.session_clients.lock();
+        let stored = clients.entry(key).or_insert_with(|| client.clone());
+        Ok(stored.clone())
     }
 
     /// Drop a session's forward client, so its next request builds a
