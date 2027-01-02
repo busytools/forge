@@ -57,7 +57,7 @@ markup5ever_rcdom = "0.40"
 parking_lot = { workspace = true }
 # The bash edit-diff gate's lookahead-bearing patterns (the wrapper and
 # `Pwr` regex tables).
-fancy-regex = "0.17"
+fancy-regex = "0.22"
 regex = "1"
 reqwest = { workspace = true, features = ["multipart"] }
 rsa = "0.10.0"
