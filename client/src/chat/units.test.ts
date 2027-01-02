@@ -2113,6 +2113,47 @@ describe('one turn folded into the units a view draws', () => {
     ]);
   });
 
+  it('draws a compact thread row with no phrase when the result carries no charter', () => {
+    // The default agents__list row carries no charter, so a thread row from
+    // a new call has no phrase to show; its label and activity still say
+    // what it is and what it is doing. Older transcripts carry `charter` and
+    // keep drawing the phrase in the test above.
+    const listed = [
+      {
+        label: 'orchestrator',
+        project: 'forge',
+        path: '/tmp/forge',
+        status: 'running',
+        slot: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
+      },
+      {
+        label: 'reviewer',
+        project: 'forge',
+        status: 'Running',
+        activity: 'Idle',
+        slot: { org: 'Busytools', project: 'forge', label: 'reviewer' },
+      },
+    ];
+    const call = said([{ type: 'tool_use', id: 'toolu_list', name: 'agents__list', input: {} }]);
+    const answer = heard([
+      {
+        type: 'tool_result',
+        tool_use_id: 'toolu_list',
+        content: JSON.stringify(listed),
+        is_error: false,
+      },
+    ]);
+    const [group] = fold([call, answer], {
+      org: 'Busytools',
+      project: 'forge',
+      label: 'orchestrator',
+    });
+    const seats = cardsOf(group)[0]?.seats ?? [];
+    expect(seats.map((seat) => seat.label)).toEqual(['orchestrator', 'reviewer']);
+    expect(seats[1]?.what, 'a compact row has no charter phrase').toBe('');
+    expect(seats[1]?.liveness, 'its activity still draws').toBe('idle');
+  });
+
   it('shows the refusal a failed send came back with, not the message that was sent', () => {
     // The row's words read `failed to deliver: <reason>`, so the reason has to
     // be the refusal: a send that never reached anybody drawn with the sender's

@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use tokio::process::ChildStdin;
 
 use crate::call::{
-    CallActivity, ConnectionActivity, StagedStop, StagedStopSignal, WatchGuard,
+    CallActivity, CallWatchdogGuard, ConnectionActivity, StagedStop, StagedStopSignal, WatchGuard,
     abort_cancel_reason, cancelled_message, send_cancelled_notification, staged_stop_error,
     tool_call_timeout_ms,
 };
@@ -47,6 +47,7 @@ pub(crate) enum PendingToolCall {
         id: u64,
         deadline: Option<tokio::time::Instant>,
         watch: Option<WatchGuard>,
+        call: CallWatchdogGuard,
     },
     Detached(DetachedCall),
     Ready(ToolCallOutcome),
@@ -68,7 +69,7 @@ impl ToolCallOutcome {
 impl PendingToolCall {
     pub(crate) async fn finish(self) -> ToolCallOutcome {
         match self {
-            Self::Response { router, id, deadline, watch: _watch } => {
+            Self::Response { router, id, deadline, watch: _watch, call: _call } => {
                 let response = router.wait(&id.to_string(), deadline).await;
                 let result = response
                     .map_err(ToolCallError::message)
@@ -174,7 +175,7 @@ pub(crate) fn stdio_cancel_handle(
             return Err("Connection closed".to_owned());
         }
         let line = stdio_cancelled_line(request_id, reason, version.as_deref());
-        write_stdin_line(&stdin, &line, Some(deadline), &activity, teardown.as_ref()).await
+        write_stdin_line(&stdin, &line, Some(deadline), &activity, teardown.as_ref(), None).await
     })
 }
 

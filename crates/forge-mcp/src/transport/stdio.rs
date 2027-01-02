@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
 
-use crate::call::{CallActivity, ConnectionActivity};
+use crate::call::{CallActivity, ConnectionActivity, ServerRequestClaim};
 use crate::client::{
     CancelHandle, Client, DecodedModernResult, InputRequiredError, InputRequiredReplay,
     PendingToolCall, call_params_with_replay, decode_modern_input_required_result,
@@ -23,7 +23,10 @@ use crate::config::{
     connect_budget, modern_protocol,
 };
 use crate::control::staged::CONTROL_RESOURCE_MAX_CHARS;
-use crate::elicitation::{elicitation_complete, spawn_answer_server_request_stdio};
+use crate::elicitation::{
+    PendingRequestAbortGuard, cancel_server_request_notification, elicitation_complete,
+    spawn_answer_server_request_stdio,
+};
 use crate::host::Host;
 use crate::list::{
     fetch_resource_rows, list_all_walk, list_modern_tools_checked, list_walk_checked,
@@ -439,6 +442,7 @@ pub(crate) struct StdioTeardown {
 
 impl StdioTeardown {
     pub(crate) fn tear_down(&self) {
+        self.activity.abort_server_requests();
         self.router.close("Connection closed");
         if let Some(reader) = self.reader.get() {
             reader.abort();
@@ -1282,7 +1286,8 @@ impl StdioClient {
         line: &str,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<(), String> {
-        write_stdin_line(&self.stdin, line, deadline, &self.activity, Some(&self.teardown)).await
+        write_stdin_line(&self.stdin, line, deadline, &self.activity, Some(&self.teardown), None)
+            .await
     }
 
     /// The cancellation handle for this connection's current protocol state
@@ -1348,9 +1353,10 @@ impl StdioClient {
         let request = DeepJson::new(Value::Object(request));
         // The host's tool timeout and idle watchdog bound the call; the
         // transport itself imposes none.
+        let call = self.activity.call_watchdog();
         self.write_line(&json_text(request.value()), deadline).await?;
         let watch = activity.map(|activity| self.activity.watch(&id.to_string(), activity));
-        Ok(PendingToolCall::Response { router: self.router.clone(), id, deadline, watch })
+        Ok(PendingToolCall::Response { router: self.router.clone(), id, deadline, watch, call })
     }
 
     /// The modern `tools/call` outputSchema compile: the tool's newest
@@ -1468,13 +1474,15 @@ where
 /// A caller whose deadline expires waiting for the stdin mutex writes nothing
 /// and does not tear the connection down by itself: every write holder is
 /// itself bounded, and a holder whose own write stalls tears the connection
-/// down at its deadline.
+/// down at its deadline. An optional server-request claim suppresses the line
+/// when the handler latch fired while waiting for the writer.
 pub(crate) async fn write_stdin_line(
     stdin: &std::sync::Arc<tokio::sync::Mutex<ChildStdin>>,
     line: &str,
     deadline: Option<tokio::time::Instant>,
     activity: &std::sync::Arc<ConnectionActivity>,
     teardown: Option<&StdioTeardown>,
+    abort_check: Option<&ServerRequestClaim>,
 ) -> Result<(), String> {
     if activity.is_closed() {
         tear_down_connection(activity, teardown);
@@ -1498,6 +1506,9 @@ pub(crate) async fn write_stdin_line(
     };
     if deadline_expired(deadline) {
         return Err(MCP_TIMEOUT_SENTENCE.to_owned());
+    }
+    if abort_check.is_some_and(ServerRequestClaim::is_aborted) {
+        return Ok(());
     }
     let progress = std::sync::Arc::new(WriteProgress::new());
     let task_progress = std::sync::Arc::clone(&progress);
@@ -1703,6 +1714,20 @@ pub(crate) fn write_error_sentence(error: std::io::Error) -> String {
     }
 }
 
+/// Stops the connection's reader: withdraws every pending server-request
+/// handler before the router reports the close, so a pending dialog ask is
+/// withdrawn before an in-flight call settles with the close sentence.
+pub(crate) fn stop_reader(
+    activity: &ConnectionActivity,
+    router: &ResponseRouter,
+    error: Option<String>,
+) {
+    activity.abort_server_requests();
+    if let Some(error) = error {
+        router.route(Incoming::Closed(error));
+    }
+}
+
 /// Reads the server's lines for the life of the connection: notifications
 /// reach their handler, server-initiated requests are answered as they
 /// arrive (dropped silently while the modern-era probe is in flight and in
@@ -1729,15 +1754,22 @@ pub(crate) async fn stdio_reader(
     // reader.
     let _ = start.await;
     let _close = RouterCloseGuard(std::sync::Arc::clone(&router));
+    // The normal exit paths call `stop_reader` so the pending server-request
+    // handlers are withdrawn before the router reports the close; this guard
+    // covers an aborted reader task and drops before the router close guard.
+    let _pending = PendingRequestAbortGuard(std::sync::Arc::clone(&activity));
     let mut line: Vec<u8> = Vec::new();
     loop {
         match read_line_capped(&mut stdout, &mut line).await {
-            Ok(0) => return,
+            Ok(0) => {
+                stop_reader(&activity, &router, None);
+                return;
+            }
             Ok(_) => {}
             Err(error) => {
                 // The waiting request reports the read's own error, as the
                 // polled reader did before the reader was split out.
-                router.route(Incoming::Closed(error));
+                stop_reader(&activity, &router, Some(error));
                 return;
             }
         }
@@ -1772,11 +1804,17 @@ pub(crate) async fn stdio_reader(
             && message.get("id").is_none()
         {
             // A server notification: progress keeps the call's idle
-            // watchdog alive, the completion row is the one the elicitation
-            // flow needs, and a tools list change asks the host to refetch
-            // this server's tools; every other is dropped as before.
+            // watchdog alive, a cancel aborts the named pending server
+            // request, the completion row is the one the elicitation flow
+            // needs, and a tools list change asks the host to refetch this
+            // server's tools; every other is dropped as before.
             if method == "notifications/progress" {
                 activity.progress(message.get("params").unwrap_or(&Value::Null));
+            } else if method == "notifications/cancelled" {
+                cancel_server_request_notification(
+                    &activity,
+                    message.get("params").unwrap_or(&Value::Null),
+                );
             } else if method == "notifications/elicitation/complete" {
                 elicitation_complete(&host, &server, message.get("params").unwrap_or(&Value::Null));
             } else if method == "notifications/tools/list_changed"

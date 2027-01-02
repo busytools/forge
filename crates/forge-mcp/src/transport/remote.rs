@@ -17,7 +17,8 @@ use crate::config::{
     PROTOCOL_VERSION, RemoteAuth, connect_budget, modern_listen_timeout, modern_protocol,
 };
 use crate::elicitation::{
-    elicitation_complete, handle_server_notification, spawn_answer_server_request_later,
+    PendingRequestAbortGuard, cancel_server_request_notification, elicitation_complete,
+    handle_server_notification, spawn_answer_server_request_later,
 };
 use crate::host::{Host, TunnelStatus};
 use crate::list::{
@@ -44,7 +45,7 @@ use crate::transport::stream::{
     InitialListenAck, ListenLadder, MAX_MCP_EVENTS, MCP_TIMEOUT, ResponseStreamDispatch,
     capped_body, delivered_jsonrpc_error, json_depth_refusal_sentence, json_parse_sentence,
     message_union_dump, modern_listen_watcher, probe_timeout_sentence, read_response_frames,
-    read_sse, spawn_response_stream_elicitation,
+    read_sse,
 };
 use crate::transport::{
     Handshake, NegotiatedEra, Negotiation, listen_denylisted, negotiation_env,
@@ -244,6 +245,9 @@ pub(crate) struct RemoteClient {
     /// requests as they arrive (a modern-era connection drops them silently,
     /// with no handler and no reply) and forwards responses to `responses`.
     dispatch: Option<tokio::task::JoinHandle<()>>,
+    /// Signals when the spawned dispatcher finished, so a later `start_reader`
+    /// can await a retirement even when its own await was cancelled.
+    dispatch_done: Option<tokio::sync::watch::Receiver<bool>>,
     stream: tokio::task::JoinHandle<()>,
     /// The modern `subscriptions/listen` lifecycle task (the connect-time
     /// open plus the reopen ladder), aborted on drop so an open
@@ -927,7 +931,14 @@ fn stream_closed_sentence(legacy_state: &SharedCell<LegacySseState>) -> String {
 /// forwards responses to the client's queue. The reference's transport runs a
 /// single reader for the whole connection, so in the legacy era an idle
 /// server's request is answered even while the client has none of its own in
-/// flight (measured 2026-12-01).
+/// flight (measured 2026-12-01). The natural exit sweeps the connection's
+/// pending server-request handlers and closes the router with the stream's
+/// recorded sentence; the pending-request guard is declared after the router
+/// close guard, so its drop covers abort and unwind exits with the same
+/// sweep-then-close order, and `start_reader` awaits the retired dispatcher
+/// before spawning a replacement while `RemoteClient::drop` closes the
+/// activity before aborting it, so the guard cannot touch a newer
+/// generation.
 async fn remote_dispatcher(
     mut events: mpsc::Receiver<SseEvent>,
     responses: std::sync::Arc<ResponseRouter>,
@@ -935,6 +946,7 @@ async fn remote_dispatcher(
     tools_changed: Option<ToolsChanged>,
 ) {
     let _close = RouterCloseGuard(std::sync::Arc::clone(&responses));
+    let _pending = PendingRequestAbortGuard(std::sync::Arc::clone(&wire.activity));
     let host = wire.host.clone();
     while let Some(event) = events.recv().await {
         if event.event != "message" {
@@ -985,6 +997,11 @@ async fn remote_dispatcher(
         }
         responses.route(Incoming::Message(message));
     }
+    // A dispatcher that stops naturally withdraws its connection's pending
+    // server-request handlers before closing the router with the stream's
+    // recorded sentence (the first close sentence wins; the guards keep the
+    // same sweep-then-close order on abort and unwind exits).
+    wire.activity.abort_server_requests();
     responses.close(stream_closed_sentence(&wire.legacy_state));
 }
 
@@ -1671,24 +1688,20 @@ impl RemoteExchange {
                     // awaiting it (`Promise.resolve().then(...)` in
                     // `_onrequest`), so the matching response later in the
                     // same body settles the pending request concurrently. The
-                    // abort is tied to the connection's active tool-call
-                    // watchdogs: an array body carrying the matching response
-                    // settles the call right after `exchange` returns, aborting
-                    // the elicitation; a deferred body keeps the call pending so
-                    // the elicitation waits for its answer; a non-tool-call
-                    // request has no watchdog and waits.
-                    if method == "elicitation/create" {
-                        let abort = self.activity.call_settle_abort();
-                        spawn_response_stream_elicitation(self.wire(), params, request_id, abort);
-                    } else {
-                        spawn_answer_server_request_later(
-                            &self.host,
-                            self.wire(),
-                            method,
-                            params,
-                            request_id,
-                        );
-                    }
+                    // handler claims its per-request latch and, for an
+                    // elicitation, the active-call settle latch synchronously,
+                    // so the matching response that settles the call right
+                    // after `exchange` returns withdraws the pending dialog
+                    // and answers `cancel`, while a deferred body keeps the
+                    // call pending so the elicitation waits for its answer; a
+                    // non-tool-call request has no watchdog and waits.
+                    spawn_answer_server_request_later(
+                        &self.host,
+                        self.wire(),
+                        method,
+                        params,
+                        request_id,
+                    );
                     continue;
                 }
                 // Every element is dispatched in order: the first matching
@@ -1820,29 +1833,49 @@ impl RemoteClient {
     /// transport dispatches from its one reader, so in the legacy era an idle
     /// server's request is answered while the client has none of its own in
     /// flight (measured 2026-12-01). Responses reach `read_response` through
-    /// the dispatcher's queue.
-    pub(crate) fn start_reader(&mut self) {
+    /// the dispatcher's queue. A retired dispatcher is aborted and awaited
+    /// (through the done watch) before the pending-request sweep and before
+    /// the replacement dispatcher spawns, so the retired task's final poll
+    /// cannot claim a latch or abort a later generation; the retired
+    /// dispatcher's `PendingRequestAbortGuard` sweeps its pending asks before
+    /// its router close. `reinitialize_session` is the production re-open path
+    /// (session-expiry recovery calls `open_stream` again): withdrawing the
+    /// old session's pending asks there matches closing the old transport,
+    /// which a fresh transport has none of. A cancelled re-open leaves the
+    /// receiver and router in place and the pending retirement recorded, so
+    /// the next re-open still waits for it before sweeping and installing the
+    /// replacement.
+    pub(crate) async fn start_reader(&mut self) {
+        if let Some(done) = self.dispatch_done.clone() {
+            if let Some(dispatch) = self.dispatch.take() {
+                dispatch.abort();
+            }
+            let mut done = done;
+            while !*done.borrow() {
+                if done.changed().await.is_err() {
+                    break;
+                }
+            }
+            self.dispatch_done = None;
+            self.activity.abort_server_requests();
+        }
         let Some(events) = self.events.take() else {
             return;
         };
-        // A replaced stream (only a test calls `open_stream` twice on one
-        // client) retires the dispatcher that owned the old receiver: close
-        // the retired router before aborting it so a call waiting on the old
-        // router settles instead of stranding.
         if let Some(previous) = self.responses.take() {
             previous.close("Connection closed");
         }
-        if let Some(dispatch) = self.dispatch.take() {
-            dispatch.abort();
-        }
         let router = std::sync::Arc::new(ResponseRouter::new());
+        let dispatch_router = std::sync::Arc::clone(&router);
         let wire = RemoteWire::from_client(self);
-        self.dispatch = Some(tokio::spawn(remote_dispatcher(
-            events,
-            std::sync::Arc::clone(&router),
-            wire,
-            self.tools_changed.clone(),
-        )));
+        let tools_changed = self.tools_changed.clone();
+        let (done_tx, done_rx) = tokio::sync::watch::channel(false);
+        let handle = tokio::spawn(async move {
+            remote_dispatcher(events, dispatch_router, wire, tools_changed).await;
+            let _ = done_tx.send(true);
+        });
+        self.dispatch = Some(handle);
+        self.dispatch_done = Some(done_rx);
         self.responses = Some(router);
     }
 
@@ -1975,6 +2008,7 @@ impl RemoteClient {
                 responses: None,
                 activity: std::sync::Arc::new(ConnectionActivity::default()),
                 dispatch: None,
+                dispatch_done: None,
                 stream: tokio::spawn(async {}),
                 listen: None,
                 ladder: std::sync::Arc::new(std::sync::Mutex::new(RetryLadder::default())),
@@ -2159,7 +2193,7 @@ impl RemoteClient {
         // dispatcher with it: any other 2xx answer cancels its body and opens
         // no stream.
         if client.kind == RemoteKind::Sse {
-            client.start_reader();
+            client.start_reader().await;
         }
         if client.kind == RemoteKind::Http
             && open_server_stream
@@ -2446,6 +2480,7 @@ impl RemoteClient {
             responses: None,
             activity: std::sync::Arc::new(ConnectionActivity::default()),
             dispatch: None,
+            dispatch_done: None,
             stream: stream.take().unwrap_or_else(|| tokio::spawn(async {})),
             listen: None,
             ladder: std::sync::Arc::new(std::sync::Mutex::new(RetryLadder::default())),
@@ -2788,7 +2823,7 @@ impl RemoteClient {
         // The stream exists now; its reader answers server requests from here
         // on in the legacy era (dropping modern-era ones silently), whether or
         // not a request of ours is in flight.
-        self.start_reader();
+        self.start_reader().await;
     }
 
     /// Whether this connection negotiated the modern era: the request
@@ -3032,10 +3067,16 @@ impl RemoteClient {
                 && message.get("id").is_none()
             {
                 // Server notifications ride the same stream; progress keeps
-                // the call's idle watchdog alive, and the elicitation
-                // completion is the one the handler needs.
+                // the call's idle watchdog alive, a cancel aborts the named
+                // pending server request, and the elicitation completion is
+                // the one the handler needs.
                 if method == "notifications/progress" {
                     self.activity.progress(message.get("params").unwrap_or(&Value::Null));
+                } else if method == "notifications/cancelled" {
+                    cancel_server_request_notification(
+                        &self.activity,
+                        message.get("params").unwrap_or(&Value::Null),
+                    );
                 } else if method == "notifications/elicitation/complete" {
                     elicitation_complete(
                         &self.host,
@@ -3784,13 +3825,17 @@ impl RemoteClient {
 }
 
 impl Drop for RemoteClient {
-    /// A dropped client takes its stream reader with it: dropping a tokio
-    /// `JoinHandle` only detaches the task, and the reader would stay parked
-    /// on the response stream (holding its socket) until its next send. The
-    /// connection's tracked tasks - tail readers, detached server-request
-    /// handlers and response-stream elicitations - are aborted for the same
-    /// reason.
+    /// A dropped client withdraws every pending server-request ask first
+    /// (`activity.close()`), before the stream reader, the dispatcher and the
+    /// listen task are aborted, so no router close guard can settle an
+    /// in-flight call ahead of the withdrawal. Dropping a tokio `JoinHandle`
+    /// only detaches the task, and the reader would stay parked on the
+    /// response stream (holding its socket) until its next send, so the tasks
+    /// are aborted next. The connection's tracked tasks - tail readers and
+    /// detached server-request handlers, which the response-stream
+    /// elicitations ride - are aborted for the same reason.
     fn drop(&mut self) {
+        self.activity.close();
         self.stream.abort();
         if let Some(dispatch) = self.dispatch.take() {
             dispatch.abort();
@@ -3798,7 +3843,6 @@ impl Drop for RemoteClient {
         if let Some(listen) = self.listen.take() {
             listen.abort();
         }
-        self.activity.close();
     }
 }
 

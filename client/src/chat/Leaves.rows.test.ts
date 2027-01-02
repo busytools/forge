@@ -221,6 +221,46 @@ describe('the rows of peer traffic, drawn as tool rows', () => {
     );
   });
 
+  it('draws a compact thread row with one separator and no empty phrase', () => {
+    // The default agents__list row carries no charter (include_charter is
+    // opt-in), so its phrase is empty: the row draws project and liveness
+    // with one middle dot, never an empty segment or a doubled separator.
+    const drawn = drawOpen([
+      {
+        id: 'm-1',
+        row: 'list',
+        peer: 'list',
+        seats: [
+          {
+            org: 'Busytools',
+            label: 'reviewer',
+            project: 'forge',
+            what: '',
+            liveness: 'idle',
+          },
+          {
+            org: 'Busytools',
+            label: 'w1',
+            project: 'forge',
+            what: 'review the diff',
+            liveness: 'idle',
+          },
+        ],
+      },
+    ]);
+
+    const values = [...drawn.matchAll(/<span class="v">(.*?)<\/span>/g)].map(
+      (match) => match[1] ?? '',
+    );
+    expect(values[0], 'a compact row is its project and its activity').toContain(
+      'forge \u{b7} idle',
+    );
+    expect(values[0], 'with no empty segment or doubled separator').not.toMatch(/\u{b7}\s*\u{b7}/u);
+    expect(values[1], 'a row that carries a charter still draws all three parts').toContain(
+      'forge \u{b7} review the diff \u{b7} idle',
+    );
+  });
+
   it('draws a failure with no reason as the row alone, and never the message sent', () => {
     // A refusal that carried no words has nothing to put under the row, and
     // falling back to the sent text would say the words arrived. Pinned here

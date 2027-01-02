@@ -8,7 +8,7 @@ use std::net::{TcpStream, ToSocketAddrs};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::call::{CallActivity, ConnectionActivity};
+use crate::call::{CallActivity, ConnectionActivity, ServerRequestClaim};
 use crate::client::{Client, InputRequiredReplay, call_params_with_replay, ws_cancel_handle};
 use crate::config::{
     CLIENT_INFO, ConnectBudget, ConnectFailure, HeadersHelper, MCP_TIMEOUT_SENTENCE, McpHost,
@@ -17,7 +17,10 @@ use crate::config::{
     retryable_remote_connect_failure,
 };
 use crate::control::helper_headers;
-use crate::elicitation::{answer_server_request, elicitation_complete};
+use crate::elicitation::{
+    ElicitationAbort, PendingRequestAbortGuard, answer_server_request,
+    cancel_server_request_notification, claim_server_request, elicitation_complete,
+};
 use crate::host::{AllowRule, Host};
 use crate::list::{fetch_resource_rows, list_all_walk};
 use crate::skills::{
@@ -32,7 +35,7 @@ use crate::transport::remote::{AbortOnDrop, RemoteClient, RemoteKind};
 use crate::transport::schema::{apply_tool_schema_gates, initialize_result_failure};
 use crate::transport::stdio::{
     Incoming, ResponseRouter, RouterCloseGuard, StdioClient, ToolCallError, called_result,
-    called_tool_result,
+    called_tool_result, response_key,
 };
 use crate::transport::stream::message_union_dump;
 
@@ -1233,11 +1236,30 @@ pub(crate) async fn dial_ws(
     Ok(WsGeneration { writer, router, reader: AbortOnDrop::new(handle) })
 }
 
+/// Claims one ws server-request handler latch after the reader's generation
+/// check: a closed activity answers `None` so the caller returns an empty
+/// future without claiming a latch; an open activity claims the latch and,
+/// for `elicitation/create`, its abort latches synchronously before the
+/// handler future is returned.
+pub(crate) fn claim_ws_server_request(
+    activity: &std::sync::Arc<ConnectionActivity>,
+    method: &str,
+    id: &Value,
+) -> Option<(ServerRequestClaim, Option<ElicitationAbort>)> {
+    if activity.is_closed() {
+        return None;
+    }
+    Some(claim_server_request(activity, method, &response_key(id)))
+}
+
 /// The future answering one server-initiated request over a ws connection:
 /// the reader spawns it on its generation's handler set, and the reply writes
 /// through the shared writer mutex so it never interleaves with a request
-/// frame. Returning the boxed future from a synchronous helper keeps its
-/// `Send` check off the reader's async state machine.
+/// frame. A closed activity returns an empty future without claiming a latch;
+/// otherwise the latch is claimed synchronously before the future is returned
+/// so a reader-side cancel reaches it. The reply write is skipped when the
+/// handler latch fired. Returning the boxed future from a synchronous helper
+/// keeps its `Send` check off the reader's async state machine.
 pub(crate) fn answer_server_request_ws(
     host: Host,
     server: String,
@@ -1247,10 +1269,21 @@ pub(crate) fn answer_server_request_ws(
     params: Value,
     id: Value,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
+    let Some((claim, abort)) = claim_ws_server_request(&activity, &method, &id) else {
+        return Box::pin(async {});
+    };
     Box::pin(async move {
-        let reply = answer_server_request(&host, &server, &method, &params, &id, &activity).await;
+        let reply =
+            answer_server_request(&host, &server, &method, &params, &id, &activity, abort).await;
+        if claim.is_aborted() {
+            return;
+        }
         let payload = json_bytes(&reply);
-        let _ = writer.lock().await.send(0x1, &payload).await;
+        let mut writer = writer.lock().await;
+        if claim.is_aborted() {
+            return;
+        }
+        let _ = writer.send(0x1, &payload).await;
     })
 }
 
@@ -1274,11 +1307,16 @@ pub(crate) async fn ws_reader(
     // aborts the reader, and dropping the set cancels the pending handlers so
     // their elicitation guard and writer handle go with the old socket.
     let mut handlers: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
+    // Explicit aborts on each close branch withdraw the pending server-request
+    // handlers before the router reports the close; the guard covers a reader
+    // task aborted from outside, whose drop withdraws the handlers instead.
+    let _pending = PendingRequestAbortGuard(std::sync::Arc::clone(&activity));
     let mut fragments: Option<Vec<u8>> = None;
     loop {
         let (opcode, fin, payload) = match reader.read().await {
             Ok(Some(frame)) => frame,
             Ok(None) => {
+                activity.abort_server_requests();
                 router.route(Incoming::Closed(WS_CONNECTION_CLOSED.to_owned()));
                 return;
             }
@@ -1287,6 +1325,7 @@ pub(crate) async fn ws_reader(
                 // its close sentence when the socket ends, whatever the read
                 // failure; the in-flight request takes that sentence and the
                 // transport rebuilds.
+                activity.abort_server_requests();
                 router.route(Incoming::Closed(WS_CONNECTION_CLOSED.to_owned()));
                 return;
             }
@@ -1312,6 +1351,7 @@ pub(crate) async fn ws_reader(
                     if buffer.len().saturating_add(payload.len())
                         > crate::websocket::MAX_MESSAGE_BYTES
                     {
+                        activity.abort_server_requests();
                         router.route(Incoming::Closed(WS_CONNECTION_CLOSED.to_owned()));
                         return;
                     }
@@ -1322,6 +1362,7 @@ pub(crate) async fn ws_reader(
                 }
             }
             0x8 => {
+                activity.abort_server_requests();
                 router.route(Incoming::Closed(WS_CONNECTION_CLOSED.to_owned()));
                 return;
             }
@@ -1375,6 +1416,8 @@ pub(crate) async fn ws_reader(
                 while handlers.try_join_next().is_some() {}
             } else if method == "notifications/progress" {
                 activity.progress(&params);
+            } else if method == "notifications/cancelled" {
+                cancel_server_request_notification(&activity, &params);
             } else if method == "notifications/elicitation/complete" {
                 elicitation_complete(&host, &server, &params);
             } else if method == "notifications/tools/list_changed"
@@ -1520,9 +1563,11 @@ impl WsClient {
     }
 
     /// Abandons the current socket generation after a stalled write: the
-    /// generation's write tasks are aborted, its reader is aborted and its
-    /// router is closed, and the writer is dropped so the socket closes and
-    /// later requests rebuild a fresh generation.
+    /// generation's write tasks are aborted, the pending server-request asks
+    /// are withdrawn before the reader is aborted and the router is closed (the
+    /// reader's `PendingRequestAbortGuard` still covers a task-aborted reader),
+    /// and the writer is dropped so the socket closes and later requests
+    /// rebuild a fresh generation.
     #[allow(
         clippy::used_underscore_binding,
         reason = "the reader guard field is only aborted so the socket reader drops with the abandoned generation; it is never read"
@@ -1534,6 +1579,7 @@ impl WsClient {
                 task.abort();
             }
         }
+        self.activity.abort_server_requests();
         self._reader.abort();
         self.router.close(WS_CONNECTION_CLOSED);
         self.writer = None;
@@ -1851,6 +1897,7 @@ impl WsClient {
         activity: Option<std::sync::Arc<CallActivity>>,
         replay: Option<&InputRequiredReplay>,
     ) -> Result<Value, ToolCallError> {
+        let _call = self.activity.call_watchdog();
         let progress_token = self.next_id;
         if let Some(activity) = activity.as_ref() {
             activity.set_request_id(progress_token);
