@@ -3950,6 +3950,10 @@ fn the_subagent_skills_carry_the_image_read_guard() {
             "forge-implementer drops the rule fragment ({why}): {fragment}",
         );
     }
+    assert!(
+        !step2.contains("node --check") && !implementer_rules.contains("node --check"),
+        "the image guard names no script syntax checker for image files",
+    );
     let builder =
         agent_contents("forge-frontend-builder").expect("forge-frontend-builder ships as an agent");
     let builder_rules =
