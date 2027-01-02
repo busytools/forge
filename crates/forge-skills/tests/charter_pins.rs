@@ -2295,3 +2295,37 @@ fn the_charter_states_the_blocker_set() {
         "the orchestrator charter states the blocker-set shape",
     );
 }
+
+/// The 2027-01-02 memory sweep promoted two CI-triage rules into the
+/// merge-gate bullet: a GitHub-hosted macOS job cancelled for runner
+/// capacity never ran and is rerun with `--failed` once the run ends, and
+/// a PR branch that conflicts with its base gets no workflow run at all.
+#[test]
+fn orchestrator_charter_tells_capacity_cancels_and_conflicts_from_code_failures() {
+    for (clause, why) in [
+        (
+            "Before treating a red check as code, read the cancelled jobs: a GitHub-hosted \
+             macOS job that sat about 15m02s in queue with an empty `runner_name` and the \
+             annotation \"The job was not acquired by Runner of type hosted even after \
+             multiple attempts\" never ran, so rerun it with `gh run rerun <run-id> --failed` \
+             once the run completes (a single-job rerun while the run is in progress is \
+             refused) rather than sending the thread back to fix code.",
+            "a capacity-cancelled macOS job is not a code failure and is rerun",
+        ),
+        (
+            "A PR branch that conflicts with its base gets no workflow run at all: GitHub \
+             cannot build the merge ref, and `gh pr checks` answers \"no checks reported\", \
+             which reads like slow CI rather than a conflict. Tell the two apart with \
+             `gh pr view <n> --json mergeable,mergeStateStatus` (CONFLICTING / DIRTY) or \
+             `git merge-tree --write-tree <head> origin/main`, then merge `origin/main` into \
+             the branch with a GPG-signed commit and push the new head - a new head needs CI, \
+             a fresh look and a re-merge when main moves again.",
+            "a conflicted branch gets no workflow run and is unblocked with a merge of main",
+        ),
+    ] {
+        assert!(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
+            "the orchestrator charter does not carry the sweep's CI-triage rule ({why}): {clause}",
+        );
+    }
+}

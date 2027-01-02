@@ -3834,3 +3834,79 @@ fn forge_ui_build_carries_the_interaction_guards() {
         assert!(ui_flat.contains(clause), "forge-ui-build drops '{clause}'");
     }
 }
+
+/// The 2027-01-02 memory sweep promoted the conflicted-branch rule into
+/// the anchor: a PR branch that conflicts with its base gets no workflow
+/// run at all, so "no checks reported" at the SHA is a conflict to unblock,
+/// not slow CI.
+#[test]
+fn the_anchor_skill_tells_a_conflicted_branch_from_slow_ci() {
+    let anchor = body("forge-anchor").expect("the anchor skill ships SKILL.md");
+    let step2 = step_section(anchor, "Step 2").expect("the anchor skill has a Step 2 section");
+    assert!(
+        step2.contains(
+            "A PR branch that conflicts with its base gets no workflow run at all and \
+             `gh pr checks` answers \"no checks reported\" - check `gh pr view <n> --json \
+             mergeable,mergeStateStatus` (CONFLICTING / DIRTY) or `git merge-tree --write-tree \
+             <head> origin/main`, and merge `origin/main` in with a GPG-signed commit for a \
+             new head rather than reading the silence as slow CI."
+        ),
+        "the anchor's CI read does not carry the conflicted-branch check: {step2}",
+    );
+    let step4 = step_section(anchor, "Step 4").expect("the anchor skill has a Step 4 section");
+    assert!(
+        step4.contains(
+            "A conflicted branch gets no workflow run there either: apply Step 2's check, \
+             and merge `origin/main` in with a GPG-signed commit for a new head."
+        ),
+        "the no-override CI read does not point at the conflict check: {step4}",
+    );
+}
+
+/// The 2027-01-02 memory sweep promoted the subagent image-read guard:
+/// an image Read re-sends its base64 in the transcript every turn, so a
+/// subagent that Reads many images blows the 8 MB request cap (413). The
+/// dispatch skill puts the guard in the brief, and the two image-working
+/// implementer definitions carry it for the subagent itself.
+#[test]
+fn the_subagent_skills_carry_the_image_read_guard() {
+    let sdd = body("forge-subagent-driven-development")
+        .expect("forge-subagent-driven-development ships SKILL.md");
+    let step2 = step_section(sdd, "Step 2").expect("the dispatch skill has a Step 2 section");
+    assert!(
+        step2.contains(
+            "Put the image guard in any brief whose slice may generate or preview images: \
+             never Read image files into context - check programmatically (`node --check`, \
+             `ffprobe`, `ffmpeg`) - and if a look is unavoidable, assemble one contact sheet \
+             at most 240 px wide and under 60 KB and Read at most one image in the whole \
+             session; an image Read puts base64 in the transcript, which is re-sent every \
+             turn, so past 8 MB every call fails with a 413, and a slice lost that way is \
+             recovered with a fresh continuation subagent, never a resume."
+        ),
+        "the dispatch skill's brief guidance drops the image guard: {step2}",
+    );
+    let implementer =
+        agent_contents("forge-implementer").expect("forge-implementer ships as an agent");
+    assert!(
+        implementer.contains(
+            "Never Read image files into your context: an image Read puts base64 in the \
+             transcript, which is re-sent every turn, and past 8 MB every call fails with a \
+             413. Check images programmatically (`node --check`, `ffprobe`, `ffmpeg`); if a \
+             look is unavoidable, assemble one contact sheet at most 240 px wide and under \
+             60 KB and Read at most one image in the whole session."
+        ),
+        "forge-implementer drops the image-read guard",
+    );
+    let builder =
+        agent_contents("forge-frontend-builder").expect("forge-frontend-builder ships as an agent");
+    assert!(
+        builder.contains(
+            "Never Read image files into your context: the browser tools' screenshots are \
+             the evidence, and an image Read puts base64 in the transcript, which is re-sent \
+             every turn, so past 8 MB every call fails with a 413. If you must look at image \
+             files, assemble one contact sheet at most 240 px wide and under 60 KB and Read \
+             at most one image in the whole session."
+        ),
+        "forge-frontend-builder drops the image-read guard",
+    );
+}
