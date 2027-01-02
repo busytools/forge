@@ -2176,7 +2176,7 @@ impl RouteHandler for Gateway {
                     model = %model,
                     upstream = %url,
                     error = %error,
-                    "the forward's per-session client could not be built; the 502 the CLI retries carries no cause",
+                    "the forward's per-session client could not be built; the 502 body carries the cause",
                 );
                 return text_response(
                     StatusCode::BAD_GATEWAY,
