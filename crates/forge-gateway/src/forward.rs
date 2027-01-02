@@ -3379,7 +3379,12 @@ mod tests {
 
     #[tokio::test]
     async fn the_session_client_map_evicts_at_its_cap() {
+        use tracing_subscriber::layer::SubscriberExt;
+
         let stub = start_connection_stub().await;
+        let caught = Caught::default();
+        let subscriber = tracing_subscriber::Registry::default().with(caught.clone());
+        let _guard = tracing::subscriber::set_default(subscriber);
         let (harness, calls) = session_harness(&stub.url, &["session-1"]).await;
         for i in 0..MAX_SESSION_CLIENTS {
             harness.gateway.seed_session_client_for_test(
@@ -3412,6 +3417,20 @@ mod tests {
             "the cap evicted exactly one seeded entry",
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1, "the request built one client");
+        let caught = caught.0.lock().expect("capture").clone();
+        let evicted: Vec<_> = caught
+            .iter()
+            .filter(|(_, target, fields)| {
+                *target == "forge_gateway::forward"
+                    && fields.contains("event_name=\"gateway_forward_client_evicted\"")
+            })
+            .collect();
+        assert_eq!(evicted.len(), 1, "one cap eviction emits one record: {caught:?}");
+        let (level, _, fields) = evicted[0];
+        assert_eq!(*level, tracing::Level::DEBUG, "the cap eviction is a debug record: {fields}");
+        for needle in ["org=Busytools", "project=forge", "session=seeded-", "limit=512"] {
+            assert!(fields.contains(needle), "{needle} missing from {fields}");
+        }
     }
 
     #[tokio::test]
