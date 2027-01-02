@@ -55,7 +55,8 @@ export interface NeedCard {
    * children cannot close on a look. `null` when approve is offered.
    */
   approveBlocked: string | null;
-  /** The owner's seat, for the discuss door, when it is a live seat. */
+  /** The owner's live seat, for the discuss door: `null` when the row is
+   *  unowned or its owner has no live session behind it. */
   seat: { org: string; project: string; label: string } | null;
   /** The person marked it seen and has not answered. */
   acknowledged: boolean;
@@ -213,6 +214,14 @@ export function shortTitle(subject: string): string {
   return `${(space > 24 ? cut.slice(0, space) : cut).trimEnd()}\u{2026}`;
 }
 
+/**
+ * The words the discuss door sends its owner seat: names the row by its
+ * subject and full id, and asks the agent to lead the conversation.
+ */
+export function discussPrompt(card: Pick<NeedCard, 'subject' | 'id'>): string {
+  return `I want to discuss this row: ${card.subject.trim()} (row ${card.id}). Read the row and start the conversation.`;
+}
+
 /** The evidence's own state, in the server's three words. */
 function evidenceStateOf(task: Task): NeedCard['evidenceState'] {
   const evidence = task.evidence;
@@ -299,7 +308,7 @@ function needCardOf(row: BoardRow, rows: BoardRow[], nowSecs: number): NeedCard 
     // ask carries one age across the page.
     age: fmtSecs(waitAgeSecs(row, nowSecs)),
     approveBlocked,
-    seat: task.owner === null ? null : { ...task.owner },
+    seat: task.owner === null || !row.owner_live ? null : { ...task.owner },
     acknowledged: wait?.acknowledged_at !== null && wait?.acknowledged_at !== undefined,
     forgotten: row.forgotten === true,
     snoozed: snoozedNow(task, nowSecs),

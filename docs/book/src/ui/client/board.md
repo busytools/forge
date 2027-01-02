@@ -159,6 +159,22 @@ on its first option row.
 Acknowledging and snoozing are the reader's own acts: no agent has a verb for
 either, so the press that writes them is always the person's.
 
+**`discuss` notifies the owner seat and opens it.** The door draws only on a
+window need card whose owner has a live seat - an unowned row and a row whose
+owner's session is gone draw none, and the full board's waiting-on-you strip
+carries no `discuss` door. A plain press sends that seat one prompt naming
+the row - `I want to discuss this row: <subject> (row <id>). Read the row
+and start the conversation.`, where `<subject>` is the row's trimmed subject
+and `<id>` its full task id - as the person's own send: the seat's page
+opens and shows the prompt as their message, and the agent reads the row and
+starts the conversation. The prompt joins [the queue pile](./queue.md) on
+the seat's page at the press, so it draws as `sending` until the core takes
+it; a refusal by the core draws the not-sent line there with its retry. A
+modified or non-primary click is left to the browser - the app sends
+nothing and does not prevent the click - and when the socket is closed the
+press stays on the board and the card says `the socket is closed, so the
+agent was not notified`.
+
 Where a card carries evidence, it is one summary line: the gate's own word
 (`evidence verified`, `evidence unchecked`, `evidence refused`) and either
 the bounded excerpt, which `more` expands and `less` folds back, or - when

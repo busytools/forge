@@ -84,13 +84,7 @@ class Echoes {
     return this.#held.has(heldKey(seat, uuid));
   }
 
-  /**
-   * Words on their way.
-   *
-   * A refused row the last press left is retired here: the reader pressing
-   * again has answered it, and the line where the card was would otherwise
-   * stand beside a fresh send.
-   */
+  /** Words on their way. */
   post(
     seat: string,
     uuid: string,
@@ -99,9 +93,6 @@ class Echoes {
     dispatch: number,
     source = 'you',
   ): void {
-    for (const [key, held] of this.#held) {
-      if (held.seat === seat && held.state === 'not_sent') this.#held.delete(key);
-    }
     this.#held.set(heldKey(seat, uuid), {
       seat,
       uuid,
@@ -114,6 +105,22 @@ class Echoes {
       running,
       dispatch,
     });
+  }
+
+  /**
+   * Drop every refused row a seat holds, which the reader's next press in
+   * that seat answers.
+   *
+   * Only a surface where the reader is pressing again in the same seat calls
+   * this (the composer's send and the pile's retry); a press from another
+   * surface, like the board's discuss door, posts a different message to a
+   * seat the reader is not looking at and must not retire a refusal they
+   * never answered.
+   */
+  retireRefused(seat: string): void {
+    for (const [key, held] of this.#held) {
+      if (held.seat === seat && held.state === 'not_sent') this.#held.delete(key);
+    }
   }
 
   /** A number for one press, minted before its command goes. */

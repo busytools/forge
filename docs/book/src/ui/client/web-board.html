@@ -494,7 +494,7 @@
     <button class="b-done">done</button>
   </div>
   <p class="b-counts">
-    <b>6 waiting on you</b>
+    <b>7 waiting on you</b>
     <span class="b-read-counts">32 rows &middot; 2 running</span>
   </p>
 
@@ -508,7 +508,7 @@
        below them. The front door on every address this page is opened at. -->
   <section class="w-window" aria-label="the board window">
     <section aria-labelledby="d-needs">
-      <h2 class="w-h" id="d-needs">NEEDS YOU <span class="w-n">6</span></h2>
+      <h2 class="w-h" id="d-needs">NEEDS YOU <span class="w-n">7</span></h2>
       <div class="w-needs">
         <article class="w-need seen">
           <div class="w-meta">
@@ -573,6 +573,29 @@
             <button class="w-foot-link">open the row</button>
             <button class="w-foot-link w-foot-ghost">mark seen</button>
             <button class="pick pill on" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="snooze this ask"><span class="who">snoozed</span><svg class="ic arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button>
+          </div>
+        </article>
+        <!-- A card whose owner has no live seat draws no discuss door: the
+             owner label still reads in the meta line and the other footer
+             controls stay. -->
+        <article class="w-need">
+          <div class="w-meta">
+            <span class="w-kind">decision</span>
+            <span class="w-ctx">a row left by a vanished thread &middot; vanished</span>
+            <span class="w-age">waiting 3h</span>
+          </div>
+          <h3 class="w-q">The thread that asked this is gone; decide how this row goes on?</h3>
+          <div class="w-actions">
+            <div class="w-options" role="group" aria-label="answer with one of">
+              <button class="w-primary">rescope it</button>
+              <button class="w-primary">close it</button>
+            </div>
+            <button class="w-ghost" aria-expanded="false">add a note</button>
+          </div>
+          <div class="w-foot">
+            <button class="w-foot-link">open the row</button>
+            <button class="w-foot-link w-foot-ghost">mark seen</button>
+            <button class="pick pill" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="snooze this ask"><span class="who">snooze</span><svg class="ic arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button>
           </div>
         </article>
         <article class="w-need">

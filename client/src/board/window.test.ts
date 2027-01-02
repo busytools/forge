@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import type { BoardWire } from '../wire/board';
 import type { BoardRow, Task } from '../wire/home';
 import type { WindowView } from './window';
-import { shortTitle, windowView } from './window';
+import { discussPrompt, shortTitle, windowView } from './window';
 
 const ORG = 'TestOrg';
 const PROJECT = 'proj';
@@ -866,6 +866,45 @@ describe('the window', () => {
     expect(view.attention?.checkedAt).toBe(NOW);
     // A payload older than the field says so rather than guessing.
     expect(viewOf([]).attention).toBeNull();
+  });
+
+  it('hides the discuss seat when the owner has no live session behind it', () => {
+    const ask = task('t1', 'waiting', {
+      waiting_on: {
+        kind: 'user',
+        detail: null,
+        on: [],
+        verification: false,
+        since: { secs_since_epoch: NOW - 60, nanos_since_epoch: 0 },
+      },
+      request: { kind: 'decision', question: 'Ship it?', options: ['ship it'] },
+      owner: { org: ORG, project: PROJECT, label: 'gone' },
+    });
+    const asked = viewOf([row(ask, { owner_live: false })]);
+    expect(asked.needs).toHaveLength(1);
+    expect(asked.needs[0]?.owner, 'the owner label still draws on the card').toBe('gone');
+    expect(asked.needs[0]?.seat, 'no live seat, so no discuss door').toBeNull();
+    const unowned = task('t2', 'waiting', {
+      waiting_on: {
+        kind: 'user',
+        detail: null,
+        on: [],
+        verification: false,
+        since: { secs_since_epoch: NOW - 60, nanos_since_epoch: 0 },
+      },
+      request: { kind: 'decision', question: 'Ship it?', options: ['ship it'] },
+    });
+    const ownerless = viewOf([row(unowned)]);
+    expect(ownerless.needs).toHaveLength(1);
+    expect(ownerless.needs[0]?.seat, 'an ownerless row has no live seat either').toBeNull();
+  });
+
+  it('words the discuss prompt with the row subject and its full id', () => {
+    expect(
+      discussPrompt({ id: '50da4d88-ca0f-4937-a39c-f75299e53bfd', subject: '  an open ask  ' }),
+    ).toBe(
+      'I want to discuss this row: an open ask (row 50da4d88-ca0f-4937-a39c-f75299e53bfd). Read the row and start the conversation.',
+    );
   });
 
   it('keeps unknown a project the snapshot does not carry, and empty a quiet one', () => {

@@ -2139,6 +2139,7 @@
     // core-answered command sends nothing to a model, so the take stands.
     const tookLanding = !answered ? at.landed : null;
     if (!answered) {
+      echoes.retireRefused(atKey);
       echoes.post(atKey, uuid, text, runningAt(connection, atSlot, wasRunning), dispatch);
       // The box empties on the press: the words are the queue's now, so a send
       // that fails is still there to retry rather than lost with the box.

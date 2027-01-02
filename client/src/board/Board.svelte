@@ -1,13 +1,15 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
-  import { hrefForSlot } from '../routes';
+  import { goTo, hrefForSlot } from '../routes';
   import { isBoardRefusal, type ServiceReport } from '../wire/fleet';
   import type { BoardRead } from '../wire/board';
   import type { BoardRow, HomeWire, TaskStatus } from '../wire/home';
   import { TASK_STATUSES } from '../wire/home';
+  import { mintPromptId } from '../wire/ids';
   import Icon from '../components/Icon.svelte';
   import { ago } from '../components/age';
+  import { echoes } from '../chat/echoes.svelte';
   import { boxKey } from '../composer/box.svelte';
   import {
     Dictation,
@@ -35,7 +37,7 @@
   import { agedBoard } from './clock';
   import { applyMoves, boardView, DISPOSITIONS, landed, rowChildren, rowDoors } from './view';
   import type { BoardCardView, LaneView, PendingMove, WaitingView } from './view';
-  import { clockOf, windowView } from './window';
+  import { clockOf, discussPrompt, windowView, type NeedCard } from './window';
   import type { ArchivedRead } from './archive';
 
   /**
@@ -47,7 +49,10 @@
    * The page is a view: every edit it offers is handed out through `onact`,
    * which the app wires to the socket's command path. Without one the
    * controls still draw - the page's shape does not depend on a live
-   * connection - and a press does nothing.
+   * connection - and a press does nothing. The discuss door is the exception:
+   * it is handed out through `ondiscuss` and `connection` because it targets
+   * another seat's prompt queue and reports its own refusal on the card, not
+   * through `onact`.
    */
   let {
     wire,
@@ -76,8 +81,9 @@
     /** Which face opens first. The app opens the window; a test that drives
      *  the lanes' own interactions opens them directly. */
     initialMode?: 'window' | 'board' | 'archived';
-    /** The live connection, for the page's one dictation take. `null` on a
-     *  page with no socket (a test), where the boxes draw without a mic. */
+    /** The live connection, for the page's one dictation take and the discuss
+     *  door's prompt dispatch. `null` on a page with no socket (a test), where
+     *  the boxes draw without a mic and the discuss door sends nothing. */
     connection?: Connection | null;
     /** Whether this install can dictate, as the home's read says. */
     dictation?: boolean;
@@ -408,16 +414,80 @@
    * caller - the drag only places its card optimistically when the edit went.
    */
   let lost: ServiceReport | null = $state(null);
+  /** The discuss door's own refusal, drawn on the card it was pressed on. */
+  let discussLoss: { id: string; message: string } | null = $state(null);
 
   function act(command: Record<string, Record<string, unknown>>): boolean {
     try {
       onact?.(command);
       lost = null;
+      discussLoss = null;
       return true;
     } catch {
       lost = { severity: 'warning', message: 'the socket is closed, so that edit was not sent' };
+      discussLoss = null;
       return false;
     }
+  }
+
+  /** What the board says when the discuss door could not notify the seat. */
+  const NOT_NOTIFIED = 'the socket is closed, so the agent was not notified';
+
+  /**
+   * The discuss door: send the owner seat a prompt naming the row, then open
+   * that seat's page so the answer is in front of the reader.
+   *
+   * A modified or non-primary click is the link's own: the browser opens the
+   * seat in another tab and nothing is sent. A press on a closed socket sends
+   * nothing, stays on the board and says the seat was not notified.
+   */
+  function discuss(card: NeedCard, event: MouseEvent): void {
+    if (event.defaultPrevented || event.button !== 0) return;
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const seat = card.seat;
+    if (seat === null) return;
+    event.preventDefault();
+    discussLoss = null;
+    const open = connection;
+    if (open === null) {
+      discussLoss = { id: card.id, message: NOT_NOTIFIED };
+      return;
+    }
+    const text = discussPrompt(card);
+    const uuid = mintPromptId();
+    const dispatch = echoes.mint();
+    const key = boxKey(seat);
+    let crossing: Promise<unknown>;
+    try {
+      // No `at` seat: the board is not a seat column, and the payload's `key`
+      // names the target; a closed socket's refusal is drawn on this card,
+      // not in the owner seat's conversation.
+      crossing = open.dispatch({
+        prompt_under: {
+          key: seat,
+          text,
+          attachments: [],
+          uuid,
+          source: 'you',
+          dispatch_id: dispatch,
+        },
+      });
+    } catch {
+      discussLoss = { id: card.id, message: NOT_NOTIFIED };
+      return;
+    }
+    echoes.remember(key, uuid);
+    // The board holds no turn state for the seat, so the row is posted as one
+    // a running turn may already be answering: the seat record settles it
+    // (a queue listing, its chat row or a refusal); the mount-time
+    // `echoes.takeAll` must not take it.
+    echoes.post(key, uuid, text, true, dispatch);
+    void crossing.then(
+      () => echoes.accept(key, uuid, Date.now()),
+      (why: unknown) => echoes.refuse(key, uuid, why instanceof Error ? why.message : String(why)),
+    );
+    lost = null;
+    goTo({ name: 'session', slot: seat });
   }
 
   /**
@@ -508,6 +578,15 @@
    *  `window`: that is the global the pop's history and the drop's motion
    *  read. */
   const windowed = $derived(windowView(aged, org, project, nowSecs));
+
+  /** The refusal belongs to the door it was pressed on: when the card's seat
+   *  goes away or the card leaves the needs list the line goes with it. */
+  $effect(() => {
+    const held = discussLoss;
+    if (held === null) return;
+    const card = windowed.needs.find((need) => need.id === held.id);
+    if (card === undefined || card.seat === null) discussLoss = null;
+  });
 
   /** Drop snooze choices whose card left the window's needs list or whose
    *  confirmed snooze has ended; a confirmed choice turns true once the wire
@@ -1108,7 +1187,15 @@
         from its row on the home.
       </p>
     {:else}
-      <Window view={windowed} onact={act} onopen={openDrawer} {voice} {snoozeChoice} />
+      <Window
+        view={windowed}
+        onact={act}
+        onopen={openDrawer}
+        ondiscuss={discuss}
+        discussRefusal={discussLoss}
+        {voice}
+        {snoozeChoice}
+      />
     {/if}
   {:else}
     {#if view.waiting.length > 0}
