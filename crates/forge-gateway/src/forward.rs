@@ -913,9 +913,12 @@ const MAX_PENDING_MODEL_REBIND_RECORDS: usize = 1024;
 const REBIND_CAS_ATTEMPTS: usize = 4;
 
 /// The most per-session forward clients the map may hold. Close, unbind
-/// and respawn forget a session's client, so this is a defensive cap: a
-/// close race can cache a client for a triple that never comes back, and
-/// a long-running server must stay bounded even when cleanup misses.
+/// and respawn forget a session's client, so this is the defensive bound
+/// against a cleanup path that misses or an entry for a triple unbound
+/// outside a release, and a long-running server must stay bounded even
+/// when cleanup misses. Releases mark or remove the binding before the
+/// forget under the same map lock, so a released triple's client is not
+/// cached.
 const MAX_SESSION_CLIENTS: usize = 512;
 
 /// The account a pending `/model` switch moved a session off, kept until
