@@ -1151,14 +1151,24 @@ on the folded bar.</p>
       query added on a search line and cached recorded as the decision for a cardless run - never
       a summary) and the operation's result where the tool returns an item name (get, update,
       trash, restore, search, folder_list and folder_delete carry names; fill returns
-      <span class="mono">{filled, field}</span>, attachment_get
+      <span class="mono">{filled, field}</span>
+      (a locked fill never remembers: its mismatch refuses at unlock and its matched fill returns
+      <span class="mono">{filled, field}</span>; the
+      <span class="mono">{filled, field, remembered_origin}</span> shape belongs to the unlocked
+      login mismatch fill - a fill whose tab origin is outside the item's URIs, or whose item has
+      no URI, whose approval adds the tab origin to the login item's URIs, or finds it already
+      listed and skips the write),
+      attachment_get
       <span class="mono">{path, size, sha256}</span> and attachment_put the attachment file's own
-      name only, so none of those three carries the item name). A batch result row's summary
-      carries the refilled summary, and a fill row's summary also carries the item's URI origins
-      as <span class="mono">(the item's URI is X)</span> for one distinct origin or
-      <span class="mono">(the item's URIs are X, Y)</span> for several (origins are deduplicated);
-      an item with no URI fails with <code>the item has no URI, so there is nothing to check the
-      tab against</code>.</p>
+      name only, so none of those three carries the item name). A carded fill on this locked card
+      fails at unlock with <code>the tab is on X but the item's URI is Y; nothing was typed</code>
+      (or the URIs form) when the tab origin is outside the item's URIs, and refuses with
+      <code>the tab's origin changed; nothing was typed</code> when the tab moved to another of the
+      item's origins than the card named; an item with no URI whose key the session holds fails
+      with <code>the item has no URI, so there is nothing to check the tab against</code>; an item
+      whose organization key the session does not hold fails at unlock, with or without a URI,
+      with the vault's missing-key error; a URI that fails to decrypt fails with the crypto error
+      and locks the session.</p>
     </div>
     <div class="col">
       <div class="lab">held vault call, unlocked <span class="h">386px</span></div>
@@ -1193,7 +1203,20 @@ on the folded bar.</p>
       destination is named before any plaintext is written. A repeat of an already-approved read
       by the same seat while the session stays unlocked draws no card, no
       <span class="mono">vault_ask_pending</span> frame and no pending bump: it runs live, and
-      its audit decision is <span class="mono">cached</span>.</p>
+      its audit decision is <span class="mono">cached</span>. A fill card on an unlocked session
+      whose tab origin is outside the item's distinct URI origins (scheme, host and port), or
+      whose item has no URI, still parks with <code>origin mismatch:</code> called out in its
+      summary: <code>type &lt;field&gt; for &lt;item&gt; into &lt;tab&gt; - origin mismatch: the
+      item's URI is X</code> (<code>the item's URIs are X, Y</code> for several, <code>the item
+      has no URI</code> for none), where <code>&lt;item&gt;</code> is the item's quoted name or
+      <code>item &lt;id&gt;</code>, <code>&lt;field&gt;</code> is the field name,
+      <code>&lt;tab&gt;</code> is the tab's origin, and X and Y are the item's distinct URI
+      origins (scheme, host and port), and a login item adds <code>; approving also adds
+      &lt;tab&gt; to the item's URIs</code>; approving types the value and, for a login
+      item, returns
+      <span class="mono">{filled, field, remembered_origin}</span> (whether it wrote the origin or
+      found it already listed), while a non-login item adds no URI and returns
+      <span class="mono">{filled, field}</span>.</p>
     </div>
     <div class="col">
       <div class="lab">held vault call, a refused unlock <span class="h">386px</span></div>
@@ -1405,12 +1428,27 @@ on the folded bar.</p>
       in one step: the unlock material it releases rides that one answer, and there is no second
       card. The item's name appears after the unlock in the audit JSONL line's item_name field
       and in the operation's result where the tool returns an item name (fill returns
-      <span class="mono">{filled, field}</span>, attachment_get
+      <span class="mono">{filled, field}</span>
+      (a locked fill never remembers: its mismatch refuses at unlock and its matched fill returns
+      <span class="mono">{filled, field}</span>; the
+      <span class="mono">{filled, field, remembered_origin}</span> shape belongs to the unlocked
+      login mismatch fill - a fill whose tab origin is outside the item's URIs, or whose item has
+      no URI, whose approval adds the tab origin to the login item's URIs, or finds it already
+      listed and skips the write),
+      attachment_get
       <span class="mono">{path, size, sha256}</span> and attachment_put the attachment file's own
-      name only, so none of those three carries the item name). The drawing shows the this-device
-      variants; where the gate's fallback is the device password, the button reads <code>Unlock
-      and approve with the device password</code> and the Enter hint reads <code>Enter unlocks
-      and approves with the device password</code>.</p>
+      name only, so none of those three carries the item name). A carded fill on this locked card
+      fails at unlock with <code>the tab is on X but the item's URI is Y; nothing was typed</code>
+      (or the URIs form) when the tab origin is outside the item's URIs, and refuses with
+      <code>the tab's origin changed; nothing was typed</code> when the tab moved to another of the
+      item's origins than the card named; an item with no URI whose key the session holds fails
+      with <code>the item has no URI, so there is nothing to check the tab against</code>; an item
+      whose organization key the session does not hold fails at unlock, with or without a URI,
+      with the vault's missing-key error; a URI that fails to decrypt fails with the crypto error
+      and locks the session. The drawing shows the this-device variants; where the gate's fallback
+      is the device password, the button reads <code>Unlock and approve with the device
+      password</code> and the Enter hint reads <code>Enter unlocks and approves with the device
+      password</code>.</p>
     </div>
     <div class="col">
       <div class="lab">held vault call, locked &middot; the gesture refused <span class="h">340px</span></div>
@@ -1546,7 +1584,16 @@ on the folded bar.</p>
       the list states the order and the partial-failure rule before the person approves. A
       batch whose every action is an already-cached read by the same seat while the session
       stays unlocked draws no card: it runs directly and audits every row
-      <span class="mono">cached</span>.</p>
+      <span class="mono">cached</span>. A fill row whose tab origin is outside the item's URIs
+      (or whose item has no URI) still parks the batch card with that row's summary carrying the
+      same <code>origin mismatch:</code> callout and, for a login item, <code>; approving also
+      adds &lt;tab&gt; to the item's URIs</code>, where <code>&lt;item&gt;</code> is the
+      item's quoted name or <code>item &lt;id&gt;</code>, <code>&lt;field&gt;</code> is the
+      field name, <code>&lt;tab&gt;</code> is the tab's origin, and X and Y are the item's
+      distinct URI origins (scheme, host and port); approving runs the fill like the single tool
+      (the row's result adds <span class="mono">{filled, field, remembered_origin}</span> for a
+      login item, whether it wrote the origin or found it already listed, and a non-login item
+      adds no URI and answers <span class="mono">{filled, field}</span>).</p>
     </div>
     <div class="col vb-col">
       <div class="lab">held vault batch, reads and writes</div>
@@ -1700,13 +1747,22 @@ on the folded bar.</p>
       approves and runs every action, in this order.</code> After unlock the rows' decrypted
       item names appear in the result rows' summary (which carries the refilled summary) and in
       the audit JSONL lines' item_name fields (a fill row's summary also carries the item's URI
-      origins as (the item's URI is X) for one distinct origin or (the item's URIs are X, Y)
-      for several; an item with no URI fails with <code>the item has no URI, so there is nothing
-      to check the tab against</code>; actions with no decryptable item stay as they were),
+      origins as (the item's URI is X) for one distinct URI origin (scheme, host and port) or
+      (the item's URIs are X, Y) for several; a fill row whose item has no URI and whose key the
+      session holds fails with <code>the item has no URI, so there is nothing to check the tab
+      against</code>; a fill row whose tab origin moved to another of the item's origins than the
+      card named fails with <code>the tab's origin changed; nothing was typed</code>; a fill row
+      whose tab origin is outside the item's URIs fails with <code>the tab is on X but the item's
+      URI is Y; nothing was typed</code> (or the URIs form) and remembers nothing; a fill row
+      whose item's organization key the session does not hold fails, with or without a URI, with
+      the vault's missing-key error; a fill row whose item's URI fails to decrypt fails with the
+      crypto error and locks the session; actions with no decryptable item stay as they were),
       while the headline stays the count line. Each action's result is that tool's own payload,
-      carrying the item name only where the tool returns one (fill returns {filled, field},
-      attachment_get {path, size, sha256} and attachment_put the attachment file's own name
-      only, so none of those three carries the item name). A refused unlock that a retype fixes
+      carrying the item name only where the tool returns one (fill returns {filled, field} - a
+      locked fill row never remembers, so no remembered_origin with it, and a locked row's
+      mismatch fails at unlock - attachment_get
+      {path, size, sha256} and attachment_put the attachment file's own name only, so none
+      of those three carries the item name). A refused unlock that a retype fixes
       (the LoginRefused, ReleaseRefused or Locked refusal) settles the spent card as approved,
       records the failure class in the audit, and re-parks a failure card under a fresh id whose
       headline summary is the refusal sentence, re-parked from the rows as they were parked,

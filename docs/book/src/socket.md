@@ -468,7 +468,9 @@ a view that did not answer it can close the dock.
 **A vault call parks the same way.** Every single-tool `vault__*` call parks
 as `vault_ask_pending` on the seat, bar the refusals that need no person (a
 `custom:` field with no name and a field that cannot be typed are refused
-before any card exists) and bar an identical repeat read by the same seat
+before any card exists, and an unlocked fill on an item whose organization
+key the session does not hold or whose URI fails to decrypt (the refusal
+texts are below)) and bar an identical repeat read by the same seat
 while the shared session stays unlocked, which reuses its cached approval
 with no card, no `vault_ask_pending` frame and no pending-request bump (the
 seat's `pending_request_seq` counter rises for every parked ask; a cached read
@@ -476,8 +478,9 @@ adds no pending entry and does not move it), runs live against Vaultwarden,
 and audits `cached`. Identity is per key: search by normalized query
 (trimmed and lowercased), effective limit (default 20, clamped 1 to 100) and
 `detail`; folder list one per seat; get metadata and each
-field separately; fill by item, field and matched tab origin;
-attachment_get by item, attachment and destination (the caller's spelling
+field separately; fill by item, field and a tab origin among the item's
+URI origins (a mismatch fill is never cached); attachment_get by item,
+attachment and destination (the caller's spelling
 together with the resolved destination path the card draws, which shows the
 resolved path with ` (given as <spelling>)` when the spelling differs: two
 spellings of the same path are distinct keys, and a changed resolved path
@@ -500,8 +503,9 @@ later refusal when git cannot create the thread's worktree (the
 worktree-obstacle refusal). A fresh spawn (a new occupant rather than a
 resume) for the same label after a crash clears the seat's entries as it
 starts, before the new occupant can be seen on the seat, so even a crashed
-occupant that still owns the slot cannot pass its approvals on. `/new` and `/resume` on a live seat keep a seat's
-approvals, as do a connected occupant's crash exit while a heal is pending and
+occupant that still owns the slot cannot pass its approvals on. `/new` and
+`/resume` on a live seat keep a seat's approvals, as do a connected
+occupant's crash exit while a heal is pending and
 the heal's resume spawn; a `/new` on a seat with no running session (including
 a handoff's fresh start naming its successor id, a new thread conversation a
 handoff starts under that explicit id rather than a resume of the stored one)
@@ -514,14 +518,62 @@ a superseded task clears nothing, and a stopped seat's death - a seat
 deliberately stopped by a close or despawn - clears nothing), so a stale
 death cannot clear a live successor's own cached approvals; what stops a
 replacement occupant inheriting them is the fresh-spawn registration clear
-above. A fill's
-origin check refuses a mismatch: an unlocked session refuses an origin that
-differs from the item's URI before any card exists, while a locked session
-defers the check
-until unlock and runs it before typing (the approved card was already spent,
-and a mismatch types nothing, leaves the session unlocked and draws no retry
-card); an item with no URI is refused with `the item has no URI, so
-there is nothing to check the tab against`. The draft (`VaultDraft`) draws no
+above. An unlocked fill on an origin outside the item's URI origins parks
+its card with the mismatch called out: the summary reads `type <field> for
+<item> into <tab> - origin mismatch: the item's URI is X; approving also adds
+<tab> to the item's URIs` (`the item's URIs are X, Y` for several, `the item
+has no URI` for none; a non-login item, which cannot store a URI, omits the
+approving clause), where `<item>` is the item's quoted name or `item <id>`,
+`<field>` is the field name, `<tab>` is the tab's origin, and X and Y are
+the item's distinct URI origins (scheme, host and port), and approving types
+the value and appends the tab origin to a login item's URI list so a later
+fill on that origin is a matched fill (the primary URI stays; a login with
+no URI at all gains the origin as its primary), answering `{filled: true,
+field, remembered_origin}` (that origin string; an origin already listed
+skips the write and still answers it, and a non-login item (a card or note,
+or a login that stopped being one before the run) adds no URI and answers
+`{filled, field}`); a matched fill's card carries the ordinary summary
+`type <field> for <item> into <tab> (the item's URI is X)` (`the item's URIs
+are X, Y` for several) and returns `{filled, field}`, and a mismatch fill is
+never cached and seeds no cached approval. The remember write runs before
+the typing: a failed key check before the write or a failed write returns
+the write error (`the operation did not run: ...`, or `the server answered
+but the reply could not be read; check before retrying: ...` when the
+write's success reply could not be read) and types nothing; a typing failure
+after the write returns an error naming the origin added and the typing
+failure (`was added to the item's URIs`, or `was already among the item's
+URIs` when the origin was already listed and the write was skipped); the
+value typed is read from the item as the remember step left it, and when
+that read fails the call types nothing and returns `the origin <tab> was
+added to the item's URIs, but the value could not be read: ...` if the write
+added it, or the plain read error otherwise (a decrypt failure there locks
+the session). vault__update rewrites the primary URI and the URI-list entry
+that held it, so a remembered origin that became the item's primary is
+replaced by `vault__update patch.uri`; an origin appended beside an existing
+primary is removed in the Vaultwarden web interface. A tab whose origin
+moved away from the origin the card named refuses without typing and
+remembers nothing: `the tab's origin changed; nothing was typed` on a
+mismatch card or when the tab moved to another of the item's origins, while
+a matched or locked card's move to an origin outside the item's URIs keeps
+the mismatch answer (`the tab is on X but the item's URI is Y; nothing was
+typed`, or the no-URI refusal). A locked session defers the check until
+unlock and runs it before typing (the approved card was already spent, and a
+mismatch types nothing, appends nothing, leaves the session unlocked and
+draws no retry card; a later vault__fill call on an origin outside the
+item's URIs parks the mismatch card, or the no-URI card for an item with no
+URI); on the locked path an item with no URI whose key the session holds
+refuses with `the item has no URI, so there is nothing to check the tab
+against`. An unlocked fill on an item whose organization key the session
+does not hold refuses before any card: with a URI it answers `the item's URI
+could not be read, so there is nothing to check the tab against`, and with
+no URI it answers with the vault's missing-key error; a URI that fails to
+decrypt (a corrupt value or a rotated key) refuses before any card with the
+crypto error and locks the session. On a locked session the key-free card
+parks first and the item fails at run after unlock with the vault's
+missing-key error when the item's organization key is missing (with or
+without a URI), or with the crypto error and locks the session when a URI
+fails to decrypt, typing and remembering nothing.
+The draft (`VaultDraft`) draws no
 secret: the tool; on an open session it draws the item's name and id, while
 a locked card shows the id in place of the decrypted name for a card naming an
 existing item or folder (its summary names the id), a create or folder-create
@@ -531,9 +583,10 @@ decrypted metadata; the field or masked diff, where a reveal's plaintext will
 land (`destination`, the private temp directory), an attachment read's id
 (its vault-side name and size only once the session is open), an attachment
 put's local file name and size (the replaced attachment's name only once the
-session is open), and whether the shared session is locked. The blocked tool call waits
-for `respond_vault_ask { key, id, answer }`; the answer is `approve`,
-`send_back` with a note, or `decline`, plus the unlock material when the card
+session is open), and whether the shared session is locked. The blocked tool
+call waits for `respond_vault_ask { key, id, answer }`; the answer is
+`approve`, `send_back` with a note, or `decline`, plus the unlock material
+when the card
 asked for it: the master password and 2FA code, or the refresh token and user
 key a platform authenticator released. **A locked card's approval unlocks
 the shared session and runs the operation in one step**: the answer carries
@@ -549,13 +602,16 @@ unlock, so the audit JSONL line records it in `item_name` (the line's fields
 are `at`, `caller`, `tool`, `item_id`, `item_name`, `field`, `decision` and
 `result`, with `query` added on a search line, so a non-search line keeps
 exactly those eight base keys; `decision` is `approve`, `cached`, `decline` or
-`send_back` and `result` is `ok`, `not run` or a failure string, so the
-decrypted name reaches the audit line, never a summary), and
+`send_back` and `result` is `ok` (`ok: remembered <origin>` when an unlocked
+fill appended the origin to the item's URIs), `not run` or a failure string,
+so the decrypted name reaches the audit line, never a summary), and
 the operation's own result carries it where the tool returns an item name
 (for example `vault__get`, `vault__update`, `vault__trash`, `vault__restore`,
 `vault__search`, `vault__folder_list` and `vault__folder_delete` carry names;
 `vault__create`, `vault__folder_create` and `vault__folder_update` return the
-caller-supplied name; `vault__fill` returns `{filled, field}`,
+caller-supplied name; `vault__fill` returns `{filled, field}` (a locked fill
+never remembers; the `{filled, field, remembered_origin}` shape belongs to
+the unlocked login mismatch fill),
 `vault__attachment_get` `{path, size, sha256}` and `vault__attachment_put`
 the attachment file's own name only, so none of those three carries the item
 name; a single tool's result is the operation's own payload, while a batch
@@ -566,11 +622,16 @@ nothing was typed` when the item has one distinct origin, or `the tab is on X
 but the item's URIs are Y, Z; nothing was typed` when it has several (origins
 are deduplicated, so URIs naming the same origin count once); a tab whose
 origin moved to another of the item's origins than the card named answers
-`the tab's origin changed; nothing was typed`; an item with no URI answers
-`the item has no URI, so there is nothing to check the tab against`; it types
-nothing, leaves the session unlocked and draws no retry card. A refused unlock that a retype fixes settles the
-spent card as approved, records the failure class in the audit, and re-parks
-a failure card under a fresh id whose headline `summary` is the refusal
+`the tab's origin changed; nothing was typed`, while a move to an origin
+outside the item's URIs keeps the mismatch answer above; an item with no URI
+whose key the session holds answers `the item has no URI, so there is
+nothing to check the tab against`;
+it types nothing, appends nothing, leaves the session unlocked and draws no
+retry card; a later vault__fill call on an origin outside the item's URIs
+parks the mismatch card with the callout (or the no-URI card for an item
+with no URI). A refused unlock that a retype fixes settles the spent card as
+approved, records the failure class in the audit, and re-parks a failure card
+under a fresh id whose headline `summary` is the refusal
 sentence; the card re-parks from the draft as it was parked, so a card
 parked on an open session keeps the item name it already showed (its old
 summary is replaced by the refusal sentence) and a card parked while locked
@@ -656,11 +717,20 @@ first invalid action refuses the whole batch at prepare, naming
 its position and tool, with nothing parked and nothing audited (a
 prepare-time fetch failure for an action whose seat holds a cached candidate
 still writes one `cached` line with result `failed:<class>` before the batch
-errors; an invalid or refused action without a candidate writes none). The attachment files an
-`attachment_put` action reads count against the single attachment cap across
-the batch: the total prepared bytes may not exceed 525 MiB
+errors; an invalid or refused action without a candidate writes none). The
+attachment files an `attachment_put` action reads count against the single
+attachment cap across the batch: the total prepared bytes may not exceed
+525 MiB
 (`MAX_ATTACHMENT_BYTES`), and the action that crosses it refuses the whole
-batch at prepare, naming its position and tool. While the shared session is
+batch at prepare, naming its position and tool. An unlocked fill row whose
+tab origin is outside the item's URIs (or an item with no URI) still parks
+the batch card, with that row's summary carrying the origin mismatch callout
+and, for a login item, `; approving also adds <tab> to the item's URIs`;
+approving runs the fill and appends the tab origin to the item's URIs like
+the single tool (the row's result adds `remembered_origin`, whether the fill
+wrote the origin or found it already listed; a non-login item adds no URI
+and answers `{filled, field}`), and a mismatch fill is never cached. While
+the shared session is
 locked, the checks that need the keys - item lookups, the fill origin match
 and the decrypted names the card draws - are deferred: the batch parks with
 what can be known without keys (the fill action still reads the tab's
@@ -676,23 +746,26 @@ the decrypted `item_name` (their fields are `at`, `caller`, `tool`,
 `item_id`, `item_name`, `field`, `decision` and `result`, with `query` added
 on a search line, so a non-search line keeps exactly those eight base keys;
 `decision` is `approve`, `cached`, `decline` or `send_back` and `result` is
-`ok`, `not run` or a failure string, so the line records the name, not a
-summary; a batch card restamped by another call's unlock keeps its as-parked
-rows), and a deferred check that fails at run - a fill's origin mismatch, a
-tab whose origin moved to another of the item's origins than the card named
-(`the tab's origin changed; nothing was typed`), or an item with no URI among them - fails only that item
-while the rest still run. Approving a batch card runs the actions in the listed order, caches
-each read action that ran and succeeded under the lock generation captured at
+`ok` (`ok: remembered <origin>` when an unlocked fill appended the origin to
+the item's URIs), `not run` or a failure string, so the line records the
+name, not a summary; a batch card restamped by another call's unlock keeps
+its as-parked rows), and a deferred check that fails at run - a fill's origin
+mismatch, a tab whose origin moved to another of the item's origins than the
+card named (`the tab's origin changed; nothing was typed`), or an item with
+no URI among them - fails only that item while the rest still run and
+remembers nothing. Approving a batch card runs the actions in the listed
+order, caches each read action that ran and succeeded under the lock
+generation captured at
 its prepare (a card whose wait crossed a lock runs its reads but seeds
 nothing) and never a write, and audits every row
 `approve`; a decline or send-back runs nothing, caches nothing and audits
-every row `decline` or `send_back` with result `not run`. A
-batch that is not all-cached parks as `vault_batch_ask_pending` on the seat, carrying one
+every row `decline` or `send_back` with result `not run`. A batch that is
+not all-cached parks as `vault_batch_ask_pending` on the seat, carrying one
 `VaultBatchDraft`: the `id` the answer is addressed by, the headline
 `summary` (the count line `N vault actions, applied in order`, or `1 vault
 action, applied in order` for one action; on the destination confirmation
-card below, `the reveal destination moved; approving runs the batch at the new destination`;
-or the refusal sentence when a refused unlock
+card below, `the reveal destination moved; approving runs the batch at the
+new destination`; or the refusal sentence when a refused unlock
 re-parks it - `the master password was refused; type it again to retry`, `the
 vault locked while the card waited; unlock it again to retry` or `the device
 unlock was refused; enter the master password to retry`, with the retry card
@@ -719,9 +792,8 @@ batch card - except a destination confirmation when a reveal destination
 moved. The trigger is any lock or cleared reveal root that makes the vault
 ask gate re-prepare a batch `get`'s stale reveal directory (including a lock
 during or after the post-unlock refill), not only a lock during the batch
-card's wait. When
-that happens, the vault ask gate parks a second `vault_batch_ask_pending` card under a
-fresh `id` whose headline `summary` is
+card's wait. When that happens, the vault ask gate parks a second
+`vault_batch_ask_pending` card under a fresh `id` whose headline `summary` is
 `the reveal destination moved; approving runs the batch at the new destination`;
 the blocked call waits for
 `respond_vault_ask { key, id, answer }` addressed to that new `id` (not the
@@ -776,9 +848,9 @@ card naming the refusal whose retry unlock
 runs the batch without a further approval card; its retry card re-parks from
 the rows as they were parked (a card parked on an open session keeps its
 rows' item names and summaries, while its headline summary becomes the
-refusal sentence; a card parked while locked stays key-free); any other unlock failure
-(prelogin, sync, key or transport) ends the batch with the tool row's error
-and parks no retry card; a
+refusal sentence; a card parked while locked stays key-free); any other unlock
+failure (prelogin, sync, key or transport) ends the batch with the tool row's
+error and parks no retry card; a
 late or duplicate answer to a spent id is refused and cannot run the actions
 twice or settle another card. A `[vault]` reload during or after the unlock
 fails the batch with `the vault configuration changed while the call was
@@ -789,10 +861,11 @@ not re-sent); a relock pushes the restamped frame from the paths that rebase
 the parked cards' registry - a decryption failure under the key the session
 already holds (meaning the account rotated its keys), a manual lock, and an
 operation's completion that finds the session locked (including an idle-bound
-lock detected there); a failed refresh during another call's prepare or during a
-post-unlock refill locks the session without restamping parked cards, and the
-client follows that lock through `vault_lock_changed`. After approval the actions
-run in the listed order, one after another; a failed action does not stop the
+lock detected there); a failed refresh during another call's prepare or
+during a post-unlock refill locks the session without restamping parked cards,
+and the client follows that lock through `vault_lock_changed`. After
+approval the actions run in the listed order, one after another; a failed
+action does not stop the
 rest, and the tool's result is
 `{results: [{index, tool, summary, outcome, result|error}]}` in that order:
 `index` is the 1-based position (an integer), `tool` the action's wire name,
