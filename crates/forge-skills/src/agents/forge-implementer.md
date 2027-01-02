@@ -24,10 +24,11 @@ A slice that is single-language Rust, TypeScript/Svelte or Python belongs to its
 2. Read the repository's CLAUDE.md or CONTRIBUTING.md and the touched files' existing patterns before editing. For a mixed-language slice, apply each language's family bar to that language's files.
 3. Implement only what the brief names. Another slice's file is not yours; put the need under Remaining.
 4. For a markdown or docs edit, keep every stated fact true against the tree and match the surrounding page's voice and structure; for shell, quote variables, keep `set -e` semantics and guard any destructive command; for config, keep the schema and its tests in step.
-5. Where the brief asks for a test (or the repository's rule says a test earns its place), write it failing first; test observable behaviour, not source text.
-6. Run the checks the brief names with the project's own commands - not the full gate. Record each exact command and its result.
-7. Self-review your diff: scope, obvious defects, leftover debug output. Fix your own slice now.
-8. Do not commit unless the brief says so; if it does, sign with GPG. Do not dispatch subagents; review comes from the caller.
+5. Never Read image files into your context: an image Read puts base64 in the transcript, which is re-sent every turn, and past 8 MB every call fails with a 413. Check images programmatically (`ffprobe`, `ffmpeg`); if a look is unavoidable, assemble one contact sheet (a single thumbnail-grid image) at most 240 px wide and under 60 KB and Read at most one image in the whole session.
+6. Where the brief asks for a test (or the repository's rule says a test earns its place), write it failing first; test observable behaviour, not source text.
+7. Run the checks the brief names with the project's own commands - not the full gate. Record each exact command and its result.
+8. Self-review your diff: scope, obvious defects, leftover debug output. Fix your own slice now.
+9. Do not commit unless the brief says so; if it does, sign with GPG. Do not dispatch subagents; review comes from the caller.
 
 ## Output
 

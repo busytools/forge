@@ -3834,3 +3834,186 @@ fn forge_ui_build_carries_the_interaction_guards() {
         assert!(ui_flat.contains(clause), "forge-ui-build drops '{clause}'");
     }
 }
+
+/// The 2027-01-02 memory sweep promoted the conflicted-branch rule into
+/// the anchor: a PR branch that conflicts with its base gets no workflow
+/// run at all, so "no checks reported" at the SHA is a conflict to unblock,
+/// not slow CI.
+#[test]
+fn the_anchor_skill_tells_a_conflicted_branch_from_slow_ci() {
+    let anchor = body("forge-anchor").expect("the anchor skill ships SKILL.md");
+    let step2 = step_section(anchor, "Step 2").expect("the anchor skill has a Step 2 section");
+    for (fragment, why) in [
+        ("gets no workflow run at all", "a conflicted branch gets no run"),
+        ("`gh pr checks` answers \"no checks reported\"", "the misleading no-checks answer"),
+        ("`gh pr view <n> --json mergeable,mergeStateStatus`", "the conflict-state read"),
+        ("CONFLICTING / DIRTY", "the conflict values"),
+        (
+            "or, after `git fetch origin`, `git merge-tree --write-tree <head> origin/main`",
+            "the remote-tracking ref is fetched before the conflict probe",
+        ),
+        (
+            "runs `git fetch origin` and merges `origin/main` into the branch",
+            "the merge path fetches origin before merging it",
+        ),
+        ("`git merge-tree --write-tree <head> origin/main`", "the local conflict probe"),
+        ("a GPG-signed commit", "the merge commit is signed"),
+        (
+            "anchor finding for the cut's fix owner",
+            "the conflict is an anchor finding for the fix owner",
+        ),
+        (
+            "the fix owner reports the new head rather than pushing it",
+            "the fix owner reports the new head rather than pushing",
+        ),
+        (
+            "its push follows the project's push policy",
+            "the new head's push follows the push policy",
+        ),
+        ("needs CI", "the new head needs CI"),
+        (
+            "the user's look again and a fresh bounded read",
+            "the new head gets the user's look again and a fresh bounded read",
+        ),
+    ] {
+        assert!(
+            step2.contains(fragment),
+            "the anchor's Step 2 CI read drops the rule fragment ({why}): {fragment}",
+        );
+    }
+    let step4 = step_section(anchor, "Step 4").expect("the anchor skill has a Step 4 section");
+    for (fragment, why) in [
+        ("apply Step 2's check", "Step 4 points at the conflict check"),
+        (
+            "writes: the pushed SHA, the CI verdict and any conflict anchor finding",
+            "Step 4 records the conflict anchor finding on the row",
+        ),
+        (
+            "runs `git fetch origin` and merges `origin/main` into the branch",
+            "the merge path fetches origin before merging it",
+        ),
+        ("a GPG-signed commit", "the merge commit is signed"),
+        ("anchor finding for the fix owner", "the conflict is an anchor finding for the fix owner"),
+        ("and reports the new head", "the fix owner reports the new head"),
+        (
+            "its push follows the project's push policy",
+            "the new head's push follows the push policy",
+        ),
+        ("needs CI", "the new head needs CI"),
+        (
+            "the user's look again and a fresh bounded read",
+            "the new head gets the user's look again and a fresh bounded read",
+        ),
+    ] {
+        assert!(
+            step4.contains(fragment),
+            "the anchor's Step 4 CI read drops the rule fragment ({why}): {fragment}",
+        );
+    }
+}
+
+/// The 2027-01-02 memory sweep promoted the subagent image-read guard:
+/// an image Read re-sends its base64 in the transcript every turn, so a
+/// subagent that Reads many images blows the 8 MB request cap (413). The
+/// dispatch skill puts the guard in the brief, and the two image-working
+/// implementer definitions carry it for the subagent itself.
+#[test]
+fn the_subagent_skills_carry_the_image_read_guard() {
+    let sdd = body("forge-subagent-driven-development")
+        .expect("forge-subagent-driven-development ships SKILL.md");
+    let step2 = step_section(sdd, "Step 2").expect("the dispatch skill has a Step 2 section");
+    for (fragment, why) in [
+        (
+            "Put the image guard in any brief whose slice may generate or preview images",
+            "the guard belongs in the dispatch brief",
+        ),
+        ("never Read image files into context", "never Read image files"),
+        ("image Read puts base64 in the transcript", "why many Reads bloat the transcript"),
+        ("which is re-sent every turn", "the transcript is re-sent every turn"),
+        (
+            "check programmatically (`ffprobe`, `ffmpeg`)",
+            "the programmatic image checks are media tools",
+        ),
+        ("`ffprobe`, `ffmpeg`", "programmatic media checks"),
+        (
+            "one contact sheet (a single thumbnail-grid image)",
+            "the contact sheet is a thumbnail-grid image",
+        ),
+        ("at most 240 px wide and under 60 KB", "the contact-sheet bound"),
+        ("at most one image in the whole session", "one image Read per session"),
+        ("past 8 MB every call fails with a 413", "why many Reads fail"),
+        ("a fresh continuation subagent", "recovery is a fresh subagent"),
+        ("never a resume", "a resume is never the recovery"),
+        (
+            "a new dispatch to finish the slice, told what is done and what is missing",
+            "a continuation subagent is a fresh dispatch with the state",
+        ),
+        (
+            "which re-sends the overflowed context",
+            "a resume re-sends the context that already failed",
+        ),
+    ] {
+        assert!(
+            step2.contains(fragment),
+            "the dispatch skill's brief guidance drops the rule fragment ({why}): {fragment}",
+        );
+    }
+    let implementer =
+        agent_contents("forge-implementer").expect("forge-implementer ships as an agent");
+    let implementer_rules = step_section(implementer, "What to do")
+        .expect("forge-implementer has a What to do section");
+    for (fragment, why) in [
+        ("Never Read image files into your context", "never Read image files"),
+        ("image Read puts base64 in the transcript", "why many Reads bloat the transcript"),
+        ("which is re-sent every turn", "the transcript is re-sent every turn"),
+        (
+            "Check images programmatically (`ffprobe`, `ffmpeg`)",
+            "the programmatic image checks are media tools",
+        ),
+        ("Check images programmatically", "programmatic checks"),
+        ("`ffprobe`, `ffmpeg`", "media checks"),
+        (
+            "one contact sheet (a single thumbnail-grid image)",
+            "the contact sheet is a thumbnail-grid image",
+        ),
+        ("at most 240 px wide and under 60 KB", "the contact-sheet bound"),
+        ("at most one image in the whole session", "one image Read per session"),
+        ("past 8 MB every call fails with a 413", "why many Reads fail"),
+    ] {
+        assert!(
+            implementer_rules.contains(fragment),
+            "forge-implementer drops the rule fragment ({why}): {fragment}",
+        );
+    }
+    let builder =
+        agent_contents("forge-frontend-builder").expect("forge-frontend-builder ships as an agent");
+    let builder_rules = step_section(builder, "What to do")
+        .expect("forge-frontend-builder has a What to do section");
+    for (fragment, why) in [
+        ("Never Read image files into your context", "never Read image files"),
+        ("image Read puts base64 in the transcript", "why many Reads bloat the transcript"),
+        ("which is re-sent every turn", "the transcript is re-sent every turn"),
+        (
+            "the URL or a snapshot where a screenshot is not required",
+            "a URL or snapshot stands in where a screenshot is not required",
+        ),
+        (
+            "browser screenshots also return image bytes",
+            "browser captures carry image bytes into the transcript",
+        ),
+        ("`scale: \"css\"`", "screenshots stay at CSS scale"),
+        ("no `fullPage` unless needed", "full-page captures are bounded"),
+        (
+            "one contact sheet (a single thumbnail-grid image)",
+            "the contact sheet is a thumbnail-grid image",
+        ),
+        ("at most 240 px wide and under 60 KB", "the contact-sheet bound"),
+        ("at most one image in the whole session", "one image Read per session"),
+        ("past 8 MB every call fails with a 413", "why many Reads fail"),
+    ] {
+        assert!(
+            builder_rules.contains(fragment),
+            "forge-frontend-builder drops the rule fragment ({why}): {fragment}",
+        );
+    }
+}

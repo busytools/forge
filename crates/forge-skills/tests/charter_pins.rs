@@ -2295,3 +2295,96 @@ fn the_charter_states_the_blocker_set() {
         "the orchestrator charter states the blocker-set shape",
     );
 }
+
+/// The merge-gate bullet of the charter: a `- **` split leaves the bullet
+/// starting `Merge gate**:`, so a clause pinned here cannot drift to another
+/// bullet.
+fn merge_gate_bullet() -> Option<&'static str> {
+    DEFAULT_ORCHESTRATOR_CHARTER.split("\n- **").find(|bullet| bullet.starts_with("Merge gate**:"))
+}
+
+/// The 2027-01-02 memory sweep promoted two CI-triage rules into the
+/// merge-gate bullet: a GitHub-hosted macOS job cancelled for runner
+/// capacity never ran and is rerun with `--failed` once the run ends, and
+/// a PR branch that conflicts with its base gets no workflow run at all.
+/// The rule's clauses are pinned as verbatim fragments, not every sentence:
+/// a dropped or reworded clause fails while the unpinned prose is free to
+/// change.
+#[test]
+fn orchestrator_charter_tells_capacity_cancels_and_conflicts_from_code_failures() {
+    let bullet = merge_gate_bullet().expect("the charter carries a Merge gate bullet");
+    for (fragment, why) in [
+        ("Before treating a red check as code", "a red check is read before it is treated as code"),
+        (
+            "`gh api --paginate --slurp repos/{owner}/{repo}/actions/runs/<run-id>/jobs`",
+            "the paginated read that carries runner_name",
+        ),
+        (
+            "the `started_at`/`completed_at` timings and the job's `check_run_url`",
+            "the timing fields and the check-run id source",
+        ),
+        ("a check-run's annotation carries its message", "the read that carries the annotation"),
+        (
+            "`gh api repos/{owner}/{repo}/check-runs/<check-run-id>/annotations`",
+            "the check-run annotations endpoint",
+        ),
+        (
+            "a GitHub-hosted macOS job that sat about 15m02s in queue with an empty `runner_name`",
+            "the capacity-cancel signature",
+        ),
+        (
+            "The job was not acquired by Runner of type hosted even after multiple attempts",
+            "the runner-acquisition annotation",
+        ),
+        ("`gh run rerun <run-id> --failed`", "the rerun command, failed jobs only"),
+        (
+            "the run-level rerun covers the cancelled jobs and keeps the succeeded ones",
+            "the run-level rerun is used because it covers cancelled jobs and keeps successes",
+        ),
+        (
+            "a single-job rerun while the run is in progress is refused",
+            "the mid-run rerun constraint",
+        ),
+        (
+            "rather than sending the thread back to fix code",
+            "the capacity cancel is not a code failure",
+        ),
+        (
+            "A PR branch that conflicts with its base gets no workflow run at all",
+            "a conflicted branch gets no run",
+        ),
+        ("`gh pr checks` answers \"no checks reported\"", "the misleading no-checks answer"),
+        ("`gh pr view <n> --json mergeable,mergeStateStatus`", "the conflict-state read"),
+        ("CONFLICTING / DIRTY", "the conflict values"),
+        (
+            "or, after `git fetch origin`, `git merge-tree --write-tree <head> origin/main`",
+            "the remote-tracking ref is fetched before the conflict probe",
+        ),
+        (
+            "runs `git fetch origin` and merges `origin/main` into the branch",
+            "the merge path fetches origin before merging it",
+        ),
+        ("`git merge-tree --write-tree <head> origin/main`", "the local conflict probe"),
+        ("a GPG-signed commit", "the merge commit is signed"),
+        ("send it to the thread", "the fix owner thread is the merger"),
+        (
+            "its push follows the project's push policy",
+            "the new head's push follows the push policy",
+        ),
+        (
+            "the forge-anchor leaf pushes exactly the reviewed SHA",
+            "the anchor leaf owns the push of the reviewed SHA",
+        ),
+        ("needs CI", "the new head needs CI"),
+        (
+            "the user's look again and a fresh bounded read",
+            "the new head gets the user's look again and a fresh bounded read",
+        ),
+        ("a re-merge when main moves again", "main moving again re-queues the merge"),
+    ] {
+        assert!(
+            bullet.contains(fragment),
+            "the orchestrator charter merge-gate bullet drops the rule fragment ({why}): {fragment}",
+        );
+    }
+}
