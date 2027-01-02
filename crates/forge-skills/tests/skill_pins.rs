@@ -3865,6 +3865,15 @@ fn the_anchor_skill_tells_a_conflicted_branch_from_slow_ci() {
         ("`git fetch origin`", "the remote-tracking ref is fetched before the check"),
         ("`git merge-tree --write-tree <head> origin/main`", "the local conflict probe"),
         ("a GPG-signed commit", "the merge commit is signed"),
+        (
+            "anchor finding for the cut's fix owner",
+            "the conflict is an anchor finding for the fix owner",
+        ),
+        ("pushes a new head", "the fix owner pushes a new head"),
+        (
+            "the user's look again and a fresh bounded read",
+            "the new head gets the user's look again and a fresh bounded read",
+        ),
     ] {
         assert!(
             step2.contains(fragment),
@@ -3874,7 +3883,12 @@ fn the_anchor_skill_tells_a_conflicted_branch_from_slow_ci() {
     let step4 = step_section(anchor, "Step 4").expect("the anchor skill has a Step 4 section");
     for (fragment, why) in [
         ("apply Step 2's check", "Step 4 points at the conflict check"),
+        ("anchor finding for the fix owner", "the conflict is an anchor finding for the fix owner"),
         ("new head", "the merge produces a new head"),
+        (
+            "the user's look again and a fresh bounded read",
+            "the new head gets the user's look again and a fresh bounded read",
+        ),
     ] {
         assert!(
             step4.contains(fragment),

@@ -2344,6 +2344,12 @@ fn orchestrator_charter_tells_capacity_cancels_and_conflicts_from_code_failures(
         ("`git fetch origin`", "the remote-tracking ref is fetched before the check"),
         ("`git merge-tree --write-tree <head> origin/main`", "the local conflict probe"),
         ("a GPG-signed commit", "the merge commit is signed"),
+        ("send it to the thread", "the fix owner thread is the merger"),
+        ("pushes the new head", "the fix owner pushes the new head"),
+        (
+            "the user's look again and a fresh bounded read",
+            "the new head gets the user's look again and a fresh bounded read",
+        ),
         ("a re-merge when main moves again", "main moving again re-queues the merge"),
     ] {
         assert!(
