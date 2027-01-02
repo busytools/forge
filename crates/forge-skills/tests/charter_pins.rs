@@ -2320,6 +2320,10 @@ fn orchestrator_charter_tells_capacity_cancels_and_conflicts_from_code_failures(
         ),
         ("a check-run's annotation carries its message", "the read that carries the annotation"),
         (
+            "`gh api repos/{owner}/{repo}/check-runs/<check-run-id>/annotations`",
+            "the check-run annotations endpoint",
+        ),
+        (
             "a GitHub-hosted macOS job that sat about 15m02s in queue with an empty `runner_name`",
             "the capacity-cancel signature",
         ),
