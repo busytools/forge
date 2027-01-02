@@ -638,6 +638,19 @@ fn a_workspace_gateway_installs_the_per_session_client_host() {
     );
 }
 
+/// A workspace built by the real constructor installs the per-session
+/// client host; the testing stub alone would not catch the boot path
+/// bypassing the shared helper.
+#[test]
+fn a_booted_workspace_installs_the_per_session_client_host() {
+    let dir = make_workspace_dir();
+    let workspace = Workspace::new_for_test(dir.path().to_owned()).expect("workspace boots");
+    assert!(
+        workspace.gateway.has_session_client_host_for_test(),
+        "the boot path installs the per-session client host",
+    );
+}
+
 /// A task row for the board tests: project `proj`, test-commit evidence
 /// and epoch timestamps; callers override what a case needs.
 fn board_task(
