@@ -3923,6 +3923,14 @@ fn the_subagent_skills_carry_the_image_read_guard() {
         ("past 8 MB every call fails with a 413", "why many Reads fail"),
         ("a fresh continuation subagent", "recovery is a fresh subagent"),
         ("never a resume", "a resume is never the recovery"),
+        (
+            "a new dispatch to finish the slice, told what is done and what is missing",
+            "a continuation subagent is a fresh dispatch with the state",
+        ),
+        (
+            "which re-sends the overflowed context",
+            "a resume re-sends the context that already failed",
+        ),
     ] {
         assert!(
             step2.contains(fragment),
