@@ -50,20 +50,33 @@ pub fn with_extra_roots(mut b: reqwest::ClientBuilder) -> reqwest::ClientBuilder
 /// onto its own builder.
 pub fn with_extra_roots_cached(mut b: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     static ROOTS: OnceLock<Option<Vec<reqwest::Certificate>>> = OnceLock::new();
-    let roots = ROOTS.get_or_init(|| {
+    let roots = if let Some(roots) = ROOTS.get() {
+        roots.clone()
+    } else {
+        let mut configured = false;
+        let mut resolved = None;
         for var in ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"] {
             let Ok(path) = std::env::var(var) else { continue };
             if path.trim().is_empty() {
                 continue;
             }
+            configured = true;
             if let Some((added, certs)) = load_roots(&path, var)
                 && added > 0
             {
-                return Some(certs);
+                resolved = Some(certs);
+                break;
             }
         }
-        None
-    });
+        // Cache a found bundle, and cache the absence of any configured
+        // path so an unconfigured host does not re-read the env on every
+        // build. A configured path whose bundle failed to load stays
+        // uncached so the next build retries.
+        if resolved.is_some() || !configured {
+            let _ = ROOTS.set(resolved.clone());
+        }
+        resolved
+    };
     if let Some(certs) = roots {
         for cert in certs {
             b = b.add_root_certificate(cert.clone());
