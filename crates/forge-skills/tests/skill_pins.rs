@@ -3927,6 +3927,8 @@ fn the_subagent_skills_carry_the_image_read_guard() {
             "the guard belongs in the dispatch brief",
         ),
         ("never Read image files into context", "never Read image files"),
+        ("image Read puts base64 in the transcript", "why many Reads bloat the transcript"),
+        ("which is re-sent every turn", "the transcript is re-sent every turn"),
         ("`ffprobe`, `ffmpeg`", "programmatic media checks"),
         (
             "one contact sheet (a single thumbnail-grid image)",
@@ -3957,6 +3959,8 @@ fn the_subagent_skills_carry_the_image_read_guard() {
         section(implementer, "What to do").expect("forge-implementer has a What to do section");
     for (fragment, why) in [
         ("Never Read image files into your context", "never Read image files"),
+        ("image Read puts base64 in the transcript", "why many Reads bloat the transcript"),
+        ("which is re-sent every turn", "the transcript is re-sent every turn"),
         ("Check images programmatically", "programmatic checks"),
         ("`ffprobe`, `ffmpeg`", "media checks"),
         (
@@ -3982,6 +3986,12 @@ fn the_subagent_skills_carry_the_image_read_guard() {
         section(builder, "What to do").expect("forge-frontend-builder has a What to do section");
     for (fragment, why) in [
         ("Never Read image files into your context", "never Read image files"),
+        ("image Read puts base64 in the transcript", "why many Reads bloat the transcript"),
+        ("which is re-sent every turn", "the transcript is re-sent every turn"),
+        (
+            "the URL or a snapshot where a screenshot is not required",
+            "a URL or snapshot stands in where a screenshot is not required",
+        ),
         (
             "browser screenshots also return image bytes",
             "browser captures carry image bytes into the transcript",
