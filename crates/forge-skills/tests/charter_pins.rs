@@ -2299,11 +2299,8 @@ fn the_charter_states_the_blocker_set() {
 /// The merge-gate bullet of the charter: a `- **` split leaves the bullet
 /// starting `Merge gate**:`, so a clause pinned here cannot drift to another
 /// bullet.
-fn merge_gate_bullet() -> &'static str {
-    DEFAULT_ORCHESTRATOR_CHARTER
-        .split("\n- **")
-        .find(|bullet| bullet.starts_with("Merge gate**:"))
-        .expect("the charter carries a Merge gate bullet")
+fn merge_gate_bullet() -> Option<&'static str> {
+    DEFAULT_ORCHESTRATOR_CHARTER.split("\n- **").find(|bullet| bullet.starts_with("Merge gate**:"))
 }
 
 /// The 2027-01-02 memory sweep promoted two CI-triage rules into the
@@ -2314,7 +2311,7 @@ fn merge_gate_bullet() -> &'static str {
 /// edit stays green while a dropped rule fails.
 #[test]
 fn orchestrator_charter_tells_capacity_cancels_and_conflicts_from_code_failures() {
-    let bullet = merge_gate_bullet();
+    let bullet = merge_gate_bullet().expect("the charter carries a Merge gate bullet");
     for (fragment, why) in [
         ("Before treating a red check as code", "a red check is read before it is treated as code"),
         (
