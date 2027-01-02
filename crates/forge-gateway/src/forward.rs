@@ -3435,6 +3435,16 @@ mod tests {
             body.contains("client build failed for the test"),
             "the 502 body carries the build failure: {body}",
         );
+        assert_eq!(
+            stub.connections.load(Ordering::SeqCst),
+            0,
+            "a failed client build opens no upstream connection",
+        );
+        assert_eq!(
+            stub.requests.load(Ordering::SeqCst),
+            0,
+            "a failed client build sends nothing upstream",
+        );
         let caught = caught.0.lock().expect("capture").clone();
         let ours: Vec<_> =
             caught.iter().filter(|(_, target, _)| *target == "forge_gateway::forward").collect();
