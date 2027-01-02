@@ -50,20 +50,6 @@ fn step_section<'a>(body: &'a str, step: &str) -> Option<&'a str> {
     None
 }
 
-/// The prose under one `## <heading>` section of an asset, trimmed. An agent
-/// definition's `## What to do` list is where its behaviour rules live, so a
-/// clause pinned there cannot drift to another section.
-fn section<'a>(body: &'a str, heading: &str) -> Option<&'a str> {
-    let marker = format!("## {heading}");
-    let at = body.find(&marker)?;
-    if at != 0 && !body[..at].ends_with('\n') {
-        return None;
-    }
-    let after = body[at + marker.len()..].strip_prefix('\n')?;
-    let end = after.find("\n## ").unwrap_or(after.len());
-    Some(after[..end].trim())
-}
-
 /// The `SKILL.md` body of one shipped skill.
 fn body(name: &str) -> Option<&'static str> {
     skill_named(name)?
@@ -3974,8 +3960,8 @@ fn the_subagent_skills_carry_the_image_read_guard() {
     }
     let implementer =
         agent_contents("forge-implementer").expect("forge-implementer ships as an agent");
-    let implementer_rules =
-        section(implementer, "What to do").expect("forge-implementer has a What to do section");
+    let implementer_rules = step_section(implementer, "What to do")
+        .expect("forge-implementer has a What to do section");
     for (fragment, why) in [
         ("Never Read image files into your context", "never Read image files"),
         ("image Read puts base64 in the transcript", "why many Reads bloat the transcript"),
@@ -4001,8 +3987,8 @@ fn the_subagent_skills_carry_the_image_read_guard() {
     }
     let builder =
         agent_contents("forge-frontend-builder").expect("forge-frontend-builder ships as an agent");
-    let builder_rules =
-        section(builder, "What to do").expect("forge-frontend-builder has a What to do section");
+    let builder_rules = step_section(builder, "What to do")
+        .expect("forge-frontend-builder has a What to do section");
     for (fragment, why) in [
         ("Never Read image files into your context", "never Read image files"),
         ("image Read puts base64 in the transcript", "why many Reads bloat the transcript"),
