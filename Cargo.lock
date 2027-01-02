@@ -1666,9 +1666,9 @@ dependencies = [
 
 [[package]]
 name = "fancy-regex"
-version = "0.17.0"
+version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72cf461f865c862bb7dc573f643dd6a2b6842f7c30b07882b56bd148cc2761b8"
+checksum = "1996b6de38a7c9efb92dddfc0f5da1a909aa1bee8a91641da1372caa861157b7"
 dependencies = [
  "bit-set 0.8.0",
  "regex-automata",
@@ -1940,7 +1940,7 @@ name = "forge-mcp"
 version = "1.2.45"
 dependencies = [
  "bytes",
- "fancy-regex 0.17.0",
+ "fancy-regex 0.22.0",
  "forge-primitives",
  "futures-util",
  "image",
@@ -2148,7 +2148,7 @@ dependencies = [
  "chrono",
  "croner",
  "data-encoding",
- "fancy-regex 0.17.0",
+ "fancy-regex 0.22.0",
  "forge-primitives",
  "forge-skills",
  "form_urlencoded",
