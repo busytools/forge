@@ -2356,7 +2356,10 @@ fn orchestrator_charter_tells_capacity_cancels_and_conflicts_from_code_failures(
         ("`gh pr checks` answers \"no checks reported\"", "the misleading no-checks answer"),
         ("`gh pr view <n> --json mergeable,mergeStateStatus`", "the conflict-state read"),
         ("CONFLICTING / DIRTY", "the conflict values"),
-        ("`git fetch origin`", "the remote-tracking ref is fetched before the check"),
+        (
+            "or, after `git fetch origin`, `git merge-tree --write-tree <head> origin/main`",
+            "the remote-tracking ref is fetched before the conflict probe",
+        ),
         (
             "runs `git fetch origin` and merges `origin/main` into the branch",
             "the merge path fetches origin before merging it",
