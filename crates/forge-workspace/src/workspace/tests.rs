@@ -6060,6 +6060,7 @@ async fn a_failed_launch_reverts_the_binding_and_answers_the_teardown() {
     let (handle, agent_rx) = Workspace::testing_stub_handle();
     drop(agent_rx);
     workspace.install_test_spawn_handle(handle);
+    workspace.gateway.seed_session_client_for_test("Default", "forge", "dead-id");
 
     let outcome = workspace.get_agent_handle_at_key(
         SessionTarget::Session(key.clone()),
@@ -6075,6 +6076,10 @@ async fn a_failed_launch_reverts_the_binding_and_answers_the_teardown() {
     assert!(
         error.to_string().contains("dispatcher shut down"),
         "the launch error names the dead dispatcher: {error}",
+    );
+    assert!(
+        !workspace.gateway.has_session_client_for_test("Default", "forge", "dead-id"),
+        "the failed launch forgets the session client",
     );
     assert_eq!(
         workspace.gateway.bindings.binding_for("Default", "forge", "dead-id"),
@@ -6120,6 +6125,7 @@ async fn a_failed_launch_reverts_the_binding_and_answers_the_teardown() {
         workspace.gateway.bindings.is_closed("Default", "forge", "reopened-id"),
         "precondition: the reopened id carries a closed tombstone",
     );
+    workspace.gateway.seed_session_client_for_test("Default", "forge", "reopened-id");
     let (handle, agent_rx) = Workspace::testing_stub_handle();
     drop(agent_rx);
     workspace.install_test_spawn_handle(handle);
@@ -6138,6 +6144,10 @@ async fn a_failed_launch_reverts_the_binding_and_answers_the_teardown() {
     assert!(
         error.to_string().contains("dispatcher shut down"),
         "the launch error names the dead dispatcher: {error}",
+    );
+    assert!(
+        !workspace.gateway.has_session_client_for_test("Default", "forge", "reopened-id"),
+        "the failed reopen launch forgets the session client",
     );
     assert!(
         workspace.gateway.bindings.is_closed("Default", "forge", "reopened-id"),
