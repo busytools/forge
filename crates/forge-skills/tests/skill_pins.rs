@@ -3969,6 +3969,12 @@ fn the_subagent_skills_carry_the_image_read_guard() {
     for (fragment, why) in [
         ("Never Read image files into your context", "never Read image files"),
         (
+            "browser screenshots also return image bytes",
+            "browser captures carry image bytes into the transcript",
+        ),
+        ("`scale: \"css\"`", "screenshots stay at CSS scale"),
+        ("no `fullPage` unless needed", "full-page captures are bounded"),
+        (
             "one contact sheet (a single thumbnail-grid image)",
             "the contact sheet is a thumbnail-grid image",
         ),
