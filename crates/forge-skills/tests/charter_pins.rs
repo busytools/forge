@@ -2307,8 +2307,9 @@ fn merge_gate_bullet() -> Option<&'static str> {
 /// merge-gate bullet: a GitHub-hosted macOS job cancelled for runner
 /// capacity never ran and is rerun with `--failed` once the run ends, and
 /// a PR branch that conflicts with its base gets no workflow run at all.
-/// The rule's fragments are pinned, not every sentence, so a wording-only
-/// edit stays green while a dropped rule fails.
+/// The rule's clauses are pinned as verbatim fragments, not every sentence:
+/// a dropped or reworded clause fails while the unpinned prose is free to
+/// change.
 #[test]
 fn orchestrator_charter_tells_capacity_cancels_and_conflicts_from_code_failures() {
     let bullet = merge_gate_bullet().expect("the charter carries a Merge gate bullet");
