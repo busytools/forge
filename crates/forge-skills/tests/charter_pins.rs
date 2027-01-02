@@ -2318,6 +2318,11 @@ fn orchestrator_charter_tells_capacity_cancels_and_conflicts_from_code_failures(
     for (fragment, why) in [
         ("Before treating a red check as code", "a red check is read before it is treated as code"),
         (
+            "`gh api repos/{owner}/{repo}/actions/runs/<run-id>/jobs`",
+            "the read that carries runner_name",
+        ),
+        ("a check-run's annotation carries its message", "the read that carries the annotation"),
+        (
             "a GitHub-hosted macOS job that sat about 15m02s in queue with an empty `runner_name`",
             "the capacity-cancel signature",
         ),
