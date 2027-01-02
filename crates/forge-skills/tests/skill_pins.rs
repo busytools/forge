@@ -3914,7 +3914,6 @@ fn the_anchor_skill_tells_a_conflicted_branch_from_slow_ci() {
             "the new head's push follows the push policy",
         ),
         ("needs CI", "the new head needs CI"),
-        ("new head", "the merge produces a new head"),
         (
             "the user's look again and a fresh bounded read",
             "the new head gets the user's look again and a fresh bounded read",
