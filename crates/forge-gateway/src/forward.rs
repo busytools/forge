@@ -934,6 +934,15 @@ pub struct Gateway {
     pub bindings: Bindings,
     pool: Arc<crate::AccountPool>,
     client: reqwest::Client,
+    /// One forward client per session triple when `session_client_host`
+    /// is installed, so sessions do not share one HTTP/2 connection and
+    /// queue their multi-MB uploads behind each other. Leaf lock: no
+    /// other lock is taken while it is held; it may be taken under
+    /// `model_switch_lock` or the workspace pool lock.
+    session_clients: parking_lot::Mutex<HashMap<(String, String, String), reqwest::Client>>,
+    /// The host port that builds a session's client on first use. `None`
+    /// keeps every forward on the shared `client`, as before.
+    session_client_host: Option<Arc<dyn crate::ProviderHost>>,
     /// Pending `/model` rebinds, keyed by the session's binding triple:
     /// each segment's switch history, oldest first. A switch the binding
     /// already serves drops records for other models and keeps same-model
@@ -1011,6 +1020,8 @@ impl Gateway {
             bindings: Bindings::default(),
             pool,
             client,
+            session_clients: parking_lot::Mutex::new(HashMap::new()),
+            session_client_host: None,
             pending_model_rebinds: parking_lot::Mutex::new(HashMap::new()),
             pending_model_rebind_sequence: std::sync::atomic::AtomicU64::new(0),
             model_switch_lock: parking_lot::Mutex::new(()),
@@ -1024,6 +1035,47 @@ impl Gateway {
             #[cfg(any(test, feature = "testing"))]
             rebind_attempt_hook: parking_lot::Mutex::new(None),
         }
+    }
+
+    /// Install the host port that builds one forward client per session.
+    /// Without it every forward uses the shared client given to `new`.
+    pub fn with_session_clients(mut self, host: Arc<dyn crate::ProviderHost>) -> Self {
+        self.session_client_host = Some(host);
+        self
+    }
+
+    /// The forward client for `(org, project, session)`: the session's
+    /// own client when a host is installed, built on first use and reused
+    /// after; the shared client when no host is installed. Concurrent
+    /// first requests build it once under the map lock.
+    fn client_for_session(
+        &self,
+        org: &str,
+        project: &str,
+        session: &str,
+    ) -> Result<reqwest::Client, String> {
+        let Some(host) = self.session_client_host.as_ref() else {
+            return Ok(self.client.clone());
+        };
+        let key = (org.to_owned(), project.to_owned(), session.to_owned());
+        let mut clients = self.session_clients.lock();
+        if let Some(client) = clients.get(&key) {
+            return Ok(client.clone());
+        }
+        let client = host.streaming_http_client(FORWARD_CONNECT_TIMEOUT, FORWARD_IDLE_TIMEOUT)?;
+        clients.insert(key, client.clone());
+        Ok(client)
+    }
+
+    /// Drop a session's forward client, so its next request builds a
+    /// fresh one through the host. Called when the session closes,
+    /// unbinds on a failed launch, or is replaced by a respawn.
+    pub fn forget_session_client(&self, org: &str, project: &str, session: &str) {
+        self.session_clients.lock().remove(&(
+            org.to_owned(),
+            project.to_owned(),
+            session.to_owned(),
+        ));
     }
 
     /// Shorten the generation lookup's bound for a test, so a silent
@@ -1710,6 +1762,7 @@ impl Gateway {
         };
         if replaced_session != new_session {
             self.clear_pending_model_rebind_locked(org, project, replaced_session);
+            self.forget_session_client(org, project, replaced_session);
         }
         self.clear_pending_model_rebind_locked(org, project, new_session);
         Some(overrides)
@@ -2039,9 +2092,29 @@ impl RouteHandler for Gateway {
         outbound_headers.remove(CONTENT_LENGTH);
         outbound_headers.remove(hyper::header::TRANSFER_ENCODING);
 
+        let client = match self.client_for_session(org, project, session) {
+            Ok(client) => client,
+            Err(error) => {
+                tracing::warn!(
+                    target: "forge_gateway::forward",
+                    event_name = "gateway_forward_client_failed",
+                    account = %account.0,
+                    org = %org,
+                    project = %project,
+                    session = %session,
+                    model = %model,
+                    upstream = %url,
+                    error = %error,
+                    "the forward's per-session client could not be built; the 502 the CLI retries carries no cause",
+                );
+                return text_response(
+                    StatusCode::BAD_GATEWAY,
+                    format!("upstream request failed: {error}"),
+                );
+            }
+        };
         let send_started = tokio::time::Instant::now();
-        let upstream_response = match self
-            .client
+        let upstream_response = match client
             .post(url.as_str())
             .headers(outbound_headers)
             .header(hyper::header::AUTHORIZATION, format!("Bearer {credential}"))
@@ -2138,7 +2211,7 @@ impl RouteHandler for Gateway {
             send_started,
         };
         let call_context = is_openrouter.then(|| CallContext {
-            client: self.client.clone(),
+            client: client.clone(),
             // The generation endpoint hangs off the account's base, not
             // off the messages path the stream's URL carries.
             upstream: upstream.clone(),
@@ -2213,7 +2286,9 @@ mod tests {
     use hyper::header::CONTENT_TYPE;
     use std::collections::HashMap;
     use std::net::Ipv4Addr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// One request the stub upstream received.
     #[derive(Debug, Clone)]
@@ -2683,6 +2758,83 @@ mod tests {
         }
     }
 
+    /// The SSE body the connection stub answers every keep-alive request
+    /// with: a complete `message_start` naming the provider, so the
+    /// observed record needs no generation lookup.
+    const CONNECTION_STUB_BODY: &str = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"zai-org/glm-5.3-flash\",\"provider\":\"Baidu\"}}\n\n";
+
+    /// A raw HTTP/1.1 upstream that counts the TCP connections it accepts
+    /// and the requests it answers, so a test can tell how many forward
+    /// clients connected.
+    struct ConnectionStub {
+        url: String,
+        connections: Arc<AtomicUsize>,
+        requests: Arc<AtomicUsize>,
+    }
+
+    async fn start_connection_stub() -> ConnectionStub {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("connection stub bind");
+        let addr = listener.local_addr().expect("connection stub addr");
+        let connections = Arc::new(AtomicUsize::new(0));
+        let requests = Arc::new(AtomicUsize::new(0));
+        let accepted = Arc::clone(&connections);
+        let served = Arc::clone(&requests);
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                accepted.fetch_add(1, Ordering::SeqCst);
+                let served = Arc::clone(&served);
+                tokio::spawn(async move {
+                    let mut buffer = Vec::new();
+                    let mut scratch = [0u8; 1024];
+                    loop {
+                        let head_end = loop {
+                            if let Some(index) =
+                                buffer.windows(4).position(|window| window == b"\r\n\r\n")
+                            {
+                                break index + 4;
+                            }
+                            match stream.read(&mut scratch).await {
+                                Ok(0) | Err(_) => return,
+                                Ok(read) => buffer.extend_from_slice(&scratch[..read]),
+                            }
+                        };
+                        let head = String::from_utf8_lossy(&buffer[..head_end]).into_owned();
+                        buffer.drain(..head_end);
+                        let content_length = head
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                if name.eq_ignore_ascii_case("content-length") {
+                                    value.trim().parse::<usize>().ok()
+                                } else {
+                                    None
+                                }
+                            })
+                            .unwrap_or(0);
+                        while buffer.len() < content_length {
+                            match stream.read(&mut scratch).await {
+                                Ok(0) | Err(_) => return,
+                                Ok(read) => buffer.extend_from_slice(&scratch[..read]),
+                            }
+                        }
+                        buffer.drain(..content_length);
+                        served.fetch_add(1, Ordering::SeqCst);
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{CONNECTION_STUB_BODY}",
+                            CONNECTION_STUB_BODY.len(),
+                        );
+                        if stream.write_all(response.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        ConnectionStub { url: format!("http://{addr}"), connections, requests }
+    }
+
     /// A free port, for the stub and the listener under test.
     async fn free_port() -> u16 {
         let probe = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("probe");
@@ -2723,6 +2875,57 @@ mod tests {
                 .read_timeout(idle_timeout)
                 .build()
                 .map_err(|e| e.to_string())
+        }
+
+        async fn user_agent(&self) -> Result<String, String> {
+            unreachable!("the forward harness runs no probe")
+        }
+    }
+
+    /// Builds a plain client per call and counts the builds.
+    struct SessionHost {
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::ProviderHost for SessionHost {
+        fn http_client(&self, _timeout: Duration) -> Result<reqwest::Client, String> {
+            unreachable!("the forward harness runs no probe")
+        }
+
+        fn streaming_http_client(
+            &self,
+            connect_timeout: Duration,
+            idle_timeout: Duration,
+        ) -> Result<reqwest::Client, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            reqwest::Client::builder()
+                .connect_timeout(connect_timeout)
+                .read_timeout(idle_timeout)
+                .build()
+                .map_err(|e| e.to_string())
+        }
+
+        async fn user_agent(&self) -> Result<String, String> {
+            unreachable!("the forward harness runs no probe")
+        }
+    }
+
+    /// Always refuses to build a client, with a fixed message.
+    struct FailingHost;
+
+    #[async_trait::async_trait]
+    impl crate::ProviderHost for FailingHost {
+        fn http_client(&self, _timeout: Duration) -> Result<reqwest::Client, String> {
+            unreachable!("the forward harness runs no probe")
+        }
+
+        fn streaming_http_client(
+            &self,
+            _connect_timeout: Duration,
+            _idle_timeout: Duration,
+        ) -> Result<reqwest::Client, String> {
+            Err("client build failed for the test".to_owned())
         }
 
         async fn user_agent(&self) -> Result<String, String> {
@@ -2870,6 +3073,65 @@ mod tests {
         Harness { client_url, upstream_url, gateway, requests, script, generation }
     }
 
+    /// A gateway whose forward clients come from `host`, with one
+    /// registered session per name, pointing at the upstream.
+    struct SessionHarness {
+        gateway: Arc<Gateway>,
+        listener_base: String,
+        account_env: HashMap<String, String>,
+        host_calls: Arc<AtomicUsize>,
+    }
+
+    async fn session_harness(
+        upstream_url: &str,
+        host: Arc<dyn crate::ProviderHost>,
+        host_calls: Arc<AtomicUsize>,
+        sessions: &[&str],
+    ) -> SessionHarness {
+        let account_env = HashMap::from([
+            ("ANTHROPIC_BASE_URL".to_owned(), upstream_url.to_owned()),
+            ("ANTHROPIC_AUTH_TOKEN".to_owned(), "real-openrouter-key".to_owned()),
+            ("ANTHROPIC_API_KEY".to_owned(), String::new()),
+        ]);
+        let pool = Arc::new(crate::AccountPool::new(&[forge_primitives::account::LoadedAccount {
+            display_name: "OpenRouter".to_owned(),
+            provider: forge_primitives::account::Provider::Openrouter,
+            base_url: None,
+            models: vec!["glm-5.3-flash".to_owned()],
+            model_aliases: std::collections::HashMap::new(),
+            model_slugs: std::collections::HashMap::from([(
+                "glm-5.3-flash".to_owned(),
+                "zai-org/glm-5.3-flash".to_owned(),
+            )]),
+            env: account_env.clone(),
+        }]));
+        let shared = reqwest::Client::builder()
+            .connect_timeout(FORWARD_CONNECT_TIMEOUT)
+            .read_timeout(FORWARD_IDLE_TIMEOUT)
+            .build()
+            .expect("the shared forward client builds");
+        let gateway = Arc::new(Gateway::new(Arc::clone(&pool), shared).with_session_clients(host));
+        let listener_port = free_port().await;
+        let listener = GatewayListener::bind(listener_port).await.expect("gateway bind");
+        let listener_base = format!("http://127.0.0.1:{listener_port}");
+        let gateway_handler: Arc<dyn RouteHandler> = gateway.clone();
+        tokio::spawn(async move { listener.run(gateway_handler).await });
+        for session in sessions {
+            gateway.bindings.register(
+                &Registration {
+                    org: "Busytools".to_owned(),
+                    project: "forge".to_owned(),
+                    session: (*session).to_owned(),
+                    account: AccountKey("OpenRouter".to_owned()),
+                    provider: forge_primitives::account::Provider::Openrouter,
+                },
+                &listener_base,
+                &account_env,
+            );
+        }
+        SessionHarness { gateway, listener_base, account_env, host_calls }
+    }
+
     /// A CLI-shaped POST: the dummy credential in the auth variable's
     /// header form, a junk `x-api-key`, and the entitlement headers the
     /// real CLI emits - exactly what a launching env with
@@ -2891,6 +3153,206 @@ mod tests {
             .send()
             .await
             .expect("gateway responds")
+    }
+
+    #[tokio::test]
+    async fn two_sessions_forward_over_separate_connections() {
+        let stub = start_connection_stub().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let host = Arc::new(SessionHost { calls: Arc::clone(&calls) });
+        let harness =
+            session_harness(&stub.url, host, Arc::clone(&calls), &["session-1", "session-2"]).await;
+        for session in ["session-1", "session-2"] {
+            let response = post_as_cli(&format!(
+                "{}/Busytools/forge/{session}/v1/messages?beta=true",
+                harness.listener_base
+            ))
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let _ = response.bytes().await.expect("a complete response body");
+        }
+        assert_eq!(
+            harness.host_calls.load(Ordering::SeqCst),
+            2,
+            "the host builds one client per session",
+        );
+        assert_eq!(
+            stub.connections.load(Ordering::SeqCst),
+            2,
+            "each client opens its own upstream connection",
+        );
+        assert_eq!(stub.requests.load(Ordering::SeqCst), 2, "each session forwarded once");
+    }
+
+    #[tokio::test]
+    async fn a_session_reuses_its_client_across_requests() {
+        let stub = start_connection_stub().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let host = Arc::new(SessionHost { calls: Arc::clone(&calls) });
+        let harness = session_harness(&stub.url, host, Arc::clone(&calls), &["session-1"]).await;
+        let url =
+            format!("{}/Busytools/forge/session-1/v1/messages?beta=true", harness.listener_base);
+        let first = post_as_cli(&url).await;
+        assert_eq!(first.status(), StatusCode::OK);
+        let _ = first.bytes().await.expect("a complete response body");
+        let second = post_as_cli(&url).await;
+        assert_eq!(second.status(), StatusCode::OK);
+        let _ = second.bytes().await.expect("a complete response body");
+        assert_eq!(harness.host_calls.load(Ordering::SeqCst), 1, "the host builds the client once");
+        assert_eq!(
+            stub.connections.load(Ordering::SeqCst),
+            1,
+            "both requests reuse one connection",
+        );
+        assert_eq!(stub.requests.load(Ordering::SeqCst), 2, "both requests reached the upstream");
+    }
+
+    #[tokio::test]
+    async fn a_closed_session_drops_its_client() {
+        let stub = start_connection_stub().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let host = Arc::new(SessionHost { calls: Arc::clone(&calls) });
+        let harness = session_harness(&stub.url, host, Arc::clone(&calls), &["session-1"]).await;
+        let url =
+            format!("{}/Busytools/forge/session-1/v1/messages?beta=true", harness.listener_base);
+        let first = post_as_cli(&url).await;
+        assert_eq!(first.status(), StatusCode::OK);
+        let _ = first.bytes().await.expect("a complete response body");
+        harness.gateway.bindings.close("Busytools", "forge", "session-1");
+        harness.gateway.forget_session_client("Busytools", "forge", "session-1");
+        harness.gateway.bindings.register(
+            &Registration {
+                org: "Busytools".to_owned(),
+                project: "forge".to_owned(),
+                session: "session-1".to_owned(),
+                account: AccountKey("OpenRouter".to_owned()),
+                provider: forge_primitives::account::Provider::Openrouter,
+            },
+            &harness.listener_base,
+            &harness.account_env,
+        );
+        let second = post_as_cli(&url).await;
+        assert_eq!(second.status(), StatusCode::OK);
+        let _ = second.bytes().await.expect("a complete response body");
+        assert_eq!(
+            harness.host_calls.load(Ordering::SeqCst),
+            2,
+            "the re-registered session builds a fresh client",
+        );
+        assert_eq!(
+            stub.connections.load(Ordering::SeqCst),
+            2,
+            "the fresh client opens a fresh connection",
+        );
+    }
+
+    #[tokio::test]
+    async fn a_respawn_to_a_new_session_drops_the_replaced_client() {
+        let stub = start_connection_stub().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let host = Arc::new(SessionHost { calls: Arc::clone(&calls) });
+        let harness = session_harness(&stub.url, host, Arc::clone(&calls), &["session-1"]).await;
+        let first_url =
+            format!("{}/Busytools/forge/session-1/v1/messages?beta=true", harness.listener_base);
+        let first = post_as_cli(&first_url).await;
+        assert_eq!(first.status(), StatusCode::OK);
+        let _ = first.bytes().await.expect("a complete response body");
+        assert_eq!(
+            harness.host_calls.load(Ordering::SeqCst),
+            1,
+            "the first session built its client",
+        );
+        let respawned = harness.gateway.respawn_binding(
+            "Busytools",
+            "forge",
+            "session-2",
+            "session-1",
+            &AccountKey("OpenRouter".to_owned()),
+            forge_primitives::account::Provider::Openrouter,
+            &harness.listener_base,
+            false,
+        );
+        assert!(respawned.is_some(), "the respawn binds the new session");
+        let second_url =
+            format!("{}/Busytools/forge/session-2/v1/messages?beta=true", harness.listener_base);
+        let second = post_as_cli(&second_url).await;
+        assert_eq!(second.status(), StatusCode::OK);
+        let _ = second.bytes().await.expect("a complete response body");
+        assert_eq!(
+            harness.host_calls.load(Ordering::SeqCst),
+            2,
+            "the new session builds its own client",
+        );
+        harness.gateway.bindings.register(
+            &Registration {
+                org: "Busytools".to_owned(),
+                project: "forge".to_owned(),
+                session: "session-1".to_owned(),
+                account: AccountKey("OpenRouter".to_owned()),
+                provider: forge_primitives::account::Provider::Openrouter,
+            },
+            &harness.listener_base,
+            &harness.account_env,
+        );
+        let third = post_as_cli(&first_url).await;
+        assert_eq!(third.status(), StatusCode::OK);
+        let _ = third.bytes().await.expect("a complete response body");
+        assert_eq!(
+            harness.host_calls.load(Ordering::SeqCst),
+            3,
+            "the replaced session builds a fresh client when re-registered",
+        );
+    }
+
+    #[tokio::test]
+    async fn a_session_client_build_failure_returns_502_with_its_cause() {
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let stub = start_connection_stub().await;
+        let host = Arc::new(FailingHost);
+        let harness =
+            session_harness(&stub.url, host, Arc::new(AtomicUsize::new(0)), &["session-1"]).await;
+        let caught = Caught::default();
+        let subscriber = tracing_subscriber::Registry::default().with(caught.clone());
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let response = post_as_cli(&format!(
+            "{}/Busytools/forge/session-1/v1/messages?beta=true",
+            harness.listener_base
+        ))
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        let body = response.text().await.expect("a 502 body");
+        assert!(body.starts_with("upstream request failed: "), "the 502 body is unchanged: {body}");
+        assert!(
+            body.contains("client build failed for the test"),
+            "the 502 body carries the build failure: {body}",
+        );
+        let caught = caught.0.lock().expect("capture").clone();
+        let ours: Vec<_> =
+            caught.iter().filter(|(_, target, _)| *target == "forge_gateway::forward").collect();
+        assert_eq!(ours.len(), 1, "one build failure emits one record: {caught:?}");
+        let (level, _, fields) = &ours[0];
+        assert_eq!(*level, tracing::Level::WARN, "the line claims forge's own problem: {fields}");
+        for needle in [
+            "event_name=\"gateway_forward_client_failed\"",
+            "account=OpenRouter",
+            "org=Busytools",
+            "project=forge",
+            "session=session-1",
+            "model=glm-5.3-flash",
+            &format!("upstream={}/v1/messages?beta=true", stub.url),
+            "error=client build failed for the test",
+        ] {
+            assert!(fields.contains(needle), "{needle} missing from {fields}");
+        }
+        assert!(
+            !fields.contains("real-openrouter-key"),
+            "the record must never carry the credential: {fields}",
+        );
+        assert!(
+            caught.iter().all(|(_, _, fields)| !fields.contains("gateway_forward_failed")),
+            "a build failure never takes the send-failure path: {caught:?}",
+        );
     }
 
     #[tokio::test]

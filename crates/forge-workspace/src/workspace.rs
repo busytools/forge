@@ -3002,8 +3002,10 @@ impl Workspace {
                 path: crate::config::forge_data_dir(&config_dir).join("forge.toml"),
                 message: format!("forward-leg http client: {error}"),
             })?;
-        let gateway =
-            Arc::new(forge_gateway::forward::Gateway::new(Arc::clone(&accounts), forward_http));
+        let gateway = Arc::new(
+            forge_gateway::forward::Gateway::new(Arc::clone(&accounts), forward_http)
+                .with_session_clients(Arc::new(forge_agent::cloud::AgentHost)),
+        );
         // Hand the gateway each org's walk order so an unbound session
         // can select an account from its path alone - the restart case,
         // where the bindings are gone but the config is loaded.
@@ -4719,6 +4721,11 @@ impl Workspace {
                         );
                     }
                     self.gateway.clear_pending_model_rebind(
+                        &registration.org,
+                        &registration.project,
+                        &registration.session,
+                    );
+                    self.gateway.forget_session_client(
                         &registration.org,
                         &registration.project,
                         &registration.session,
@@ -10511,6 +10518,11 @@ impl Workspace {
                 &registration.project,
                 &registration.session,
             );
+            self.gateway.forget_session_client(
+                &registration.org,
+                &registration.project,
+                &registration.session,
+            );
         }
         // **The remembered documents root leaves under the pool lock**, the
         // order the spawn commit path takes when it remembers one (pool ->
@@ -10645,6 +10657,11 @@ impl Workspace {
                 &registration.session,
             );
             self.gateway.clear_pending_model_rebind(
+                &registration.org,
+                &registration.project,
+                &registration.session,
+            );
+            self.gateway.forget_session_client(
                 &registration.org,
                 &registration.project,
                 &registration.session,
