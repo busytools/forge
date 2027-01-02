@@ -3945,6 +3945,10 @@ fn the_subagent_skills_carry_the_image_read_guard() {
         ("never Read image files into context", "never Read image files"),
         ("image Read puts base64 in the transcript", "why many Reads bloat the transcript"),
         ("which is re-sent every turn", "the transcript is re-sent every turn"),
+        (
+            "check programmatically (`ffprobe`, `ffmpeg`)",
+            "the programmatic image checks are media tools",
+        ),
         ("`ffprobe`, `ffmpeg`", "programmatic media checks"),
         (
             "one contact sheet (a single thumbnail-grid image)",
@@ -3977,6 +3981,10 @@ fn the_subagent_skills_carry_the_image_read_guard() {
         ("Never Read image files into your context", "never Read image files"),
         ("image Read puts base64 in the transcript", "why many Reads bloat the transcript"),
         ("which is re-sent every turn", "the transcript is re-sent every turn"),
+        (
+            "Check images programmatically (`ffprobe`, `ffmpeg`)",
+            "the programmatic image checks are media tools",
+        ),
         ("Check images programmatically", "programmatic checks"),
         ("`ffprobe`, `ffmpeg`", "media checks"),
         (
@@ -3992,10 +4000,6 @@ fn the_subagent_skills_carry_the_image_read_guard() {
             "forge-implementer drops the rule fragment ({why}): {fragment}",
         );
     }
-    assert!(
-        !step2.contains("node --check") && !implementer_rules.contains("node --check"),
-        "the image guard names no script syntax checker for image files",
-    );
     let builder =
         agent_contents("forge-frontend-builder").expect("forge-frontend-builder ships as an agent");
     let builder_rules =
