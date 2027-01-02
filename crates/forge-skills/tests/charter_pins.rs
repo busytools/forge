@@ -2319,6 +2319,10 @@ fn orchestrator_charter_tells_capacity_cancels_and_conflicts_from_code_failures(
             "`gh api repos/{owner}/{repo}/actions/runs/<run-id>/jobs`",
             "the read that carries runner_name",
         ),
+        (
+            "the `started_at`/`completed_at` timings and the job's `check_run_url`",
+            "the timing fields and the check-run id source",
+        ),
         ("a check-run's annotation carries its message", "the read that carries the annotation"),
         (
             "`gh api repos/{owner}/{repo}/check-runs/<check-run-id>/annotations`",
