@@ -20,6 +20,7 @@ If the approved direction is missing, stop and return one blocking question. Do 
 2. Implement only what the direction names. A change it does not name is scope creep; put it under Remaining, not in the diff.
 3. Exercise every interactive state and capture its evidence: idle, working (the press registered), done or playing, and error - a screenshot or the URL for each; a control that draws nothing while working is unfinished however correct the code behind it. The caller's forge-design-reviewer proves the rendered states.
 4. Check the layout at 1600 and 430 wide at least, and keyboard reach for every control you added.
+5. Never Read image files into your context: the browser tools' screenshots are the evidence, and an image Read puts base64 in the transcript, which is re-sent every turn, so past 8 MB every call fails with a 413. If you must look at image files, assemble one contact sheet at most 240 px wide and under 60 KB and Read at most one image in the whole session.
 
 ## Output
 
