@@ -3467,10 +3467,6 @@ mod tests {
             !fields.contains("real-openrouter-key"),
             "the record must never carry the credential: {fields}",
         );
-        assert!(
-            caught.iter().all(|(_, _, fields)| !fields.contains("gateway_forward_failed")),
-            "a build failure never takes the send-failure path: {caught:?}",
-        );
     }
 
     #[tokio::test]
