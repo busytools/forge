@@ -3903,6 +3903,7 @@ fn the_anchor_skill_tells_a_conflicted_branch_from_slow_ci() {
             "runs `git fetch origin` and merges `origin/main` into the branch",
             "the merge path fetches origin before merging it",
         ),
+        ("a GPG-signed commit", "the merge commit is signed"),
         ("anchor finding for the fix owner", "the conflict is an anchor finding for the fix owner"),
         ("and reports the new head", "the fix owner reports the new head"),
         (
