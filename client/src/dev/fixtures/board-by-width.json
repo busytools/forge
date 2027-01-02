@@ -148,6 +148,73 @@
         },
         {
           "task": {
+            "id": "decision-dead",
+            "project_name": "proj",
+            "subject": "a row left by a vanished thread",
+            "active_form": null,
+            "detail": null,
+            "status": "waiting",
+            "kind": "finite",
+            "owner": {
+              "org": "TestOrg",
+              "project": "proj",
+              "label": "vanished"
+            },
+            "parent": null,
+            "waiting_on": {
+              "kind": "user",
+              "detail": null,
+              "on": [],
+              "verification": false,
+              "since": {
+                "secs_since_epoch": 0,
+                "nanos_since_epoch": 0
+              }
+            },
+            "request": {
+              "kind": "decision",
+              "question": "The thread that asked this is gone; decide how this row goes on?",
+              "options": [
+                "rescope it",
+                "close it"
+              ],
+              "class": null
+            },
+            "estimate": null,
+            "cadence": null,
+            "rank": null,
+            "verify": null,
+            "links": [],
+            "evidence": null,
+            "version": 0,
+            "archived_at": null,
+            "created_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            },
+            "updated_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            }
+          },
+          "worked_secs": 0,
+          "updated_secs_ago": 10800,
+          "owner_live": false,
+          "wait_secs": 10800,
+          "marks": {
+            "ready": false,
+            "in_review": false,
+            "overdue": false,
+            "stale": false,
+            "to_close": false
+          },
+          "rollup": null,
+          "parent_subject": null,
+          "history": [],
+          "history_total": 0
+        },
+        {
+          "task": {
             "id": "decision-snoozed",
             "project_name": "proj",
             "subject": "a snoozed ask waiting on you",

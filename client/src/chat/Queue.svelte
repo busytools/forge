@@ -454,6 +454,7 @@
     const uuid = mintPromptId();
     echoes.remember(seat, uuid);
     const dispatch = echoes.mint();
+    echoes.retireRefused(seat);
     echoes.post(seat, uuid, words, runningAt(connection, slot, false), dispatch, source);
     try {
       const crossing = connection.dispatch(

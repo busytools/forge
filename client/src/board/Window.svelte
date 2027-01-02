@@ -23,18 +23,27 @@
    * links and the evidence are the row's page's, one press away.
    *
    * Everything the reader presses goes out through `onact`, the page's own
-   * dispatch, and a row's id opens the drawer through `onopen`.
+   * dispatch, and a row's id opens the drawer through `onopen`. The discuss
+   * door is the exception: it is handed out through `ondiscuss` because it
+   * targets another seat's prompt queue and reports its own refusal on the
+   * card it was pressed on, not through `onact`.
    */
   let {
     view,
     onact = null,
     onopen = null,
+    ondiscuss = null,
+    discussRefusal = null,
     voice = null,
     snoozeChoice,
   }: {
     view: WindowView;
     onact?: ((command: Record<string, Record<string, unknown>>) => boolean | void) | null;
     onopen?: ((id: string, trigger: HTMLElement | null) => void) | null;
+    /** The discuss door: notify the owner seat about this row and open it. */
+    ondiscuss?: ((card: NeedCard, event: MouseEvent) => void) | null;
+    /** The discuss door's refusal, for the card whose press met it. */
+    discussRefusal?: { id: string; message: string } | null;
     /** The page's own take, for the card's word boxes; `null` without one. */
     voice?: BoardVoice | null;
     /** The deferral the person chose in this page, per ask, held on the page
@@ -173,7 +182,13 @@
     return onact?.(command) !== false;
   }
 
-  /** The seat's page, where the discuss door opens the ask in the chat. */
+  /** Bring a refusal line into view when it appears: the press may sit at
+   *  the viewport's edge. */
+  function reveal(node: HTMLElement): void {
+    if (typeof node.scrollIntoView === 'function') node.scrollIntoView({ block: 'nearest' });
+  }
+
+  /** The seat's page, where the discuss door opens the owner seat. */
   function discussHref(seat: SessionSlot): string {
     return hrefForSlot(seat);
   }
@@ -452,7 +467,11 @@
                  and both it and snooze draw the state they wrote. -->
             <div class="w-foot">
               {#if card.seat !== null}
-                <a class="w-foot-link" href={discussHref(card.seat)}>discuss</a>
+                <a
+                  class="w-foot-link"
+                  href={discussHref(card.seat)}
+                  onclick={(event) => ondiscuss?.(card, event)}>discuss</a
+                >
               {/if}
               <button
                 type="button"
@@ -478,6 +497,9 @@
                 options={SNOOZE_OPTIONS}
                 onchange={(until: string) => snooze(card, until)}
               />
+              {#if discussRefusal !== null && discussRefusal.id === card.id && card.seat !== null}
+                <p class="w-hold" role="status" use:reveal>{discussRefusal.message}</p>
+              {/if}
             </div>
           </article>
         {/each}

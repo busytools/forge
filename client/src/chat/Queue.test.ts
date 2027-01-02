@@ -165,6 +165,13 @@ describe('the reader own words in the pile', () => {
       resent.command?.prompt_under?.uuid,
       'under a fresh id, which is what the pile settles by',
     ).not.toBe('p-dead');
+    expect(
+      echoes.of(seat).some((held) => held.uuid === 'p-dead'),
+      'the refused row went with the retry',
+    ).toBe(false);
+    const pending = echoes.of(seat);
+    expect(pending, 'only the retried row stands in the pile').toHaveLength(1);
+    expect(pending[0]?.uuid, 'and it is the retried row').toBe(resent.command?.prompt_under?.uuid);
 
     // **The crossing settles the card.** A retry that dropped it left the
     // card on `sending`/`no word yet` for ever, because nothing else takes a
@@ -172,6 +179,33 @@ describe('the reader own words in the pile', () => {
     await vi.waitFor(() =>
       expect(echoes.of(seat).at(-1)?.acceptedAt, 'the crossing is taken').not.toBeNull(),
     );
+  });
+
+  it('leaves another seat refused row standing when this seat retries', () => {
+    const otherSeat = subjectKey({ session: { ...SLOT, label: 'w-other' } });
+    try {
+      const { connection } = recording();
+      echoes.post(otherSeat, 'other-row', 'the other seat words', false, echoes.mint());
+      echoes.refuse(otherSeat, 'other-row', 'the connection is down');
+      echoes.post(seat, 'p-dead', 'the words that did not go', false, echoes.mint());
+      echoes.refuse(seat, 'p-dead', 'the connection is down');
+      draw([], connection);
+
+      const retry = host.querySelector<HTMLButtonElement>('.ended .retry');
+      if (retry === null) throw new Error('the refusal drew no way to send it again');
+      retry.click();
+      flushSync();
+
+      expect(
+        echoes.of(seat).some((held) => held.uuid === 'p-dead'),
+        'this seat refused row went with the retry',
+      ).toBe(false);
+      const other = echoes.of(otherSeat).find((held) => held.uuid === 'other-row');
+      expect(other, 'the other seat refused row stands').toBeDefined();
+      expect(other?.state, 'still waiting for its own reader').toBe('not_sent');
+    } finally {
+      echoes.clearSeat(otherSeat);
+    }
   });
 
   /**

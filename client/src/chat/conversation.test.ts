@@ -1146,8 +1146,10 @@ describe('the conversation the chat draws', () => {
     expect(get(chat.value).send_armed, 'a held send does not arm the follow').toBe(false);
 
     // The control: the same kind of frame arriving live, under the prompt id
-    // this client minted and still holds as the echo, is the reader's own
-    // send. (The id is what says so; `source: 'you'` alone is every client.)
+    // this client minted (and remembered, as every send does), is the
+    // reader's own send. (The id is what says so; `source: 'you'` alone is
+    // every client.)
+    echoes.remember(subjectKey({ session: ORCHESTRATOR }), 'live-send');
     echoes.post(
       subjectKey({ session: ORCHESTRATOR }),
       'live-send',
@@ -13759,6 +13761,85 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
       expect(words(chat), `${held.name}: the row draws on the return`).toContain('held words');
       stop();
     }
+  });
+});
+
+describe('the record settles a pending send', () => {
+  afterEach(() => {
+    echoes.clearSeat(subjectKey({ session: ORCHESTRATOR }));
+  });
+
+  const seatKey = subjectKey({ session: ORCHESTRATOR });
+
+  it("takes a running pending send when a fresh snapshot's queue lists it", () => {
+    const { server } = startedChat();
+    echoes.post(seatKey, 'p-queue', 'queued words', true, echoes.mint());
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      data: {
+        header: { turn_in_flight: true },
+        state: { queue: [{ uuid: 'p-queue', source: 'you', text: 'queued words' }] },
+      },
+    });
+    expect(echoes.isPending(seatKey, 'p-queue'), 'the queue listing settles the row').toBe(false);
+  });
+
+  it('takes a running pending send when the loaded snapshot page carries its user row', () => {
+    const { server } = startedChat();
+    echoes.post(seatKey, 'p-row', 'page words', true, echoes.mint());
+    server.send(
+      record(
+        [
+          {
+            key: 't1',
+            messages: [
+              {
+                type: 'user',
+                uuid: 'p-row',
+                message: { role: 'user', content: [{ type: 'text', text: 'page words' }] },
+              },
+            ],
+          },
+        ],
+        null,
+      ),
+    );
+    expect(echoes.isPending(seatKey, 'p-row'), 'the page row settles the row').toBe(false);
+  });
+
+  it('takes a running pending send when a live chat row with its id arrives', () => {
+    const { server } = startedChat();
+    echoes.post(seatKey, 'p-live', 'live words', true, echoes.mint());
+    server.update({
+      chat_appended: {
+        key: ORCHESTRATOR,
+        msg: {
+          type: 'user',
+          uuid: 'p-live',
+          message: { role: 'user', content: [{ type: 'text', text: 'live words' }] },
+        },
+      },
+    });
+    expect(echoes.isPending(seatKey, 'p-live'), 'the live row settles the row').toBe(false);
+  });
+
+  it('keeps a refused pending row when a fresh snapshot lists it', () => {
+    const { server } = startedChat();
+    echoes.post(seatKey, 'p-refused', 'refused words', true, echoes.mint());
+    echoes.refuse(seatKey, 'p-refused', 'the socket closed');
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      data: {
+        header: { turn_in_flight: true },
+        state: { queue: [{ uuid: 'p-refused', source: 'you', text: 'refused words' }] },
+      },
+    });
+    const held = echoes.of(seatKey).find((row) => row.uuid === 'p-refused');
+    expect(held?.state, 'a refused row stays until the reader answers it').toBe('not_sent');
   });
 });
 

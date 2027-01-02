@@ -2728,6 +2728,19 @@ export class Chat {
   }
 
   /**
+   * Take the pending send this client holds for the seat when the record's
+   * own evidence says the core has its prompt - a fresh snapshot's queue
+   * listing, a loaded page's chat row or a live chat row. Only a row still
+   * `sending` is taken: a refused row is the pile's ending line and stays
+   * until the reader answers it.
+   */
+  private settlePending(uuid: string): void {
+    const held = echoes.of(this.key);
+    if (!held.some((row) => row.uuid === uuid && row.state === 'sending')) return;
+    echoes.take(this.key, uuid);
+  }
+
+  /**
    * The seat's own store, which is how a seat already visited answers.
    *
    * A return subscribes nothing - the subscription is the client's, kept for
@@ -4604,6 +4617,17 @@ export class Chat {
       this.askedBefore = null;
     }
     const pageRows = pageTurns(rows);
+    // Only a seat holding a send still crossing can be settled by this page:
+    // the scan reads every message, and an ordinary open owes no such reads.
+    if (echoes.of(this.key).some((row) => row.state === 'sending')) {
+      for (const turn of pageRows) {
+        for (const message of messagesOf(turn)) {
+          const id = uuidOf(message);
+          if (id !== null && (message as { type?: unknown }).type === 'user')
+            this.settlePending(id);
+        }
+      }
+    }
     // **A newest landing answers the newest-page debt when it carries a
     // usable handle.** A real page's rows answer it whatever its cursor; a
     // snapshot names no handle when the server is older, so its rows load the
@@ -6304,7 +6328,13 @@ export class Chat {
       // them the moment it starts. Only a user turn counts: a dispatch is the
       // one thing that forges a prompt id onto a frame.
       const id = uuidOf(message);
+      let owned = false;
       if (id !== null && (message as { type?: unknown }).type === 'user') {
+        // **Ownership is read before the pending row is taken.** The echo is
+        // what says the press was this client's own; `settlePending` removes
+        // it on the core's evidence, so the answer is kept for `mine`.
+        owned = this.ownSend(id);
+        this.settlePending(id);
         if (this.waiting.has(id)) {
           this.drained.set(id, message);
           return;
@@ -6331,8 +6361,7 @@ export class Chat {
       // holds the prompt id this client minted, and a send from the reader's
       // phone carries its own. Only the former carries them to the foot; the
       // latter lands where they are parked and the badge counts it.
-      const mine =
-        !replayed && textIn(update, 'chat_appended', 'source') === 'you' && this.ownSend(id);
+      const mine = !replayed && textIn(update, 'chat_appended', 'source') === 'you' && owned;
       this.append(message, mine);
       return;
     }
@@ -6569,14 +6598,16 @@ export class Chat {
       if (typeof entry?.uuid !== 'string' || entry.uuid === '') continue;
       listed.add(entry.uuid);
       if (!fresh) continue;
+      // Ownership is read before the pending row is taken, as the live
+      // announcement does: the echo is what says the press was the reader's.
+      const mine = this.ownSend(entry.uuid);
+      this.settlePending(entry.uuid);
       if (this.waiting.has(entry.uuid) || this.drained.has(entry.uuid)) continue;
       this.waiting.set(entry.uuid, {
         since: Date.now(),
         text: typeof entry.text === 'string' ? entry.text : '',
         source: typeof entry.source === 'string' ? entry.source : null,
-        // The same id test the live announcement makes: a read that lands
-        // while this client's own send still waits keeps the press its own.
-        mine: this.ownSend(entry.uuid),
+        mine,
       });
       // A page asked before this snapshot landed draws the forged row
       // unfiltered; arming now pulls that copy back into the hold.
