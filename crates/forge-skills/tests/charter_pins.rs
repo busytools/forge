@@ -2344,6 +2344,10 @@ fn orchestrator_charter_tells_capacity_cancels_and_conflicts_from_code_failures(
         ("`gh pr view <n> --json mergeable,mergeStateStatus`", "the conflict-state read"),
         ("CONFLICTING / DIRTY", "the conflict values"),
         ("`git fetch origin`", "the remote-tracking ref is fetched before the check"),
+        (
+            "runs `git fetch origin` and merges `origin/main` into the branch",
+            "the merge path fetches origin before merging it",
+        ),
         ("`git merge-tree --write-tree <head> origin/main`", "the local conflict probe"),
         ("a GPG-signed commit", "the merge commit is signed"),
         ("send it to the thread", "the fix owner thread is the merger"),

@@ -3863,6 +3863,10 @@ fn the_anchor_skill_tells_a_conflicted_branch_from_slow_ci() {
         ("`gh pr view <n> --json mergeable,mergeStateStatus`", "the conflict-state read"),
         ("CONFLICTING / DIRTY", "the conflict values"),
         ("`git fetch origin`", "the remote-tracking ref is fetched before the check"),
+        (
+            "runs `git fetch origin` and merges `origin/main` into the branch",
+            "the merge path fetches origin before merging it",
+        ),
         ("`git merge-tree --write-tree <head> origin/main`", "the local conflict probe"),
         ("a GPG-signed commit", "the merge commit is signed"),
         (
@@ -3883,6 +3887,10 @@ fn the_anchor_skill_tells_a_conflicted_branch_from_slow_ci() {
     let step4 = step_section(anchor, "Step 4").expect("the anchor skill has a Step 4 section");
     for (fragment, why) in [
         ("apply Step 2's check", "Step 4 points at the conflict check"),
+        (
+            "runs `git fetch origin` and merges `origin/main` into the branch",
+            "the merge path fetches origin before merging it",
+        ),
         ("anchor finding for the fix owner", "the conflict is an anchor finding for the fix owner"),
         ("new head", "the merge produces a new head"),
         (

@@ -17,7 +17,7 @@ writes: the push state on the row.
 
 ## Step 2
 
-Do the bounded look on the head: read the diff once, check the ledger closed, check CI green at the SHA where a push happened, and the deferred list accounted for. A PR branch that conflicts with its base gets no workflow run at all and `gh pr checks` answers "no checks reported" - not slow CI. Check `gh pr view <n> --json mergeable,mergeStateStatus` (CONFLICTING / DIRTY) or, after `git fetch origin`, `git merge-tree --write-tree <head> origin/main`; a conflict is an anchor finding for the cut's fix owner, which merges `origin/main` into the branch with a GPG-signed commit and pushes a new head, and that new head needs CI, the user's look again and a fresh bounded read.
+Do the bounded look on the head: read the diff once, check the ledger closed, check CI green at the SHA where a push happened, and the deferred list accounted for. A PR branch that conflicts with its base gets no workflow run at all and `gh pr checks` answers "no checks reported" - not slow CI. Check `gh pr view <n> --json mergeable,mergeStateStatus` (CONFLICTING / DIRTY) or, after `git fetch origin`, `git merge-tree --write-tree <head> origin/main`; a conflict is an anchor finding for the cut's fix owner, which runs `git fetch origin` and merges `origin/main` into the branch with a GPG-signed commit and pushes a new head, and that new head needs CI, the user's look again and a fresh bounded read.
 
 writes: the read note.
 
@@ -29,7 +29,7 @@ writes: the anchor findings.
 
 ## Step 4
 
-Without an override, take the user's look or word, then push exactly the same SHA and read CI at it. A conflicted branch gets no workflow run there either: apply Step 2's check and raise the conflict as an anchor finding for the fix owner; the new head from its merge of `origin/main` needs CI, the user's look again and a fresh bounded read.
+Without an override, take the user's look or word, then push exactly the same SHA and read CI at it. A conflicted branch gets no workflow run there either: apply Step 2's check and raise the conflict as an anchor finding for the fix owner; the fix owner runs `git fetch origin` and merges `origin/main` into the branch, and the new head needs CI, the user's look again and a fresh bounded read.
 
 writes: the pushed SHA and the CI verdict.
 
