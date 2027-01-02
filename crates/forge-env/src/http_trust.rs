@@ -18,6 +18,34 @@
 use std::fs;
 use std::sync::OnceLock;
 
+/// Walk the extra-root env vars in order, loading the first bundle that
+/// yields at least one certificate. Unset or empty variables are skipped;
+/// `configured` reports whether any non-empty path was named, so a caller
+/// can tell "nothing configured" from "configured but unreadable".
+fn first_extra_roots(
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> (Option<Vec<reqwest::Certificate>>, bool) {
+    let mut configured = false;
+    for var in ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"] {
+        let Some(path) = lookup(var) else { continue };
+        if path.trim().is_empty() {
+            continue;
+        }
+        configured = true;
+        if let Some((added, certs)) = load_roots(&path, var)
+            && added > 0
+        {
+            return (Some(certs), true);
+        }
+    }
+    (None, configured)
+}
+
+/// Read an extra-root env var from the process environment.
+fn env_extra_root_path(var: &str) -> Option<String> {
+    std::env::var(var).ok()
+}
+
 /// Extend a reqwest `ClientBuilder` with PEM certs from the
 /// `NODE_EXTRA_CA_CERTS` env var (falls back to `SSL_CERT_FILE`).
 ///
@@ -26,17 +54,10 @@ use std::sync::OnceLock;
 /// Node's TLS layer treats `NODE_EXTRA_CA_CERTS` as a best-effort
 /// extension - a malformed bundle doesn't kill the program.
 pub fn with_extra_roots(mut b: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
-    for var in ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"] {
-        let Ok(path) = std::env::var(var) else { continue };
-        if path.trim().is_empty() {
-            continue;
-        }
-        let (next, added) = with_roots_from(b, &path, var);
-        b = next;
-        // First env var that yields certs wins; don't double-load if both
-        // NODE_EXTRA_CA_CERTS and SSL_CERT_FILE name the same bundle.
-        if added > 0 {
-            break;
+    let (roots, _) = first_extra_roots(&env_extra_root_path);
+    if let Some(certs) = roots {
+        for cert in certs {
+            b = b.add_root_certificate(cert);
         }
     }
     b
@@ -48,26 +69,19 @@ pub fn with_extra_roots(mut b: reqwest::ClientBuilder) -> reqwest::ClientBuilder
 /// per session, so the bundle is read and logged once per process rather
 /// than on every client build. Each call clones the cached certificates
 /// onto its own builder.
-pub fn with_extra_roots_cached(mut b: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+pub fn with_extra_roots_cached(b: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    with_extra_roots_cached_lookup(b, &env_extra_root_path)
+}
+
+fn with_extra_roots_cached_lookup(
+    mut b: reqwest::ClientBuilder,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> reqwest::ClientBuilder {
     static ROOTS: OnceLock<Option<Vec<reqwest::Certificate>>> = OnceLock::new();
     let roots = if let Some(roots) = ROOTS.get() {
         roots.clone()
     } else {
-        let mut configured = false;
-        let mut resolved = None;
-        for var in ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"] {
-            let Ok(path) = std::env::var(var) else { continue };
-            if path.trim().is_empty() {
-                continue;
-            }
-            configured = true;
-            if let Some((added, certs)) = load_roots(&path, var)
-                && added > 0
-            {
-                resolved = Some(certs);
-                break;
-            }
-        }
+        let (resolved, configured) = first_extra_roots(lookup);
         // Cache a found bundle, and cache the absence of any configured
         // path so an unconfigured host does not re-read the env on every
         // build. A configured path whose bundle failed to load stays
@@ -111,6 +125,7 @@ fn load_roots(path: &str, var: &str) -> Option<(usize, Vec<reqwest::Certificate>
 
 /// Load one bundle into `b`, returning the builder and how many certificates
 /// it added. Unreadable or unparseable bundles add nothing.
+#[cfg(test)]
 fn with_roots_from(
     mut b: reqwest::ClientBuilder,
     path: &str,
@@ -203,6 +218,69 @@ mod tests {
             .expect("the extra root is trusted");
 
         assert_eq!(response.text().await.expect("the body"), "ok");
+        server.await.expect("the server");
+    }
+
+    /// Cached roots reach every client built afterwards: the first build
+    /// resolves and attaches the bundle, the second reuses the cached
+    /// certificates on a fresh builder.
+    #[tokio::test]
+    async fn the_cached_roots_reach_every_client() {
+        use std::io::BufReader;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_rustls::TlsAcceptor;
+        use tokio_rustls::rustls::ServerConfig;
+
+        let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+        let root_path = format!("{fixtures}/extra-root.pem");
+        let cert_path = format!("{fixtures}/server.pem");
+        let key_path = format!("{fixtures}/server-key.pem");
+        let certs = rustls_pemfile::certs(&mut BufReader::new(
+            std::fs::File::open(&cert_path).expect("the certificate"),
+        ))
+        .collect::<Result<Vec<_>, _>>()
+        .expect("the certificate parses");
+        let key = rustls_pemfile::private_key(&mut BufReader::new(
+            std::fs::File::open(&key_path).expect("the key"),
+        ))
+        .expect("the key parses")
+        .expect("the key exists");
+        // Name the provider rather than relying on a process default: the
+        // workspace builds with more than one rustls provider feature.
+        let config = ServerConfig::builder_with_provider(
+            tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().into(),
+        )
+        .with_safe_default_protocol_versions()
+        .expect("the protocol versions")
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .expect("the server config");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let acceptor = TlsAcceptor::from(std::sync::Arc::new(config));
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (socket, _) = listener.accept().await.expect("accept");
+                let mut stream = acceptor.accept(socket).await.expect("the handshake");
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).await.expect("the request");
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await;
+            }
+        });
+
+        let lookup = |var: &str| (var == "NODE_EXTRA_CA_CERTS").then(|| root_path.clone());
+        for _ in 0..2 {
+            let client = with_extra_roots_cached_lookup(reqwest::Client::builder(), &lookup)
+                .build()
+                .expect("the client");
+            let response = client
+                .get(format!("https://127.0.0.1:{}/", address.port()))
+                .send()
+                .await
+                .expect("the extra root is trusted");
+            assert_eq!(response.status(), reqwest::StatusCode::OK);
+            assert_eq!(response.text().await.expect("the body"), "ok");
+        }
         server.await.expect("the server");
     }
 }
